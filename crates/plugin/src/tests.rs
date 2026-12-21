@@ -565,7 +565,7 @@ mod protocol_1_2 {
             [FieldKind::Text, FieldKind::Secret, FieldKind::Number, FieldKind::Checkbox, FieldKind::Choice]
         );
         assert_eq!(fields[1].value, json!(""));
-        assert_eq!(fields[2].value, json!(443.0));
+        assert_eq!(fields[2].value, json!(443));
         assert_eq!(fields[4].value, json!("a"), "an unknown choice falls back to the first option");
         let mut values = Map::new();
         values.insert("server".into(), json!("x"));

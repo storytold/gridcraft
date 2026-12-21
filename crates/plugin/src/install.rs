@@ -293,6 +293,9 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
 
 /// Restores a replaced installation after its replacement failed to load.
 pub fn restore_old(target: &Path, old: Option<&Path>) {
+    if let Some(id) = target.file_name().and_then(|n| n.to_str()) {
+        crate::release_install_lease(id);
+    }
     let _ = std::fs::remove_dir_all(target);
     if let Some(old) = old {
         let _ = std::fs::rename(old, target);
@@ -301,6 +304,15 @@ pub fn restore_old(target: &Path, old: Option<&Path>) {
 
 /// Disposes of a backup once the replacement has loaded.
 pub fn commit_old(old: Option<PathBuf>) {
+    if let Some(id) = old
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(".replaced-"))
+        .map(|r| r.rsplit_once('-').map(|(id, _)| id).unwrap_or(r))
+    {
+        crate::release_install_lease(id);
+    }
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
     }

@@ -185,7 +185,7 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
     if named(big_button(ui, Icon::Script, "Visual\nBasic", "The workbook's code modules", false), "Visual Basic").clicked() {
         open_editor(app, None, None);
     }
-    if named(big_button(ui, Icon::Script, "Macros", "Run, edit or delete a macro", false), "Macros").clicked() {
+    if named(big_button(ui, Icon::Script, "Macros", "Run, edit or delete a macro", false), app.ui.language.tr("Macros")).clicked() {
         open_macros(app);
     }
     ui.vertical(|ui| {
@@ -209,17 +209,22 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
                 }
             }
         }
-        if named(small_button(ui, Icon::Check, "Macro Security", "Which workbooks' macros may run", false), "Macro Security").clicked() {
+        if named(small_button(ui, Icon::Check, "Macro Security", "Which workbooks' macros may run", false), app.ui.language.tr("Macro Security"))
+            .clicked()
+        {
             app.dev.security = true;
         }
     });
-    if named(big_button(ui, Icon::Plus, "Ribbon\nButtons", "Buttons on the ribbon that run this workbook's macros", false), "Ribbon Buttons")
-        .clicked()
+    if named(
+        big_button(ui, Icon::Plus, "Ribbon\nButtons", "Buttons on the ribbon that run this workbook's macros", false),
+        app.ui.language.tr("Ribbon Buttons"),
+    )
+    .clicked()
     {
         open_buttons(app, None, None);
     }
     crate::ribbon::sep(ui);
-    if named(big_button(ui, Icon::Script, "Add-ins", "Plugins and Office add-ins", false), "Add-ins").clicked() {
+    if named(big_button(ui, Icon::Script, "Add-ins", "Plugins and Office add-ins", false), app.ui.language.tr("Add-ins")).clicked() {
         app.open_dialog("addIns", json!({}));
     }
 }
@@ -548,6 +553,7 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str
         // add-in's editor must not show (and then save) that add-in's drafts.
         if parked.has_drafts() && !same_plugin(&parked) {
             app.dev.editors.insert(doc, parked);
+            return;
         } else {
             if let Some(name) = module
                 && let Some(i) = parked.modules.iter().position(|m| m.name == name)
