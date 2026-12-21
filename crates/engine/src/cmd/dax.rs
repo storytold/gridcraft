@@ -2380,6 +2380,36 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_without_model_changes_keeps_later_model_steps() {
+        use crate::{DocState, Trust};
+        use gridcraft_model::Workbook;
+
+        let (path, dir) = write_model("closed-doc-no-model-change", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let uid = s.doc().expect("document").uid;
+        s.start_recording();
+        let token = s.group_begin("No model changes").expect("group");
+        let paused = s.recorder.take().expect("recording buffer");
+        s.close_document(s.active_index());
+        let mut reattached = DocState::new(Workbook::new(), None, "Book1".into(), Trust::Local);
+        reattached.uid = uid;
+        s.add_document(reattached);
+        s.recorder = Some(paused);
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("accepted model update");
+        s.group_rollback(token).expect("rollback closed group");
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Extra").is_some()), "the group had no model snapshot to restore");
+        let recording = s.stop_recording().expect("recording");
+        assert!(
+            recording.steps.iter().any(|step| step.id == "dataModel.addMeasure"),
+            "the accepted model step stays recorded: {:?}",
+            recording.steps
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_keeps_a_reattached_workbooks_later_steps() {
         use crate::{DocState, Trust};
         use gridcraft_model::Workbook;

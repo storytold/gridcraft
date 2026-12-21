@@ -1261,7 +1261,7 @@ impl Session {
         if let Some(rec) = self.recorder.as_mut() {
             if !g.closed {
                 rec.cut_back(g.recorded.unwrap_or((0, 0)), None, g.doc, false);
-            } else {
+            } else if g.dax_changed {
                 // A host may pause the action recording before close and restore the same buffer
                 // before rollback, or a different buffer may have supplied the close mark. Cut
                 // when the current buffer matches either mark; without a matching close mark for
