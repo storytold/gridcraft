@@ -220,6 +220,7 @@ fn a_restored_explicit_accent_base_is_not_filtered_as_a_generated_accent() {
 fn an_explicit_native_series_no_fill_is_preserved() {
     let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:noFill/></c:spPr><c:val><c:numRef><c:f>Data!$B$2:$B$3</c:f></c:numRef></c:val></c:ser>"#;
     let chart = read(&chart_xml("", series, None));
+    eprintln!("DBG color={:?} format={:?}", chart.series[0].color, chart.format.series.get(&0));
     assert_eq!(
         chart.format.series.get(&0).and_then(|style| style.fill_color),
         Some([0, 0, 0, 0]),
@@ -254,4 +255,11 @@ fn pattern_theme_colours_resolve_against_the_workbook_theme() {
     theme.colors[4] = 0xFF0000;
     let chart = crate::chart::with_pattern_theme(&theme, || read(&xml));
     assert_eq!(chart.format.series.get(&0).and_then(|s| s.pattern.as_ref()).map(|p| p.foreground), Some([255, 0, 0, 255]));
+}
+
+#[test]
+fn a_luminance_transformed_theme_colour_is_applied() {
+    let xml = r#"<a:spPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:ln><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="25000"/><a:lumOff val="75000"/></a:schemeClr></a:solidFill></a:ln></a:spPr>"#;
+    let surface = crate::chart::read_surface(Some(&crate::xml::parse(xml.as_bytes()).unwrap()));
+    assert_eq!(surface.border, Some([191, 191, 191, 255]), "tx1 at 25% luminance plus 75% offset is light grey");
 }

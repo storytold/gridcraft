@@ -1644,7 +1644,8 @@ fn merge_stored_marker(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &g
 fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     // `read_rgba` receives the `a:solidFill` holder, not one colour child: accept every
     // DrawingML colour form and read alpha from whichever child is present.
-    let rgb = dml_color(fill)?.resolve(&Default::default())?;
+    let theme = PATTERN_THEME.with(|slot| slot.borrow().clone());
+    let rgb = resolved_dml_rgb(fill, &theme)?;
     let alpha = ["srgbClr", "schemeClr", "sysClr"]
         .iter()
         .find_map(|tag| fill.child(tag))
@@ -1655,8 +1656,6 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
 }
 
-/// One `a:pattFill` colour child: any supported DrawingML colour resolved against the default
-/// theme, keeping the colour's own alpha. Absent or unsupported, the caller's default applies.
 thread_local! {
     /// Theme used while reading chart pattern colours; drawing import sets it from the workbook.
     static PATTERN_THEME: std::cell::RefCell<gridcraft_model::Theme> = std::cell::RefCell::new(gridcraft_model::Theme::default());
@@ -1670,10 +1669,64 @@ pub(crate) fn with_pattern_theme<R>(theme: &gridcraft_model::Theme, f: impl FnOn
     out
 }
 
+/// Resolve a DrawingML colour and apply its luminance transforms against `theme`.
+fn resolved_dml_rgb(holder: &El, theme: &gridcraft_model::Theme) -> Option<[u8; 3]> {
+    let mut rgb = dml_color(holder)?.resolve(theme)?;
+    let child = ["srgbClr", "schemeClr", "sysClr"].into_iter().find_map(|tag| holder.child(tag))?;
+    let value = |name: &str| child.child_val(name).and_then(|v| v.parse::<i64>().ok());
+    let (lum_mod, lum_off) = (value("lumMod"), value("lumOff"));
+    if lum_mod.is_none() && lum_off.is_none() {
+        return Some(rgb);
+    }
+    let (h, mut l, s) = rgb_to_hsl(rgb);
+    if let Some(mod_) = lum_mod {
+        l = (l * mod_ as f32 / 100000.0).clamp(0.0, 1.0);
+    }
+    if let Some(off) = lum_off {
+        l = (l + off as f32 / 100000.0).clamp(0.0, 1.0);
+    }
+    Some(hsl_to_rgb(h, l, s))
+}
+
+fn rgb_to_hsl([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d <= f32::EPSILON {
+        return (0.0, l, 0.0);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(f32::EPSILON);
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    (h, l, s)
+}
+
+fn hsl_to_rgb(h: f32, l: f32, s: f32) -> [u8; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h * 6.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h * 6.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [((r + m) * 255.0).round() as u8, ((g + m) * 255.0).round() as u8, ((b + m) * 255.0).round() as u8]
+}
+
 fn pattern_colour(fill: &El, name: &str) -> Option<[u8; 4]> {
     let holder = fill.child(name)?;
     let theme = PATTERN_THEME.with(|slot| slot.borrow().clone());
-    let rgb = dml_color(holder)?.resolve(&theme)?;
+    let rgb = resolved_dml_rgb(holder, &theme)?;
     let alpha = ["srgbClr", "schemeClr", "sysClr"]
         .iter()
         .find_map(|tag| holder.child(tag))
@@ -1699,7 +1752,8 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let pos = gs.attr_u32("pos")?;
     // Accept every DrawingML colour form, including theme references, so a gradient is not
     // dropped merely because its stops are scheme colours.
-    let rgb = dml_color(gs)?.resolve(&Default::default())?;
+    let theme = PATTERN_THEME.with(|slot| slot.borrow().clone());
+    let rgb = resolved_dml_rgb(gs, &theme)?;
     let alpha = ["srgbClr", "schemeClr", "sysClr"]
         .iter()
         .find_map(|tag| gs.child(tag))
