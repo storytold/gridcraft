@@ -246,10 +246,10 @@ mod native {
         // slow event cannot push the opening wait past its documented bound.
         let deadline = Instant::now() + wait;
         if !wait_idle_until(deadline) {
-            // Earlier notifications are still outstanding: keep this event behind them instead
-            // of delivering it out of order. The events thread preserves the queue order.
-            dispatch(event, params);
-            return;
+            // Earlier notifications used the whole opening wait. Do not skip the opening event:
+            // every subscribed plugin must still be offered it (and, once the deadline has passed,
+            // counted as a timeout) before `file.open` settles and formulas call the plugin.
+            log::warn!("plugin events: earlier events used the {wait:?} opening wait; delivering {event} anyway");
         }
         let mut later = false;
         for plugin in subs {
