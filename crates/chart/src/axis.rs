@@ -47,7 +47,8 @@ impl Scale {
             return vec![self.min];
         }
         let stride = (intervals / 50.0).ceil().max(1.0);
-        let n = (intervals / stride).ceil().max(0.0) as u64;
+        // At most 50 intervals: rounding can otherwise produce a 51st tick that clamps onto max.
+        let n = (intervals / stride).ceil().clamp(0.0, 50.0) as u64;
         (0..=n)
             .map(|i| {
                 let tick = (i as f64 * stride).min(intervals);
@@ -286,6 +287,15 @@ mod override_tests {
         let ticks = scale.ticks();
         assert!(ticks.len() <= 51, "tick thinning keeps the cap: {}", ticks.len());
         assert_eq!(ticks.last().copied(), Some(1e25), "the final tick reaches the configured maximum");
+    }
+
+    #[test]
+    fn a_ratio_just_over_the_cap_does_not_emit_a_duplicate_maximum() {
+        let options = ChartAxis { minimum: Some(0.0), maximum: Some(8.1e22), major_unit: Some(1.0), ..Default::default() };
+        let scale = configured_scale(0.0, 1.0, false, &options);
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "the interval cap holds: {}", ticks.len());
+        assert_eq!(ticks.last().copied(), Some(8.1e22), "the clamped final tick reaches the maximum");
     }
 
     #[test]

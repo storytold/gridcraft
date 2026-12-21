@@ -213,7 +213,9 @@ pub(crate) fn paint(
     z: f32,
 ) -> bool {
     let effects = &format.effects;
-    if effects.inner_shadow.is_none() && effects.soft_edge.is_none() && effects.reflection.is_none() && effects.blur.is_none() {
+    let soft = effects.soft_edge.as_ref().filter(|soft| soft.radius > 0.0);
+    let blur = effects.blur.as_ref().filter(|blur| blur.radius > 0.0);
+    if effects.inner_shadow.is_none() && soft.is_none() && effects.reflection.is_none() && blur.is_none() {
         return false;
     }
     let frame = p.ctx().cumulative_frame_nr();
@@ -251,10 +253,10 @@ pub(crate) fn paint(
     // Compose blur and soft edge instead of letting blur suppress the soft edge.
     let (mask_w, mask_h) = (mask.w, mask.h);
     let mut base = mask;
-    if let Some(blur) = &effects.blur {
+    if let Some(blur) = &blur {
         base = base.blurred(blur.radius * 0.5 * zoom * scale);
     }
-    if let Some(soft) = &effects.soft_edge {
+    if let Some(soft) = &soft {
         let sigma = soft.radius * 0.5 * zoom * scale;
         let feathered = base.blurred(sigma);
         base = base.multiply(&feathered);
