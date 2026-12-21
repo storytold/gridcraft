@@ -236,6 +236,10 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         for (row, k) in &keep {
             if *k {
                 if pre_excluded.contains(row) {
+                    // The retained filter now owns this hide; Advanced Filter must not keep it.
+                    if let Some(e) = shm.rows.get_mut(row) {
+                        e.advanced = false;
+                    }
                     continue;
                 }
                 if let Some(e) = shm.rows.get_mut(row) {
@@ -245,9 +249,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                         // A row the user also hid by hand stays hidden.
                         if !e.manual {
                             e.hidden = false;
+                            e.filtered = false;
                         }
                     } else if !e.manual {
                         e.hidden = false;
+                        e.filtered = false;
                     }
                     if *e == gridcraft_model::LineInfo::default() {
                         shm.rows.remove(row);
