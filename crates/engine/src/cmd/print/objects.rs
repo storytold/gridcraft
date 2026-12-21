@@ -211,13 +211,19 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .shapes
         .iter()
         .map(|shp| {
-            let w = place(anchor_rect(sh, &shp.anchor)).2;
-            required_text_room(shp, w, b.scale, b.k)
+            let r = anchor_rect(sh, &shp.anchor);
+            // Only shapes the draw loop paints hold room; a culled shape never releases it.
+            if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+                return 0;
+            }
+            required_text_room(shp, place(r).2, b.scale, b.k)
         })
         .sum();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+        // A camera rotation moves the painted card away from the anchor: cull by the painted
+        // bounds, the same rectangle the reserve uses.
+        if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -230,7 +236,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
         pg.save();
         if projected_card {
-            pg.clip_rect(0.0, 0.0, pg.width(), pg.height());
+            // A projected card may overhang horizontally, but never above or below the body band.
+            pg.clip_rect(0.0, by, pg.width(), bh);
         } else {
             pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
         }
@@ -539,8 +546,45 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(fm.text_outline.is_some());
+    // A classic 3-D WordArt stores no run outline and still draws the effective navy one; hollow
+    // letters take one stroked run, other outlines their eight offset copies.
+    let outline = fm.text_outline.is_some() || (shp.kind == ShapeKind::WordArt && fm.three_d.is_some());
+    let outline_runs = if shp.kind == ShapeKind::WordArt && fm.three_d.is_some() { 1 } else { 8 };
+    let copies = 1 + usize::from(fm.text_shadow.is_some()) + outline_runs * usize::from(outline);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
+}
+
+/// The AABB a shape paints into: its anchor rectangle, the camera-projected card and the
+/// extrusion reach. Used to cull and to decide which shapes hold text room.
+fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32) -> (f64, f64, f64, f64) {
+    let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+    let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    if camera.is_some() || angle != 0.0 {
+        for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = match camera {
+                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [px, py],
+            };
+            let (dx, dy) = (qx - cx, qy - cy);
+            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
+        }
+    }
+    if shp.format.three_d.is_some() {
+        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
+        let reach = f64::from(depth.abs() * 1.1);
+        x0 -= reach;
+        y0 -= reach;
+        x1 += reach;
+        y1 += reach;
+    }
+    (x0, y0, x1 - x0, y1 - y0)
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
