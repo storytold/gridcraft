@@ -28,9 +28,6 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             options
         ),
-        cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
-        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
-        cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
         cmd!(
             query "options.fixedDecimal",
             "Automatically insert a decimal point",
@@ -40,6 +37,9 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             fixed_decimal
         ),
+        cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
+        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
+        cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
     ]
 }
 
@@ -318,40 +318,6 @@ fn options(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"calculation": calculation}))
 }
 
-fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
-    let id = match u32_param(p, "index").filter(|_| p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null)) {
-        Some(i) => {
-            let uid = s.documents().get(i as usize).map(|d| d.uid).ok_or_else(|| bad("window.activate", "no such window"))?;
-            s.doc_window(uid).ok_or_else(|| bad("window.activate", "no such window"))?
-        }
-        None if p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null) => {
-            return Err(bad("window.activate", "missing `window`"));
-        }
-        None => super::extra::window_param(s, "window.activate", p)?,
-    };
-    s.unhide_window(id);
-    ok()
-}
-
-fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
-    let id = super::extra::window_param(s, "window.close", p)?;
-    let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
-    if s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1 {
-        s.close_window(id);
-        return Ok(json!({"closed": true, "document": false}));
-    }
-    let force = bool_param(p, "force").unwrap_or(false);
-    let d = s.documents().iter().find(|d| d.uid == doc).ok_or(crate::EngineError::NoDocument)?;
-    if d.is_dirty() && !force {
-        let title = d.display_title();
-        s.activate_window(id);
-        s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": title})));
-        return Ok(json!({"closed": false, "dirty": true}));
-    }
-    s.close_window(id);
-    Ok(json!({"closed": true, "document": true}))
-}
-
 /// Places of "Automatically insert a decimal point" until another number is chosen, as in Excel.
 pub const DEFAULT_FIXED_DECIMAL_PLACES: i32 = 2;
 
@@ -394,4 +360,38 @@ pub(crate) fn places_value(v: &Json) -> Option<i32> {
 pub(crate) fn lenient_places<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i32, D::Error> {
     let raw = <Json as serde::Deserialize>::deserialize(d)?;
     Ok(places_value(&raw).unwrap_or(DEFAULT_FIXED_DECIMAL_PLACES))
+}
+
+fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
+    let id = match u32_param(p, "index").filter(|_| p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null)) {
+        Some(i) => {
+            let uid = s.documents().get(i as usize).map(|d| d.uid).ok_or_else(|| bad("window.activate", "no such window"))?;
+            s.doc_window(uid).ok_or_else(|| bad("window.activate", "no such window"))?
+        }
+        None if p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null) => {
+            return Err(bad("window.activate", "missing `window`"));
+        }
+        None => super::extra::window_param(s, "window.activate", p)?,
+    };
+    s.unhide_window(id);
+    ok()
+}
+
+fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
+    let id = super::extra::window_param(s, "window.close", p)?;
+    let doc = s.window(id).map(|w| w.doc_uid).unwrap_or_default();
+    if s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1 {
+        s.close_window(id);
+        return Ok(json!({"closed": true, "document": false}));
+    }
+    let force = bool_param(p, "force").unwrap_or(false);
+    let d = s.documents().iter().find(|d| d.uid == doc).ok_or(crate::EngineError::NoDocument)?;
+    if d.is_dirty() && !force {
+        let title = d.display_title();
+        s.activate_window(id);
+        s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": title})));
+        return Ok(json!({"closed": false, "dirty": true}));
+    }
+    s.close_window(id);
+    Ok(json!({"closed": true, "document": true}))
 }
