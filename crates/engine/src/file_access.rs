@@ -232,26 +232,36 @@ pub fn check_write(path: &str) -> Result<(), String> {
 }
 
 /// Open a document relative to the retained read root, or use ordinary I/O when unconfined.
+/// Opens nonblocking on Unix so a FIFO cannot stall the session; the caller validates the opened
+/// descriptor's type and size.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     let result = match current() {
         Some(roots) => {
             let (root, relative) = roots.checked(path, Access::Read)?;
-            // Check through the retained authority: a FIFO must not block the GUI thread.
-            // As in ordinary I/O, a type swap between metadata and open still needs O_NONBLOCK.
-            if !root.dir.metadata(&relative).map_err(|e| format!("{path}: {e}"))?.is_file() {
-                return Err(format!("{path}: only regular files can be opened"));
+            let mut options = cap_std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
             }
-            root.dir.open(relative).map(cap_std::fs::File::into_std)
+            root.dir.open_with(&relative, &options).map(cap_std::fs::File::into_std)
         }
-        None => {
-            if !std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
-                return Err(format!("{path}: only regular files can be opened"));
-            }
-            std::fs::File::open(path)
-        }
+        None => open_unconfined(path),
     };
     result.map_err(|e| format!("{path}: {e}"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn open_unconfined(path: &str) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map(std::fs::File::from).map_err(Into::into)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+fn open_unconfined(path: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Pin the save's parent directory before creating its temporary file. Both creation and
@@ -673,6 +683,18 @@ mod tests {
         let made = std::process::Command::new("mkfifo").arg(&fifo).status();
         assert!(made.as_ref().is_ok_and(|s| s.success()), "mkfifo could not make the fixture: {made:?}");
         let error = confine(Some(&roots), || crate::io::read_file(fifo.to_str().unwrap())).unwrap_err().to_string();
+        assert!(error.contains("only regular files"), "{error}");
+    }
+
+    /// An unconfined read opens nonblocking and validates the opened descriptor as a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn unconfined_fifo_is_refused_without_blocking() {
+        let (base, _) = folders("unconfined-fifo");
+        let fifo = base.join("outside-pipe.xlsx");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.as_ref().is_ok_and(|s| s.success()), "mkfifo could not make the fixture: {made:?}");
+        let error = unconfined(|| crate::io::read_file(fifo.to_str().unwrap())).unwrap_err().to_string();
         assert!(error.contains("only regular files"), "{error}");
     }
 }

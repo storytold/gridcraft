@@ -2102,6 +2102,39 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_group_holding_the_data_model_can_be_stopped_by_group_id() {
+        let (path, dir) = fixture("closed-group-stop");
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let token = s.group_begin("Closed Macro").expect("group on A");
+        let group = token.id;
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.close_document(s.active_index());
+        s.new_workbook();
+        let active_uid = s.doc().expect("active doc").uid;
+        let active_token = s.group_begin("Unrelated").expect("unrelated active group");
+        let error = s
+            .execute("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#}))
+            .expect_err("the closed owner blocks model writes");
+        let text = error.to_string();
+        assert!(text.contains("holding Data Model changes"), "{text}");
+        assert!(text.contains(&format!("group {group}")), "{text}");
+        let stopped = s.execute("automate.stopAction", json!({"group": group})).expect("stop the closed group by id");
+        assert_eq!(stopped["stopped"], json!(true));
+        assert_eq!(s.dax_model, before, "the closed group's rollback restored its Data Model snapshot");
+        assert!(s.in_group(active_uid), "the unrelated action on the active workbook stays open");
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{"tables":[{"name":"Other","columns":[{"name":"Value"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#}),
+        )
+        .expect("model writes are accepted after the closed group is stopped");
+        s.group_rollback(active_token).expect("cleanup the unrelated group");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_removes_its_recorded_steps() {
         let (path, dir) = write_model("closed-doc-recording", SALES_MODEL);
         let mut s = Session::new();

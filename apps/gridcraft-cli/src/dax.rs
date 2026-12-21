@@ -241,6 +241,9 @@ fn measures(args: &[String]) -> Result<(), String> {
     if parsed.opt("write").is_none() && parsed.opt("out").is_some() {
         return Err("dax measures --out needs --write".into());
     }
+    // Decide before reading whether `--out` names the same directory entry as `--file` (including
+    // aliases such as `book.xlsx` and `./book.xlsx`), so publication can require the source inode.
+    let in_place = parsed.opt("out").is_some_and(|out| same_directory_entry(path, out));
     let (bytes, identity) = read_file_bounded_identity(path)?;
     // Bind to the part the workbook's `powerPivotData` relationship names, not a hard-coded
     // canonical entry: a package can hold `xl/model/item.data` while its declared model is another
@@ -268,7 +271,7 @@ fn measures(args: &[String]) -> Result<(), String> {
     // output may grow the model past the reader's kept-part/keep-budget limits and push other
     // preserved content over them. Check the exact output bytes before replacing any copy.
     gridcraft_xlsx::check_rewrite_preservation(&bytes, &package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
-    write_atomically_bound(out, &package, (out == path).then_some(identity))?;
+    write_atomically_bound(out, &package, in_place.then_some(identity))?;
     outln!("{}", serde_json::to_string_pretty(&measures).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -333,15 +336,27 @@ fn same_destination_policy(existing: Option<&ExistingAccess>, now: Option<&Exist
     Ok(())
 }
 
-/// Linux policy check through the pinned parent descriptor, so the entry verified is the entry
-/// `renameat` will replace even if the parent pathname is redirected during publication.
+/// Linux final check through the pinned parent descriptor: verifies the destination's policy and,
+/// for an in-place rewrite, that it is still the source inode immediately before `renameat`. A
+/// concurrent policy or identity change between this check and the rename is still overwritten;
+/// closing that window would require coordinating with every writer of the destination.
 #[cfg(target_os = "linux")]
 fn verify_destination_policy_at(
     parent: &std::os::fd::OwnedFd,
     file_name: &std::ffi::OsStr,
     existing: Option<&ExistingAccess>,
+    expected_identity: Option<FileIdentity>,
 ) -> std::io::Result<()> {
     let now = existing_access_at(parent, file_name)?;
+    if let Some(expected) = expected_identity {
+        let same_identity = now.as_ref().is_some_and(|actual| actual.dev == expected.dev && actual.ino == expected.ino);
+        if !same_identity {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the destination was replaced during publication; refusing in-place publication",
+            ));
+        }
+    }
     same_destination_policy(existing, now.as_ref())
 }
 
@@ -554,6 +569,34 @@ fn discard_private_temporary(staging: &std::os::fd::OwnedFd, parent: &std::os::f
     remove_private_staging(parent, name, staging);
 }
 
+/// Whether two paths name the same directory entry, compared by parent-directory identity and file
+/// name rather than spelling (so `book.xlsx` and `./book.xlsx` match). Checked before reading the
+/// workbook so aliases still carry the source inode into publication.
+fn same_directory_entry(input: &str, output: &str) -> bool {
+    if input == output {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let entry = |path: &str| -> Option<((u64, u64), std::ffi::OsString)> {
+            let path = std::path::Path::new(path);
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+            let name = path.file_name()?.to_os_string();
+            let metadata = std::fs::metadata(parent).ok()?;
+            Some(((metadata.dev(), metadata.ino()), name))
+        };
+        match (entry(input), entry(output)) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Identity of the source workbook opened for an in-place rewrite.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -586,7 +629,9 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// [`write_atomically`] that, when `expected` is given for an in-place rewrite, verifies the
-/// destination entry is the same inode as the workbook read for editing before publishing.
+/// destination entry is the same inode as the workbook read before staging and rechecks its
+/// policy and identity immediately before `renameat`. A concurrent replacement between that final
+/// check and the rename is still possible without coordination with other writers.
 #[cfg(target_os = "linux")]
 fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, statat};
@@ -641,7 +686,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
     }
-    if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref()) {
+    if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref(), expected) {
         discard();
         return Err(format!("can't write {path}: {error}"));
     }
@@ -1203,6 +1248,32 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn final_publication_check_refuses_a_replaced_inode_with_same_policy() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-final-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("book.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        let parent = open_output_parent(&directory)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let replacement = directory.join("replacement");
+        std::fs::write(&replacement, b"new")?;
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&replacement, &target)?;
+        verify_destination_policy_at(&parent, name, Some(&existing), None)?;
+        let error = verify_destination_policy_at(&parent, name, Some(&existing), Some(expected))
+            .expect_err("a same-policy replacement of a different inode is refused before publication");
+        assert!(error.to_string().contains("replaced during publication"), "{error}");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn destination_policy_is_checked_through_the_pinned_parent() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("gridcraft-dax-policy-parent-{}", std::process::id()));
@@ -1222,7 +1293,7 @@ mod tests {
         std::fs::write(&decoy, b"decoy")?;
         std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o600))?;
         std::fs::set_permissions(moved.join("book.xlsx"), std::fs::Permissions::from_mode(0o644))?;
-        let error = verify_destination_policy_at(&parent, name, Some(&existing))
+        let error = verify_destination_policy_at(&parent, name, Some(&existing), None)
             .expect_err("a revocation on the pinned destination is caught despite a matching decoy pathname");
         assert!(error.to_string().contains("access policy changed"), "{error}");
         std::fs::remove_dir_all(&root)?;
@@ -1294,7 +1365,22 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn same_directory_entry_matches_spelled_aliases() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(directory.join("sub"))?;
+        let book = directory.join("book.xlsx");
+        let alias = directory.join(".").join("book.xlsx");
+        let other = directory.join("sub").join("book.xlsx");
+        assert!(same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, alias.to_str().ok_or("path is not UTF-8")?));
+        assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, other.to_str().ok_or("path is not UTF-8")?));
+        assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, directory.join("other.xlsx").to_str().ok_or("path is not UTF-8")?));
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn rewriting_in_place_keeps_the_workbook_permissions() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
@@ -1312,6 +1398,22 @@ mod tests {
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn existing_destination_is_refused_on_non_linux_unix() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-nonlinux-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("book.xlsx");
+        std::fs::write(&path, b"old")?;
+        let error = write_atomically(path.to_str().ok_or("path is not UTF-8")?, b"new")
+            .expect_err("existing destinations are refused where ACLs cannot be preserved");
+        assert!(error.contains("access ACL") || error.contains("refusing in-place publication"), "{error}");
+        assert_eq!(std::fs::read(&path)?, b"old", "the destination bytes stay unchanged");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlinked_output_is_refused_for_in_place_publication() -> Result<(), Box<dyn std::error::Error>> {

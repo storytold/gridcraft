@@ -163,11 +163,26 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Redo work there again. A macro being debugged on that workbook is stopped with them.
-pub(super) fn stop_action(s: &mut Session, _: &Json) -> Result<Json> {
+pub(super) fn stop_action(s: &mut Session, p: &Json) -> Result<Json> {
     // Inside another command the open groups are that command's own (an action in progress):
     // a step of it that stopped them would pull the workbook from under the rest of its run.
     if s.depth() > 1 {
         return Err(EngineError::Disabled("automate.stopAction".into(), "Stop Action runs on its own, not as a step of a script or macro.".into()));
+    }
+    if let Some(requested) = p.get("group") {
+        let group = requested.as_u64().ok_or_else(|| bad("automate.stopAction", "`group` must be an undo-group id"))?;
+        let mut out = json!({"stopped": false});
+        if let Some(doc) = s.abort_group(group) {
+            out["stopped"] = json!(true);
+            if let Some((name, wrote_files)) = crate::macros::debug::end_stopped(s, doc) {
+                out["macro"] = json!(name);
+                out["message"] = json!(format!(
+                    "Macro '{name}', which was being debugged, was stopped and rolled back. {}",
+                    crate::macros::run::rolled_back(&wrote_files)
+                ));
+            }
+        }
+        return Ok(out);
     }
     let uid = s.doc()?.uid;
     let mut out = json!({"stopped": s.abort_groups(uid)});

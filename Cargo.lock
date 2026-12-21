@@ -3073,6 +3073,7 @@ dependencies = [
  "gridcraft-xlsx",
  "image",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",

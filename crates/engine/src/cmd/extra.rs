@@ -266,7 +266,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop Action",
             [],
             None,
-            "{} → {stopped: bool}: stops an action left running on the active workbook (an open undo group, such as a debugger's) and puts back the workbook and its undo history as they were when it began",
+            "{group?: undo-group id} → {stopped: bool}: stops an action left running on the active workbook (an open undo group, such as a debugger's), or the specific undo group named by `group` including one retained after its workbook closed, and puts back the workbook and its undo history as they were when it began",
             has_doc,
             stop_action
         ),

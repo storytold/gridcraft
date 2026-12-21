@@ -34,6 +34,9 @@ unicode-segmentation = "=1.13.3"
 cap-std = "4.0.3"
 getrandom = "0.4"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [dev-dependencies]
 gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 gridcraft-model = { workspace = true, features = ["test-support"] }

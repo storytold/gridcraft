@@ -1031,7 +1031,10 @@ impl Session {
         if let Some(owner) = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.dax_changed && Some(g.doc) != active_doc) {
             return Err(EngineError::Disabled(
                 id.to_string(),
-                format!("the action `{}` is holding Data Model changes; finish or stop it first", owner.label),
+                format!(
+                    "the action `{}` (group {}) is holding Data Model changes; finish or stop it first (automate.stopAction {{\"group\":{}}})",
+                    owner.label, owner.id, owner.id
+                ),
             ));
         }
         Ok((self.groups.iter().any(|g| Some(g.doc) == active_doc && !g.dax_changed))
@@ -1112,6 +1115,16 @@ impl Session {
         let Some(id) = self.groups.iter().filter(|g| g.doc == doc).map(|g| g.id).min() else { return false };
         // Rolling back the outermost group ends the ones opened inside it.
         self.group_rollback(GroupToken { id, doc }).is_ok()
+    }
+
+    /// Rolls back the specific undo group numbered `id`, whether it is open or retained after its
+    /// document closed. Returns the group's document uid when a group was rolled back. Unlike
+    /// [`Session::abort_groups`], this targets only that group, leaving unrelated actions on other
+    /// documents running; `automate.stopAction {group}` exposes it for a closed group that still
+    /// owns Data Model changes.
+    pub fn abort_group(&mut self, id: u64) -> Option<u64> {
+        let doc = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.id == id).map(|g| g.doc)?;
+        self.group_rollback(GroupToken { id, doc }).ok().map(|()| doc)
     }
 
     /// Rolls back every open undo group numbered `first` or later (the groups a failed command
