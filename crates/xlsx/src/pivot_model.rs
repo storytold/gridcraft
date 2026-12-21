@@ -1324,6 +1324,10 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         }
         search = after;
     }
+    let tag_end = open + blind.get(open..)?.find('>')?;
+    if !blind.get(..tag_end)?.trim_end().ends_with('/') {
+        return None;
+    }
     let at = blind.rfind("/>")?;
     let open = blind.get(..at)?.rfind('<')?;
     let name = blind.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();

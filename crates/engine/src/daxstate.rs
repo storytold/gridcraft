@@ -320,12 +320,20 @@ impl Writes {
 
     /// Releases stamps parked under a marker that can never be rolled back.
     pub(crate) fn release_parked(&mut self, marker: u64) {
+        let mut released = Vec::new();
         if let Some(stamps) = self.layout_children.remove(&marker) {
             for (_, id) in stamps {
                 self.blocked.remove(&id);
-                self.deferred.remove(&id);
+                if let Some(waiting) = self.deferred.remove(&id) {
+                    released.extend(waiting);
+                }
                 self.history.remove(&id);
             }
+        }
+        let mut done = HashSet::new();
+        let mut queue = released;
+        while let Some(change) = queue.pop() {
+            self.supersede(&change, &mut done, &mut queue);
         }
     }
 
