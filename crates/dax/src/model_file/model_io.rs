@@ -13,8 +13,8 @@ use crate::value::{Scalar, ScalarKey};
 
 use super::model_data::{ModelColumnData, ModelData, ModelRelationship, ModelTableData, RelationshipMultiplicity};
 use super::vertipaq::{
-    ColumnEncoding, ColumnKind, SegmentInfo, decode_column_ids, decode_numeric_dictionary, decode_string_dictionary, encode_column_ids,
-    encode_no_split, encode_numeric_dictionary, encode_row_number, encode_string_dictionary, value_encoded_ids, width_for,
+    ColumnEncoding, ColumnKind, MAX_COLUMN_RECORDS, SegmentInfo, decode_column_ids, decode_numeric_dictionary, decode_string_dictionary,
+    encode_column_ids, encode_no_split, encode_numeric_dictionary, encode_row_number, encode_string_dictionary, value_encoded_ids, width_for,
 };
 use super::{Container, ModelFileError, Result, XmlNode, content_text, parse_xml, serialize_xml};
 
@@ -128,7 +128,7 @@ fn basename(path: &str) -> String {
 }
 
 fn ends_with_ci(value: &str, suffix: &str) -> bool {
-    value.len() >= suffix.len() && value[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    value.len() >= suffix.len() && value.as_bytes()[value.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -602,7 +602,7 @@ fn load_dictionary_bytes(base: &Base<'_>, name: &str) -> Result<Vec<u8>> {
 fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
     let kind = column.kind();
     let Some(idf_name) = &column.idf else {
-        return Ok((vec![Scalar::Blank; row_count], Vec::new(), 0, 0));
+        return Ok((blank_column_values(row_count)?, Vec::new(), 0, 0));
     };
     let idf_index = base.find(idf_name).ok_or_else(|| ModelFileError::Corrupt(format!("missing column data file {idf_name}")))?;
     let idf = base.decode(idf_index)?;
@@ -672,14 +672,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
-                let raw = if *real { f64::from_bits(raw as u64) } else { raw as f64 };
-                match kind {
-                    ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
-                    ColumnKind::Date => Scalar::DateTime(raw),
-                    ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
-                    ColumnKind::Real => Scalar::Decimal(raw),
-                    _ => Scalar::Integer(raw as i64),
-                }
+                dictionary_scalar(kind, *real, raw)
             }
             ColumnEncoding::None => Scalar::Blank,
         };
@@ -691,6 +684,29 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
 
 fn round_currency(value: f64) -> i64 {
     (value * 10_000.0).round() as i64
+}
+
+/// A column with no `.idf` holds blank rows; its declared row count still obeys the column limit.
+fn blank_column_values(row_count: usize) -> Result<Vec<Scalar>> {
+    if row_count > MAX_COLUMN_RECORDS {
+        return Err(ModelFileError::TooLarge);
+    }
+    Ok(vec![Scalar::Blank; row_count])
+}
+
+/// Converts one decoded dictionary entry, preserving exact integer values for integer columns.
+fn dictionary_scalar(kind: ColumnKind, real: bool, raw: i64) -> Scalar {
+    if !real && kind == ColumnKind::Integer {
+        return Scalar::Integer(raw);
+    }
+    let raw = if real { f64::from_bits(raw as u64) } else { raw as f64 };
+    match kind {
+        ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
+        ColumnKind::Date => Scalar::DateTime(raw),
+        ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
+        ColumnKind::Real => Scalar::Decimal(raw),
+        _ => Scalar::Integer(raw as i64),
+    }
 }
 
 fn build_measures(base: &Base<'_>) -> Result<Vec<super::ModelMeasure>> {
@@ -1853,6 +1869,16 @@ mod tests {
         assert!(page.len() < 4096);
         data[..page.len()].copy_from_slice(&page);
         data[page.len()..4096].fill(0);
+    }
+
+    #[test]
+    fn model_io_helpers_handle_non_ascii_and_integer_limits() {
+        assert!(!ends_with_ci("€€€", ".tbl.xml"));
+        assert!(ends_with_ci("€€€.TBL.XML", ".tbl.xml"));
+        assert!(matches!(blank_column_values(MAX_COLUMN_RECORDS + 1), Err(ModelFileError::TooLarge)));
+        assert_eq!(blank_column_values(2).expect("blank rows"), vec![Scalar::Blank; 2]);
+        assert_eq!(dictionary_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
+        assert_eq!(dictionary_scalar(ColumnKind::Currency, false, 123_400), Scalar::Currency(12_340_000));
     }
 
     #[test]

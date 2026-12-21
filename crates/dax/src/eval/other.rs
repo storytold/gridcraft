@@ -63,8 +63,17 @@ pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ct
 fn bit_shift(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, left: bool) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, exprs, ctx)?;
     let a = args(name, &values);
-    let number = truncated_integer(a.number(0)?, name, 1)?;
-    let shift = truncated_integer(a.number(1)?, name, 2)?;
+    let integer = |index: usize| -> Result<i64, EvalError> {
+        match a.arg(index)? {
+            Scalar::Integer(value) => Ok(*value),
+            value => {
+                let number = value.to_number().ok_or_else(|| EvalError::new(format!("{name} argument {} must be numeric", index + 1)))?;
+                truncated_integer(number, name, index + 1)
+            }
+        }
+    };
+    let number = integer(0)?;
+    let shift = integer(1)?;
     Ok(Scalar::Integer(shift_bits(number, shift, left)))
 }
 

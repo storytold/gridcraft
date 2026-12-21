@@ -113,6 +113,9 @@ fn bit_shifts_follow_two_complement_semantics() {
 
     assert!(eval("BITLSHIFT(\"many\", 1)").is_err());
     assert!(eval("BITRSHIFT(1e300, 1)").is_err());
+    // Exact integer inputs are not rounded through f64.
+    assert_eq!(scalar("BITLSHIFT(9007199254740993, 0)"), Scalar::Integer(9007199254740993));
+    assert_eq!(scalar("BITRSHIFT(9223372036854775807, 1)"), Scalar::Integer(4611686018427387903));
 }
 
 #[test]

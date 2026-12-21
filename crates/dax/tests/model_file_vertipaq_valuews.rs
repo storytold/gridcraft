@@ -266,6 +266,13 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
         .or_else(|| target.values.iter().position(|value| numeric(value).is_some()))
         .unwrap_or_else(|| panic!("value-encoded column needs a numeric row"));
     let old = target.values[row].clone();
+    let old_remaining = target
+        .values
+        .iter()
+        .filter_map(numeric)
+        .filter(|number| numeric(&old).is_some_and(|discarded| (number - discarded).abs() < 1.0e-9))
+        .count()
+        .saturating_sub(1);
     let new = with_numeric(&old, 777.0);
     target.values[row] = new.clone();
     let written = write_model(&base, &model).expect("write");
@@ -291,6 +298,7 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
             "column": column_name,
             "row": row,
             "old": numeric(&old),
+            "oldRemaining": old_remaining,
             "new": numeric(&new),
             "sum": sum,
         });
@@ -314,14 +322,13 @@ fn opt_in_excel_resaved_part_reads_back() {
     let column_name = expectation["column"].as_str().expect("column");
     let expected = expectation["new"].as_f64().expect("new");
     let discarded = expectation["old"].as_f64().expect("old");
+    let old_remaining = expectation["oldRemaining"].as_u64().expect("oldRemaining") as usize;
     let values = &column(&model, table_name, column_name).values;
     let present: Vec<f64> = values.iter().filter_map(numeric).collect();
     assert!(present.iter().any(|number| (number - expected).abs() < 1.0e-9), "Excel's re-saved part lost the changed value {expected}");
     if (expected - discarded).abs() > 1.0e-9 {
-        assert!(
-            !present.iter().any(|number| (number - discarded).abs() < 1.0e-9),
-            "Excel's re-saved part still holds the replaced value {discarded}"
-        );
+        let remaining = present.iter().filter(|number| (**number - discarded).abs() < 1.0e-9).count();
+        assert_eq!(remaining, old_remaining, "Excel's re-saved part changed how many unchanged rows hold {discarded}");
     }
     let sum: f64 = present.iter().sum();
     let expected_sum = expectation["sum"].as_f64().expect("sum");
