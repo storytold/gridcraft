@@ -362,6 +362,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     let mut metadata_warned = false;
+    let mut trace_rows_warned = false;
     let mut complete = true;
     for row in rows.values() {
         let text = |col: u32| -> Cow<'_, str> { row.get(&col).map(value_text).unwrap_or(Cow::Borrowed("")) };
@@ -411,6 +412,12 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let extras_text = text(2);
                 if extras_text.len() > 64 * 1024 || records_bytes.saturating_add(extras_text.len()) > MAX_INK_SHEET_BYTES {
                     complete = false;
+                    if !metadata_warned {
+                        metadata_warned = true;
+                        warnings.push(format!(
+                            "the GridCraft ink sheet's metadata records exceed the {MAX_INK_SHEET_BYTES}-byte budget; the hidden sheet was kept and its ink data was not applied"
+                        ));
+                    }
                     continue;
                 }
                 let Ok(extras) = serde_json::from_str::<InkExtras>(&extras_text) else { continue };
@@ -472,6 +479,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let parts = chunks(2);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TRACE_BYTES) else { continue };
                 if trace_attempts.saturating_add(encoded.len()) > MAX_INK_TRACE_ATTEMPTS {
+                    complete = false;
                     if !trace_attempts_warned {
                         trace_attempts_warned = true;
                         warnings.push(format!(
@@ -486,6 +494,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                     continue;
                 }
                 if records_bytes.saturating_add(bytes.len()) > MAX_INK_SHEET_BYTES {
+                    complete = false;
                     if !records_warned {
                         records_warned = true;
                         warnings.push(format!(
@@ -503,6 +512,15 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 trace.style.texture = trace.style.texture.filter(|id| InkTexture::is_valid_id(id));
                 trace.style.texture_scale = clamp_scale(trace.style.texture_scale).unwrap_or(1.0);
                 data.traces.insert(key, trace);
+            }
+            "trace" => {
+                complete = false;
+                if !trace_rows_warned {
+                    trace_rows_warned = true;
+                    warnings.push(format!(
+                        "the GridCraft ink sheet's trace rows exceed the {MAX_INK_ENTRIES}-entry budget; the hidden sheet was kept and its ink data was not applied"
+                    ));
+                }
             }
             "ink" => {
                 complete = false;
@@ -738,18 +756,10 @@ fn fresh_shape_key(used: &mut std::collections::HashSet<String>, reserved: impl 
 }
 
 /// The output record charge for one fallback picture, or zero when its key is already deferred.
-fn recovered_output_cost(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, image: &Image, already_deferred: bool) -> usize {
+fn recovered_output_cost(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, already_deferred: bool) -> usize {
     if already_deferred {
         return 0;
     }
-    let anchor = Anchor {
-        cell: image.anchor.cell,
-        dx: image.anchor.dx,
-        dy: image.anchor.dy,
-        width: trace.anchor.width,
-        height: trace.anchor.height,
-        mode: image.anchor.mode,
-    };
     recovered_record_bytes(trace, extras, key, anchor)
 }
 
@@ -953,14 +963,15 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 kept.push(image);
                 continue;
             };
-            let stroke_anchor = match padded_picture_pads(trace, &image.anchor) {
+            let stroke_origin = match padded_picture_pads(trace, &image.anchor) {
                 Some(pads) => unpad_anchor(sheet, &image.anchor, pads),
                 None => image.anchor,
             };
+            let final_anchor = Anchor { width: trace.anchor.width, height: trace.anchor.height, ..stroke_origin };
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
-            let output_cost = recovered_output_cost(trace, extras, &key, &image, already_deferred);
+            let output_cost = recovered_output_cost(trace, extras, &key, final_anchor, already_deferred);
             let deferred_cost = if already_deferred { 0 } else { deferred_record_bytes(trace, extras) };
             let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
@@ -968,7 +979,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             // Recovered extras (a texture id in particular) can make the final trace JSON larger
             // than the row the reader accepted. Refuse it before promotion so the save stays valid.
-            let too_long_trace = trace_record_bytes(&recovered_trace(trace, extras, &key)) > MAX_INK_TRACE_BYTES;
+            let too_long_trace = trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
@@ -1002,14 +1013,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 // The picture's anchor is where the older build left the stroke (possibly moved
                 // since the trace was written); the trace supplies the editable points and their
                 // bounds, since the points do not scale with the picture's box.
-                anchor: Anchor {
-                    cell: stroke_anchor.cell,
-                    dx: stroke_anchor.dx,
-                    dy: stroke_anchor.dy,
-                    width: trace.anchor.width,
-                    height: trace.anchor.height,
-                    mode: stroke_anchor.mode,
-                },
+                anchor: final_anchor,
                 fill: trace.fill,
                 line: trace.line,
                 text: trace.text.clone(),
@@ -1120,7 +1124,7 @@ fn recovery_warning(outcome: &mut RecoveryOutcome, flag: &mut bool, condition: b
 }
 
 /// The final trace representation after recovered extras are applied to it.
-fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> InkTrace {
+fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> InkTrace {
     let mut style = InkStyle { key: Some(key.to_string()), ..trace.style.clone() };
     if let Some(extras) = extras {
         if let Some(id) = &extras.texture {
@@ -1139,7 +1143,7 @@ fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> I
             style.pressure = pressure.clone();
         }
     }
-    InkTrace { style, ..trace.clone() }
+    InkTrace { anchor, style, ..trace.clone() }
 }
 
 /// Removes the raster padding a padded fallback picture added around the stroke origin.
