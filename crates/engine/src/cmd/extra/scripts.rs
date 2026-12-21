@@ -74,7 +74,7 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
-    if id == "developer.macroSecurity" {
+    if matches!(id, "developer.macroSecurity" | "developer.enableMacros") {
         return Some("scripts can't change macro security consent".into());
     }
     if params.get("path").is_some() {

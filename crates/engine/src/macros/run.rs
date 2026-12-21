@@ -1613,6 +1613,19 @@ fn shifted_conflicts(s: &mut Session, fp: &Footprint, p: &Prepared, budget: &Mac
 
 /// `macro.check`: what running the macro would do, without changing anything.
 pub fn check(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
+    // A dry run must not leave a step's consent change behind (a macro can contain
+    // `developer.enableMacros`); the real run is where that command takes effect.
+    let saved = s.active().map(|d| (d.uid, d.macros_enabled));
+    let out = check_inner(s, name, p);
+    if let Some((uid, enabled)) = saved
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+    {
+        d.macros_enabled = enabled;
+    }
+    out
+}
+
+fn check_inner(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let (doc, trust) = (d.uid, d.trust);
     let m = super::find(&d.wb, name)
