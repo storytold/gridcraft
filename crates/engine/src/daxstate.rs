@@ -509,7 +509,7 @@ impl Writes {
             // can close the cycle; an unrelated formula write must not hold the rollback forever
             // (CodeRabbit, #3412).
             let Some(written) = self.history.get(id) else { continue };
-            if entity_references_measure(model, &written.before, name) || entity_references_measure(model, &written.after, name) {
+            if entity_references_measure(&candidate, &written.before, name) || entity_references_measure(&candidate, &written.after, name) {
                 wait = Some(wait.map_or(*id, |current| current.max(*id)));
             }
         }

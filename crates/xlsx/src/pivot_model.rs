@@ -66,7 +66,7 @@ use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Work
 
 use crate::IoError;
 use crate::ReadReport;
-use crate::package::{MAX_PART, Package};
+use crate::package::Package;
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -1761,10 +1761,11 @@ fn stage_model_pivot(
     if (rows as u64).saturating_mul(cols as u64) > MAX_REPORT_CELLS {
         return Err(IoError::TooLarge(format!("the PivotTable report has more than {MAX_REPORT_CELLS} cells")));
     }
+    const MAX_PRESERVED_MODEL: u64 = 64 * 1024 * 1024;
     if let Some(data) = model_data
-        && data.len() as u64 > MAX_PART
+        && data.len() as u64 > MAX_PRESERVED_MODEL
     {
-        return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
+        return Err(IoError::TooLarge("the data model part is larger than 64 MB".into()));
     }
 
     // A worksheet-backed PivotTable with this name is a different source: replacing it silently

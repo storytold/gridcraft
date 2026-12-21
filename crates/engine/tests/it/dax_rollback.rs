@@ -370,7 +370,8 @@ fn a_closed_groups_recording_owner_is_only_the_steps_it_owns() {
         s.execute("dataModel.addMeasure", json!({"name": "AfterClose", "formula": "1"}))?;
         Err(gridcraft_engine::EngineError::Other("the step after the edit failed".into()))
     });
-    assert!(failed.is_err());
+    let failed = failed.expect_err("the deliberate post-close failure");
+    assert!(failed.to_string().contains("the step after the edit failed"), "{failed}");
     let recorded: Vec<String> = s.stop_recording().expect("recording").steps.iter().map(|step| step.id.clone()).collect();
     assert!(recorded.is_empty(), "the rolled-back group's post-close DAX step left the recording: {recorded:?}");
     assert!(s.documents().is_empty());

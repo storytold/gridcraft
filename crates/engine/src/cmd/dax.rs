@@ -575,7 +575,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::DateTime(serial) => Some(*serial),
         _ => None,
     };
-    let calendar = serial.is_some_and(|serial| number_format.date_shape(serial).is_some_and(|(date, _)| date)) || number_format.has_calendar();
+    let calendar = serial.is_some_and(|serial| number_format.selected_has_calendar(serial));
     let core_value = if let Scalar::DateTime(serial) = value
         && *serial <= 60.0
         && calendar
@@ -1908,7 +1908,8 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
             explicit = false;
             current
         } else {
-            Some(adjust_decimals(current.as_deref().unwrap_or("0.00"), decimals as i32))
+            let base = current.as_deref().filter(|code| !code.eq_ignore_ascii_case("general")).unwrap_or("0.00");
+            Some(adjust_decimals(base, decimals as i32))
         }
     } else {
         return Err(bad(CMD, "setFormat needs `format`, `preset` or `decimals`"));

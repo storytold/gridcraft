@@ -201,6 +201,11 @@ impl NumberFormat {
     }
 
     /// Whether any section shows calendar parts (year, month, day), even next to elapsed-time tokens.
+    pub fn selected_has_calendar(&self, value: f64) -> bool {
+        let Some(section) = self.select(value).map(|(section, _)| section) else { return false };
+        section.kind == SecKind::Date && section.toks.iter().any(|token| matches!(token, Tok::Date(part) if part.is_calendar()))
+    }
+
     pub fn has_calendar(&self) -> bool {
         self.num_sections().iter().flat_map(|section| section.toks.iter()).any(|token| matches!(token, Tok::Date(part) if part.is_calendar()))
     }
