@@ -137,12 +137,164 @@ fn math_equal(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn math_not_equal(w: f32, h: f32) -> Vec<Path> {
-    let mut paths = math_equal(w, h);
-
-    // A full-height slash from bottom-left to top-right, wide enough to read as a stroke.
+    let mut bars = math_equal(w, h);
     let slash = vec![[w * 0.28, h], [w * 0.42, h], [w * 0.78, 0.0], [w * 0.64, 0.0]];
-    paths.push(Path { points: slash, closed: true, hole: false, shade: 1.0 });
-    paths
+    let mut contours: Vec<Vec<[f32; 2]>> = bars.drain(..).map(|path| path.points).collect();
+    contours.push(slash);
+    let outline = union_outline(&contours);
+    vec![Path { points: outline, closed: true, hole: false, shade: 1.0 }]
+}
+
+fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
+    let mut segments: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    let mut owner = Vec::new();
+    for (index, poly) in polys.iter().enumerate() {
+        let area: f32 = (0..poly.len())
+            .map(|i| {
+                let a = poly[i];
+                let b = poly[(i + 1) % poly.len()];
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        let ccw: Vec<[f32; 2]> = if area >= 0.0 { poly.clone() } else { poly.iter().rev().copied().collect() };
+        for i in 0..ccw.len() {
+            segments.push((ccw[i], ccw[(i + 1) % ccw.len()]));
+            owner.push(index);
+        }
+    }
+    let mut cuts: Vec<Vec<f32>> = segments.iter().map(|_| vec![0.0, 1.0]).collect();
+    for i in 0..segments.len() {
+        for j in i + 1..segments.len() {
+            if owner[i] == owner[j] {
+                continue;
+            }
+            if let Some((t, u)) = intersection(segments[i], segments[j]) {
+                cuts[i].push(t);
+                cuts[j].push(u);
+            }
+        }
+    }
+    let mut boundary: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    for (i, (a, b)) in segments.iter().enumerate() {
+        let mut ts = cuts[i].clone();
+        ts.sort_by(f32::total_cmp);
+        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-5);
+        for pair in ts.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            if t1 - t0 < 1e-6 {
+                continue;
+            }
+            let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let (p0, p1) = (at(t0), at(t1));
+            let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
+            if polys.iter().enumerate().any(|(k, poly)| k != owner[i] && contains(poly, mid)) {
+                continue;
+            }
+            boundary.push((p0, p1));
+        }
+    }
+    let key = |p: [f32; 2]| ((p[0] * 10_000.0).round() as i64, (p[1] * 10_000.0).round() as i64);
+    let mut outgoing: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    for (i, (a, _)) in boundary.iter().enumerate() {
+        outgoing.entry(key(*a)).or_default().push(i);
+    }
+    let mut used = vec![false; boundary.len()];
+    let mut loops: Vec<Vec<[f32; 2]>> = Vec::new();
+    for start in 0..boundary.len() {
+        if used[start] {
+            continue;
+        }
+        let mut pts = vec![boundary[start].0];
+        let mut current = start;
+        used[current] = true;
+        loop {
+            let (a, b) = boundary[current];
+            pts.push(b);
+            let end_key = key(b);
+            let incoming = (b[0] - a[0], b[1] - a[1]);
+            let reverse = incoming.1.atan2(incoming.0) + std::f32::consts::PI;
+            let mut best: Option<(usize, f32)> = None;
+            if let Some(candidates) = outgoing.get(&end_key) {
+                for &next in candidates {
+                    if used[next] {
+                        continue;
+                    }
+                    let (na, nb) = boundary[next];
+                    let out = (nb[0] - na[0], nb[1] - na[1]);
+                    let mut turn = (reverse - out.1.atan2(out.0)).rem_euclid(std::f32::consts::TAU);
+                    if turn <= 1e-5 {
+                        turn += std::f32::consts::TAU;
+                    }
+                    if best.is_none_or(|(_, b)| turn < b) {
+                        best = Some((next, turn));
+                    }
+                }
+            }
+            match best {
+                Some((next, _)) if key(boundary[next].0) != key(boundary[start].0) => {
+                    used[next] = true;
+                    current = next;
+                }
+                _ => break,
+            }
+        }
+        if pts.len() > 3 {
+            loops.push(pts);
+        }
+    }
+    loops
+        .into_iter()
+        .filter(|pts| {
+            let area: f32 = (0..pts.len())
+                .map(|i| {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % pts.len()];
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum();
+            area > 0.0
+        })
+        .max_by(|a, b| {
+            let area = |pts: &[[f32; 2]]| -> f32 {
+                (0..pts.len())
+                    .map(|i| {
+                        let a = pts[i];
+                        let b = pts[(i + 1) % pts.len()];
+                        a[0] * b[1] - b[0] * a[1]
+                    })
+                    .sum::<f32>()
+                    .abs()
+            };
+            area(a).total_cmp(&area(b))
+        })
+        .unwrap_or_default()
+}
+
+fn intersection(a: ([f32; 2], [f32; 2]), b: ([f32; 2], [f32; 2])) -> Option<(f32, f32)> {
+    let (p, p2) = a;
+    let (q, q2) = b;
+    let r = [p2[0] - p[0], p2[1] - p[1]];
+    let s = [q2[0] - q[0], q2[1] - q[1]];
+    let den = r[0] * s[1] - r[1] * s[0];
+    if den.abs() < 1e-6 {
+        return None;
+    }
+    let qp = [q[0] - p[0], q[1] - p[1]];
+    let t = (qp[0] * s[1] - qp[1] * s[0]) / den;
+    let u = (qp[0] * r[1] - qp[1] * r[0]) / den;
+    ((-1e-5..=1.0 + 1e-5).contains(&t) && (-1e-5..=1.0 + 1e-5).contains(&u)).then_some((t.clamp(0.0, 1.0), u.clamp(0.0, 1.0)))
+}
+
+fn contains(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 #[cfg(test)]
@@ -208,8 +360,7 @@ mod tests {
         let equal = geometry(ShapePreset::MathEqual, 100.0, 100.0);
         let not_equal = geometry(ShapePreset::MathNotEqual, 100.0, 100.0);
         assert_eq!(equal.len(), 2);
-        assert_eq!(not_equal.len(), 3);
-        assert!(not_equal[0].points == equal[0].points);
-        assert!(not_equal[1].points == equal[1].points);
+        assert_eq!(not_equal.len(), 1);
+        assert!(not_equal[0].points.len() > 8);
     }
 }
