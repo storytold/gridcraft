@@ -319,7 +319,9 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         );
     }
     if let Some(blur) = blur {
-        let _ = write!(out, "<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"{}\" result=\"blur-text\"/>", num(text_sigma(blur.radius)));
+        // Compose with the soft edge: blur its feathered result instead of replacing it.
+        let input = if soft.is_some() { "soft-text" } else { "SourceGraphic" };
+        let _ = write!(out, "<feGaussianBlur in=\"{input}\" stdDeviation=\"{}\" result=\"blur-text\"/>", num(text_sigma(blur.radius)));
     }
     // An inner shadow is the source alpha minus a shifted, blurred copy, filled with the shadow
     // colour and clipped to the glyph interior.
@@ -343,10 +345,10 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
     if inner.is_some() {
         out.push_str("<feMergeNode in=\"ish\"/>");
     }
-    if soft.is_some() {
-        out.push_str("<feMergeNode in=\"soft-text\"/>");
-    } else if blur.is_some() {
+    if blur.is_some() {
         out.push_str("<feMergeNode in=\"blur-text\"/>");
+    } else if soft.is_some() {
+        out.push_str("<feMergeNode in=\"soft-text\"/>");
     } else {
         out.push_str("<feMergeNode in=\"SourceGraphic\"/>");
     }

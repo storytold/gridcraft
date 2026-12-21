@@ -66,7 +66,11 @@ impl Scale {
             if v <= 0.0 {
                 return f32::NAN;
             }
-            let f = ((v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10())).clamp(-0.5, 1.5) as f32;
+            let span = self.max.log10() - self.min.log10();
+            if !(span.is_finite() && span > 0.0) {
+                return 0.0;
+            }
+            let f = ((v.log10() - self.min.log10()) / span).clamp(-0.5, 1.5) as f32;
             return if self.reversed { 1.0 - f } else { f };
         }
         let span = self.max - self.min;
@@ -191,6 +195,13 @@ pub(crate) fn configured_scale(lo: f64, hi: f64, zero: bool, options: &gridcraft
             scale.min = if options.logarithmic { scale.max / 10.0 } else { scale.max - scale.max.abs().max(1.0) };
         } else {
             scale.max = if options.logarithmic { scale.min * 10.0 } else { scale.min + scale.min.abs().max(1.0) };
+        }
+    }
+    // A logarithmic scale must stay positive after repairing a degenerate input range.
+    if options.logarithmic {
+        scale.min = scale.min.max(f64::MIN_POSITIVE);
+        if scale.max <= scale.min {
+            scale.max = scale.min * 10.0;
         }
     }
     scale.step = options.major_unit.filter(|v| v.is_finite() && *v > 0.0).unwrap_or_else(|| {
