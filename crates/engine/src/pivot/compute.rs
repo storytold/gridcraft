@@ -574,7 +574,7 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
         }
     }
     let year_caption =
-        matches!((fmt.trim().to_ascii_lowercase().as_str(), trimmed.len()), ("yy", 2) | ("yyyy", 4)) && trimmed.bytes().all(|b| b.is_ascii_digit());
+        is_date && matches!(trimmed.len(), 2 | 4) && trimmed.bytes().all(|b| b.is_ascii_digit()) && shows_only_year(wb, fmt, trimmed.len());
     if is_date
         && !year_caption
         && let Ok(n) = trimmed.parse::<f64>()
@@ -593,6 +593,14 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
         }
     }
     raw.to_string()
+}
+
+/// Whether `fmt` shows a date as its year alone, in `width` digits: `yyyy`, and also `[Red]yyyy` or
+/// a locale-tagged year, whose tags change no digit.
+fn shows_only_year(wb: &Workbook, fmt: &str, width: usize) -> bool {
+    let Some(probe) = gridcraft_core::date::serial_from_ymd(wb.date_system, 2026, 7, 15) else { return false };
+    let shown = item_label(wb, &Value::Number(probe), PivotDateGroup::None, fmt);
+    shown == if width == 4 { "2026" } else { "26" }
 }
 
 fn resolve_axis_field(wb: &Workbook, src: &Source, col: usize, field: &PivotField, fmt: &str) -> PivotField {

@@ -141,8 +141,14 @@ fn format_date_item(v: &str, serial: f64, sys: DateSystem) -> Option<String> {
     if let Some(frac) = raw_frac
         && frac.len() > 3
     {
-        // Preserve sub-millisecond fractional digits without rounding to 1ms.
-        let d_day = datetime_from_serial(sys, serial.floor())?;
+        // Preserve sub-millisecond fractional digits without rounding to 1ms. The day is the
+        // text's: with 7 or more digits near midnight the serial rounds up to the next day.
+        let date_part = v.trim().split(['T', ' ']).next()?;
+        let ymd: Option<Vec<i64>> = date_part.split('-').map(|p| p.parse().ok()).collect();
+        let d_day = match ymd.as_deref() {
+            Some(&[y, m, d]) => datetime_from_serial(sys, serial_from_iso_ymd(sys, y, m, d)?)?,
+            _ => datetime_from_serial(sys, serial.floor())?,
+        };
         let timestamp = v.trim().rsplit(['T', ' ']).next()?;
         let (whole, _) = timestamp.split_once('.')?;
         let mut parts = whole.split(':').map(str::parse::<u32>);
@@ -711,4 +717,18 @@ fn capped<T>(items: impl Iterator<Item = T>, truncated: &mut bool) -> Vec<T> {
         *truncated = true;
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_cache_date_keeps_the_day_its_text_names() {
+        // With 7 or more fractional digits near midnight the serial rounds up to the next day.
+        let sys = gridcraft_core::DateSystem::D1900;
+        for (v, day) in [("2026-11-24T23:59:59.9999999", "2026-11-24 "), ("2026-11-24T12:00:00.5004", "2026-11-24 ")] {
+            let e = crate::xml::parse(format!("<d v=\"{v}\"/>").as_bytes()).unwrap();
+            let label = super::item_label_el(&e, sys, true);
+            assert!(label.starts_with(day), "{v}: {label}");
+        }
+    }
 }

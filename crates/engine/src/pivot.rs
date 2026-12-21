@@ -186,6 +186,74 @@ fn resolve_inner(
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
 
+/// A file keeps a number field's filter selections and collapsed items as the items' values
+/// (`1000`), and the report matches items by the label their format shows (`1` under `0,`). Each
+/// such value that a source record holds is turned into that record's label here, when a file is
+/// opened, so a label another value shows (`1000`, for 1000000) can't take its place on refresh.
+pub fn labels_for_file_values(wb: &mut Workbook) {
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheets.get(si) else { continue };
+        let mut relabelled = Vec::new();
+        for (pi, pt) in sh.pivots.iter().enumerate() {
+            let fields = || pt.rows.iter().chain(&pt.columns);
+            if pt.filters.iter().all(|f| f.selected.is_none()) && fields().all(|f| f.collapsed_items.is_empty()) {
+                continue;
+            }
+            let Ok(src) = read_source(wb, &pt.source, si) else { continue };
+            // The label of each number value in a number column that isn't a date, keyed by the
+            // text the file reader gives the value.
+            let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
+                if !src.numeric.get(col).copied().unwrap_or(false) || src.dates.get(col).copied().unwrap_or(false) {
+                    return HashMap::new();
+                }
+                src.rows
+                    .iter()
+                    .filter_map(|r| match r.get(col) {
+                        Some(v @ Value::Number(n)) => Some((number_to_text(*n), item_label(wb, v, PivotDateGroup::None, fmt))),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let relabel = |items: &mut [String], labels: &HashMap<String, String>| {
+                for item in items {
+                    if let Some(label) = labels.get(item.as_str()) {
+                        item.clone_from(label);
+                    }
+                }
+            };
+            let source_fmt = |col: usize| src.formats.get(col).cloned().unwrap_or_else(|| "General".into());
+            let mut next = pt.clone();
+            for f in &mut next.filters {
+                let grouped = fields().any(|a| a.source_col.eq_ignore_ascii_case(&f.source_col) && a.date_group != PivotDateGroup::None);
+                if let (Some(sel), Some(col), false) = (f.selected.as_mut(), src.col(&f.source_col), grouped) {
+                    relabel(sel, &labels_of(col, &source_fmt(col)));
+                }
+            }
+            for f in next.rows.iter_mut().chain(next.columns.iter_mut()) {
+                if f.collapsed_items.is_empty() || f.date_group != PivotDateGroup::None {
+                    continue;
+                }
+                if let Some(col) = src.col(&f.source_col) {
+                    let fmt = f.number_format.clone().unwrap_or_else(|| source_fmt(col));
+                    relabel(&mut f.collapsed_items, &labels_of(col, &fmt));
+                }
+            }
+            if next != *pt {
+                relabelled.push((pi, next));
+            }
+        }
+        if relabelled.is_empty() {
+            continue;
+        }
+        let Some(sh) = wb.sheet_mut(si) else { continue };
+        for (pi, next) in relabelled {
+            if let Some(pt) = sh.pivots.get_mut(pi) {
+                *pt = next;
+            }
+        }
+    }
+}
+
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;

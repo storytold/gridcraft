@@ -870,7 +870,7 @@ fn table_xml(
             let sel = filter.selected.as_ref()?;
             let f = c.fields.get(i)?;
             let labels = f.item_labels();
-            Some((i, resolve_field_matches(wb, f, &labels, sel, format_value)))
+            Some((i, resolve_field_matches(wb, f, &labels, sel, format_value, None)))
         })
         .collect();
 
@@ -991,7 +991,7 @@ fn match_without_formatter(f: &CField, labels: &[String], sel: &str, flags: Date
     if let Some((target, date_only)) = parse_strict_iso_datetime(trimmed, sys) {
         if f.is_date && date_only && !flags.has_time {
             mark_matching_numbers(&f.items, matched, |n| (n.floor() - target).abs() < 1e-12);
-        } else if !mark_matching_numbers(&f.items, matched, |n| (n - target).abs() < 1e-12) && f.is_date && date_only {
+        } else if !mark_matching_numbers(&f.items, matched, |n| (n - target).abs() < 1e-12) && f.is_date && date_only && !flags.has_time {
             mark_matching_numbers(&f.items, matched, |n| (n.floor() - target).abs() < 1e-12);
         }
         return;
@@ -1014,10 +1014,21 @@ fn match_without_formatter(f: &CField, labels: &[String], sel: &str, flags: Date
     mark_matching_labels(labels, sel, matched);
 }
 
-fn match_with_formatter(wb: &Workbook, f: &CField, labels: &[String], selected: &[String], fmt_fn: crate::ValueFormatter<'_>) -> Vec<bool> {
+fn match_with_formatter(
+    wb: &Workbook,
+    f: &CField,
+    labels: &[String],
+    selected: &[String],
+    fmt_fn: crate::ValueFormatter<'_>,
+    shown_as: Option<&str>,
+) -> Vec<bool> {
     let mut matched = vec![false; labels.len()];
     let sys = wb.date_system;
-    let fmt = if f.num_fmt.is_empty() { "General" } else { f.num_fmt.as_str() };
+    let fmt = match shown_as {
+        Some(code) => code,
+        None if f.num_fmt.is_empty() => "General",
+        None => f.num_fmt.as_str(),
+    };
     let display: Vec<String> =
         f.items.iter().zip(labels).map(|(v, raw)| if matches!(v, Value::Number(_)) { fmt_fn(v, fmt, wb) } else { raw.clone() }).collect();
     let flags = date_fmt_flags(fmt);
@@ -1033,6 +1044,15 @@ fn match_with_formatter(wb: &Workbook, f: &CField, labels: &[String], selected: 
             f.is_date.then(|| trimmed.parse::<f64>().ok().filter(|&n| n.is_finite() && datetime_from_serial(sys, n).is_some())).flatten()
         });
         let hit = target_serial.is_some_and(|n| mark_matching_labels(&display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched));
+        // A number that isn't a date stands for every item showing its label (`1.2` under `0` is
+        // the `1` that `1` and `1.4` also show), as the report filters it.
+        let hit = hit
+            || (!f.is_date
+                && trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .is_some_and(|n| mark_matching_labels(&display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched)));
         if !hit {
             // Preserve raw cache label matches (e.g. imported currency `<n v="12"/>` stored as `"12"`).
             mark_matching_labels(labels, sel, &mut matched);
@@ -1041,18 +1061,20 @@ fn match_with_formatter(wb: &Workbook, f: &CField, labels: &[String], selected: 
     matched
 }
 
-/// Resolves `selected` labels against `f`'s cache items once per field.
+/// Resolves `selected` labels against `f`'s cache items once per field. `shown_as` is the format
+/// the items show in when it isn't the source's (an axis field's own number format).
 fn resolve_field_matches(
     wb: &Workbook,
     f: &CField,
     labels: &[String],
     selected: &[String],
     format_value: Option<crate::ValueFormatter<'_>>,
+    shown_as: Option<&str>,
 ) -> Vec<bool> {
     if let Some(fmt_fn) = format_value
         && f.group.is_none()
     {
-        return match_with_formatter(wb, f, labels, selected, fmt_fn);
+        return match_with_formatter(wb, f, labels, selected, fmt_fn, shown_as);
     }
     let mut matched = vec![false; labels.len()];
     let flags = date_fmt_flags(&f.num_fmt);
@@ -1147,8 +1169,14 @@ fn write_pivot_fields(
         }
         if axis.is_some() {
             let collapsed: &[String] = af.map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
-            let collapsed_mask =
-                if collapsed.is_empty() { vec![false; labels.len()] } else { resolve_field_matches(ctx.wb, f, &labels, collapsed, ctx.format_value) };
+            // The report collapses items by the label the axis shows, in the field's own format
+            // when it has one.
+            let shown_as = af.and_then(|f| f.number_format.as_deref());
+            let collapsed_mask = if collapsed.is_empty() {
+                vec![false; labels.len()]
+            } else {
+                resolve_field_matches(ctx.wb, f, &labels, collapsed, ctx.format_value, shown_as)
+            };
             let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).unwrap_or(&[]);
             // Items in display order: the manual order (unlisted items after), else cache order.
             let order = written_order(&labels, af);
