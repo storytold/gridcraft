@@ -1260,7 +1260,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 // One flag covers the whole range, so a mixed matrix cannot be one write:
                 // formulas need parsing, constants need verbatim (a literal leading apostrophe).
                 // The group makes the per-cell writes one step: a refused cell rolls them all back.
-                let journal = s.journal.len();
+                let mut written = 0usize;
                 let result = s
                     .grouped("Set formulas", |s| -> crate::Result<()> {
                         for (r, row) in values.as_array().into_iter().flatten().enumerate() {
@@ -1275,18 +1275,22 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                                     p["verbatim"] = Json::Bool(true);
                                 }
                                 command(s, "cell.set", p).map_err(|e| crate::EngineError::Other(e.to_string()))?;
+                                written += 1;
                             }
                         }
                         Ok(())
                     })
                     .map_err(|e| BridgeError::engine(e.to_string()));
                 if result.is_err() {
-                    // The group restored the workbook; the journal entries for those writes must
-                    // not survive into a recording.
-                    s.journal.truncate(journal);
-                    s.sheet_names.truncate(journal);
-                    s.write_values.truncate(journal);
-                    s.cell_inputs.truncate(journal);
+                    // The group restored the workbook; remove the writes it made from the tail.
+                    // Counting them (not an absolute pre-group length) survives a journal trim
+                    // during the group.
+                    let keep = s.journal.len().saturating_sub(written);
+                    s.journal.truncate(keep);
+                    s.sheet_names.truncate(keep);
+                    s.write_values.truncate(keep);
+                    s.cell_inputs.truncate(keep);
+                    s.insert_positions.truncate(keep);
                 }
                 result?;
             } else {
