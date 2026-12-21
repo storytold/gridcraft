@@ -32,6 +32,10 @@ fn main() {
         serve();
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        // This suite has no ignored cases; an ignored-only run must not execute its cases.
+        return;
+    }
     let dir = setup();
     let tests: [Case; 7] = [
         ("initialize_announces_protocol_2_2", initialize_announces_protocol_2_2),

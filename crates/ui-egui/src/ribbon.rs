@@ -95,7 +95,11 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     }
                     let ctx_tabs = contextual_tabs(app);
                     for name in &ctx_tabs {
-                        if !tabs.iter().any(|tab| tab.eq_ignore_ascii_case(name)) {
+                        // A plugin may have contributed `table design` first; keep the canonical
+                        // spelling so the built-in dispatch below still selects its controls.
+                        if let Some(i) = tabs.iter().position(|tab| tab.eq_ignore_ascii_case(name)) {
+                            tabs[i] = name;
+                        } else {
                             tabs.push(name);
                         }
                     }

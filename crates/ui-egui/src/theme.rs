@@ -480,8 +480,10 @@ mod contrast_tests {
         add("PY badge on input", t.badge_py, t.input_bg, GLYPH);
         add("PY tag text", t.on_sheet_py_tag, t.sheet_py_tag, TEXT);
         add("PY tag on sheet", t.sheet_py_tag, t.grid_bg, GLYPH);
-        add("presence online on window", t.presence_online, t.window, GLYPH);
-        add("presence connecting on window", t.presence_connecting, t.window, GLYPH);
+        for (name, bg) in [("window", t.window), ("ribbon", t.ribbon), ("menu", t.menu_bg), ("hover", t.hover), ("pressed", t.pressed)] {
+            add(&format!("presence online on {name}"), t.presence_online, bg, GLYPH);
+            add(&format!("presence connecting on {name}"), t.presence_connecting, bg, GLYPH);
+        }
         v
     }
 
