@@ -51,6 +51,7 @@ impl Pane {
     pub(crate) fn forget_folder_bound(&mut self) {
         self.selected = None;
         self.selected_modified = None;
+        self.list.clear();
         self.loaded = false;
         if !self.dirty {
             self.name.clear();

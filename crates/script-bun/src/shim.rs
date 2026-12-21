@@ -944,7 +944,10 @@ class Workbook {
     return new Application(String(info.name), String(info.version));
   }
   addWorksheet(name?: string, position?: number): Worksheet {
-    const info = bridge("Workbook.addWorksheet", name === undefined ? {} : { name, position });
+    const params: any = {};
+    if (name !== undefined) params.name = name;
+    if (position !== undefined) params.position = position;
+    const info = bridge("Workbook.addWorksheet", params);
     return new Worksheet(String(info.sheet));
   }
   getNames(): NamedItem[] {

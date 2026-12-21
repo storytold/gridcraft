@@ -138,7 +138,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
                         if app.office_scripts.status.as_ref().is_some_and(|status| status.error) {
                             app.office_scripts.pending_error = Some(text.clone());
                         } else {
-                            app.office_scripts.pending_ok = Some(text.clone());
+                            app.office_scripts.pending_ok = app.office_scripts.status.as_ref().map(|status| status.text.clone());
                         }
                     }
                     open_pane_or_message(app, text);

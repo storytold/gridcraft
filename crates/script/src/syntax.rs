@@ -243,7 +243,7 @@ impl Scan {
             self.word.as_str(),
             "return" | "typeof" | "case" | "delete" | "void" | "in" | "new" | "throw" | "else" | "do" | "instanceof" | "yield" | "await"
         );
-        let postfix_bang = c == '!' && self.ends_expression && !self.word_property && !keyword_before;
+        let postfix_bang = c == '!' && self.ends_expression && !keyword_before;
         let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
@@ -655,6 +655,8 @@ mod tests {
         assert!(check("function main(){ return !/\"/.test('x'); }").is_ok());
         // CR and CRLF end a line comment too.
         assert!(check("function main(){// x\rreturn 1;\r}").is_ok());
+        // A property's non-null assertion is postfix too.
+        assert!(check("function main(){ const obj={value:4}; const n=obj.value! / 2; }").is_ok());
         // A postfix non-null assertion is followed by a division, not a regex.
         assert!(check("function main(){ const n = value! / 2; }").is_ok());
         // A return type does not end the declaration context.
