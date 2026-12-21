@@ -1159,8 +1159,8 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
         .ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
 }
 
-/// Whether every bracketed name in `formula` resolves in `model`; the binder leaves an
-/// unqualified bracketed name bound without proving the object exists.
+/// Whether every table-qualified bracketed name in `formula` resolves in `model`; unqualified
+/// names may be derived row columns or were already unresolved when the model was loaded.
 pub(crate) fn formula_references_resolve(model: &DataModel, formula: &str) -> bool {
     let Ok(expr) = parse_expression(formula) else { return true };
     let mut resolved = true;
@@ -1168,14 +1168,16 @@ pub(crate) fn formula_references_resolve(model: &DataModel, formula: &str) -> bo
         if reference.name.style != NameStyle::Bracketed {
             return;
         }
-        let found = if let Some(table) = &reference.table {
-            model.table_index(&table.text).is_some_and(|index| model.column_index(index, &reference.name.text).is_some())
-        } else {
-            model.measure_index(&reference.name.text).is_some()
-                || model.tables.iter().any(|table| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text)))
-        };
-        if !found {
-            resolved = false;
+        if let Some(table) = &reference.table
+            && let Some(index) = model.table_index(&table.text)
+        {
+            let column = model.column_index(index, &reference.name.text).is_some();
+            let measure = model
+                .measure_index(&reference.name.text)
+                .is_some_and(|measure| model.measures[measure].table.as_deref().and_then(|home| model.table_index(home)) == Some(index));
+            if !column && !measure {
+                resolved = false;
+            }
         }
     });
     resolved
