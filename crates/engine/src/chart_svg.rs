@@ -392,7 +392,14 @@ fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, ba
     } else {
         out.push_str("</defs>");
     }
-    let _ = write!(out, "<use href=\"#{text_id}\" transform=\"translate(0 {}) scale(1 -1)\" mask=\"url(#{mask})\"", num(2.0 * baseline));
+    // Mirror around the baseline and compress the mirror by `size_y`; the mask stays in the
+    // same user space and starts below the glyph by `distance`.
+    let _ = write!(
+        out,
+        "<use href=\"#{text_id}\" transform=\"translate(0 {}) scale(1 {})\" mask=\"url(#{mask})\"",
+        num(baseline * (1.0 + size_y)),
+        num(-size_y)
+    );
     if reflection.blur.filter(|v| v.is_finite()).unwrap_or(0.0) > 0.0 {
         let _ = write!(out, " filter=\"url(#{blur})\"");
     }
@@ -875,7 +882,7 @@ mod tests {
         let svg = prims_svg(&[effect_text(effects)], 100.0, 50.0, "");
         for part in [
             "<text id=\"chart-text-0\"",
-            "scale(1 -1)",
+            "scale(1 -0.5)",
             "mask=\"url(#chart-reflect-m-0)\"",
             "stop-opacity=\"0.80\"",
             "stop-opacity=\"0.10\"",
