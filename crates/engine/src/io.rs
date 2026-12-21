@@ -60,7 +60,7 @@ fn mark_manual_hides(wb: &mut Workbook) {
             .filter(|g| {
                 // `collapsed` on the group only means every detail row is hidden; the summary
                 // row's marker is what says the outline hid them.
-                if g.has_summary() { sh.rows.get(&g.summary()).is_some_and(|s| s.collapsed) } else { g.collapsed }
+                g.collapsed && (!g.has_summary() || sh.rows.get(&g.summary()).is_some_and(|s| s.collapsed))
             })
             .flat_map(|g| g.start..=g.end)
             .collect();
