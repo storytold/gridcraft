@@ -266,7 +266,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop Action",
             [],
             None,
-            "{group?: undo-group id} → {stopped: bool}: stops an action left running on the active workbook (an open undo group, such as a debugger's), or the specific undo group named by `group` including one retained after its workbook closed, and puts back the workbook and its undo history as they were when it began",
+            "{group?: undo-group id} → {stopped: bool}: stops an action left running on the active workbook (an open undo group, such as a debugger's) and puts back the workbook, selection and undo history as they were when it began; with `group` naming a retained group whose workbook already closed, restores only the session Data Model snapshot and its reverted model recording steps — a workbook the host kept or saved is not changed and may need manual rollback",
             can_stop_action,
             stop_action
         ),

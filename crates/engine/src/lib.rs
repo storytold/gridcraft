@@ -1215,7 +1215,9 @@ impl Session {
     /// document closed. Returns the group's document uid when a group was rolled back. Unlike
     /// [`Session::abort_groups`], this targets only that group, leaving unrelated actions on other
     /// documents running; `automate.stopAction {group}` exposes it for a closed group that still
-    /// owns Data Model changes.
+    /// owns Data Model changes. For a retained group whose workbook already closed only the
+    /// session Data Model snapshot and reverted model recording steps are restored; a workbook the
+    /// host kept or saved is not changed.
     pub fn abort_group(&mut self, id: u64) -> Option<u64> {
         let doc = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.id == id).map(|g| g.doc)?;
         self.group_rollback(GroupToken { id, doc }).ok().map(|()| doc)
@@ -1262,7 +1264,9 @@ impl Session {
     }
 
     /// Ends an undo group by putting back the workbook, selection, undo and redo history as they
-    /// were when it began.
+    /// were when it began. When the group's workbook already closed, the workbook/selection/undo
+    /// and redo snapshots were discarded: only the session Data Model snapshot and reverted model
+    /// recording steps are restored, and a workbook kept or saved by the host is left unchanged.
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
         let g = self.take_group(&token)?;
         // `dataModel.*` edits change the model, its metadata and the Data View without an undo
