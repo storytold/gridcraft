@@ -1209,7 +1209,8 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
             // substitutes what the cell stored, like a range write's values, because the shim
             // drops `parse`.
             let parse = params.get("parse").and_then(Json::as_bool).unwrap_or(false);
-            command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": parse}))?;
+            let decode = params.get("decode").and_then(Json::as_bool).unwrap_or(false);
+            command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": parse, "decode": decode}))?;
         }
         "Range.setFormula" | "Range.setFormulas" => {
             let key = if method == "Range.setFormula" { "formula" } else { "formulas" };
@@ -1661,7 +1662,7 @@ pub(crate) fn chart_type_name(kind: ChartKind) -> &'static str {
         ChartKind::LineMarkers => "LineMarkers",
         ChartKind::LineStacked => "LineStacked",
         ChartKind::LineStacked100 => "LineStacked100",
-        ChartKind::LineStacked100Markers => "LineStacked100Markers",
+        ChartKind::LineStacked100Markers => "LineMarkersStacked100",
         ChartKind::Pie => "Pie",
         ChartKind::Doughnut => "Doughnut",
         ChartKind::Area => "Area",

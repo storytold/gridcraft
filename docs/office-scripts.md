@@ -152,8 +152,8 @@ its `--automation-read-root`/`--automation-write-root`, and a request to an open
 window runs under the same agent folders, so `script.run` reports no runtime on either route while
 the scripts folder itself follows the roots. The storage commands need roots that cover what they
 touch: `script.list`, `script.run` by id and `script.osts` need read access to the scripts folder;
-`script.save`, `script.delete` and `script.record` need read and write access to it (a save lists
-the folder first); `script.import` needs read access to the source file plus read and write access
+`script.save` and `script.delete` need read and write access to it (a save lists
+the folder first); `script.record` is refused in a confined request entirely; `script.import` needs read access to the source file plus read and write access
 to the folder; `script.export` needs read access to the folder and write access to the
 destination, whose parent it may create inside the write root. These roots enable storage only:
 they do not provide a runtime, and `script.run` still reports no runtime in a confined request.
