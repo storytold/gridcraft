@@ -741,4 +741,32 @@ mod inner {
         let error = evaluator.evaluate_table(&bound).expect_err("payload ceiling");
         assert!(error.to_string().contains("too large"), "{error}");
     }
+
+    #[test]
+    fn substitute_with_index_ignores_a_different_type_column() {
+        let result = table("SUBSTITUTEWITHINDEX(ROW(\"K\", 1, \"V\", 5), \"Idx\", ROW(\"K\", 1, \"V\", \"ignored\"), [K])");
+        assert_eq!(names(&result), vec!["V".to_string(), "Idx".to_string()]);
+        assert_eq!(result.rows, vec![vec![Scalar::Integer(5), Scalar::Integer(0)]]);
+    }
+
+    #[test]
+    fn sample_axis_skips_binning_below_size() {
+        let points = "UNION ( ROW(\"X\", 1, \"Y\", 1), ROW(\"X\", 1, \"Y\", 2), ROW(\"X\", 1, \"Y\", 3) )";
+        let result = table(&format!("SAMPLEAXISWITHLOCALMINMAX ( 10, {points}, [X], [Y], 1 )"));
+        assert_eq!(result.rows.len(), 3);
+    }
+
+    #[test]
+    fn generate_drops_empty_right_schemas_and_keeps_one_schema() {
+        let mut model = model();
+        let columns: Vec<ModelColumn> = (0..1000).map(|index| ModelColumn { name: format!("C{index}"), data_type: Some("Double".into()) }).collect();
+        model.tables.push(ModelTable { name: "Wide".into(), columns, rows: Vec::new() });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("GENERATE(GENERATESERIES(1, 5000), FILTER(Wide, FALSE()))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("empty schema");
+        assert!(result.rows.is_empty());
+        assert_eq!(result.columns.len(), 1001);
+    }
 }

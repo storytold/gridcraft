@@ -1617,7 +1617,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name)?
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false)?
         .into_iter()
         .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
         .collect();
@@ -1740,11 +1740,21 @@ fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue
     Ok(filters)
 }
 
-/// The distinct group tuples of an apply call: each source table contributes its own domain
-/// (same-table auto-exist) and the domains are cross-joined, so group columns may come from
-/// different tables (both apply forms document base-table group columns).
-fn group_domain(ev: &Evaluator<'_>, groups: &[(usize, usize)], filters: &FilterContext, name: &str) -> Result<Vec<Vec<Scalar>>, EvalError> {
-    let (sources, positions) = group_sources(groups);
+/// The distinct group tuples of an apply call: when `auto_exist` is set, each source table
+/// contributes its own tuple domain (same-table auto-exist); otherwise each group column is its
+/// own domain. The domains are cross-joined, so group columns may come from different tables.
+fn group_domain(
+    ev: &Evaluator<'_>,
+    groups: &[(usize, usize)],
+    filters: &FilterContext,
+    name: &str,
+    auto_exist: bool,
+) -> Result<Vec<Vec<Scalar>>, EvalError> {
+    let (sources, positions) = if auto_exist {
+        group_sources(groups)
+    } else {
+        (groups.iter().map(|(table, _)| *table).collect::<Vec<_>>(), (0..groups.len()).map(|index| vec![index]).collect::<Vec<_>>())
+    };
     let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(sources.len());
     for (table, positions) in sources.iter().zip(&positions) {
         let columns: Vec<(usize, usize)> = positions.iter().map(|&index| groups[index]).collect();
@@ -1852,7 +1862,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER")?
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true)?
         .into_iter()
         .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
         .collect();

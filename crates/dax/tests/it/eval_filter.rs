@@ -2593,4 +2593,12 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         assert_eq!(evaluator.evaluate_with(&bound, outer).expect("evaluate"), Scalar::Integer(1));
     }
+
+    #[test]
+    fn groupcrossapply_crosses_independent_same_table_group_columns() {
+        // Sales has two regions (East, West) and three products (1, 2, 3): without auto-exist the
+        // six crossed groups survive, while existing tuples alone would produce four.
+        let table = eval_table("GROUPCROSSAPPLY(Sales[Region], Sales[ProductKey], \"Mark\", 1)").expect("no auto-exist");
+        assert_eq!(table.rows.len(), 6);
+    }
 }

@@ -950,4 +950,49 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("evaluate");
         assert_eq!(table.column(table.column_index("R").expect("R")), vec![Scalar::Integer(1), Scalar::Integer(1)]);
     }
+
+    #[test]
+    fn sampling_keeps_full_radius_coverage_when_the_ratio_overflows() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Scatter".into(),
+            columns: vec![
+                ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Radius".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(0), Scalar::Integer(0), Scalar::Integer(10)],
+                vec![Scalar::Integer(1), Scalar::Integer(0), Scalar::Integer(1)],
+            ],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLECARTESIANPOINTSBYCOVER(4, Scatter, Scatter[X], Scatter[Y], Scatter[Radius], 1e-308)").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(table.rows.len(), 1);
+    }
+
+    #[test]
+    fn sampling_bounds_rejected_overlap_queries() {
+        let mut model = model();
+        let mut rows = vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Blank]];
+        rows.extend((0..140).map(|_| vec![Scalar::Integer(0), Scalar::Integer(0), Scalar::Integer(1)]));
+        model.tables.push(ModelTable {
+            name: "Bound".into(),
+            columns: vec![
+                ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Radius".into(), data_type: Some("Double".into()) },
+            ],
+            rows,
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLECARTESIANPOINTSBYCOVER(1000000, Bound, Bound[X], Bound[Y], Bound[Radius])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let error = evaluator.evaluate_table(&bound).expect_err("overlap budget");
+        assert!(error.to_string().contains("work budget"), "{error}");
+    }
 }

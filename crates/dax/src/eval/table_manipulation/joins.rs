@@ -143,6 +143,30 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
 
 /// A later table's output schema and the model column each output column came from.
 type ScanSchema = (Vec<TableColumn>, Vec<Option<(usize, usize)>>);
+
+fn extend_generate_schema(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue, schema: &mut Option<ScanSchema>) -> Result<(), EvalError> {
+    if right.columns.is_empty() {
+        return Ok(());
+    }
+    match schema {
+        None => {
+            for column in &right.columns {
+                if left.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)) {
+                    return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
+                }
+            }
+            let origins: Vec<Option<(usize, usize)>> = (0..right.columns.len()).map(|position| resolved_origin(ev, right, position)).collect();
+            *schema = Some((right.columns.clone(), origins));
+        }
+        Some((known, _)) => {
+            let same = known.len() == right.columns.len() && known.iter().zip(&right.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name));
+            if !same {
+                return Err(EvalError::new("GENERATE second table changed its columns between rows"));
+            }
+        }
+    }
+    Ok(())
+}
 /// `GENERATE`/`GENERATEALL`: evaluates the second table expression in the row context of every
 /// first-table row. `GENERATE` drops rows whose second table is empty; `GENERATEALL` keeps them
 /// with blanks in the second table's columns.
@@ -150,7 +174,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let first = args.first().ok_or_else(|| EvalError::new("GENERATE needs two table arguments"))?;
     let second = args.get(1).ok_or_else(|| EvalError::new("GENERATE needs two table arguments"))?;
     let left = ev.eval_table(first, ctx)?;
-    let mut evaluated = Vec::with_capacity(left.rows.len());
+    let mut evaluated: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = Vec::with_capacity(left.rows.len());
+    let mut schema: Option<ScanSchema> = None;
     let mut output_rows = 0usize;
     let mut evaluated_work = 0usize;
     let mut output_bytes = 0usize;
@@ -159,6 +184,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         let right = ev.eval_table(second, ctx);
         ctx.rows.pop();
         let right = right?;
+        extend_generate_schema(ev, &left, &right, &mut schema)?;
         output_rows = output_rows.saturating_add(if right.rows.is_empty() && keep_empty { 1 } else { right.rows.len() });
         // Charge the work too: an empty right-hand table advances `output_rows` by nothing while
         // still costing one evaluation per left row, so the ceiling would never see it.
@@ -184,38 +210,17 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         if output_bytes > MAX_GENERATED_BYTES {
             return Err(EvalError::new("GENERATE result is too large to materialize"));
         }
-        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right));
+        // Drop the right table's schema immediately: the validated schema is retained once, so an
+        // empty second table cannot retain one header per left row.
+        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right.rows));
     }
 
     // An empty first table never evaluates the second one, so its schema would be lost and a later
     // reference to a right-hand column would fail. Probe it once without a row frame; a second
     // table that needs the left row cannot be probed, and the left schema stands.
-    let probe = if evaluated.is_empty() { ev.eval_table(second, ctx).ok().filter(|right| !right.columns.is_empty()) } else { None };
-    // The second table's schema is the same for every row. Take it from the first evaluation that
-    // produced columns (an empty result still carries its columns), together with the origins of
-    // those columns: a derived table keeps its identity across `GENERATE`.
-    let mut schema: Option<ScanSchema> = None;
-    for right in evaluated.iter().map(|(_, right)| right).chain(probe.iter()) {
-        if right.columns.is_empty() {
-            continue;
-        }
-        match &schema {
-            None => {
-                for column in &right.columns {
-                    if left.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)) {
-                        return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
-                    }
-                }
-                let origins: Vec<Option<(usize, usize)>> = (0..right.columns.len()).map(|position| resolved_origin(ev, right, position)).collect();
-                schema = Some((right.columns.clone(), origins));
-            }
-            Some((known, _)) => {
-                let same = known.len() == right.columns.len() && known.iter().zip(&right.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name));
-                if !same {
-                    return Err(EvalError::new("GENERATE second table changed its columns between rows"));
-                }
-            }
-        }
+    let probe = if evaluated.is_empty() { ev.eval_table(second, ctx).ok() } else { None };
+    if let Some(probe) = probe {
+        extend_generate_schema(ev, &left, &probe, &mut schema)?;
     }
 
     let fill = schema.as_ref().map_or(0, |(columns, _)| columns.len());
@@ -227,8 +232,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     }
     // Known rows were charged before retention; `GENERATEALL` blank padding depends on the schema
     // width resolved above, so charge it before materializing those rows.
-    for (_, right) in &evaluated {
-        if right.rows.is_empty() && keep_empty {
+    for (_, right_rows) in &evaluated {
+        if right_rows.is_empty() && keep_empty {
             output_bytes = output_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank)));
             if output_bytes > MAX_GENERATED_BYTES {
                 return Err(EvalError::new("GENERATE result is too large to materialize"));
@@ -236,8 +241,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         }
     }
     let mut rows = Vec::with_capacity(output_rows);
-    for (left_row, right) in evaluated {
-        if right.rows.is_empty() {
+    for (left_row, right_rows) in evaluated {
+        if right_rows.is_empty() {
             if keep_empty {
                 let mut row = left_row;
                 row.extend(vec![Scalar::Blank; fill]);
@@ -245,7 +250,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             }
             continue;
         }
-        for right_row in right.rows {
+        for right_row in right_rows {
             let mut row = left_row.clone();
             row.extend(right_row);
             rows.push(row);
@@ -456,7 +461,12 @@ fn natural_join_columns_with(
             // under one name would duplicate the header.
             (left_origin, right_origin) => left_origin.is_some() || right_origin.is_some(),
         };
-        if incompatible {
+        let type_mismatch = ignore_incompatible
+            && matches!(
+                (column_type_key(ev, left, left_index), column_type_key(ev, right, right_index)),
+                (Some(left_type), Some(right_type)) if left_type != right_type
+            );
+        if incompatible || type_mismatch {
             if ignore_incompatible {
                 continue;
             }
@@ -470,6 +480,50 @@ fn natural_join_columns_with(
     }
     let right_only = (0..right.columns.len()).filter(|index| !right_common[*index]).collect();
     Ok((common, right_only))
+}
+
+/// The column's model data type when it has an origin, otherwise the type of its first non-blank
+/// value. `SUBSTITUTEWITHINDEX` uses this to ignore common-name columns with different types.
+fn column_type_key(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<String> {
+    if let Some(data_type) = resolved_origin(ev, table, position)
+        .and_then(|(origin_table, origin_column)| ev.model().tables.get(origin_table).and_then(|table| table.columns.get(origin_column)))
+        .and_then(|column| column.data_type.as_deref())
+        .filter(|data_type| !data_type.is_empty())
+    {
+        let lower = data_type.to_ascii_lowercase();
+        return Some(canonical_type(&lower).to_string());
+    }
+    table.rows.iter().find_map(|row| row.get(position).and_then(scalar_type_name)).map(str::to_string)
+}
+
+fn canonical_type(lower: &str) -> &'static str {
+    if lower.contains("int") || lower == "whole number" {
+        "integer"
+    } else if lower.contains("double") || lower.contains("decimal") || lower.contains("single") || lower.contains("float") || lower == "number" {
+        "decimal"
+    } else if lower.contains("string") || lower.contains("text") {
+        "string"
+    } else if lower.contains("bool") || lower.contains("true/false") {
+        "boolean"
+    } else if lower.contains("date") || lower.contains("time") {
+        "datetime"
+    } else if lower.contains("currency") {
+        "currency"
+    } else {
+        "other"
+    }
+}
+
+fn scalar_type_name(value: &Scalar) -> Option<&'static str> {
+    match value {
+        Scalar::Blank => None,
+        Scalar::Boolean(_) => Some("boolean"),
+        Scalar::Integer(_) => Some("integer"),
+        Scalar::Currency(_) => Some("currency"),
+        Scalar::Decimal(_) => Some("decimal"),
+        Scalar::DateTime(_) => Some("datetime"),
+        Scalar::String(_) => Some("string"),
+    }
 }
 
 /// Whether an active relationship joins the two model tables through `column`, in either
@@ -770,45 +824,49 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
-    let start = size.min(row_total.max(1)).max(1);
-    let mut selected = sample_bins(&groups, start, min_axis, max_axis);
-    let feasible = |selected: &[Vec<usize>]| {
-        let counts: Vec<usize> = selected.iter().map(Vec::len).collect();
-        let smallest = counts.iter().copied().min().unwrap_or(0);
-        let largest = counts.iter().copied().max().unwrap_or(0);
-        smallest >= min_resolution && max_resolution.is_none_or(|limit| largest <= limit)
-    };
-    if !feasible(&selected) {
-        // The selected row count is not monotone in the bin count: two tied measures in one bin
-        // select a single row, so doubling and halving from `Size` can alternate between two
-        // counts and never try the one in between (2, 4, 3, 4 rows for 1..4 bins). Try the
-        // nearest counts on both sides, then the doubling chain that reaches a large
-        // MinResolution, and keep the first count that satisfies both bounds. `MaxIterations`
-        // bounds how many counts are tried.
-        // Count the actual sampling calls against `MaxIterations` and never retry a bin count
-        // (a clamped `row_total` candidate would otherwise be sampled thousands of times).
-        let mut attempted: BTreeSet<usize> = BTreeSet::from([start]);
-        let mut samples = 0usize;
-        'search: for step in 1..=max_iterations {
-            let candidates = [start.saturating_add(step), start.saturating_sub(step), start.saturating_mul(1 << step.min(20)).min(row_total)];
-            for candidate in candidates {
-                if candidate == 0 || candidate > row_total || !attempted.insert(candidate) {
-                    continue;
-                }
-                if samples >= max_iterations {
-                    break 'search;
-                }
-                samples += 1;
-                let attempt = sample_bins(&groups, candidate, min_axis, max_axis);
-                if feasible(&attempt) {
-                    selected = attempt;
-                    break 'search;
+    let mut rows: Vec<usize> = if row_total < size {
+        // Below Size no binning happens: every plotted row is returned.
+        groups.iter().flatten().map(|point| point.row).collect()
+    } else {
+        let start = size.min(row_total.max(1)).max(1);
+        let mut selected = sample_bins(&groups, start, min_axis, max_axis);
+        let feasible = |selected: &[Vec<usize>]| {
+            let counts: Vec<usize> = selected.iter().map(Vec::len).collect();
+            let smallest = counts.iter().copied().min().unwrap_or(0);
+            let largest = counts.iter().copied().max().unwrap_or(0);
+            smallest >= min_resolution && max_resolution.is_none_or(|limit| largest <= limit)
+        };
+        if !feasible(&selected) {
+            // The selected row count is not monotone in the bin count: two tied measures in one bin
+            // select a single row, so doubling and halving from `Size` can alternate between two
+            // counts and never try the one in between (2, 4, 3, 4 rows for 1..4 bins). Try the
+            // nearest counts on both sides, then the doubling chain that reaches a large
+            // MinResolution, and keep the first count that satisfies both bounds. `MaxIterations`
+            // bounds how many counts are tried.
+            // Count the actual sampling calls against `MaxIterations` and never retry a bin count
+            // (a clamped `row_total` candidate would otherwise be sampled thousands of times).
+            let mut attempted: BTreeSet<usize> = BTreeSet::from([start]);
+            let mut samples = 0usize;
+            'search: for step in 1..=max_iterations {
+                let candidates = [start.saturating_add(step), start.saturating_sub(step), start.saturating_mul(1 << step.min(20)).min(row_total)];
+                for candidate in candidates {
+                    if candidate == 0 || candidate > row_total || !attempted.insert(candidate) {
+                        continue;
+                    }
+                    if samples >= max_iterations {
+                        break 'search;
+                    }
+                    samples += 1;
+                    let attempt = sample_bins(&groups, candidate, min_axis, max_axis);
+                    if feasible(&attempt) {
+                        selected = attempt;
+                        break 'search;
+                    }
                 }
             }
         }
-    }
-
-    let mut rows: Vec<usize> = selected.into_iter().flatten().collect();
+        selected.into_iter().flatten().collect()
+    };
     rows.sort_unstable();
     rows.dedup();
     let rows = rows.into_iter().filter_map(|index| table.rows.get(index).cloned()).collect();

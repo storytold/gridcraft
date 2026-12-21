@@ -1092,7 +1092,11 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         if scale.is_finite() && scale > 0.0 { (x_max / scale - x_min / scale, y_max / scale - y_min / scale, scale) } else { (width, height, 1.0) }
     };
 
-    let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
+    // One bitset per grid row bounds both overlap queries and coverage insertion: a full-grid
+    // radius takes `cells * words` word checks, not one membership test per covered cell.
+    let words = cells.div_ceil(64);
+    let mut occupied: Vec<Vec<u64>> = vec![vec![0u64; words]; cells];
+    let mut overlap_work = 0usize;
     let mut kept: Vec<Vec<Scalar>> = Vec::new();
     for (index, x, y, radius) in &points {
         if kept.len() >= size {
@@ -1102,14 +1106,31 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         let span = cell_span(radius / radius_scale, span_width, span_height, cells);
         let cell_x = grid_cell(*x, x_min, x_max, cells);
         let cell_y = grid_cell(*y, y_min, y_max, cells);
-        let x_range = cell_x.saturating_sub(span)..=cell_x.saturating_add(span).min(cells - 1);
-        let y_range = cell_y.saturating_sub(span)..=cell_y.saturating_add(span).min(cells - 1);
-        if y_range.clone().any(|row| x_range.clone().any(|column| occupied.contains(&(column, row)))) {
+        let x_start = cell_x.saturating_sub(span);
+        let x_end = cell_x.saturating_add(span).min(cells - 1);
+        let y_start = cell_y.saturating_sub(span);
+        let y_end = cell_y.saturating_add(span).min(cells - 1);
+        let first_word = x_start / 64;
+        let last_word = x_end / 64;
+        let mut overlapped = false;
+        'rows: for row in &occupied[y_start..=y_end] {
+            for (word, bits) in row.iter().enumerate().take(last_word + 1).skip(first_word) {
+                overlap_work += 1;
+                if overlap_work > MAX_OVERLAP_WORK {
+                    return Err(EvalError::new(format!("{name} overlap search exceeded its work budget")));
+                }
+                if *bits & bit_mask(x_start, x_end, word) != 0 {
+                    overlapped = true;
+                    break 'rows;
+                }
+            }
+        }
+        if overlapped {
             continue;
         }
-        for row in y_range {
-            for column in x_range.clone() {
-                occupied.insert((column, row));
+        for row in &mut occupied[y_start..=y_end] {
+            for (word, bits) in row.iter_mut().enumerate().take(last_word + 1).skip(first_word) {
+                *bits |= bit_mask(x_start, x_end, word);
             }
         }
         if let Some(source) = table.rows.get(*index) {
@@ -1172,10 +1193,32 @@ fn grid_cell(value: f64, min: f64, max: f64, cells: usize) -> usize {
 
 /// Number of neighbouring cells a point's radius covers: the radius divided by the cell size,
 /// rounded up. The span itself is not capped; the caller clamps the range to the grid edges.
+const MAX_OVERLAP_WORK: usize = 2_000_000;
+
+/// The bit mask of inclusive columns `start..=end` inside `word`, for a row bitset.
+fn bit_mask(start: usize, end: usize, word: usize) -> u64 {
+    let base = word * 64;
+    let low = start.saturating_sub(base);
+    let high = (end - base).min(63);
+    let width = high + 1 - low;
+    if width >= 64 {
+        u64::MAX
+    } else if width == 0 {
+        0
+    } else {
+        ((1u64 << width) - 1) << low
+    }
+}
+
 fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     let extent = width.max(height);
-    if !radius.is_finite() || radius <= 0.0 || !extent.is_finite() || extent <= 0.0 {
+    if radius.is_nan() || radius <= 0.0 || !extent.is_finite() || extent <= 0.0 || cells == 0 {
         return 0;
+    }
+    // A positive infinite radius (including one produced by an overflowed ratio) covers the
+    // whole grid instead of collapsing to zero coverage.
+    if !radius.is_finite() {
+        return cells;
     }
     let cell_size = extent / cells.max(1) as f64;
     if !cell_size.is_finite() || cell_size <= 0.0 {
@@ -1183,7 +1226,8 @@ fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     }
     // The grid edges bound the coverage: the cell range is clamped to them below, so a large
     // radius reaches the edge of the grid instead of a fixed number of cells.
-    (radius / cell_size).ceil().max(0.0) as usize
+    let span = (radius / cell_size).ceil().max(0.0);
+    if span.is_finite() { (span as usize).min(cells) } else { cells }
 }
 
 #[cfg(test)]
