@@ -779,7 +779,11 @@ fn read_formula_text(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, 
 /// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial. A time-zone offset (`Z`,
 /// `+05:30`, `-00:00`, `-0800`) is dropped and the wall time kept; a malformed one is `None`.
 pub fn parse_iso_datetime(s: &str, sys: DateSystem) -> Option<f64> {
-    let s = s.trim_end_matches('Z');
+    // One trailing `Z` at most (`ZZ` is malformed); it is itself the offset.
+    let (s, zulu) = match s.strip_suffix('Z') {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
     let (date, time) = match s.split_once('T') {
         Some((d, t)) => (d, Some(t)),
         None if s.contains(':') => ("", Some(s)),
@@ -797,7 +801,11 @@ pub fn parse_iso_datetime(s: &str, sys: DateSystem) -> Option<f64> {
         serial = serial_from_ymd(sys, y, m, d)?;
     }
     if let Some(t) = time {
-        let t = strip_utc_offset(t)?;
+        let t = if zulu { t } else { strip_utc_offset(t)? };
+        // One offset at most: a numeric offset next to `Z`, or a repeated one, is refused.
+        if t.contains(['+', '-']) {
+            return None;
+        }
         let mut it = t.split(':');
         let h: f64 = it.next()?.parse().ok()?;
         let mi: f64 = it.next().unwrap_or("0").parse().ok()?;
@@ -970,6 +978,22 @@ mod tests {
         }
         assert_eq!(parse_iso_datetime("06:00:00-05:00", DateSystem::D1900), Some(0.25));
         for s in ["2025-01-02T10:34:56-8", "2025-01-02T10:34:56+24:00", "2025-01-02T10:34:56-0a:00", "2025-01-02T10:34:56-€0", "10:34-é1"] {
+            assert_eq!(parse_iso_datetime(s, DateSystem::D1900), None, "{s}");
+        }
+    }
+
+    /// One offset at most: a numeric offset next to `Z`, a repeated `Z` or a repeated offset is refused.
+    #[test]
+    fn iso_dates_refuse_stacked_offsets() {
+        for s in [
+            "2025-01-02T10:34:56+05:00Z",
+            "2025-01-02T10:34:56-08:00Z",
+            "2025-01-02T10:34:56+0530Z",
+            "06:00:00-05:00Z",
+            "2025-01-02T10:34:56ZZ",
+            "2025-01-02T10:34:56+05:00+05:00",
+            "2025-01-02T10:34:56Z-05:00",
+        ] {
             assert_eq!(parse_iso_datetime(s, DateSystem::D1900), None, "{s}");
         }
     }
