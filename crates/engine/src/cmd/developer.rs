@@ -135,7 +135,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
                 return Err(fail("too many actions".into()));
             }
             // A plugin is a program the user installed: the workbook is open to it.
-            let baseline = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.redo.clone(), d.wb.active_sheet.get(), d.is_dirty()));
+            let baseline = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.redo.clone(), d.wb.active_sheet.get(), !d.is_dirty()));
             match super::office::run_actions(s, plugin, Permission::ReadWriteDocument, &actions) {
                 Ok(results) => Ok(json!({"results": results})),
                 Err(error) => {

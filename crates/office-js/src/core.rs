@@ -119,6 +119,12 @@ struct SpeculativeRename {
     previous: Map<String, Json>,
     /// Cache generation of each destination property before the speculative move.
     previous_gen: HashMap<String, u64>,
+    /// Descendant cache keys moved with the table, old key to new key (`getRange`, `format`…).
+    descendants: Vec<(String, String)>,
+    /// What the destination's descendant keys held before the move, restored on rejection.
+    destination: HashMap<String, Map<String, Json>>,
+    /// Cache generations of those destination properties.
+    destination_gen: HashMap<String, HashMap<String, u64>>,
 }
 
 /// Applies one rename to a mapping list, chaining a rename of a name already renamed.
@@ -296,6 +302,7 @@ impl Ctx {
         let path = path.as_slice();
         let at = self.queue.len();
         let mut renamed_to = None;
+        let mut worksheet_rename = None;
         if prop == "name"
             && let Some(old) = renamed_worksheet(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
@@ -304,6 +311,7 @@ impl Ctx {
             self.next_rename_id = self.next_rename_id.wrapping_add(1);
             self.sheet_renames.push((old, new.to_string(), id));
             self.batch_sheet_renames.push(id);
+            worksheet_rename = Some(id);
         }
         if prop == "name"
             && let Some(old) = renamed_table(path)
@@ -337,6 +345,19 @@ impl Ctx {
             let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
             let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
             let subtree: Vec<String> = self.cache.keys().filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},"))).cloned().collect();
+            let descendants: Vec<(String, String)> =
+                subtree.iter().filter(|k| **k != old_key).map(|k| (k.clone(), format!("{new_prefix}{}", &k[old_prefix.len()..]))).collect();
+            let destination_keys: Vec<String> =
+                self.cache.keys().filter(|k| **k == new_key || k.starts_with(&format!("{new_prefix},"))).cloned().collect();
+            let destination: HashMap<String, Map<String, Json>> = destination_keys.iter().map(|k| (k.clone(), self.cache[k].clone())).collect();
+            let destination_gen: HashMap<String, HashMap<String, u64>> = destination_keys
+                .iter()
+                .map(|k| {
+                    let gens =
+                        self.cache[k].keys().map(|prop| (prop.clone(), self.cache_gen.get(&format!("{k}::{prop}")).copied().unwrap_or(0))).collect();
+                    (k.clone(), gens)
+                })
+                .collect();
             let moved = self.cache.remove(&old_key).unwrap_or_default();
             let mut moved_gen = HashMap::new();
             for k in subtree {
@@ -367,6 +388,9 @@ impl Ctx {
                 moved_gen,
                 previous,
                 previous_gen,
+                descendants,
+                destination,
+                destination_gen,
             });
             renamed_to = Some(new_path);
         }
@@ -374,8 +398,8 @@ impl Ctx {
         self.write_gen = self.write_gen.saturating_add(1);
         let generation = self.write_gen;
         let mut action = json!({"op": "set", "path": path, "prop": prop, "value": value.clone(), "_path_raw": raw_path});
-        if let Some(o) = renamed_to.as_ref().and_then(|_| self.rename_log.last()).map(|o| o.id) {
-            action["_rename"] = json!(o);
+        if let Some(id) = worksheet_rename.or_else(|| renamed_to.as_ref().and_then(|_| self.rename_log.last()).map(|o| o.id)) {
+            action["_rename"] = json!(id);
         }
         self.queue.push(action);
         self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation, value.clone()));
@@ -536,6 +560,25 @@ impl Ctx {
                 self.cache_gen.remove(&format!("{}::{prop}", key(&rename.new_path)));
             }
         }
+        for (old, new) in &rename.descendants {
+            if let Some(entry) = self.cache.remove(new) {
+                self.cache.entry(old.clone()).or_default().extend(entry);
+            }
+        }
+        for (k, entry) in &rename.destination {
+            let gens = rename.destination_gen.get(k);
+            let mut restored = Map::new();
+            for (prop, value) in entry {
+                let current = self.cache_gen.get(&format!("{k}::{prop}")).copied().unwrap_or(0);
+                let saved = gens.and_then(|g| g.get(prop)).copied().unwrap_or(0);
+                if current == saved {
+                    restored.insert(prop.clone(), value.clone());
+                }
+            }
+            if !restored.is_empty() {
+                self.cache.entry(k.clone()).or_default().extend(restored);
+            }
+        }
         let old_entry = self.cache.entry(key(&rename.old_path)).or_default();
         for (prop, value) in &rename.moved {
             // A property this failed batch assigned is not a confirmed value of the old table.
@@ -564,10 +607,24 @@ impl Ctx {
 
     /// Rewrites a lookup only for renames that happened after the proxy was obtained.
     pub fn with_current_names(&self, path: &[Json]) -> Path {
+        self.rewrite_names(path, true)
+    }
+
+    /// Rewrites a path already normalized for the wire: worksheet names are current, so only
+    /// table renames are replayed (a worksheet rename must not run twice on its own result).
+    fn with_current_names_after_wire(&self, path: &[Json]) -> Path {
+        self.rewrite_names(path, false)
+    }
+
+    fn rewrite_names(&self, path: &[Json], worksheets: bool) -> Path {
         let mut p = path.to_vec();
         let renamed = !self.rename_history.is_empty() || !self.rename_log.is_empty();
         for i in 0..p.len() {
-            if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
+            if worksheets
+                && i > 0
+                && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets")
+                && p[i].get("m").and_then(Json::as_str) == Some("getItem")
+            {
                 if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
                     let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                     let mut current = name.clone();
@@ -582,6 +639,16 @@ impl Ctx {
                         args[0] = json!(current);
                     }
                 }
+                if let Some(obj) = p[i].as_object_mut() {
+                    obj.remove("epoch");
+                }
+                continue;
+            }
+            if !worksheets
+                && i > 0
+                && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets")
+                && p[i].get("m").and_then(Json::as_str) == Some("getItem")
+            {
                 if let Some(obj) = p[i].as_object_mut() {
                     obj.remove("epoch");
                 }
@@ -682,7 +749,7 @@ impl Ctx {
                 for id in &pending.sheet_renames {
                     if let Some((from, to, _)) = self.sheet_renames.iter().find(|(_, _, rid)| rid == id).cloned() {
                         for (f, _, rid) in &mut self.sheet_renames {
-                            if rid != id && f.eq_ignore_ascii_case(&to) {
+                            if *rid > *id && f.eq_ignore_ascii_case(&to) {
                                 *f = from.clone();
                             }
                         }
@@ -737,9 +804,9 @@ impl Ctx {
             }
         };
         for (i, path) in pending.loads {
-            // A rename may have happened since the load was queued: its object's current path is
-            // where the properties belong now. Always normalize to strip the lookup epoch.
-            let path = self.with_current_names(&path);
+            // The wire path was normalized when the load was queued; replaying worksheet renames
+            // here would apply them a second time. Table renames may still have happened since.
+            let path = self.with_current_names_after_wire(&path);
             let props = results
                 .get(i)
                 .and_then(Json::as_object)
