@@ -291,6 +291,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     // The list is borrowed from d.result, so a click only copies the id;
                     // the command fields are applied once the scroll area stops drawing.
                     let mut unload_id: Option<String> = None;
+                    let mut pending_unload: Option<(String, Vec<String>)> = None;
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for plugin in plugins.into_iter().flatten() {
                             let name = plugin.get("name").and_then(Json::as_str).unwrap_or("Add-in");
@@ -300,7 +301,12 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                                 if ui.button("Unload").clicked()
                                     && let Some(id) = plugin.get("id").and_then(Json::as_str)
                                 {
-                                    unload_id = Some(id.to_owned());
+                                    let deps = gridcraft_engine::plugin::dependents(id);
+                                    if deps.is_empty() {
+                                        unload_id = Some(id.to_owned());
+                                    } else {
+                                        pending_unload = Some((id.to_owned(), deps));
+                                    }
                                 }
                             });
                             if let Some(functions) = plugin.get("functions").and_then(Json::as_array) {
@@ -324,6 +330,31 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         d.values.insert("id".into(), json!(id));
                         d.command = Some("plugins.unload");
                         confirm = true;
+                    }
+                    if let Some((id, deps)) = pending_unload {
+                        d.values.insert("pendingUnload".into(), json!({"id": id, "dependents": deps}));
+                    }
+                    if let Some(pending) = d.values.get("pendingUnload").cloned() {
+                        let id = pending.get("id").and_then(Json::as_str).unwrap_or("").to_string();
+                        let deps: Vec<String> = pending
+                            .get("dependents")
+                            .and_then(Json::as_array)
+                            .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        let who = deps.join(", ");
+                        ui.separator();
+                        ui.add(egui::Label::new(format!("{who} needs {id}. Turn them off too?")).wrap());
+                        ui.horizontal(|ui| {
+                            if ui.button("Turn Both Off").clicked() {
+                                d.values.remove("pendingUnload");
+                                d.values.insert("id".into(), json!(id));
+                                d.command = Some("plugins.unload");
+                                confirm = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                d.values.remove("pendingUnload");
+                            }
+                        });
                     }
                 }
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),

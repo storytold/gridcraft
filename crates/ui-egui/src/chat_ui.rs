@@ -387,6 +387,18 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(u));
                             }
                         }
+                        // A label has no keyboard focus; expose each link as a real control too.
+                        ui.horizontal_wrapped(|ui| {
+                            let mut seen = std::collections::HashSet::new();
+                            for (_, _, u) in &urls {
+                                if !seen.insert(u.as_str()) {
+                                    continue;
+                                }
+                                if ui.add(egui::Link::new(egui::RichText::new(u).small())).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                                }
+                            }
+                        });
                     }
                 }
                 _ => {
