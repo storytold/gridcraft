@@ -1109,6 +1109,9 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     let words = cells.div_ceil(64);
     let mut occupied: Vec<Vec<u64>> = vec![vec![0u64; words]; cells];
     let mut overlap_work = 0usize;
+    // Every point earns an allowance on top of the fixed budget, so a large input of cheap
+    // queries never exhausts it; repeated wide-radius queries still do.
+    let work_budget = MAX_OVERLAP_WORK.saturating_add(points.len().saturating_mul(OVERLAP_WORK_PER_POINT));
     let mut kept: Vec<Vec<Scalar>> = Vec::new();
     for (index, x, y, radius) in &points {
         if kept.len() >= size {
@@ -1128,7 +1131,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         'rows: for row in &occupied[y_start..=y_end] {
             for (word, bits) in row.iter().enumerate().take(last_word + 1).skip(first_word) {
                 overlap_work += 1;
-                if overlap_work > MAX_OVERLAP_WORK {
+                if overlap_work > work_budget {
                     return Err(EvalError::new(format!("{name} overlap search exceeded its work budget")));
                 }
                 if *bits & bit_mask(x_start, x_end, word) != 0 {
@@ -1206,6 +1209,10 @@ fn grid_cell(value: f64, min: f64, max: f64, cells: usize) -> usize {
 /// Number of neighbouring cells a point's radius covers: the radius divided by the cell size,
 /// rounded up. The span itself is not capped; the caller clamps the range to the grid edges.
 const MAX_OVERLAP_WORK: usize = 2_000_000;
+
+/// Word checks each point adds to the overlap budget: zero- and small-radius points never use up
+/// the fixed part, however many rows the input has.
+const OVERLAP_WORK_PER_POINT: usize = 64;
 
 /// The bit mask of inclusive columns `start..=end` inside `word`, for a row bitset.
 fn bit_mask(start: usize, end: usize, word: usize) -> u64 {

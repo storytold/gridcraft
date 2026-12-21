@@ -992,6 +992,27 @@ mod inner {
     }
 
     #[test]
+    fn sampling_budget_grows_with_the_number_of_points() {
+        let mut model = model();
+        let double = |name: &str| ModelColumn { name: name.into(), data_type: Some("Double".into()) };
+        // 100 grid cells per axis, one cell per unit. A covers cells 40..=60; every point at
+        // y = 30 (rows 20..=40) overlaps it only on its last row, so each rejected query costs
+        // 21 word checks and the total passes the fixed budget, yet stays far below the
+        // per-point allowance.
+        let mut rows = vec![vec![Scalar::Integer(50), Scalar::Integer(50), Scalar::Integer(10)]];
+        rows.extend((0..100_000).map(|_| vec![Scalar::Integer(50), Scalar::Integer(30), Scalar::Integer(10)]));
+        rows.push(vec![Scalar::Integer(0), Scalar::Integer(0), Scalar::Blank]);
+        rows.push(vec![Scalar::Integer(100), Scalar::Integer(100), Scalar::Blank]);
+        model.tables.push(ModelTable { name: "Big".into(), columns: vec![double("X"), double("Y"), double("Radius")], rows });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLECARTESIANPOINTSBYCOVER(10000, Big, Big[X], Big[Y], Big[Radius])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("a large input is thinned, not refused");
+        assert_eq!(table.rows.len(), 3);
+    }
+
+    #[test]
     fn sampling_bounds_rejected_overlap_queries() {
         let mut model = model();
         let mut rows = vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Blank]];

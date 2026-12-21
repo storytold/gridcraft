@@ -494,6 +494,20 @@ fn filtered_treatas_calendar_filter_matches_direct_treatas() {
 }
 
 #[test]
+fn running_total_over_all_dates_ignores_the_month_slicer() {
+    let model = model();
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    // Under Month = March the plain measure is March's sales only.
+    assert_eq!(evaluate_in(&model, "[Sales Amount]", march_2024.clone()).expect("plain measure"), Scalar::Decimal(400.0));
+    // The running-total pattern filters the date key, which clears the Month slicer: every sale up
+    // to March 31, 2024 counts.
+    let running =
+        evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(ALL('Date'), 'Date'[Date] <= MAX('Date'[Date])))", march_2024).expect("running total");
+    assert_eq!(running, Scalar::Decimal(1150.0));
+}
+
+#[test]
 fn untyped_numeric_date_serials_still_override_other_date_filters() {
     let mut model = DataModel {
         tables: vec![
