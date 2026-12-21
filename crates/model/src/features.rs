@@ -1077,13 +1077,10 @@ pub struct ChartTextFormat {
     pub picture: Option<ChartPictureFill>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
-    /// Drawn in capitals (`cap="all"` in a file's text properties).
-    #[serde(default)]
-    pub caps: bool,
-    /// The native text properties stated capitals explicitly (`cap="all"` or `cap="none"`), so
-    /// an explicit clear can override a stored true instead of being read as absent.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub caps_explicit: bool,
+    /// Drawn in capitals (`cap="all"` in a file's text properties). `None` is an absent value
+    /// that inherits; `Some(false)` is an explicit clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<bool>,
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
@@ -1106,12 +1103,7 @@ impl ChartTextFormat {
         }
         self.bold = over.bold.or(self.bold);
         self.italic = over.italic.or(self.italic);
-        if over.caps_explicit {
-            self.caps = over.caps;
-            self.caps_explicit = true;
-        } else {
-            self.caps |= over.caps;
-        }
+        self.caps = over.caps.or(self.caps);
         if !over.effects.is_default() {
             self.effects = over.effects.clone();
         }
@@ -1403,8 +1395,7 @@ impl ChartFormat {
             picture,
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
-            caps: if local.caps_explicit { local.caps } else { local.caps || base.caps },
-            caps_explicit: local.caps_explicit || base.caps_explicit,
+            caps: local.caps.or(base.caps),
             effects: if local.effects.is_default() { base.effects } else { local.effects },
         }
     }
@@ -2373,15 +2364,25 @@ mod tests {
     #[test]
     fn chart_text_format_caps_defaults_and_roundtrips() {
         let legacy: ChartTextFormat = serde_json::from_str(r#"{"size":12.0,"bold":true}"#).expect("deserialize");
-        assert!(!legacy.caps, "an absent caps field is off");
-        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: true, ..Default::default() };
+        assert_eq!(legacy.caps, None, "an absent caps field inherits");
+        let style = ChartTextFormat { size: Some(11.0), color: Some([1, 2, 3, 255]), caps: Some(true), ..Default::default() };
         let json = serde_json::to_string(&style).expect("serialize");
         assert_eq!(serde_json::from_str::<ChartTextFormat>(&json).expect("deserialize"), style);
         let format = ChartFormat {
-            text: [("chart".to_string(), ChartTextFormat { caps: true, ..Default::default() })].into_iter().collect(),
+            text: [("chart".to_string(), ChartTextFormat { caps: Some(true), ..Default::default() })].into_iter().collect(),
             ..Default::default()
         };
-        assert!(format.text_style("title").caps, "roles inherit the chart's capitals");
+        assert_eq!(format.text_style("title").caps, Some(true), "roles inherit the chart's capitals");
+        let explicit = ChartFormat {
+            text: [
+                ("chart".to_string(), ChartTextFormat { caps: Some(true), ..Default::default() }),
+                ("title".to_string(), ChartTextFormat { caps: Some(false), ..Default::default() }),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        assert_eq!(explicit.text_style("title").caps, Some(false), "an explicit false beats inherited true");
         assert_eq!(ChartTextFormat::default(), ChartTextFormat { size: None, ..Default::default() });
     }
 

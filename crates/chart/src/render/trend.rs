@@ -169,7 +169,7 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
             break;
         }
         // `text_role` may upper-case the label; fit the text it will actually paint.
-        let shown = if style.caps { t.to_uppercase() } else { t.clone() };
+        let shown = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t.clone() };
         let fitted = ctx.fit_weight(&shown, size, plot.w - 8.0, bold);
         ctx.text_role("trendline", plot.right() - 4.0, y, &fitted, size, TEXT, HAlign::Right, VAlign::Top);
     }

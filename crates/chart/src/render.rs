@@ -349,7 +349,7 @@ impl Ctx<'_> {
             return;
         }
         let format = self.format.text_style(role);
-        let text = if format.caps { s.to_uppercase() } else { s.to_string() };
+        let text = if format.caps.unwrap_or(false) { s.to_uppercase() } else { s.to_string() };
         let size = format.size.unwrap_or(size);
         self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref(), format.bold.unwrap_or(false));
         self.text_prim(Prim::Text {
@@ -387,7 +387,7 @@ impl Ctx<'_> {
         let size = style.size.unwrap_or(size);
         let bold = style.bold.unwrap_or(false);
         let (x, align) = if label.legend_key {
-            let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+            let text = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
             let side = (size * 0.85).max(1.0);
             let gap = 2.0;
             let text_w = self.tw_weight(&text, size, bold);
@@ -425,7 +425,7 @@ impl Ctx<'_> {
             return;
         }
         let style = self.label_style(point);
-        let text = if style.caps { s.to_uppercase() } else { s.to_string() };
+        let text = if style.caps.unwrap_or(false) { s.to_uppercase() } else { s.to_string() };
         let size = style.size.unwrap_or(size);
         let bold = style.bold.unwrap_or(false);
         // A point's label surface is merged over the chart-wide label surface field by field, so a
@@ -770,7 +770,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         // Fit the title as text_role will draw it: capitalized and at the role's weight, so a
         // bold run wider than its regular measurement still clips to the layout budget.
         let style = ctx.format.text_style("title");
-        let t = if style.caps { t.to_uppercase() } else { t };
+        let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
         let t = ctx.fit_weight(&t, size, area.w, style.bold.unwrap_or(false));
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
         let used = size * 1.3 + 4.0;

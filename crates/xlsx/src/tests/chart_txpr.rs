@@ -45,7 +45,7 @@ fn styled() -> Chart {
         size: Some(size),
         bold,
         italic,
-        caps,
+        caps: Some(caps),
         color: Some(color),
         ..Default::default()
     };
@@ -90,7 +90,7 @@ fn native_text_properties_read_back_into_every_role() {
     let ch = styled();
     let back = read(&without_extension(&written(&ch)));
     assert_eq!(back.format.text, ch.format.text);
-    assert!(back.format.text["title"].caps);
+    assert_eq!(back.format.text["title"].caps, Some(true));
     assert_eq!(back.format.text["title"].color, Some([0x11, 0x22, 0x33, 255]));
     assert_eq!(back.format.text["legend"].bold, Some(false), "an explicit `b=\"0\"` stays explicit");
     assert_eq!(back.format.text["legend"].italic, Some(false));

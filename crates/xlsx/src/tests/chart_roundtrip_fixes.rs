@@ -243,5 +243,5 @@ fn an_explicit_native_cap_none_clears_stored_capitals() {
     let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>"#;
     let xml = chart_xml(title, series, Some(r#"{"text":{"title":{"caps":true}}}"#));
     let chart = read(&xml);
-    assert!(!chart.format.text_style("title").caps, "cap=\"none\" is an explicit clear, not an absent value");
+    assert_eq!(chart.format.text_style("title").caps, Some(false), "cap=\"none\" is an explicit clear, not an absent value");
 }

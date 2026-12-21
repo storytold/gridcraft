@@ -130,7 +130,7 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
         local.italic = None;
     }
     if old.caps != new.caps {
-        local.caps = false;
+        local.caps = None;
     }
     if old.effects.blur != new.effects.blur {
         local.effects.blur = None;

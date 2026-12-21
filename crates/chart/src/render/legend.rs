@@ -222,7 +222,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     // size every slot with the text as it will be rendered.
     let style = ctx.format.text_style("legend");
     let bold = style.bold.unwrap_or(false);
-    let drawn = |e: &str| if style.caps { e.to_uppercase() } else { e.to_string() };
+    let drawn = |e: &str| if style.caps.unwrap_or(false) { e.to_uppercase() } else { e.to_string() };
     let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight(&drawn(&e.0), size, bold);
     match pos {
         LegendPos::None => area,

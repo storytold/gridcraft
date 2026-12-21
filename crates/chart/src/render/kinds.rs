@@ -599,7 +599,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                         // for an enabled legend key shares the same room.
                         let style = label.as_ref().map_or_else(|| ctx.format.text_style("data_labels"), |l| ctx.label_style(Some(l)));
                         let size = style.size.unwrap_or(LABEL_SIZE);
-                        let t = if style.caps { t.to_uppercase() } else { t };
+                        let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
                         let key = label.as_ref().is_some_and(|l| l.legend_key);
                         let (text, x, y) =
                             fit_outside_label(ctx, &t, size, style.bold.unwrap_or(false), key, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
@@ -725,7 +725,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     if label.position == Some("outsideEnd") {
                         let style = ctx.label_style(Some(&label));
                         let size = style.size.unwrap_or(LABEL_SIZE);
-                        let text_in = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                        let text_in = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
                         let (text, x, y) = fit_outside_label(
                             ctx,
                             &text_in,
@@ -741,7 +741,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                         let style = ctx.label_style(Some(&label));
                         let size = style.size.unwrap_or(LABEL_SIZE);
                         let bold = style.bold.unwrap_or(false);
-                        let shown = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                        let shown = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
                         let key = if label.legend_key { size * 0.85 + 2.0 } else { 0.0 };
                         if ctx.tw_weight(&shown, size, bold) + key <= room.max(outer - inner) && room >= size {
                             labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, *si, color, label_fill));
@@ -855,7 +855,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 let style = ctx.label_style(Some(&label));
                 let size = style.size.unwrap_or(LABEL_SIZE);
                 let bold = style.bold.unwrap_or(false);
-                let shown = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                let shown = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
                 let key = if label.legend_key { size * 0.85 + 2.0 } else { 0.0 };
                 if b.h > size * 3.2 {
                     label.text = ctx.fit_weight(&shown, size, (b.w - 8.0 - key).max(0.0), bold);

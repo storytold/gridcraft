@@ -1852,8 +1852,7 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
         size: rpr.attr_f64("sz").map(|v| (v / 100.0) as f32).filter(|v| (1.0..=400.0).contains(v)),
         bold: flag("b"),
         italic: flag("i"),
-        caps: rpr.attr("cap") == Some("all"),
-        caps_explicit: rpr.attr("cap").is_some(),
+        caps: rpr.attr("cap").map(|value| matches!(value.trim(), "all" | "1" | "true")),
         color,
         gradient,
         pattern,
@@ -1884,12 +1883,7 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
         text.size = text.size.or(native.size);
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
-        if native.caps_explicit {
-            text.caps = native.caps;
-            text.caps_explicit = true;
-        } else {
-            text.caps |= native.caps;
-        }
+        text.caps = native.caps.or(text.caps);
         // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
         // that states any of them wins.
         if !fill_seen
@@ -1947,11 +1941,8 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
     }
-    if native.caps_explicit {
+    if native.caps.is_some() {
         target.caps = native.caps;
-        target.caps_explicit = true;
-    } else {
-        target.caps |= native.caps;
     }
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
@@ -2004,10 +1995,10 @@ pub(crate) fn reconcile_label_role(
             options.italic = None;
         }
     }
-    if native.caps && !effective.caps {
-        role.caps = true;
+    if native.caps.is_some() && effective.caps != native.caps {
+        role.caps = native.caps;
         if let Some(options) = options.as_deref_mut() {
-            options.caps = false;
+            options.caps = None;
         }
     }
     let native_fill = native.picture.is_some() || native.pattern.is_some() || native.gradient.is_some() || native.color.is_some();
@@ -2843,7 +2834,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || !style.effects.is_default()
             || style.bold.is_some()
             || style.italic.is_some()
-            || style.caps
+            || style.caps.is_some()
     });
 }
 
@@ -3841,10 +3832,10 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     if let Some(italic) = style.italic {
         let _ = write!(attrs, " i=\"{}\"", u8::from(italic));
     }
-    if style.caps {
-        attrs.push_str(" cap=\"all\"");
-    } else if style.caps_explicit {
-        attrs.push_str(" cap=\"none\"");
+    match style.caps {
+        Some(true) => attrs.push_str(" cap=\"all\""),
+        Some(false) => attrs.push_str(" cap=\"none\""),
+        None => {}
     }
     let mut inner = String::new();
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
@@ -3877,7 +3868,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
         || style.size.is_some()
         || style.bold.is_some()
         || style.italic.is_some()
-        || style.caps
+        || style.caps.is_some()
         || style.color.is_some()
         || style.gradient.is_some()
         || style.pattern.is_some()

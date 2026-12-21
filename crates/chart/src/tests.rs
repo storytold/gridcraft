@@ -543,7 +543,7 @@ fn chart_text_roles_keep_axis_titles_independent_from_tick_labels() {
 fn a_caps_role_draws_its_text_uppercased() {
     let mut c = chart(ChartKind::ColumnClustered);
     for role in ["title", "legend", "x_axis_title", "y_axis_title", "x_axis"] {
-        c.format.text.insert(role.into(), gridcraft_model::ChartTextFormat { caps: true, ..Default::default() });
+        c.format.text.insert(role.into(), gridcraft_model::ChartTextFormat { caps: Some(true), ..Default::default() });
     }
     let data = ChartData {
         categories: ["alpha", "beta", "gamma"].map(String::from).to_vec(),
