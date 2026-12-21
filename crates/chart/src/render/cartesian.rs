@@ -2,7 +2,10 @@ use super::effects;
 use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
-use super::lines::{draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series};
+use super::lines::{
+    base_without_point_segments, draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot,
+    style_series,
+};
 use super::pattern;
 use super::points;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
@@ -746,7 +749,8 @@ fn draw_line_series(
         })
         .collect();
     let start = ctx.out.len();
-    draw_clipped_runs(ctx, &pts, s.color, g.plot, opts.smooth);
+    let base = if opts.smooth { pts.clone() } else { base_without_point_segments(chart, opts.series, &pts) };
+    draw_clipped_runs(ctx, &base, s.color, g.plot, opts.smooth);
     // Clipped runs draw 2.25pt lines; an explicit chart style sets the stroke width.
     for prim in ctx.out.iter_mut().skip(start) {
         if let Prim::Line { color, width, .. } = prim
@@ -1022,7 +1026,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 || s.kind == ChartKind::ScatterLines
                 || spec.is_some_and(|s| s.line_width.is_some() && !s.no_line);
             if lines {
-                draw_clipped_runs(ctx, &px, s.color, plot, smooth);
+                let base = if smooth { px.clone() } else { base_without_point_segments(chart, i, &px) };
+                draw_clipped_runs(ctx, &base, s.color, plot, smooth);
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
                 draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));

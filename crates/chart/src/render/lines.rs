@@ -278,6 +278,24 @@ pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &
     }
 }
 
+/// The base polyline with segments replaced by a point override removed, so the styled segment is
+/// painted once instead of over the series stroke.
+pub(super) fn base_without_point_segments(chart: &Chart, si: usize, pts: &[Option<[f32; 2]>]) -> Vec<Option<[f32; 2]>> {
+    if !points::has_overrides(chart, si) {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len());
+    for (j, p) in pts.iter().enumerate() {
+        if j > 0 && points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some()) {
+            if out.last().is_some_and(Option::is_some) {
+                out.push(None);
+            }
+        }
+        out.push(*p);
+    }
+    out
+}
+
 /// Redraws the segments that end at a point with the point's line colour. The segment runs from
 /// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
 pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, color: Rgba, plot: Option<Bx>) {
