@@ -131,13 +131,17 @@ fn eval(exe: &Path, code: &str, timeout: Duration) -> Option<String> {
 /// probe that outlives the timeout is killed and reaped, so repeated imports cannot leak processes
 /// or threads.
 fn run(exe: &Path, args: &[&str], timeout: Duration) -> Option<(bool, Vec<u8>)> {
-    let mut child = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(args)
+        // A probe runs the selected executable: give it the same minimal environment as a script
+        // run, not the desktop's tokens and settings.
+        .env_clear()
+        .envs(crate::runtime_env())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    let mut child = command.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let child = std::sync::Arc::new(std::sync::Mutex::new(child));
     let (tx, rx) = std::sync::mpsc::channel();

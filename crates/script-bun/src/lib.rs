@@ -320,7 +320,7 @@ fn read_stderr(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<S
 /// The environment a run gets: `NO_COLOR`, the user's home folder (Bun puts its cache under it)
 /// and, on Windows, only the directories a child process needs to start. Nothing else from the
 /// parent leaks in, so a script cannot read the user's tokens or settings out of `env`.
-fn runtime_env() -> Vec<(String, std::ffi::OsString)> {
+pub(crate) fn runtime_env() -> Vec<(String, std::ffi::OsString)> {
     let mut env = vec![("NO_COLOR".to_string(), std::ffi::OsString::from("1"))];
     let mut keys: Vec<&str> = vec!["HOME"];
     if cfg!(windows) {
