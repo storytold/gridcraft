@@ -114,7 +114,13 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     let mut overflowed: Vec<(String, u64)> = Vec::new();
     // Full either by count or by bytes: the oldest *payload* goes first. Lifecycle records stay.
     while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
-        let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
+        let Some(i) = q
+            .items
+            .iter()
+            .position(|m| matches!(&m.pushed.incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) != Some("collab/leave")))
+        else {
+            break;
+        };
         let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);
         if matches!(&old.pushed.incoming, Incoming::Message(m) if m.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync1" || m == "collab/sync2"))

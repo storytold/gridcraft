@@ -442,7 +442,8 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .id_salt(("plugin_dialog_multiline", i))
                                     .max_height(line_h * f32::from(f.rows) + 12.0)
                                     .show(ui, |ui| {
-                                        ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
+                                        let label_id = ui.label(&label).id;
+                                        ui.add(edit).labelled_by(label_id);
                                     });
                             }
                             Some(FieldValue::Text(text)) => {
@@ -451,7 +452,8 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .char_limit(plugin::dialog::MAX_FIELD_TEXT)
                                     .password(f.kind == plugin::dialog::FieldKind::Secret);
                                 let label = f.label.clone();
-                                ui.add(edit).widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
+                                let label_id = ui.label(&label).id;
+                                ui.add(edit).labelled_by(label_id);
                             }
                             Some(FieldValue::Check(b)) => {
                                 let label = f.label.clone();
