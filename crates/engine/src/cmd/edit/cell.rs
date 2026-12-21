@@ -353,10 +353,6 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         // stores the text given, so the marker is never stripped there.
                         let text = if verbatim {
                             text.as_str()
-                        } else if text.starts_with("''") {
-                            // A doubled `''` is a literal apostrophe: strip one, keep the rest,
-                            // whatever it reads as (`''abc` → `'abc`).
-                            &text[1..]
                         } else if let Some(rest) = text.strip_prefix('\'') {
                             // Otherwise the marker strips only before formula-like or signed
                             // text (`'=1+1` → `=1+1`); before anything else it is text itself.

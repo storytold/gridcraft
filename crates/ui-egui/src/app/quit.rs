@@ -72,6 +72,10 @@ impl SheetApp {
                     self.alert("Save or discard the Office Scripts draft before quitting.".into());
                     return;
                 }
+                if self.script_recording {
+                    self.alert("Stop the Office Scripts recording before quitting; the capture is not saved yet.".into());
+                    return;
+                }
                 self.allow_close = true;
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
@@ -117,6 +121,10 @@ impl SheetApp {
             if let Some((window, message)) = crate::window_ui::draft_blocks_close(self, "file.close", &json!({"document": true})) {
                 self.show_script_draft_window(window);
                 self.alert(message);
+                return;
+            }
+            if self.script_recording {
+                self.alert("Stop the Office Scripts recording before closing; the capture is not saved yet.".into());
                 return;
             }
             self.run_or_alert("file.close", json!({"force": true, "document": true}));
