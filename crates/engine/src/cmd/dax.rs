@@ -1205,8 +1205,12 @@ fn walk_names_scoped(expr: &Expr, scope: &mut Vec<String>, visit: &mut impl FnMu
         }
         ExprKind::Call(call) => {
             for (index, argument) in call.args.iter().enumerate() {
-                // The interval argument of DATEDIFF is a keyword, not a name reference.
-                if index == 2 && call.name.text.eq_ignore_ascii_case("DATEDIFF") {
+                // A bare interval argument of DATEDIFF is a keyword; a bracketed name is a real
+                // reference and stays in the scan.
+                if index == 2
+                    && call.name.text.eq_ignore_ascii_case("DATEDIFF")
+                    && matches!(&argument.kind, ExprKind::Name(name) if name.table.is_none() && name.name.style != NameStyle::Bracketed)
+                {
                     continue;
                 }
                 walk_names_scoped(argument, scope, visit);

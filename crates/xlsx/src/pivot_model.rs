@@ -2441,6 +2441,15 @@ fn read_table(
     // `<i>` per rendered tuple, whose `<x>` entries are the shared-item indexes of the axis fields in
     // the order those fields sit on the axis. Cache order is only the fallback for a pivot with no
     // item list; placeholders for items this cannot read are dropped once the indexes have resolved.
+    let pivot_item_x: Vec<Vec<u32>> = (0..cache.fields.len())
+        .map(|index| {
+            pivot_fields
+                .get(index)
+                .and_then(|field| field.child("items"))
+                .map(|items| items.kids("item").filter_map(|item| item.attr_u32("x")).collect())
+                .unwrap_or_default()
+        })
+        .collect();
     let members_of = |tag: &str, positions: &[usize]| -> Vec<Vec<ModelPivotScalar>> {
         let mut out: Vec<Vec<ModelPivotScalar>> = positions.iter().map(|_| Vec::new()).collect();
         let mut seen: Vec<HashSet<ScalarId>> = positions.iter().map(|_| HashSet::new()).collect();
@@ -2451,9 +2460,8 @@ fn read_table(
                 let Some(&position) = positions.get(k + offset) else { break };
                 let value = idx.attr_i64("v").unwrap_or(0).try_into().ok().and_then(|v: usize| {
                     let field = cache.fields.get(position)?;
-                    let pivot_items = pivot_fields.get(position).and_then(|p| p.child("items"));
-                    let shared = match pivot_items {
-                        Some(items) => items.kids("item").nth(v).and_then(|item| item.attr_u32("x"))? as usize,
+                    let shared = match pivot_fields.get(position).and_then(|p| p.child("items")) {
+                        Some(_) => *pivot_item_x.get(position)?.get(v)? as usize,
                         None => v,
                     };
                     field.items.get(shared).cloned().flatten()
