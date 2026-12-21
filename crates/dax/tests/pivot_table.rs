@@ -596,6 +596,47 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
 }
 
 #[test]
+fn pivot_cross_keeps_serving_one_oversized_acyclic_hierarchy_next_to_a_handled_refusal() {
+    // P1 is the one oversized (documented first-map exception) acyclic hierarchy; P2 is refused by
+    // the scratch budget and handled by IFERROR, whose fallback reads the real P1 path. Rebuilding
+    // P1's empty cycle set on later cells must not spend the render's retry budget.
+    let rows: Vec<Vec<Scalar>> = (0..=2_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: (1..=8).map(|key| vec![Scalar::Integer(key)]).collect(),
+            },
+        ],
+        relationships: Vec::new(),
+        measures: vec![Measure {
+            name: "Oversized Handled".into(),
+            formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1]))))".into(),
+            table: Some("S".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["S[K]".into()]).expect("row fields");
+    let table = pivot_cross(&model, "Oversized Handled", &rows, &[]).expect("every cell returns the real path");
+    assert_eq!(table.rows.len(), 8);
+    for (index, row) in table.rows.iter().enumerate() {
+        assert_eq!(row, &[Scalar::Integer(index as i64 + 1), Scalar::Decimal(1.0)], "cell K={}", index + 1);
+    }
+}
+
+#[test]
 fn pivot_cross_returns_blank_for_absent_combinations() {
     // Source tuples (East, A) and (West, B): the crossed (East, B) and (West, A) cells do not exist.
     let mut model = DataModel {
