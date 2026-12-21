@@ -937,10 +937,14 @@ fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
     let Some(label) = label.map(str::trim) else {
         return UNKNOWN_ITEM;
     };
+    // A whole label wins even when an earlier member's text equals one of its `|`-separated parts.
+    if let Some(index) = members.iter().take(UNKNOWN_ITEM as usize).position(|member| member.label() == label) {
+        return index as u32;
+    }
     let parts: Vec<&str> = label.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
     for (index, member) in members.iter().enumerate().take(UNKNOWN_ITEM as usize) {
         let text = member.label();
-        if label == text || parts.iter().any(|part| *part == text) {
+        if parts.iter().any(|part| *part == text) {
             return index as u32;
         }
         if let ModelPivotScalar::Number(number) = member
@@ -1083,10 +1087,12 @@ fn axis_item_cache(
                 indexes.push(NO_ITEM);
                 continue;
             }
-            // Outline leaves a repeated ancestor cell blank; recover the preceding leaf's index.
+            // Outline leaves a repeated ancestor cell blank; recover the preceding leaf's index,
+            // except at the deepest field, which resolves its own member (including empty text).
             if !subtotal
                 && blank
                 && layout == ModelPivotLayout::Outline
+                && field + 1 < field_indices.len()
                 && let Some(previous) = previous_leaf.as_ref().and_then(|leaf| leaf.get(field))
             {
                 indexes.push(*previous);
@@ -1142,9 +1148,13 @@ fn axis_item_cache(
 }
 
 /// A report cell's label, trimmed; an empty text cell keeps its empty label so it can resolve a
-/// declared empty-text member, while a missing cell has no label.
+/// declared empty-text member, while an empty cell or a missing cell has no label.
 fn report_label(value: Option<&Value>) -> Option<String> {
-    value.and_then(|value| value.to_text().ok()).map(|text| text.trim().to_string())
+    let value = value?;
+    if matches!(value, Value::Empty) {
+        return None;
+    }
+    value.to_text().ok().map(|text| text.trim().to_string())
 }
 
 /// Data-field index of each physical column header when the values pseudo-field is on the axis.

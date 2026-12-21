@@ -881,6 +881,70 @@ fn outline_subtotal_leading_blank_keeps_later_member_position() {
 }
 
 #[test]
+fn a_whole_label_matches_before_a_separator_part() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.column_fields = vec![field("Products", "Category")];
+    spec.column_members = vec![vec![ModelPivotScalar::Text("A".into()), ModelPivotScalar::Text("A|B".into())]];
+    spec.filters.clear();
+    spec.grand_totals = false;
+    let report = vec![vec![Value::text("Region"), Value::text("A|B")], vec![Value::text("East"), Value::number(10.0)]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<colItems count=\"1\">").nth(1).expect("one column item").split("</colItems>").next().expect("col items end");
+    assert!(body.contains("<i><x v=\"1\"/></i>"), "the whole label A|B names member 1, not part A: {body}");
+}
+
+#[test]
+fn outline_does_not_inherit_for_a_deepest_empty_text_leaf() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Outline;
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::number(10.0)],
+        vec![Value::text(""), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("two body rows").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<i><x v=\"1\"/></i>"), "the deepest empty-text leaf resolves its own member: {body}");
+}
+
+#[test]
+fn omitted_empty_cell_stays_distinct_from_an_empty_text_member() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Sales", "Product")];
+    spec.row_members =
+        vec![vec![ModelPivotScalar::Text("East".into())], vec![ModelPivotScalar::Text("Widget".into()), ModelPivotScalar::Text("".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.row_subtotals = true;
+    spec.subtotal_top = true;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Product"), Value::text("Total Amount")],
+        vec![Value::text("East Total"), Value::Empty, Value::number(30.0)],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+        vec![Value::text("East"), Value::text(""), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"3\">").nth(1).expect("three body rows").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<i t=\"default\"><x/></i>"), "the omitted subtotal field is not a named empty-text member: {body}");
+    assert!(body.contains("<i><x v=\"0\"/><x v=\"1\"/></i>"), "the empty-text leaf names member 1: {body}");
+}
+
+#[test]
 fn an_unresolved_label_path_member_is_refused() {
     let mut spec = spec();
     spec.column_fields.clear();
