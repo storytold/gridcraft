@@ -318,45 +318,11 @@ fn keyword_match(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut 
 
 /// Implicitly surrounds the pattern with `*` so it matches anywhere in the text.
 fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError> {
-    let mut chars: Vec<char> = Vec::with_capacity(pattern.chars().count() + 2);
-    chars.push('*');
-    chars.extend(pattern.to_lowercase().chars());
-    chars.push('*');
-    wildcard_match(&chars, &text.to_lowercase().chars().collect::<Vec<_>>())
-}
-
-/// Greedy wildcard matcher with single-star backtracking: linear in practice, never recursive.
-/// Retry work is capped so a long near-match cannot spend quadratic comparisons in one call.
-const MAX_WILDCARD_MATCH_WORK: usize = 1_000_000;
-
-fn wildcard_match(pattern: &[char], text: &[char]) -> Result<bool, EvalError> {
-    let (mut pattern_index, mut text_index) = (0usize, 0usize);
-    let mut star: Option<(usize, usize)> = None;
-    let mut work = 0usize;
-    while text_index < text.len() {
-        work += 1;
-        if work > MAX_WILDCARD_MATCH_WORK {
-            return Err(EvalError::new("KEYWORDMATCH wildcard match exceeded its work budget"));
-        }
-        // A `*` in the pattern is always a wildcard, even where the text has a literal `*`.
-        if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
-            star = Some((pattern_index, text_index));
-            pattern_index += 1;
-        } else if pattern_index < pattern.len() && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index]) {
-            pattern_index += 1;
-            text_index += 1;
-        } else if let Some((star_pattern, star_text)) = star {
-            pattern_index = star_pattern + 1;
-            text_index = star_text + 1;
-            star = Some((star_pattern, star_text + 1));
-        } else {
-            return Ok(false);
-        }
-    }
-    while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
-        pattern_index += 1;
-    }
-    Ok(pattern_index == pattern.len())
+    // KEYWORDMATCH treats every character except `*` and `?` literally; `wildcard_text_position`
+    // uses `~` as its escape, so double any literal tilde before wrapping the pattern.
+    let escaped = pattern.replace('~', "~~");
+    let wrapped = format!("*{escaped}*");
+    Ok(super::wildcard_text_position(text, &wrapped, 0)?.is_some())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -462,11 +428,17 @@ fn parse_window<'a>(name: &str, exprs: &'a [BoundExpr], rank: bool) -> Result<Wi
                 spec.match_by.extend(inner.iter());
             }
             _ => {
-                // A keyword relation (`RANK(Sales, ORDERBY(...), ...)`) already named the table;
-                // a later positional such as the `Reset` literal must not be evaluated as one.
-                if spec.relation.is_none() && spec.relation_keyword.is_none() {
+                let reset = reset_literal(expr);
+                let has_relation = spec.relation.is_some() || spec.relation_keyword.is_some() || !spec.order.is_empty();
+                if has_relation && reset.is_some() {
+                    if reset != Some(0.0) {
+                        return Err(EvalError::new(format!("{name} cannot reset the rank: no visual hierarchy is available")));
+                    }
+                    // A reset of zero asks for none and is accepted, including after an ORDERBY
+                    // that establishes the inferred relation.
+                } else if spec.relation.is_none() && spec.relation_keyword.is_none() {
                     spec.relation = Some(expr);
-                } else if reset_literal(expr) == Some(0.0) {
+                } else if reset == Some(0.0) {
                     // A reset of zero asks for none and is accepted.
                 } else {
                     // Any other Reset needs a visual parent hierarchy, which this evaluator
@@ -997,7 +969,12 @@ fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: Blank
             }
         },
         (false, false) => {
-            let ordering = total_order(left, right);
+            let ordering = match (left, right) {
+                // Text ordering follows the model collation without a case-sensitive spellout
+                // tiebreak, so `East` and `east` are ties rather than separate ranks.
+                (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+                _ => total_order(left, right),
+            };
             if descending { ordering.reverse() } else { ordering }
         }
     }

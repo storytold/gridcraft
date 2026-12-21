@@ -652,4 +652,10 @@ mod inner {
         let huge = number(eval("STDEVX.P({-1e308, 1e308}, [Value])").expect("STDEVX.P huge"));
         assert!(huge.is_finite() && (huge - 1e308).abs() <= 1e308 * 1e-9, "STDEVX.P huge = {huge}");
     }
+
+    #[test]
+    fn percentile_interpolation_preserves_equal_subnormals() {
+        assert_eq!(eval("PERCENTILEX.INC({5e-324, 5e-324}, [Value], 0.5)"), Ok(Scalar::Decimal(5e-324)));
+        assert_eq!(eval("PERCENTILEX.EXC({5e-324, 5e-324, 5e-324}, [Value], 0.5)"), Ok(Scalar::Decimal(5e-324)));
+    }
 }

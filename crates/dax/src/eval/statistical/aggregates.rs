@@ -476,7 +476,13 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
     let fraction = position - position.floor();
     match (lower, upper) {
         (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
-        _ => Ok(Scalar::Decimal(lower.number() * (1.0 - fraction) + upper.number() * fraction)),
+        _ => {
+            let low = lower.number();
+            let high = upper.number();
+            // `low + (high - low) * fraction` preserves equal endpoints (including subnormals)
+            // where the weighted sum rounds both products to zero.
+            Ok(Scalar::Decimal(if low == high { low } else { low + (high - low) * fraction }))
+        }
     }
 }
 

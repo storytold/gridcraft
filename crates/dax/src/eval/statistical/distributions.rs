@@ -363,7 +363,16 @@ fn expon_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     if lambda <= 0.0 {
         return Err(domain("EXPON.DIST", "Lambda must be positive"));
     }
-    decimal("EXPON.DIST", if cumulative { -(-lambda * x).exp_m1() } else { lambda * (-lambda * x).exp() })
+    decimal(
+        "EXPON.DIST",
+        if cumulative {
+            -(-lambda * x).exp_m1()
+        } else {
+            // Scale in log space so a large lambda and small x do not underflow before `lambda`
+            // is applied to the density.
+            (lambda.ln() - lambda * x).exp()
+        },
+    )
 }
 
 fn norm_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {

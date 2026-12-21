@@ -918,4 +918,36 @@ mod inner {
         let ranks: Vec<&Scalar> = result.rows.iter().map(|row| &row[2]).collect();
         assert_eq!(ranks, vec![&Scalar::Decimal(1.0), &Scalar::Decimal(2.0)]);
     }
+
+    #[test]
+    fn keyword_match_folds_without_splitting_characters() {
+        // `İ` folds to two units, but `?` still consumes the one original character.
+        assert_eq!(scalar("KEYWORDMATCH(\"a?b\", \"aİb\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"a~b\", \"a~b\")"), Scalar::Boolean(true));
+    }
+
+    #[test]
+    fn rank_inferred_relation_accepts_a_zero_reset() {
+        let plain = scalar("SUMX(Sales, RANK(ORDERBY(Sales[Amount])))");
+        assert_eq!(scalar("SUMX(Sales, RANK(ORDERBY(Sales[Amount]), 0))"), plain);
+    }
+
+    #[test]
+    fn rank_text_ordering_uses_folded_ties() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Labels".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Label".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::String("East".into())], vec![Scalar::Integer(2), Scalar::String("east".into())]],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Labels, \"R\", RANK(SKIP, Labels, ORDERBY(Labels[Label]), MATCHBY(Labels[Id])))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(table.column(table.column_index("R").expect("R")), vec![Scalar::Integer(1), Scalar::Integer(1)]);
+    }
 }
