@@ -218,6 +218,18 @@ struct DeferredInk {
     pressure: BTreeMap<String, Vec<u16>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     traces: BTreeMap<String, InkTrace>,
+    /// The picture each deferred key belonged to, so a deleted owner's record cannot later attach
+    /// to a new picture that reuses the same description.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    owners: BTreeMap<String, PendingOwner>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct PendingOwner {
+    sheet: String,
+    id: u32,
+    alt: String,
+    mime: String,
 }
 
 impl InkSheetData {
@@ -732,14 +744,20 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
     {
         let pictures: std::collections::HashSet<String> =
             wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
-        for (key, trace) in deferred.traces {
-            if pictures.contains(&key) && !shape_keys.contains(&key) && !data.traces.contains_key(&key) {
+        let DeferredInk { traces, ink, mut pressure, owners } = deferred;
+        let owner_present = |key: &str| match owners.get(key) {
+            Some(owner) => wb.sheets.iter().any(|sheet| {
+                sheet.name == owner.sheet && sheet.images.iter().any(|img| img.id == owner.id && img.alt == owner.alt && img.mime == owner.mime)
+            }),
+            None => pictures.contains(key),
+        };
+        for (key, trace) in traces {
+            if owner_present(&key) && !shape_keys.contains(&key) && !data.traces.contains_key(&key) {
                 data.traces.insert(key, trace);
             }
         }
-        let mut pressure = deferred.pressure;
-        for (key, mut extras) in deferred.ink {
-            if pictures.contains(&key) && !shape_keys.contains(&key) && !data.ink.contains_key(&key) {
+        for (key, mut extras) in ink {
+            if owner_present(&key) && !shape_keys.contains(&key) && !data.ink.contains_key(&key) {
                 if let Some(list) = pressure.remove(&key) {
                     extras.pressure = Some(list);
                 }
@@ -804,7 +822,7 @@ struct DeferredContext<'a> {
 impl DeferredContext<'_> {
     /// Gives a refused picture whose key collides with a live/promoted stroke a fresh deferred
     /// record, charging it before copying the trace/extras.
-    fn defer_fresh(&mut self, key: &str, image: &mut Image, cost: usize) -> Result<(), IoError> {
+    fn defer_fresh(&mut self, key: &str, image: &mut Image, cost: usize) -> Result<String, IoError> {
         let fresh =
             fresh_shape_key(self.used, |k| self.traces.contains_key(k) || self.picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
         add_deferred_record(self.deferred_keys, self.promoted_keys, self.deferred_output, self.output_records, &fresh, cost)?;
@@ -817,7 +835,7 @@ impl DeferredContext<'_> {
             self.ink.insert(fresh.clone(), extras);
         }
         image.alt = fallback_descr(&fresh);
-        Ok(())
+        Ok(fresh)
     }
 }
 
@@ -964,6 +982,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut deferred_output = 0usize;
     let mut over_serialized = false;
     let mut over_trace_bytes = false;
+    let mut deferred_owners: BTreeMap<String, PendingOwner> = BTreeMap::new();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         if traces.is_empty() || sheet.images.is_empty() {
@@ -996,7 +1015,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let collides = live_keys.contains(&key) || promoted_keys.contains(&key);
-                if collides {
+                let deferred_key = if collides {
                     // Charge before cloning so repeated pictures naming a live/promoted key cannot
                     // grow memory past the budget.
                     let cost = deferred_record_bytes(trace, extras);
@@ -1010,12 +1029,21 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                         deferred_output: &mut deferred_output,
                         output_records,
                     };
-                    deferred.defer_fresh(&key, &mut image, cost)?;
-                } else if !already_deferred {
-                    used.insert(key.clone());
-                    let cost = deferred_record_bytes(trace, extras);
-                    add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, cost)?;
-                }
+                    deferred.defer_fresh(&key, &mut image, cost)?
+                } else {
+                    if !already_deferred {
+                        used.insert(key.clone());
+                        let cost = deferred_record_bytes(trace, extras);
+                        add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, cost)?;
+                    }
+                    key.clone()
+                };
+                deferred_owners.entry(deferred_key).or_insert_with(|| PendingOwner {
+                    sheet: sheet.name.clone(),
+                    id: image.id,
+                    alt: image.alt.clone(),
+                    mime: image.mime.clone(),
+                });
                 recovery_warning(&mut outcome, &mut over_serialized, too_many_output, || {
                     format!(
                         "the GridCraft ink sheet's traced fallback pictures would exceed the {MAX_INK_SHEET_BYTES}-byte record budget; the pictures past it were kept as pictures"
@@ -1102,6 +1130,9 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
         if trace.is_none() && extras.is_none() {
             continue;
         }
+        if let Some(owner) = deferred_owners.remove(&key) {
+            deferred.owners.insert(key.clone(), owner);
+        }
         let cost = trace.as_ref().map_or(0, |t| recovery_bytes(t, extras.as_ref()));
         deferred_bytes = deferred_bytes.saturating_add(cost).saturating_add(512);
         if deferred_bytes > deferred_limit {
@@ -1133,7 +1164,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                     }
                 }
             }
-            deferred.ink.insert(key, extras);
+            deferred.ink.insert(key.clone(), extras);
         }
     }
     if !deferred.traces.is_empty() || !deferred.ink.is_empty() {

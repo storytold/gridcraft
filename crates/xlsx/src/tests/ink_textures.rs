@@ -739,6 +739,39 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
     assert_eq!(wb.sheets[0].images[0].id, 2);
 }
 
+/// A deferred trace is bound to its original picture: deleting the owner and inserting a new
+/// picture with the same description must not make the old trace replace the new picture.
+#[test]
+fn a_deferred_record_does_not_attach_to_a_new_picture_after_owner_removal() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let image = |id| Image { id, anchor, data: Arc::new(png_payload(4, 1, 1)), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    Arc::make_mut(&mut wb.sheets[0]).images.push(image(1));
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("deferred");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    // Delete the owner sheet and introduce a different picture reusing the description.
+    wb.sheets.clear();
+    let mut replacement = Sheet::new("Replacement");
+    replacement.images.push(image(2));
+    wb.sheets.push(Arc::new(replacement));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let (back, _) = read_xlsx(&bytes).expect("reads");
+    assert_eq!(back.sheets.len(), 1);
+    assert!(back.sheets[0].shapes.is_empty(), "the retired trace does not replace the new picture");
+    assert_eq!(back.sheets[0].images.len(), 1, "the replacement picture stays a picture");
+}
+
 /// Repeated pictures naming one key share one deferred record instead of cloning it per picture.
 #[test]
 fn repeated_refused_pictures_share_one_deferred_record() {
