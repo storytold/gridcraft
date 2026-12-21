@@ -644,14 +644,20 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
         let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
         let (cx, cy) = (flat.0 + flat.2 / 2.0, flat.1 + flat.3 / 2.0);
-        let mut corners = [[left, flat.1], [left + widest, flat.1], [left + widest, flat.1 + height], [left, flat.1 + height]];
-        for [px, py] in &mut corners {
-            let (dx, dy) = (*px - cx, *py - cy);
-            (*px, *py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
-            x0 = x0.min(*px);
-            y0 = y0.min(*py);
-            x1 = x1.max(*px);
-            y1 = y1.max(*py);
+        let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
+        let corners = [[left, flat.1], [left + widest, flat.1], [left + widest, flat.1 + height], [left, flat.1 + height]];
+        for [px, py] in corners {
+            // The drawn text is camera-projected, then shape-rotated.
+            let [qx, qy] = match camera {
+                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [px, py],
+            };
+            let (dx, dy) = (qx - cx, qy - cy);
+            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
         }
     }
     let reach = if shp.format.three_d.is_some() {
