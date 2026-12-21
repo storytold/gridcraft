@@ -233,11 +233,13 @@ impl FilterContext {
                 })
                 .collect();
             if projected.is_empty() {
-                // An empty replacement (no value matches anywhere) or an empty KEEPFILTERS
-                // intersection is a valid empty selection; keep the untouched coordinates.
-                if intersection || keys.is_empty() {
-                    tuple_filter.columns.remove(position);
-                    tuple_filter.tuples = tuple_filter
+                // An empty replacement (no value matches anywhere), an empty KEEPFILTERS
+                // intersection, or a disjoint replacement is only invalid if the completed
+                // context still admits rows outside the proof; keep an empty proof and let final
+                // validation decide. Untouched coordinates are preserved when there are no keys.
+                tuple_filter.columns.remove(position);
+                tuple_filter.tuples = if intersection || keys.is_empty() {
+                    tuple_filter
                         .tuples
                         .iter()
                         .map(|tuple| {
@@ -247,10 +249,11 @@ impl FilterContext {
                             }
                             coordinates
                         })
-                        .collect();
-                    continue;
-                }
-                return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                continue;
             }
             tuple_filter.columns.remove(position);
             tuple_filter.tuples = projected;
