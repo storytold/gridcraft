@@ -312,8 +312,6 @@ fn preview_command_blocked(id: &str) -> bool {
             | "window.close"
             | "ui.window.close"
             | "file.close"
-            | "file.open"
-            | "file.new"
             | "app.quit"
     )
 }
