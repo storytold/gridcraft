@@ -1403,6 +1403,9 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, format!("measure `{final_name}` has a circular dependency through its formula")));
     }
     let mut explicit = Vec::new();
+    if p.get("new_name").is_some() {
+        explicit.push(ExplicitModel::MeasureName(final_name.clone()));
+    }
     if p.get("formula").is_some() {
         explicit.push(ExplicitModel::MeasureFormula(final_name.clone()));
     }

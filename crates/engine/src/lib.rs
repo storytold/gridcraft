@@ -1151,6 +1151,7 @@ impl Session {
                     continue;
                 }
                 let extra = match target {
+                    daxstate::ExplicitModel::MeasureName(name) => daxstate::explicit_measure_name_change(&before, after, name),
                     daxstate::ExplicitModel::MeasureFormula(name) => daxstate::explicit_measure_formula_change(&before, after, name),
                     daxstate::ExplicitModel::MeasureFormat(name) => daxstate::explicit_measure_format_change(&before, after, name),
                     daxstate::ExplicitModel::ColumnType { table, column } => daxstate::explicit_column_type_change(&before, after, table, column),

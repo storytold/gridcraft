@@ -923,6 +923,7 @@ pub(crate) fn load_metadata_change(before: &ModelMetadata, after: &ModelMetadata
 /// An explicit model field a command assigned, recorded even when the value did not change.
 #[derive(Clone, Debug)]
 pub(crate) enum ExplicitModel {
+    MeasureName(String),
     MeasureFormula(String),
     MeasureFormat(String),
     ColumnType { table: String, column: String },
@@ -953,6 +954,7 @@ impl Change {
         match (&self.key, target) {
             (Key::MeasureFormula(name), ExplicitModel::MeasureFormula(target)) => name.eq_ignore_ascii_case(target),
             (Key::MeasureFormat(name), ExplicitModel::MeasureFormat(target)) => name.eq_ignore_ascii_case(target),
+            (Key::Measure(name), ExplicitModel::MeasureName(target)) => name.eq_ignore_ascii_case(target),
             (Key::ColumnType(table, column), ExplicitModel::ColumnType { table: target_table, column: target_column }) => {
                 table.eq_ignore_ascii_case(target_table) && column.eq_ignore_ascii_case(target_column)
             }
@@ -983,6 +985,15 @@ impl Change {
             _ => false,
         }
     }
+}
+
+/// Records an explicitly assigned measure name even when the assignment left the same name.
+pub(crate) fn explicit_measure_name_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
+    let before = before.as_ref()?;
+    let at = after.measure_index(name)?;
+    let was = before.measures.get(at)?;
+    let is = after.measures.get(at)?;
+    Some(Change::new(Key::Measure(name.to_ascii_lowercase()), Entity::Measure(Some(was.clone())), Entity::Measure(Some(is.clone())), at))
 }
 
 /// Records an explicitly assigned measure formula even when its value did not change: the write's
