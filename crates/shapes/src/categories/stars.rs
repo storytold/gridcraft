@@ -118,25 +118,47 @@ const ELLIPSE_RIBBON: [[f32; 2]; 24] = [
     [0.125, 0.42],
 ];
 
-/// Left-right ribbon: a horizontal band pinched by a raised centre knot.
-const LEFT_RIGHT_RIBBON: [[f32; 2]; 16] = [
-    [0.0, 0.18],
-    [0.36, 0.10],
-    [0.42, 0.10],
-    [0.42, 0.02],
-    [0.58, 0.02],
-    [0.58, 0.10],
-    [0.64, 0.10],
-    [1.0, 0.18],
-    [1.0, 0.82],
-    [0.64, 0.90],
-    [0.58, 0.90],
-    [0.58, 0.98],
-    [0.42, 0.98],
-    [0.42, 0.90],
-    [0.36, 0.90],
-    [0.0, 0.82],
-];
+/// `leftRightRibbon` from the ECMA-376 default guides: a banner pinched by a centre knot,
+/// with two sampled fold arcs and the fold strokes.
+fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
+    let ss = w.min(h);
+    let (hc, vc, r, b) = (w / 2.0, h / 2.0, w, h);
+    let wd32 = w * 3.0 / 32.0;
+    let (a1, a2, a3) = (50000.0f32, 50000.0f32, 16667.0f32);
+    let w1 = hc - wd32;
+    let a2 = a2.min(100000.0 * w1 / ss.max(f32::EPSILON));
+    let x1 = ss * a2 / 100000.0;
+    let x4 = r - x1;
+    let dy1 = h * a1 / 200000.0;
+    let dy2 = h * a3 / -200000.0;
+    let ly1 = vc + dy2 - dy1;
+    let ry4 = vc + dy1 - dy2;
+    let ly2 = ly1 + dy1;
+    let ry3 = b - ly2;
+    let ly4 = ly2 * 2.0;
+    let ry1 = b - ly4;
+    let ly3 = ly4 - ly1;
+    let ry2 = b - ly3;
+    let h_r = a3 * ss / 400000.0;
+    let x2 = hc - wd32;
+    let x3 = hc + wd32;
+    let y1 = ly1 + h_r;
+    let y2 = ry2 - h_r;
+    let mut outline = vec![[0.0, ly2], [x1, 0.0], [x1, ly1], [hc, ly1]];
+    append_arc(&mut outline, wd32, h_r, 270.0, 180.0, 16);
+    append_arc(&mut outline, wd32, h_r, 270.0, -180.0, 16);
+    outline.extend([[x4, ry2], [x4, ry1], [r, ry3], [x4, b], [x4, ry4], [hc, ry4]]);
+    append_arc(&mut outline, wd32, h_r, 90.0, 90.0, 16);
+    outline.extend([[x2, ly3], [x1, ly3], [x1, ly4]]);
+    let mut fold = arc_from([x3, y1], wd32, h_r, 0.0, 90.0, 16);
+    fold.extend_from_slice(&arc_from(*fold.last().expect("fold arc"), wd32, h_r, 270.0, -180.0, 16)[1..]);
+    fold.push([x3, ry2]);
+    let mut paths = polygon(outline);
+    paths.push(Path { points: fold, closed: false, hole: false });
+    paths.push(Path { points: vec![[x2, y2], [x2, ly3]], closed: false, hole: false });
+    paths.push(Path { points: vec![[x3, y1], [x3, ry2]], closed: false, hole: false });
+    paths
+}
 
 pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
     match preset {
@@ -158,7 +180,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Ribbon2 => ribbon(w, h, false, true),
         ShapePreset::EllipseRibbon => ribbon(w, h, true, false),
         ShapePreset::EllipseRibbon2 => ribbon(w, h, true, true),
-        ShapePreset::LeftRightRibbon => polygon(normalised(&LEFT_RIGHT_RIBBON, w, h, false)),
+        ShapePreset::LeftRightRibbon => left_right_ribbon(w, h),
 
         ShapePreset::VerticalScroll => vertical_scroll(w, h),
         ShapePreset::HorizontalScroll => horizontal_scroll(w, h),
@@ -333,6 +355,16 @@ mod tests {
 
     fn stars_and_banners() -> impl Iterator<Item = ShapePreset> {
         ShapePreset::ALL.iter().copied().filter(|p| p.category() == Category::StarsAndBanners)
+    }
+
+    #[test]
+    fn left_right_ribbon_uses_the_default_guides() {
+        let paths = geometry(ShapePreset::LeftRightRibbon, 100.0, 100.0);
+        assert_eq!(paths.len(), 4, "outline, one fold arc and two fold strokes");
+        assert!(paths[0].closed);
+        assert!(paths[0].points[0][0].abs() < 0.01);
+        assert!((paths[0].points[0][1] - 41.6665).abs() < 0.05, "native start y: {}", paths[0].points[0][1]);
+        assert!(paths[1..].iter().all(|path| !path.closed));
     }
 
     #[test]
