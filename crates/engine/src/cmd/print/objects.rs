@@ -177,8 +177,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     // those in print too, including when it lies exactly on a page band's top edge. Closed shapes
     // with a zero extent still contribute nothing and stay out.
     let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
-        // Top-inclusive, bottom-exclusive: a zero-height line on a band edge prints on one page.
-        let vertical = if thin_line { r.1 < sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
+        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
         r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && vertical
     };
     let place = |r: (f64, f64, f64, f64)| {
@@ -211,21 +210,13 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .shapes
         .iter()
         .map(|shp| {
-            let r = anchor_rect(sh, &shp.anchor);
-            let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-            if !visible(print_bounds(shp, r, b.scale, b.k), thin) {
-                return 0;
-            }
-            required_text_room(shp, place(r).2, b.scale, b.k)
+            let w = place(anchor_rect(sh, &shp.anchor)).2;
+            required_text_room(shp, w, b.scale, b.k)
         })
         .sum();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        // A rotated camera projects the card and letters outside the anchor, so judge the shape
-        // by its projected bounds; a shape whose projection cannot reach the page still skips.
-        let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-        let shown = visible(print_bounds(shp, r, b.scale, b.k), thin);
-        if !shown {
+        if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -314,9 +305,8 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
 
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32), reserve: &mut usize) {
     let fill = rgb_of(shp.fill, wb);
-    // Authored width in points, else the default outline; zero stays a visible hairline.
-    let stroke_w = shp.format.stroke_width_pt().map_or((0.75 * b.k).max(0.25), |w| (w as f32 * b.scale).max(0.25));
-    let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, stroke_w));
+    let line_width = shp.format.stroke_width_pt().map(|width| width as f32 * b.scale);
+    let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, line_width.unwrap_or(0.75 * b.k).max(0.25)));
     let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -324,9 +314,6 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (dx, dy) = (px - cx, py - cy);
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
-    // A replacement card fills the projected boundary, so its outline waits until after the card.
-    type ProjectedStroke = (Vec<[f32; 2]>, ([u8; 3], f32));
-    let mut projected_stroke: Option<ProjectedStroke> = None;
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
@@ -343,40 +330,20 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         }
         ShapeKind::Line | ShapeKind::Arrow if shp.format.no_line => {}
         ShapeKind::Line | ShapeKind::Arrow => {
-            // `no_line` hides the outline on the canvas; print must hide it and the arrowhead too.
-            if !shp.format.no_line {
-                let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
-                let [x0, y0] = turn([x, y]);
-                let [x1, y1] = turn([x + w, y + h]);
-                pg.stroke_line(x0, y0, x1, y1, (1.0 * b.k).max(0.3), c);
-                if shp.kind == ShapeKind::Arrow {
-                    let ang = h.atan2(w);
-                    let al = 8.0 * b.k;
-                    let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
-                    pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
-                }
+            let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
+            let [x0, y0] = turn([x, y]);
+            let [x1, y1] = turn([x + w, y + h]);
+            pg.stroke_line(x0, y0, x1, y1, line_width.unwrap_or(b.k).max(0.3), c);
+            if shp.kind == ShapeKind::Arrow {
+                let ang = h.atan2(w);
+                let al = 8.0 * b.k;
+                let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
+                pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
             }
         }
         _ => {
-            // A card (zero-depth or extruded) paints its own face later: painting the flat face
-            // here too leaves a duplicate under it. Its configured outline prints on the card
-            // boundary instead, after the face. A text frame with no card keeps its flat face.
-            let rotation = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
-            let frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
-            let card = shp.format.three_d.is_some() && (fill.is_some() || !frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
-            let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-            if card {
-                if let Some(stroke) = line {
-                    let pts = match rotation {
-                        Some(rot) => pts.map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z)))),
-                        None => pts.map(turn),
-                    };
-                    projected_stroke = Some((pts.to_vec(), stroke));
-                }
-            } else {
-                let pts = pts.map(turn);
-                pg.polygon(&pts, fill, line);
-            }
+            let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
+            pg.polygon(&pts, fill, line);
         }
     }
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
@@ -385,31 +352,23 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
-    // This shape's own required text stays reserved until its last line is drawn, so the first
-    // line's decorative copies cannot spend the room a later line of the same shape needs.
-    let own_room = required_text_room(shp, w, b.scale, b.k);
+    // This shape's own required text is drawn below, so only later shapes still need the reserve.
+    *reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
     let mut card_front = None;
     if let Some(td) = card {
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
         // The card's face exists at every depth, an explicit 0 included.
         card_front = Some(base);
-        // The accepted depth, not a cap: the canvas draws it too. `text_extrusion` bounds the
-        // decorative work with its step and content-room budget instead.
-        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).max(0.0);
+        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {
-            *q = rotate_card(*q, [cx, cy], (rx, ry, rz));
+            *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
         }
-        // The shape's own rotation is applied to the extruded faces, not before they are extruded:
-        // the extruder's depth offset is view-space, so rotating first would turn the offset too.
-        draw_card_3d(pg, td, base, depth, &outline, &turn);
-    }
-    if let Some((pts, stroke)) = projected_stroke {
-        pg.polygon(&pts, None, Some(stroke));
+        let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
+        draw_card_3d(pg, td, base, depth, rotated, &outline);
     }
     if shp.text.is_empty() {
-        *reserve = reserve.saturating_sub(own_room);
         return;
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
@@ -450,12 +409,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     };
     // The configured outline colour, when both the colour and the copies exist: the hollow
     // front styling below applies only while these copies will draw.
-    // The writer gives a 3-D WordArt a text outline when it has none (Excel needs it to extrude
-    // the letters), so print uses that effective outline too rather than solid text.
-    let outline = fm
-        .text_outline
-        .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
-        .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
+    let outline = fm.text_outline.and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -497,44 +451,35 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let off = (size * 0.06).max(0.5);
             pg.text_transformed_artifact(at(off, off), size, font, sc, &l.text, l.direction);
         }
-        // A 3-D WordArt's letters are hollow only while the outline draws them: the front text is
-        // then the card colour inside it, as Excel paints a:noFill run text.
-        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
-        // WordArt's text outline: eight filled copies as on screen under a card, but a stroked run
-        // when there is no card — the copies' filled glyphs would paint the hollow interiors.
+        // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
+        // directions by half the outline width, under the filled text.
         if let Some((oc, ow)) = &outline {
-            let width = (*ow * b.scale).clamp(0.25, 20.0);
-            if hollow && card_front.is_none() {
-                pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, (*oc, width), &l.text, l.direction);
-            } else {
-                let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
-                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                    pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
-                }
+            let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
             }
         }
+        // A 3-D WordArt's letters are hollow only while the outline copies draw them: the front
+        // text is then the card colour inside those copies, as Excel paints a:noFill run text.
         // Without an outline — and for every other shape — the configured colour keeps the text
         // visible instead of disappearing into the card.
+        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
         // With no card there is nothing opaque to put inside the hollow letters: leave their
         // interior unpainted so the cell behind shows through, as Excel's a:noFill run text does.
-        match (hollow, card_front) {
-            // Keep one logical (non-artifact) run for extraction without painting over the cell.
-            (true, None) => pg.text_transformed_invisible(at(0.0, 0.0), size, font, &l.text, l.direction),
-            (true, Some(base)) => pg.text_transformed(at(0.0, 0.0), size, font, base, &l.text, l.direction),
-            (false, _) => pg.text_transformed(at(0.0, 0.0), size, font, color, &l.text, l.direction),
+        let front = if hollow { card_front } else { Some(color) };
+        if let Some(front) = front {
+            pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
         }
         yy += size * 1.2;
     }
-    *reserve = reserve.saturating_sub(own_room);
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, outline: &[[f32; 2]], turn: &impl Fn([f32; 2]) -> [f32; 2]) {
+fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]]) {
     if depth <= 0.0 {
-        // The face exists at every depth: paint it even when it is flat (a fallback card with an
-        // automatic fill has no flat polygon of its own).
-        let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
-        pg.polygon(&face, Some(base), None);
+        if rotated {
+            pg.polygon(outline, Some(base), None);
+        }
         return;
     }
     let (shape, scene) = drawing_3d(td);
@@ -551,7 +496,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     let mut rim = Vec::new();
     for face in mesh.faces {
         if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
-            let pts: Vec<[f32; 2]> = points.iter().map(|q| turn([q[0] as f32, q[1] as f32])).collect();
+            let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
             if d > 0.0 && d < 1.0 {
                 rim.push((pts, fill));
             } else {
@@ -581,121 +526,8 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    // A 3-D WordArt always draws the effective outline, even when none is stored. With no card it
-    // is one stroked run; with a card, eight filled copies as on screen.
-    let wordart_3d = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some();
-    let outlined = fm.text_outline.is_some() || wordart_3d;
-    let frame = fm.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
-    let card = shp.format.three_d.is_some() && (!frame || !matches!(shp.fill, gridcraft_model::Color::Auto));
-    // Only a hollow WordArt without a card is one stroked run; every other outlined text draws
-    // the eight filled copies.
-    let outline_copies = if outlined { if wordart_3d && !card { 1 } else { 8 } } else { 0 };
-    let copies = 1 + usize::from(fm.text_shadow.is_some()) + outline_copies;
+    let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(fm.text_outline.is_some());
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
-}
-
-/// The sheet-space AABB of a 3-D shape's projected card, or `None` without a camera rotation.
-fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
-    let rot = shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref()?;
-    if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
-        return None;
-    }
-    let (cx, cy) = ((x + w / 2.0) as f32, (y + h / 2.0) as f32);
-    let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
-    let (sn, cs) = angle.sin_cos();
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for q in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-        let p = rotate_card([q[0] as f32, q[1] as f32], [cx, cy], (rot.x, rot.y, rot.z));
-        let (dx, dy) = (p[0] - cx, p[1] - cy);
-        let p = [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs];
-        (min_x, min_y) = (min_x.min(p[0]), min_y.min(p[1]));
-        (max_x, max_y) = (max_x.max(p[0]), max_y.max(p[1]));
-    }
-    Some((f64::from(min_x), f64::from(min_y), f64::from(max_x - min_x), f64::from(max_y - min_y)))
-}
-
-/// The bounds a shape can paint into: its camera-projected card (or anchor) grown by the
-/// extrusion reach, which exists with or without a camera rotation.
-fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f32, k: f32) -> (f64, f64, f64, f64) {
-    let projected = projected_bounds(shp, r).unwrap_or(r);
-    // A non-replaced shape still paints its shape-rotated flat face, which the projected card
-    // does not cover.
-    let flat = rotated_flat_bounds(shp, r);
-    let (mut x0, mut y0) = (projected.0.min(flat.0), projected.1.min(flat.1));
-    let (mut x1, mut y1) = ((projected.0 + projected.2).max(flat.0 + flat.2), (projected.1 + projected.3).max(flat.1 + flat.3));
-    // Unwrapped text paints past the anchor; the cull has to see the same measured extent.
-    if shp.format.no_wrap && !shp.text.is_empty() && shp.kind != ShapeKind::Equation {
-        let fm = &shp.format;
-        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * 96.0 / 72.0;
-        let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        // `no_wrap` still wraps at the renderer's 1,000,000 page points; in this function's sheet
-        // units that limit is `k` larger. Measure the lines the renderer would draw, not just the
-        // newline-delimited ones.
-        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0 / k, TextDirection::Auto);
-        let mut widest = 0.0f32;
-        for line in &wrapped {
-            widest = widest.max(gridcraft_pdf::text_width_with_direction(font, size, &line.text, TextDirection::Auto));
-        }
-        let lines = wrapped.len() as f64;
-        let widest = f64::from(widest);
-        let height = lines * f64::from(size) * 1.2;
-        // The renderer positions text from the *unrotated* anchor rectangle, with its padding,
-        // alignment and vertical anchor; rotate that box, not the rotated AABB.
-        let text_box = shp.kind == ShapeKind::TextBox;
-        let pad = 2.0;
-        let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
-        let left = match align {
-            gridcraft_model::ShapeTextAlign::Left => r.0 + pad,
-            gridcraft_model::ShapeTextAlign::Center => r.0 + (r.2 - widest) / 2.0,
-            gridcraft_model::ShapeTextAlign::Right => r.0 + r.2 - pad - widest,
-        };
-        let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
-        let top = match anchor {
-            gridcraft_model::ShapeTextAnchor::Top => r.1 + pad,
-            gridcraft_model::ShapeTextAnchor::Middle => r.1 + (r.3 - height) / 2.0,
-            gridcraft_model::ShapeTextAnchor::Bottom => r.1 + r.3 - pad - height,
-        };
-        let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
-        let (sn, cs) = angle.sin_cos();
-        let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
-        let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
-        for [px, py] in corners {
-            // The drawn text is camera-projected, then shape-rotated.
-            let [qx, qy] = match camera {
-                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
-                None => [px, py],
-            };
-            let (dx, dy) = (qx - cx, qy - cy);
-            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
-            x0 = x0.min(qx);
-            y0 = y0.min(qy);
-            x1 = x1.max(qx);
-            y1 = y1.max(qy);
-        }
-    }
-    let reach = if shp.format.three_d.is_some() {
-        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
-        f64::from(depth.abs() * 1.1)
-    } else {
-        0.0
-    };
-    (x0 - reach, y0 - reach, x1 - x0 + reach * 2.0, y1 - y0 + reach * 2.0)
-}
-
-/// The AABB of the shape-rotated (not camera-projected) flat rectangle.
-fn rotated_flat_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
-    let (sn, cs) = angle.sin_cos();
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-        let (dx, dy) = (px - cx, py - cy);
-        let (px, py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
-        (min_x, min_y) = (min_x.min(px), min_y.min(py));
-        (max_x, max_y) = (max_x.max(px), max_y.max(py));
-    }
-    (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
@@ -743,8 +575,7 @@ struct TextExtrusion {
 
 fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
     use craft_drawingml::chart3d::render;
-    // The accepted depth, as the card and canvas draw it; the step cap bounds the copy count.
-    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).max(0.0);
+    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).clamp(0.0, 200.0);
     if depth <= 0.0 {
         return None;
     }
@@ -831,68 +662,8 @@ mod tests {
         };
         let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
         shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
-        // A 3-D format plus an explicit fill makes a card, so the outline is eight filled copies.
-        shp.format.three_d = Some(gridcraft_model::Shape3d::default());
-        shp.fill = gridcraft_model::Color::Rgb(0x112233);
         shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
         let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
         assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
-        // A hollow WordArt with no card is one stroked run, not eight fills.
-        let mut hollow = shp.clone();
-        hollow.fill = gridcraft_model::Color::Auto;
-        let stroked = required_text_room(&hollow, 200.0, 1.0, 1.0);
-        assert!(stroked < decorated, "a stroked outline reserves less than eight filled copies");
-    }
-
-    #[test]
-    fn unrotated_3d_bounds_include_the_extrusion_reach() {
-        let mut shp = gridcraft_model::Shape {
-            id: 1,
-            kind: ShapeKind::WordArt,
-            anchor: gridcraft_model::Anchor::default(),
-            fill: gridcraft_model::Color::Auto,
-            line: gridcraft_model::Color::Auto,
-            text: "A".into(),
-            format: gridcraft_model::ShapeFormat::default(),
-            rotation: 0.0,
-            math: Default::default(),
-        };
-        let r = (0.0, 0.0, 10.0, 10.0);
-        assert_eq!(print_bounds(&shp, r, 1.0, 1.0), r, "no 3-D, no reach");
-        shp.format.three_d =
-            Some(gridcraft_model::Shape3d { format: gridcraft_model::Sp3d { extrusion_height: Some(100.0), ..Default::default() }, scene: None });
-        let b = print_bounds(&shp, r, 1.0, 1.0);
-        assert_eq!((b.0, b.1), (-110.0, -110.0), "an unrotated extrusion still reaches 110 units");
-        assert_eq!((b.2, b.3), (230.0, 230.0), "both sides of the anchor grow by the reach");
-    }
-
-    #[test]
-    fn text_extrusion_uses_the_accepted_depth() {
-        let td = gridcraft_model::Shape3d { format: gridcraft_model::Sp3d { extrusion_height: Some(300.0), ..Default::default() }, scene: None };
-        let ext = text_extrusion(&td, [0, 0, 0], 1.0).expect("a positive depth extrudes");
-        assert_eq!(ext.dy, 300.0, "the accepted depth is not capped");
-        assert_eq!(ext.dx, 105.0);
-        assert_eq!(ext.steps, 24, "the step cap bounds the copy count");
-    }
-
-    #[test]
-    fn flat_face_bounds_cover_a_rotated_rectangle() {
-        let shp = gridcraft_model::Shape {
-            id: 1,
-            kind: ShapeKind::Rectangle,
-            anchor: gridcraft_model::Anchor::default(),
-            fill: gridcraft_model::Color::Auto,
-            line: gridcraft_model::Color::Auto,
-            text: String::new(),
-            format: gridcraft_model::ShapeFormat::default(),
-            rotation: 45.0,
-            math: Default::default(),
-        };
-        let b = rotated_flat_bounds(&shp, (0.0, 0.0, 40.0, 40.0));
-        assert!((b.2 - 40.0 * 2f64.sqrt()).abs() < 0.01 && (b.3 - 40.0 * 2f64.sqrt()).abs() < 0.01, "rotated AABB: {b:?}");
-        // The unrotated shape keeps the anchor rectangle.
-        let mut flat = shp.clone();
-        flat.rotation = 0.0;
-        assert_eq!(rotated_flat_bounds(&flat, (5.0, 6.0, 40.0, 20.0)), (5.0, 6.0, 40.0, 20.0));
     }
 }
