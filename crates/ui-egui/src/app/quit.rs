@@ -30,8 +30,7 @@ impl SheetApp {
         }
         if self.has_script_draft() {
             if let Some(window) = self.parked_window_with_script_draft() {
-                self.enter_window(window);
-                self.show_window(window);
+                self.show_script_draft_window(window);
             }
             self.alert("Save or discard the Office Scripts draft before closing.".into());
             return CloseDecision::Hold;
@@ -92,8 +91,7 @@ impl SheetApp {
                 // it without this (or a later) question.
                 if self.has_script_draft() {
                     if let Some(window) = self.parked_window_with_script_draft() {
-                        self.enter_window(window);
-                        self.show_window(window);
+                        self.show_script_draft_window(window);
                     }
                     self.alert("Save or discard the Office Scripts draft before closing.".into());
                     return false;
@@ -243,10 +241,18 @@ impl SheetApp {
     /// macro step editor ask about its unsaved steps, then asks about each unsaved workbook in its
     /// window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
+    /// Brings a window holding a script draft forward, including when it is hidden: the refusal's
+    /// alert belongs to it, so the person can settle the draft.
+    fn show_script_draft_window(&mut self, window: u64) {
+        self.enter_window(window);
+        self.show_window(window);
+        self.session.unhide_window(window);
+        self.bring_forward = true;
+    }
+
     pub fn request_quit(&mut self, ctx: &egui::Context) {
         if let Some(window) = self.parked_window_with_script_draft() {
-            self.enter_window(window);
-            self.show_window(window);
+            self.show_script_draft_window(window);
             self.alert("Save or discard the Office Scripts draft before quitting.".into());
             return;
         }
