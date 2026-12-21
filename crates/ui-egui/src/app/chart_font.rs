@@ -26,9 +26,9 @@ impl SheetApp {
     }
 
     /// The rendered default size for a chart text role, shared with Home's size controls.
-    fn chart_font_default_size(role: &str) -> f32 {
+    fn chart_font_default_size(role: &str, height: f32) -> f32 {
         match role {
-            "title" => 14.0,
+            "title" => 14.0f32.min(height * 0.12).max(4.0),
             "x_axis_title" | "y_axis_title" => 10.0,
             _ => 9.0,
         }
@@ -39,7 +39,7 @@ impl SheetApp {
         let doc = self.session.active()?;
         let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut style = if data_labels { chart.format.data_label_style() } else { chart.format.text_style(role) };
-        style.size.get_or_insert(Self::chart_font_default_size(role));
+        style.size.get_or_insert(Self::chart_font_default_size(role, chart.anchor.height));
         style.name.get_or_insert(doc.wb.theme.minor_font.clone());
         Some(style)
     }
@@ -109,8 +109,9 @@ impl SheetApp {
             "home.italic" => style.italic = Some(p["on"].as_bool().unwrap_or(!current.italic.unwrap_or(false))),
             "home.increaseFontSize" | "home.decreaseFontSize" => {
                 style.size = Some(
-                    (current.size.unwrap_or(Self::chart_font_default_size(role)) + if command == "home.increaseFontSize" { 1.0 } else { -1.0 })
-                        .clamp(1.0, 144.0),
+                    (current.size.unwrap_or(Self::chart_font_default_size(role, chart.anchor.height))
+                        + if command == "home.increaseFontSize" { 1.0 } else { -1.0 })
+                    .clamp(1.0, 144.0),
                 )
             }
             _ => return Some(Err("This text decoration is not supported for charts yet.".into())),

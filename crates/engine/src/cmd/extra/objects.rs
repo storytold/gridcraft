@@ -33,8 +33,13 @@ pub(super) fn shape_fill(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn shape_outline(s: &mut Session, p: &Json) -> Result<Json> {
-    let color = str_param(p, "color").and_then(Color::from_hex).unwrap_or_default();
-    with_shape(s, p, |sh| sh.line = color)
+    let color = str_param(p, "color").and_then(Color::from_hex);
+    with_shape(s, p, |sh| {
+        sh.line = color.unwrap_or_default();
+        if color.is_some() {
+            sh.format.no_line = false;
+        }
+    })
 }
 
 fn with_shape(s: &mut Session, p: &Json, f: impl FnOnce(&mut Shape)) -> Result<Json> {
