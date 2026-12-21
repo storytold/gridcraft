@@ -934,6 +934,13 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             pts.push(p);
         }
         ctx.line(pts.clone(), s.color, 2.0);
+        // Base markers are part of the series styling and are drawn before the style pass; point
+        // replacements follow it.
+        if let Some(m) = points::base_mark(chart, si, 3.5, s.color) {
+            for at in pts.iter().take(ncat) {
+                points::draw_mark(ctx, *at, &m);
+            }
+        }
         // The base radar line takes the series line style before point-specific segments and
         // markers, so point format still wins over the series style.
         style_series(ctx, from, chart.format.series.get(&si), s.color);

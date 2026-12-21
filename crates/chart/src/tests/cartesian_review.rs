@@ -447,3 +447,15 @@ fn a_width_only_point_override_thickens_its_segment() {
         "the point's width applies while its colour stays inherited"
     );
 }
+
+#[test]
+fn a_radar_series_marker_reaches_the_plot() {
+    let mut c = plain(ChartKind::Radar);
+    c.format.series.insert(0, ChartSeriesFormat { marker: Some("square".into()), ..Default::default() });
+    let d = data(ChartKind::Radar, &[1.0, 2.0, 3.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == SERIES)),
+        "a series-level radar marker is drawn, not just its legend key"
+    );
+}

@@ -127,6 +127,33 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
     Some(Mark { symbol, r, fill, stroke, stroke_explicit })
 }
 
+/// The series' own marker, when it asks for one, for charts that draw markers outside the line
+/// helper (radar). `None` keeps the plot marker-free.
+pub(super) fn base_mark<'a>(chart: &'a Chart, si: usize, r: f32, color: Rgba) -> Option<Mark<'a>> {
+    let spec = chart.format.series.get(&si)?;
+    if spec.marker.is_none() && spec.marker_size.is_none() {
+        return None;
+    }
+    let symbol = spec.marker.as_deref().unwrap_or("circle");
+    if symbol == "none" {
+        return None;
+    }
+    let r = spec.marker_size.map_or(r, |size| (size / 2.0).clamp(0.5, 36.0));
+    let fill = match spec.marker_fill {
+        Some(c) => Some(c),
+        None if spec.marker_no_fill => None,
+        None => Some(color),
+    };
+    let width = spec.marker_border_width.or(spec.border_width);
+    let stroke = match (spec.marker_border_color, width) {
+        (Some(c), w) => (w.unwrap_or(1.0) > 0.0).then_some((c, w.unwrap_or(1.0))),
+        (None, Some(w)) => (w > 0.0).then_some((DARK_TEXT, w)),
+        (None, None) if spec.marker_no_fill => Some((DARK_TEXT, 1.0)),
+        (None, None) => Some((WHITE, 0.75)),
+    };
+    Some(Mark { symbol, r, fill, stroke, stroke_explicit: spec.marker_border_color.is_some() })
+}
+
 /// Draws `m` at `p`, using the same shapes as the series-level marker styling.
 pub(super) fn draw_mark(ctx: &mut super::Ctx, p: [f32; 2], m: &Mark) {
     let [x, y] = p;
