@@ -28,6 +28,10 @@ impl SheetApp {
             crate::macro_editor::request_close(self, true);
             return CloseDecision::Hold;
         }
+        if self.has_script_draft() {
+            self.alert("Save or discard the Office Scripts draft before closing.".into());
+            return CloseDecision::Hold;
+        }
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
             return CloseDecision::Close;
         }
@@ -214,6 +218,15 @@ impl SheetApp {
     /// window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
+        if let Some(window) = self.parked_window_with_script_draft() {
+            self.enter_window(window);
+            self.alert("Save or discard the Office Scripts draft before quitting.".into());
+            return;
+        }
+        if self.office_scripts.dirty {
+            self.alert("Save or discard the Office Scripts draft before quitting.".into());
+            return;
+        }
         while let Some(window) = self.parked_window_with_draft() {
             self.enter_window(window);
             if self.settle_drafts().is_err() {

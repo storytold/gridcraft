@@ -68,9 +68,10 @@ and the `PATH` search looks for `bun.exe`, not `bun.cmd`.
 
 Automate ▸ Office Scripts shows what was found and its version. The Automate tab's access key is
 `U`, as in Excel. **Download Bun…** opens Bun's page
-when the shell cannot fetch; **Import Bun…** runs the executable you choose once, with the same
-cleared environment as a script run, to verify it is Bun, then copies it into the runtime folder
-and picks it up without a restart. Choosing a file for Import is the confirmation to execute it. Without Bun, Run is disabled and `script.runtime` says what to install.
+when the shell cannot fetch; **Import Bun…** copies the executable you choose to a staging file and
+runs that copy twice (once for its version, once for Bun's global), with the same cleared
+environment as a script run, to verify it is Bun; only then does it replace the runtime, without a
+restart. Choosing a file for Import is the confirmation to execute it. Without Bun, Run is disabled and `script.runtime` says what to install.
 
 ## The object model
 

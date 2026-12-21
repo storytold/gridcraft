@@ -194,6 +194,16 @@ impl SheetApp {
     pub fn parked_window_with_draft(&self) -> Option<u64> {
         self.parked.iter().filter(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id).min()
     }
+
+    /// Whether this window or any parked window holds an unsaved Office Scripts draft.
+    pub(crate) fn has_script_draft(&self) -> bool {
+        self.office_scripts.dirty || self.parked.values().any(|w| w.office_scripts.dirty)
+    }
+
+    /// The first parked window with an unsaved Office Scripts draft.
+    pub(crate) fn parked_window_with_script_draft(&self) -> Option<u64> {
+        self.parked.iter().filter(|(_, w)| w.office_scripts.dirty).map(|(id, _)| *id).min()
+    }
 }
 
 /// Whether closing the window `id` names would drop an unsaved Office Scripts draft. The pane is

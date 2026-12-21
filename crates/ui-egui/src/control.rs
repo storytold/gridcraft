@@ -514,7 +514,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "app.quit" => {
             // Programmatic calls never open dialogs: quitting from here doesn't ask about unsaved
             // work. A script draft exists only in memory, so it must be settled first.
-            if app.office_scripts.dirty {
+            if app.has_script_draft() {
                 return err("Save or discard the Office Scripts draft before quitting.".to_string());
             }
             app.allow_close = true;
