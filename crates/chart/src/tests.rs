@@ -4340,3 +4340,30 @@ fn line_point_colour_override_keeps_the_inherited_marker() {
         "a colour-only point override still draws its inherited marker with the new fill"
     );
 }
+
+#[test]
+fn an_oversized_wedge_is_clipped_instead_of_shrunk() {
+    let out = crate::render::finalize(
+        vec![Prim::Wedge {
+            cx: 50.0,
+            cy: 50.0,
+            r_outer: 200.0,
+            r_inner: 0.0,
+            a0: 0.0,
+            a1: std::f32::consts::TAU,
+            fill: [1, 2, 3, 255],
+            stroke: None,
+        }],
+        100.0,
+        100.0,
+    );
+    let Prim::Polygon { pts, .. } = &out[0] else { panic!("a clipped wedge is a polygon: {out:?}") };
+    let (lo, hi) = pts.iter().fold(([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]), |(mut lo, mut hi), p| {
+        lo[0] = lo[0].min(p[0]);
+        lo[1] = lo[1].min(p[1]);
+        hi[0] = hi[0].max(p[0]);
+        hi[1] = hi[1].max(p[1]);
+        (lo, hi)
+    });
+    assert!(lo[0] <= 0.01 && lo[1] <= 0.01 && hi[0] >= 99.99 && hi[1] >= 99.99, "the clipped disc still spans the canvas: {lo:?}..{hi:?}");
+}

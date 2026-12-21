@@ -878,6 +878,47 @@ fn clamp_stroke(s: Option<(Rgba, f32)>) -> Option<(Rgba, f32)> {
     s.filter(|(_, w)| fin(*w) && *w > 0.0).map(|(c, w)| (c, w.min(50.0)))
 }
 
+/// Clip a polygon to the `w`×`h` canvas (Sutherland–Hodgman against four half-planes).
+fn clip_rect(mut poly: Vec<[f32; 2]>, w: f32, h: f32) -> Vec<[f32; 2]> {
+    let edges = [0u8, 1, 2, 3];
+    for edge in edges {
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+        let inside = |p: [f32; 2]| match edge {
+            0 => p[0] >= 0.0,
+            1 => p[0] <= w,
+            2 => p[1] >= 0.0,
+            _ => p[1] <= h,
+        };
+        let intersect = |a: [f32; 2], b: [f32; 2]| -> [f32; 2] {
+            let (den, num) = match edge {
+                0 | 1 => (b[0] - a[0], if edge == 0 { -a[0] } else { w - a[0] }),
+                2 | 3 => (b[1] - a[1], if edge == 2 { -a[1] } else { h - a[1] }),
+                _ => (1.0, 0.0),
+            };
+            let t = if den.abs() > f32::EPSILON { (num / den).clamp(0.0, 1.0) } else { 0.0 };
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            match (inside(a), inside(b)) {
+                (true, true) => out.push(b),
+                (true, false) => out.push(intersect(a, b)),
+                (false, true) => {
+                    out.push(intersect(a, b));
+                    out.push(b);
+                }
+                (false, false) => {}
+            }
+        }
+        poly = out;
+    }
+    poly
+}
+
 /// Drops non-finite primitives and clamps every coordinate into the `w`×`h` box.
 pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
     finalize_mapped(prims, w, h).0
@@ -923,13 +964,26 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                     if ![x, y, r_outer, r_inner, a0, a1].iter().all(|v| fin(*v)) {
                         return None;
                     }
-                    let (x, y) = (cx(x), cy(y));
                     let maxr = x.min(w - x).min(y).min(h - y);
-                    let ro = r_outer.min(maxr);
-                    if ro <= 0.0 {
+                    if r_outer > maxr {
+                        // Clipping the outline keeps the effect radius instead of shrinking the
+                        // whole wedge to fit the canvas.
+                        let n = (((a1 - a0).abs() / (std::f32::consts::PI / 36.0)).ceil() as usize).clamp(2, 400);
+                        let at = |a: f32, r: f32| [x + r * a.sin(), y - r * a.cos()];
+                        let mut pts: Vec<[f32; 2]> = (0..=n).map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32, r_outer)).collect();
+                        if r_inner > 0.0 {
+                            pts.extend((0..=n).rev().map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32, r_inner)));
+                        } else {
+                            pts.push([x, y]);
+                        }
+                        let pts = clip_rect(pts, w, h);
+                        return (pts.len() >= 3).then_some((Prim::Polygon { pts, fill, stroke: None }, before));
+                    }
+                    let (x, y) = (cx(x), cy(y));
+                    if r_outer <= 0.0 {
                         return None;
                     }
-                    Some(Prim::Wedge { cx: x, cy: y, r_outer: ro, r_inner: r_inner.clamp(0.0, ro), a0, a1, fill, stroke: clamp_stroke(stroke) })
+                    Some(Prim::Wedge { cx: x, cy: y, r_outer, r_inner: r_inner.clamp(0.0, r_outer), a0, a1, fill, stroke: clamp_stroke(stroke) })
                 }
                 Prim::Circle { cx: x, cy: y, r, fill, stroke } => {
                     if !(fin(x) && fin(y) && fin(r)) {
