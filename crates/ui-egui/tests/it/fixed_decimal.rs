@@ -175,6 +175,10 @@ fn options_editing_sets_it_and_the_status_bar_shows_it() {
     assert!(h.query_by_label("Fixed Decimal").is_none(), "gone when it is off");
 }
 
+/// Ctrl+Shift+Enter as Windows reports it (Ctrl and Command both set): the editor matches Ctrl,
+/// and `Modifiers::COMMAND` alone would read as Ctrl+Enter.
+const CTRL_SHIFT: Modifiers = Modifiers { alt: false, ctrl: true, shift: true, mac_cmd: false, command: true };
+
 /// Opens the active cell for editing without typing and commits it with Enter and `modifiers`.
 fn edit_untouched(h: &mut Harness, range: &str, modifiers: Modifiers) {
     select(h, range);
@@ -197,7 +201,7 @@ fn an_entry_left_as_it_was_keeps_its_number_on_every_commit() {
     assert_eq!(value(&h, "A1"), kept, "Enter");
     edit_untouched(&mut h, "B1:B2", Modifiers::COMMAND);
     assert_eq!((value(&h, "B1"), value(&h, "B2")), (kept.clone(), kept.clone()), "Ctrl+Enter fills the selection with the number as it is");
-    edit_untouched(&mut h, "C1:C2", Modifiers::COMMAND | Modifiers::SHIFT);
+    edit_untouched(&mut h, "C1:C2", CTRL_SHIFT);
     assert_eq!((value(&h, "C1"), value(&h, "C2")), (kept.clone(), kept), "Ctrl+Shift+Enter");
 }
 
@@ -210,7 +214,7 @@ fn an_array_commit_of_a_typed_number_lets_each_cell_decide_by_its_format() {
     select(&mut h, "A1:A2");
     h.input_mut().events.push(Event::Text("2834".into()));
     h.run_steps(2);
-    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
+    h.key_press_modifiers(CTRL_SHIFT, Key::Enter);
     h.run_steps(2);
     assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::Number(28.34), Value::from("2834")));
 }
