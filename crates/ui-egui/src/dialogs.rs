@@ -207,8 +207,10 @@ impl Dialog {
                     self.values.insert("suggestion".into(), sug);
                 }
                 None => {
+                    // No row is the choice any more: the list highlights nothing and OK sends none.
                     self.values.remove("apply");
                     self.values.remove("suggestion");
+                    self.list_index = usize::MAX;
                 }
             }
             return;

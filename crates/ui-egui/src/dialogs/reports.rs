@@ -266,8 +266,10 @@ pub(super) fn recommended_pivot_tables(lang: crate::i18n::Language, ui: &mut egu
     egui::ScrollArea::vertical().max_height(220.0).id_salt("recommended_pivots").show(ui, |ui| {
         for (i, s) in suggestions.iter().enumerate() {
             if ui.selectable_label(d.list_index == i, title(s)).clicked() {
+                // The pick is the suggestion shown, not only its index: OK applies what was clicked.
                 d.list_index = i;
                 d.values.insert("apply".into(), json!(i));
+                d.values.insert("suggestion".into(), s.clone());
             }
         }
     });
