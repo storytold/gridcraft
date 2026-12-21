@@ -1,8 +1,8 @@
 use super::fields::{AreaPlacement, add_to_area, in_axes};
 use super::params::{func_name, func_param, group_name, group_param, layout_name, show_as_name, sort_name};
 use super::{
-    Arc, Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotTable, RangeRef, Result, Session, Sheet, StyleId, Workbook, bad,
-    bool_param, cell_param, current_region, edit, find_pivot, json, other, pv, str_param, with,
+    Arc, Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotField, PivotTable, RangeRef, Result, Session, Sheet, StyleId, Workbook,
+    bad, bool_param, cell_param, current_region, edit, find_pivot, json, other, pv, str_param, with,
 };
 
 // ---------------------------------------------------------------- insert
@@ -28,8 +28,13 @@ fn default_source(s: &Session) -> Result<String> {
 }
 
 pub(super) fn source_param(s: &Session, p: &Json) -> Result<String> {
-    match str_param(p, "source").or_else(|| str_param(p, "range")) {
-        Some(t) if !t.trim().is_empty() => {
+    let source = str_param(p, "source").or_else(|| str_param(p, "range")).filter(|text| !text.trim().is_empty());
+    resolve_source_param(s, source)
+}
+
+fn resolve_source_param(s: &Session, source: Option<&str>) -> Result<String> {
+    match source {
+        Some(t) => {
             // Bare ranges are on the active sheet; store them with the sheet name.
             let d = s.doc()?;
             let t = t.trim().trim_start_matches('=');
@@ -44,6 +49,23 @@ pub(super) fn source_param(s: &Session, p: &Json) -> Result<String> {
         }
         _ => default_source(s),
     }
+}
+
+/// A full-width body selection in a contiguous list can omit its one header row.
+fn source_with_preceding_header(wb: &Workbook, selection: &crate::Selection) -> Option<(String, pv::Source)> {
+    let sh = wb.active()?;
+    let selected = selection.current();
+    if selection.ranges.len() != 1 || selected.is_single() || sh.table_at(selection.active).is_some() {
+        return None;
+    }
+    let header_row = selected.start.row.checked_sub(1)?;
+    let expanded = RangeRef::new(CellRef::new(header_row, selected.start.col), selected.end);
+    if expanded.count() > pv::MAX_SOURCE_CELLS || !crate::selection::current_region_matches(sh, selection.active, expanded) {
+        return None;
+    }
+    let source = pv::range_text(&sh.name, expanded);
+    let data = pv::read_source(wb, &source, wb.active_sheet()).ok()?;
+    Some((source, data))
 }
 
 fn next_pivot_name(wb: &Workbook) -> String {
@@ -67,13 +89,19 @@ fn field_list(v: Option<&Json>) -> Vec<Json> {
 }
 
 pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
-    if s.doc()?.wb.protected_structure && matches!(str_param(p, "destination"), None | Some("new")) {
-        return Err(other("The workbook is protected and cannot be changed."));
-    }
-    let source = source_param(s, p)?;
-    let active = s.doc()?.wb.active_sheet();
-    // Validate the source now (header names, size).
-    let src = pv::read_source(&s.doc()?.wb, &source, active).map_err(other)?;
+    let d = s.doc()?;
+    let active = d.wb.active_sheet();
+    let explicit = ["source", "range"].into_iter().filter_map(|key| str_param(p, key)).find(|text| !text.trim().is_empty());
+    // Read and validate the source before editing the workbook.
+    let (source, src) = if explicit.is_none()
+        && let Some(inferred) = source_with_preceding_header(&d.wb, &d.selection)
+    {
+        inferred
+    } else {
+        let source = resolve_source_param(s, explicit)?;
+        let data = pv::read_source(&d.wb, &source, active).map_err(other)?;
+        (source, data)
+    };
     let name = match str_param(p, "name") {
         Some(n) if !n.trim().is_empty() => {
             let n = n.trim().to_string();
@@ -98,6 +126,10 @@ pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
         let at = RangeRef::parse(body).map(|r| r.start).ok_or_else(|| bad("insert.pivotTable", format!("not a cell: `{dest}`")))?;
         Some((si, at))
     };
+    // Decided on the resolved destination: `New`, ` new ` and an empty one all make a sheet.
+    if target.is_none() && s.doc()?.wb.protected_structure {
+        return Err(other("The workbook is protected and cannot be changed."));
+    }
     let replace = bool_param(p, "replace").unwrap_or(false);
     let rows = field_list(p.get("rows"));
     let columns = field_list(p.get("columns"));
@@ -184,7 +216,7 @@ fn insert_sheet_before_active(cx: &mut Ctx) -> usize {
     let at = cx.wb.active_sheet().min(cx.wb.sheets.len());
     let nm = cx.wb.next_sheet_name();
     cx.wb.sheets.insert(at, Arc::new(Sheet::new(nm)));
-    for n in cx.wb.names.iter_mut() {
+    for n in cx.wb.names_mut().iter_mut() {
         if let Some(sc) = n.scope.as_mut()
             && *sc >= at
         {
@@ -251,7 +283,7 @@ pub(super) fn show_details(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = cx.sheet_mut(si)?;
         for (c, w) in widths.into_iter().enumerate() {
             if w > sh.col_width(c as u32) {
-                sh.cols.entry(c as u32).or_default().size = Some(w);
+                sh.cols.entry(c as u32).or_default().set_size(Some(w));
             }
         }
         for (c, h) in src.headers.iter().enumerate() {
@@ -326,6 +358,18 @@ pub(super) fn summarize_table(s: &mut Session, p: &Json) -> Result<Json> {
 
 // ---------------------------------------------------------------- queries
 
+fn field_json(f: &PivotField) -> Json {
+    json!({
+        "field": f.source_col,
+        "caption": f.caption,
+        "sort": sort_name(f.sort),
+        "sortBy": f.sort_by,
+        "group": group_name(f.date_group),
+        "numberFormat": f.number_format,
+        "collapsed": f.collapsed_items,
+    })
+}
+
 pub(super) fn pivot_json(wb: &Workbook, si: usize, pt: &PivotTable) -> Json {
     json!({
         "id": pt.id,
@@ -334,8 +378,8 @@ pub(super) fn pivot_json(wb: &Workbook, si: usize, pt: &PivotTable) -> Json {
         "anchor": pt.anchor.a1(),
         "range": pt.last_range.map(|r| r.a1()),
         "source": pt.source,
-        "rows": pt.rows.iter().map(|f| json!({"field": f.source_col, "sort": sort_name(f.sort), "group": group_name(f.date_group), "collapsed": f.collapsed_items})).collect::<Vec<_>>(),
-        "columns": pt.columns.iter().map(|f| json!({"field": f.source_col, "sort": sort_name(f.sort), "group": group_name(f.date_group), "collapsed": f.collapsed_items})).collect::<Vec<_>>(),
+        "rows": pt.rows.iter().map(field_json).collect::<Vec<_>>(),
+        "columns": pt.columns.iter().map(field_json).collect::<Vec<_>>(),
         "values": pt.values.iter().map(|v| json!({"field": v.source_col, "func": func_name(v.func), "name": v.name, "showAs": show_as_name(v.show_as), "numberFormat": v.number_format})).collect::<Vec<_>>(),
         "filters": pt.filters.iter().map(|f| json!({"field": f.source_col, "selected": f.selected, "report": !in_axes(pt, &f.source_col)})).collect::<Vec<_>>(),
         "layout": layout_name(pt.layout),

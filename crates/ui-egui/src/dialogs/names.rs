@@ -1,5 +1,34 @@
 use super::show::ok_cancel;
-use super::{Dialog, Json, Key, SheetApp, json};
+use super::{Dialog, Field, Json, Key, SheetApp, json};
+use gridcraft_engine::core::{CellRef, Value};
+
+pub(super) fn open_create_from_selection(app: &SheetApp) -> Option<Dialog> {
+    let doc = app.session.active()?;
+    let range = doc.selection.ranges.first().copied()?;
+    let sheet = doc.wb.active()?;
+    let value = |row, col| sheet.value(CellRef::new(row, col));
+    // Prefer left labels when the first two rows start with text and the
+    // first row's right-hand cell is data. Ambiguous layouts default to Top.
+    let left = range.width() == 2
+        && range.height() > 1
+        && matches!(value(range.start.row, range.start.col), Value::Text(t) if !t.trim().is_empty())
+        && matches!(value(range.start.row + 1, range.start.col), Value::Text(t) if !t.trim().is_empty())
+        && !matches!(value(range.start.row, range.end.col), Value::Empty | Value::Text(_));
+    let mut dialog = Dialog::form(
+        "createFromSelection",
+        "Create from Selection",
+        "formulas.createFromSelection",
+        vec![
+            Field::Check { key: "top", label: "Top row" },
+            Field::Check { key: "left", label: "Left column" },
+            Field::Check { key: "bottom", label: "Bottom row" },
+            Field::Check { key: "right", label: "Right column" },
+        ],
+        json!({"range": range.a1(), "top": !left, "left": left, "bottom": false, "right": false}),
+    );
+    dialog.name_selection_target = app.sheet_key();
+    Some(dialog)
+}
 
 pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let list = app.session.run("formulas.nameManager", json!({})).unwrap_or(Json::Null);

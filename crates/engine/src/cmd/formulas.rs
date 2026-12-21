@@ -1,7 +1,9 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+use std::collections::{HashMap, HashSet};
+
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
-use gridcraft_model::{CalcMode, Cell, DefinedName, Formula, Workbook};
+use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -78,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             trace_error
         ),
-        cmd!(noundo "formulas.selectPrecedents", "Select Precedents", ["Formulas", "Formula Auditing"], Some("Ctrl+["), "{cell?, all?: true = every level (Ctrl+Shift+[)} → selects the precedent cells", has_doc, select_precedents),
+        cmd!(noundo "formulas.selectPrecedents", "Select Precedents", ["Formulas", "Formula Auditing"], Some("Ctrl+["), "{cell?, all?: true = every level (Ctrl+Shift+[), allowEmpty?: true = return null when none} → selects the precedent cells", has_doc, select_precedents),
         cmd!(noundo "formulas.selectDependents", "Select Dependents", ["Formulas", "Formula Auditing"], Some("Ctrl+]"), "{cell?, all?: true = every level (Ctrl+Shift+])}", has_doc, select_dependents),
         cmd!(noundo "formulas.removeArrows", "Remove Arrows", ["Formulas", "Formula Auditing"], None, "{}", has_doc, |_, _| ok()),
         cmd!("formulas.showFormulas", "Show Formulas", ["Formulas", "Formula Auditing"], Some("Ctrl+`"), "{on?}", has_doc, show_formulas),
@@ -101,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Calculation Options",
             ["Formulas", "Calculation"],
             None,
-            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
+            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001), precisionAsDisplayed?: bool (Set precision as displayed: numbers are stored as their format shows them; turning it on rounds every number constant permanently)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
             has_doc,
             calc_options
         ),
@@ -179,10 +181,7 @@ fn guessed_range(sh: &gridcraft_model::sheet::Sheet, at: CellRef) -> Option<Rang
     let mut range = None;
     if at.row > 0 && (numeric(CellRef::new(at.row - 1, at.col)) || at.col == 0 || !numeric(CellRef::new(at.row, at.col - 1))) {
         let mut top = at.row - 1;
-        while top > 0
-            && (numeric(CellRef::new(top - 1, at.col))
-                || sh.value(CellRef::new(top - 1, at.col)).is_empty() && top > 1 && numeric(CellRef::new(top - 2, at.col)))
-        {
+        while top > 0 && numeric(CellRef::new(top - 1, at.col)) {
             top -= 1;
         }
         if numeric(CellRef::new(at.row - 1, at.col)) {
@@ -211,6 +210,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
         let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
         let sheet = d.wb.active_sheet();
         edit(s, |cx| {
+            // The totals are entered as typed formulas are (one cell goes through `cell.set`).
+            cx.entry = true;
             for (c, f) in &writes {
                 let cell = super::edit::input_to_cell(f, sheet, *c, &mut cx.wb)?.unwrap_or_default();
                 cx.sheet_mut(sheet)?.set_cell(*c, cell);
@@ -293,6 +294,12 @@ pub fn function_list() -> Vec<Json> {
         ("SHEETS", "Information", "SHEETS([reference])", "Number of sheets."),
         ("AREAS", "Lookup", "AREAS(reference)", "Number of areas in a reference."),
         ("TRIMRANGE", "Lookup", "TRIMRANGE(range, [trim_rows], [trim_cols])", "A range or array without its blank outer rows and columns."),
+        (
+            "GETPIVOTDATA",
+            "Lookup",
+            "GETPIVOTDATA(data_field, pivot_table, [field1, item1], ...)",
+            "A value from a PivotTable report, by value field and items.",
+        ),
         ("ISOMITTED", "Information", "ISOMITTED(argument)", "TRUE when a LAMBDA argument was left out."),
     ];
     for (n, c, sig, d) in specials {
@@ -405,61 +412,241 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
     };
     edit(s, |cx| {
         if let Some((old_name, old_scope)) = &old {
-            cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
-            if !old_name.eq_ignore_ascii_case(&name) {
-                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name);
+            // Formulas are renamed while the old name is still defined, so a chart series named
+            // by it is still read as a reference.
+            if !old_name.eq_ignore_ascii_case(&name) || *old_scope != scope {
+                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name, scope)?;
             }
         }
-        cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
-        cx.wb.names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
+        // One guard for the batch: each guard's drop resyncs the parsed name trees.
+        let mut names = cx.wb.names_mut();
+        if let Some((old_name, old_scope)) = &old {
+            names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
+        }
+        names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
+        names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
+        drop(names);
         cx.structural = true;
         Ok(json!({"name": name, "refersTo": format!("={refers}")}))
     })
 }
 
-/// Formulas that use a renamed name follow it: cell formulas and other names' definitions, on
-/// the sheets where `old` resolves to the renamed name (its own sheet for a sheet-scoped name;
-/// every sheet without a same-named sheet-level name for a workbook-level one).
-fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_scope: Option<usize>, new: &str) {
-    let shadowed: Vec<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+/// Rewrite references that resolve to the edited name, including chart references visited by
+/// [`gridcraft_model::Workbook::rewrite_references`] and Python cells' `xl()` references.
+fn rename_name_in_formulas(
+    wb: &mut gridcraft_model::Workbook,
+    old: &str,
+    old_scope: Option<usize>,
+    new: &str,
+    new_scope: Option<usize>,
+) -> Result<()> {
+    let shadowed: HashSet<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
+    // The edited definition itself goes away, so it hides nothing.
+    let new_shadowed: HashSet<usize> = wb
+        .names
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case(new) && !(n.scope == old_scope && n.name.eq_ignore_ascii_case(old)))
+        .filter_map(|n| n.scope)
+        .collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
     };
-    // The renamed expression, or `None` when the name doesn't occur in it.
-    let rename = |e: gridcraft_formula::Expr| {
-        let mut hit = false;
-        let out = e.map(&mut |x| match x {
-            gridcraft_formula::Expr::Name(n) if n.eq_ignore_ascii_case(old) => {
-                hit = true;
-                gridcraft_formula::Expr::Name(new.to_string())
-            }
-            o => o,
-        });
-        hit.then_some(out)
-    };
-    for i in 0..wb.sheets.len() {
-        if !applies(i) {
-            continue;
-        }
-        let Some(sh) = wb.sheet_mut(i) else { continue };
-        let formulas: Vec<(CellRef, std::sync::Arc<Formula>)> = sh.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect();
-        for (c, f) in formulas {
-            let Some(e) = f.expr().and_then(rename) else { continue };
-            let mut nf = Formula::from_expr(e);
-            nf.array = f.array;
-            nf.dynamic = f.dynamic;
-            if let Some(cell) = sh.cells.get_mut(c) {
-                cell.formula = Some(std::sync::Arc::new(nf));
+    let affected_callers = (0..wb.sheets.len()).filter(|&sheet| applies(sheet)).count();
+    // Without another definition, no other sheet reads a bare `old` as something else.
+    let other_definition = wb.names.iter().any(|n| n.scope != old_scope && n.name.eq_ignore_ascii_case(old));
+    let rename_in_workbook_names = affected_callers > 0 && (affected_callers == wb.sheets.len() || !other_definition);
+    let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+    let captured = std::cell::Cell::new(false);
+    if affected_callers > 0 && !rename_in_workbook_names {
+        // A workbook name is evaluated on its calling sheet. Reject an edit if binding
+        // its bare references to one definition would change what other callers see.
+        let probe = NameRename { old, new, bare: true, old_qualifier: &|_| false, scope_qualifier: Some(workbook), qualify_workbook: &|_| true };
+        for name in wb.names.iter().filter(|n| n.scope.is_none() && !(old_scope.is_none() && n.name.eq_ignore_ascii_case(old))) {
+            if let Ok(expr) = gridcraft_formula::parse_name(&name.formula)
+                && rename_free_name(expr.clone(), &probe, &mut Vec::new(), &captured, 0) != expr
+            {
+                return Err(EngineError::Other(format!(
+                    "The name {old} can't be changed: workbook name {} uses it without a qualifier and it refers to different definitions on different sheets. \
+                     Qualify that reference first.",
+                    name.name
+                )));
             }
         }
     }
-    for n in wb.names.iter_mut() {
-        if n.scope.is_none_or(applies)
-            && let Some(e) = gridcraft_formula::parse_name(&n.formula).ok().and_then(rename)
-        {
-            n.formula = gridcraft_formula::print(&e);
+
+    let sheet_of: HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    let sheet_index = |name: &str| sheet_of.get(&name.to_ascii_lowercase()).copied();
+    let old_qualifier = |qualifier: &str| {
+        if qualifier == workbook { old_scope.is_none() } else { sheet_index(qualifier).is_some_and(applies) }
+    };
+    let scope_qualifier = (old_scope != new_scope).then(|| new_scope.and_then(|i| wb.sheet(i)).map_or(workbook, |s| &s.name).to_string());
+    let workbook_destination_is_shadowed =
+        |host: Option<usize>| new_scope.is_none() && host.map_or(!new_shadowed.is_empty(), |i| new_shadowed.contains(&i));
+    // PivotTable sources accept bare names, including aliases. Check what the source resolver
+    // actually follows before writing a qualifier or a name that would instead resolve to a table.
+    let destination_is_table = wb.table(new).is_some();
+    if wb.table(old).is_none() && (scope_qualifier.is_some() || workbook_destination_is_shadowed(None) || destination_is_table) {
+        for (i, sheet) in wb.sheets.iter().enumerate().filter(|(i, _)| applies(*i)) {
+            for pivot in &sheet.pivots {
+                let mut host = Some(i);
+                let mut disconnects = false;
+                let resolution = crate::pivot::resolve_source_with_names(wb, &pivot.source, i, |definition| {
+                    if definition.scope == old_scope && definition.name.eq_ignore_ascii_case(old) {
+                        disconnects |= scope_qualifier.is_some() || workbook_destination_is_shadowed(host) || destination_is_table;
+                    }
+                    host = definition.scope;
+                });
+                // Keep the direct-source check, but don't reject an edit just because an
+                // already broken alias chain happened to visit this definition.
+                let direct = pivot.source.trim().trim_start_matches('=').trim().eq_ignore_ascii_case(old);
+                if disconnects && (direct || resolution.is_ok()) {
+                    return Err(EngineError::Other(format!("The name {old} can't be changed without changing the source of {}.", pivot.name)));
+                }
+            }
         }
+    }
+    let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        let qualify_workbook = |qualifier: Option<&str>| match qualifier {
+            Some(qualifier) => sheet_index(qualifier).is_some_and(|i| workbook_destination_is_shadowed(Some(i))),
+            None => workbook_destination_is_shadowed(sheet),
+        };
+        let names = NameRename {
+            old,
+            new,
+            bare: sheet.map_or(rename_in_workbook_names, applies),
+            old_qualifier: &old_qualifier,
+            scope_qualifier: scope_qualifier.as_deref(),
+            qualify_workbook: &qualify_workbook,
+        };
+        rename_free_name(e, &names, &mut Vec::new(), &captured, 0)
+    };
+    wb.rewrite_references(&|host, e| rename(host.sheet, e));
+    // Python cells' `xl("…")` references too.
+    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| rename(sheet_index(host), e))?;
+    if captured.get() {
+        return Err(EngineError::Other(format!(
+            "The name can't be changed to {new}: a LET or LAMBDA in a formula that uses it already has a local name {new}."
+        )));
+    }
+    Ok(())
+}
+
+struct NameRename<'a> {
+    old: &'a str,
+    new: &'a str,
+    bare: bool,
+    old_qualifier: &'a dyn Fn(&str) -> bool,
+    scope_qualifier: Option<&'a str>,
+    qualify_workbook: &'a dyn Fn(Option<&str>) -> bool,
+}
+
+impl NameRename<'_> {
+    fn replacement_qualifier(&self, qualifier: Option<&str>) -> Option<&str> {
+        let workbook = gridcraft_formula::WORKBOOK_NAME_PREFIX.trim_end_matches('!');
+        match self.scope_qualifier {
+            // A bare reference needs the workbook qualifier only where a sheet name would hide the destination.
+            Some(scope) if qualifier.is_none() && scope == workbook => (self.qualify_workbook)(None).then_some(workbook),
+            Some(scope) => Some(scope),
+            None => (self.qualify_workbook)(qualifier).then_some(workbook),
+        }
+    }
+}
+
+/// Rename each free occurrence of the edited name, preserving LET and LAMBDA locals and
+/// detecting capture by a local of the new name. Nesting deeper than the parser accepts is left alone.
+fn rename_free_name(
+    e: gridcraft_formula::Expr,
+    names: &NameRename<'_>,
+    bound: &mut Vec<String>,
+    captured: &std::cell::Cell<bool>,
+    depth: usize,
+) -> gridcraft_formula::Expr {
+    use gridcraft_formula::Expr;
+    const MAX_DEPTH: usize = 512;
+    if depth > MAX_DEPTH {
+        return e;
+    }
+    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| gridcraft_formula::same_name(b, n));
+    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, names, bound, captured, depth + 1);
+    match e {
+        Expr::Name(n) => {
+            if let Some((qualifier, bare)) = n.rsplit_once('!') {
+                if bare.eq_ignore_ascii_case(names.old) && (names.old_qualifier)(qualifier) {
+                    let qualifier = names.replacement_qualifier(Some(qualifier)).unwrap_or(qualifier);
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
+            } else if names.bare && n.eq_ignore_ascii_case(names.old) && !is_bound(bound, &n) {
+                if let Some(qualifier) = names.replacement_qualifier(None) {
+                    return Expr::Name(format!("{qualifier}!{}", names.new));
+                }
+                if is_bound(bound, names.new) {
+                    captured.set(true);
+                }
+                return Expr::Name(names.new.to_string());
+            }
+            Expr::Name(n)
+        }
+        Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+            let saved = bound.len();
+            let mut args = args;
+            // The arguments are odd in number: pairs of a declaration and its value, then the body.
+            let body = args.pop();
+            let mut out = Vec::with_capacity(args.len() + 1);
+            let mut pairs = args.into_iter();
+            while let (Some(declaration), Some(value)) = (pairs.next(), pairs.next()) {
+                // A value comes before its own local is in scope; the declaration is the local's
+                // own name, never the defined name.
+                let value = walk(value, bound);
+                if let Expr::Name(n) = &declaration {
+                    bound.push(n.clone());
+                }
+                out.push(declaration);
+                out.push(value);
+            }
+            out.extend(body.map(|b| walk(b, bound)));
+            bound.truncate(saved);
+            Expr::Call(name, out)
+        }
+        Expr::Call(name, args) if name == "LAMBDA" => {
+            let saved = bound.len();
+            let last = args.len().saturating_sub(1);
+            let mut out = Vec::with_capacity(args.len());
+            for (i, arg) in args.into_iter().enumerate() {
+                if i == last {
+                    out.push(walk(arg, bound));
+                } else {
+                    if let Expr::Name(n) = &arg {
+                        bound.push(n.clone());
+                    }
+                    out.push(arg);
+                }
+            }
+            bound.truncate(saved);
+            Expr::Call(name, out)
+        }
+        Expr::Call(name, args) => Expr::Call(name, args.into_iter().map(|a| walk(a, bound)).collect()),
+        Expr::Invoke(callee, args) => Expr::Invoke(Box::new(walk(*callee, bound)), args.into_iter().map(|a| walk(a, bound)).collect()),
+        Expr::Array(rows) => Expr::Array(rows.into_iter().map(|r| r.into_iter().map(|x| walk(x, bound)).collect()).collect()),
+        Expr::Unary(op, x) => Expr::Unary(op, Box::new(walk(*x, bound))),
+        Expr::Binary(op, a, b) => {
+            // A long operator chain is unwound, not recursed into once per operand (as
+            // `Expr::map` does), so its length doesn't count toward the nesting limit.
+            let mut spine = vec![(op, b)];
+            let mut node = *a;
+            while let Expr::Binary(op, a, b) = node {
+                spine.push((op, b));
+                node = *a;
+            }
+            let mut acc = walk(node, bound);
+            while let Some((op, b)) = spine.pop() {
+                let b = walk(*b, bound);
+                acc = Expr::Binary(op, Box::new(acc), Box::new(b));
+            }
+            acc
+        }
+        Expr::Paren(x) => Expr::Paren(Box::new(walk(*x, bound))),
+        other => other,
     }
 }
 
@@ -493,7 +680,7 @@ fn delete_name(s: &mut Session, p: &Json) -> Result<Json> {
     };
     edit(s, |cx| {
         let before = cx.wb.names.len();
-        cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && scope.is_none_or(|sc| n.scope == sc)));
+        cx.wb.names_mut().retain(|n| !(n.name.eq_ignore_ascii_case(&name) && scope.is_none_or(|sc| n.scope == sc)));
         if cx.wb.names.len() == before {
             return Err(bad("formulas.deleteName", "no such name"));
         }
@@ -579,10 +766,13 @@ fn create_from_selection(s: &mut Session, p: &Json) -> Result<Json> {
     let skipped: Vec<String> = skipped.into_iter().map(|(n, _)| n).collect();
     let n = made.len();
     edit(s, |cx| {
+        // One guard for the batch: each guard's drop resyncs the parsed name trees.
+        let mut names = cx.wb.names_mut();
         for (name, f) in made {
-            cx.wb.names.retain(|x| !(x.name.eq_ignore_ascii_case(&name) && x.scope.is_none()));
-            cx.wb.names.push(DefinedName { name, scope: None, formula: f, comment: String::new(), hidden: false });
+            names.retain(|x| !(x.name.eq_ignore_ascii_case(&name) && x.scope.is_none()));
+            names.push(DefinedName { name, scope: None, formula: f, comment: String::new(), hidden: false });
         }
+        drop(names);
         cx.structural = true;
         Ok(json!({"created": n, "skipped": skipped}))
     })
@@ -668,7 +858,9 @@ const TRACE_ERROR_LINKS: usize = 10_000;
 /// Trace Error: from the cell, the first reference in its formula that shows the same error
 /// (in a range, the range's first cell showing it, row by row), then that cell's, and so on to the
 /// cell the error starts in: one none of whose references shows it, or one without references.
-/// Arrows link the cells on the way, and lead from the source's own references into it.
+/// The references are taken in reading order from the parsed formula (`references_in_order`, a
+/// call's own reads, such as SUMIF's resized sum range, ahead of its arguments), then the rest of
+/// its precedents in the graph (a name's cells). Arrows link the cells on the way, and lead from the source's own references into it.
 fn trace_error(s: &mut Session, p: &Json) -> Result<Json> {
     use std::collections::HashSet;
     let d = s.doc()?;
@@ -682,7 +874,11 @@ fn trace_error(s: &mut Session, p: &Json) -> Result<Json> {
     // A value spilled by a dynamic array comes from its anchor's formula.
     let precedents = |(si, c): (usize, CellRef)| {
         let anchor = d.wb.sheet(si).filter(|sh| sh.cell(c).is_none_or(|x| x.formula.is_none())).and_then(|sh| sh.spill_anchor(c));
-        d.calc.graph.precedents_of((si, anchor.unwrap_or(c)))
+        let at = anchor.unwrap_or(c);
+        let formula = d.wb.sheet(si).and_then(|sh| sh.cell(at)).and_then(|x| x.formula.as_ref());
+        let mut areas = formula.and_then(|f| f.with_expr(|e| gridcraft_calc::eval::references_in_order(&d.wb, si, e))).unwrap_or_default();
+        areas.extend(d.calc.graph.precedents_of((si, at)));
+        areas
     };
     // The walk keeps to cells it hasn't been to, so a circular reference ends it.
     let mut chain = vec![(sheet, at)];
@@ -793,6 +989,9 @@ fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Jso
     found.remove(&(sheet, at.a1()));
     let name = if precedents { "precedent" } else { "dependent" };
     let Some(si) = found.iter().find(|(si, _)| *si == sheet).or_else(|| found.first()).map(|(si, _)| *si) else {
+        if precedents && bool_param(p, "allowEmpty").unwrap_or(false) {
+            return Ok(Json::Null);
+        }
         return Err(bad("cell", format!("No {name} cells.")));
     };
     let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
@@ -905,7 +1104,13 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
         }
     });
     for e in nodes.into_iter().rev().take(200) {
-        let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e);
+        // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
+        // The root is the one node that is `expr` itself (compared by address, not walked again).
+        let v = if std::ptr::eq(e, &expr) {
+            gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e)
+        } else {
+            gridcraft_calc::recalc::evaluate_inner_expr(&d.wb, sheet, at, e)
+        };
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
     let result = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &expr);
@@ -935,9 +1140,9 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
     let mode = match str_param(p, "mode") {
-        Some("manual") => Some(CalcMode::Manual),
-        Some("automaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
-        Some("automatic") => Some(CalcMode::Automatic),
+        Some("manual" | "Manual") => Some(CalcMode::Manual),
+        Some("automaticExceptTables" | "AutomaticExceptTables") => Some(CalcMode::AutomaticExceptTables),
+        Some("automatic" | "Automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
     edit(s, |cx| {
@@ -954,20 +1159,110 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(v) = f64_param(p, "maxChange") {
             cx.wb.calc.set_max_change(v);
         }
+        let precision = bool_param(p, "precisionAsDisplayed");
+        if let Some(v) = precision {
+            cx.wb.calc.precision_as_displayed = v;
+            if v && !before.precision_as_displayed {
+                crate::cmd::round_all_constants_as_displayed(&mut cx.wb);
+            }
+        }
         let c = &cx.wb.calc;
         // Switching to automatic, or changing how circular references are calculated outside
         // manual mode, recalculates the workbook.
         let iteration_changed = (c.iterative, c.max_iterations, c.max_change) != (before.iterative, before.max_iterations, before.max_change);
-        if mode == Some(CalcMode::Automatic) || (iteration_changed && c.mode != CalcMode::Manual) {
-            cx.structural = true;
+        // Switching precision as displayed recalculates the workbook, in manual mode too, so the
+        // values change as soon as it is switched on or off.
+        let precision_changed = c.precision_as_displayed != before.precision_as_displayed;
+        // A calculation setting is not a structural edit: table headers are not resynchronized, so
+        // only a recalculation is asked for. Leaving manual mode, including for Automatic except
+        // tables, calculates what waited, as F9 does.
+        if mode == Some(CalcMode::Automatic)
+            || (iteration_changed && c.mode != CalcMode::Manual)
+            || precision_changed
+            || (before.mode == CalcMode::Manual && c.mode != CalcMode::Manual)
+        {
+            cx.recalc_all = true;
         }
-        Ok(json!({"mode": format!("{:?}", c.mode), "iterative": c.iterative, "maxIterations": c.max_iterations, "maxChange": c.max_change}))
+        Ok(json!({
+            "mode": format!("{:?}", c.mode),
+            "iterative": c.iterative,
+            "maxIterations": c.max_iterations,
+            "maxChange": c.max_change,
+            "precisionAsDisplayed": c.precision_as_displayed,
+        }))
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculation_options_can_reapply_each_returned_mode() {
+        let mut session = Session::new();
+        session.new_workbook();
+        for (documented, mode, emitted, initial) in [
+            ("manual", CalcMode::Manual, "Manual", "automaticExceptTables"),
+            ("automatic", CalcMode::Automatic, "Automatic", "manual"),
+            ("automaticExceptTables", CalcMode::AutomaticExceptTables, "AutomaticExceptTables", "automatic"),
+        ] {
+            let source = session.execute("formulas.calculationOptions", json!({"mode": documented})).unwrap();
+            assert_eq!(source["mode"], emitted);
+            let mut destination = Session::new();
+            destination.new_workbook();
+            let before = destination
+                .execute(
+                    "formulas.calculationOptions",
+                    json!({
+                        "mode": initial, "iterative": true, "maxIterations": 31, "maxChange": 0.25, "precisionAsDisplayed": true
+                    }),
+                )
+                .unwrap();
+            assert_ne!(destination.doc().unwrap().wb.calc.mode, mode);
+            let after = destination.execute("formulas.calculationOptions", json!({"mode": source["mode"]})).unwrap();
+            assert_eq!(destination.doc().unwrap().wb.calc.mode, mode, "{emitted}");
+            assert_eq!(after["mode"], emitted);
+            for key in ["iterative", "maxIterations", "maxChange", "precisionAsDisplayed"] {
+                assert_eq!(after[key], before[key], "{emitted}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn calculation_options_preserve_numeric_table_headers() {
+        for (mode, precision, params) in [
+            (CalcMode::Automatic, false, json!({"mode": "automatic"})),
+            (CalcMode::Manual, false, json!({"mode": "automatic"})),
+            (CalcMode::Automatic, false, json!({"iterative": true})),
+            (CalcMode::Manual, false, json!({"precisionAsDisplayed": true})),
+            (CalcMode::Manual, true, json!({"precisionAsDisplayed": false})),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": [["Price", "Qty"], [7, 1]]})).unwrap();
+            s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+            s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Table1[Price])"})).unwrap();
+
+            let header = CellRef::new(0, 0);
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            wb.calc.mode = mode;
+            wb.calc.precision_as_displayed = precision;
+            let sheet = wb.sheet_mut(0).unwrap();
+            // A workbook can import a numeric cell with a different table column name.
+            sheet.set_value(header, Value::Number(123.0));
+            sheet.set_value(CellRef::new(1, 0), Value::Number(9.0));
+            assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
+
+            s.execute("formulas.calculationOptions", params.clone()).unwrap();
+
+            let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
+            assert_eq!(sheet.value(header), Value::Number(123.0), "{params}");
+            assert_eq!(sheet.tables[0].columns[0].name, "Price", "{params}");
+            let result = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+            assert_eq!(result["formula"], "=SUM(Table1[Price])", "{params}");
+            assert_eq!(result["value"], json!(9.0), "{params}");
+        }
+    }
 
     #[test]
     fn names_with_relative_references() {
@@ -997,10 +1292,10 @@ mod tests {
         let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
         let text = "m".repeat(9_000);
         stash::set(wb, "macro_1", &text).unwrap();
-        wb.names.push(DefinedName { name: "_sc_watch".into(), scope: None, formula: "\"[]\"".into(), comment: String::new(), hidden: true });
+        wb.names_mut().push(DefinedName { name: "_sc_watch".into(), scope: None, formula: "\"[]\"".into(), comment: String::new(), hidden: true });
         // A legacy item is read whether or not it is hidden, so a visible one is data too.
-        wb.names.push(DefinedName { name: "_sc_old".into(), scope: None, formula: "\"[]\"".into(), comment: String::new(), hidden: false });
-        let names = |s: &Session| s.doc().unwrap().wb.names.clone();
+        wb.names_mut().push(DefinedName { name: "_sc_old".into(), scope: None, formula: "\"[]\"".into(), comment: String::new(), hidden: false });
+        let names = |s: &Session| s.doc().unwrap().wb.names.to_vec();
         let before = names(&s);
         assert!(before.len() >= 3, "the item takes two chunks");
         for params in [
@@ -1026,10 +1321,10 @@ mod tests {
         // A visible name of the shape is the person's own (the stash never reads it): the name
         // commands change and remove it without `force`, as Name Manager cannot pass one.
         let own = DefinedName { name: "_gc_rate_0".into(), scope: None, formula: "=1".into(), comment: String::new(), hidden: false };
-        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(own.clone());
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut().push(own.clone());
         s.execute("formulas.defineName", json!({"name": "Rate0", "refersTo": "=2", "oldName": "_gc_rate_0"})).unwrap();
         s.execute("formulas.deleteName", json!({"name": "Rate0"})).unwrap();
-        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names.push(own);
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut().push(own);
         s.execute("formulas.deleteName", json!({"name": "_gc_rate_0"})).unwrap();
         assert_eq!(stash::get(&s.doc().unwrap().wb, "macro_1").as_deref(), Some(text.as_str()), "the hidden item is untouched");
         // Ordinary names and forced calls go ahead.
@@ -1105,9 +1400,9 @@ mod tests {
             comment: String::new(),
             hidden,
         };
-        wb.names.push(name("_Filter", None, "Sheet1!$A$1:$B$9", true));
-        wb.names.push(name("TAX", Some(0), "0.25", false));
-        wb.names.push(name("Other", Some(1), "1", false));
+        wb.names_mut().push(name("_Filter", None, "Sheet1!$A$1:$B$9", true));
+        wb.names_mut().push(name("TAX", Some(0), "0.25", false));
+        wb.names_mut().push(name("Other", Some(1), "1", false));
         s
     }
 
@@ -1174,5 +1469,21 @@ mod tests {
         empty.new_workbook();
         assert!(empty.execute("formulas.pasteName", json!({"list": true})).is_err());
         assert_eq!(empty.execute("formulas.pasteName", json!({})).unwrap()["names"], json!([]));
+    }
+}
+
+#[cfg(test)]
+mod argument_help_tests {
+    /// Each described parameter is one the function's signature has, so the Function Arguments
+    /// dialog shows every description it holds.
+    #[test]
+    fn argument_descriptions_match_the_signatures() {
+        use gridcraft_functions::params::{Params, described};
+        let list = super::function_list();
+        for (function, param) in described() {
+            let sig = list.iter().find(|f| f["name"] == function).and_then(|f| f["signature"].as_str()).unwrap_or_default();
+            let params = Params::parse(sig);
+            assert!(params.params.iter().any(|p| p.base() == param), "{function}: {param} is not in {sig:?}");
+        }
     }
 }
