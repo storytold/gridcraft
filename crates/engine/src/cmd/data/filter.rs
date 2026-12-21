@@ -879,7 +879,9 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
         if let Some(a) = sh.autofilter.as_mut() {
             a.criteria.clear();
         }
-        apply_filter(&mut cx.wb, sheet);
+        // Re-evaluate every filter: an empty sheet filter reveals its own rows, while retained
+        // table filters keep their exclusions hidden.
+        reapply_moved_sheet_filters(&mut cx.wb, sheet, 0, gridcraft_core::MAX_COLS - 1, 0);
         cx.structural = true;
         Ok(Json::Null)
     })

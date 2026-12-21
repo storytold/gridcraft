@@ -480,15 +480,21 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     // The criteria and the formulas that read visibility can depend on each other: repeat
     // reapply/recalculation until a reapply changes no row flag (bounded).
+    let mut settled = reapply_filters.is_empty();
     for _ in 0..4 {
         let mut changed = false;
         for &(si, c0, c1, start) in &reapply_filters {
             changed |= crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
         }
         if !changed {
+            settled = true;
             break;
         }
         d.calc.recalc_all(&mut wb);
+    }
+    if !settled {
+        // Never write a workbook whose filter visibility disagrees with its calculated values.
+        return Err(crate::EngineError::Other("the filter visibility did not settle after the header change".into()));
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
