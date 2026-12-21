@@ -32,6 +32,10 @@ fn main() {
         serve();
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        // This suite has no ignored cases; an ignored-only run must not execute it.
+        return;
+    }
     gridcraft_engine::plugin::set_host_language("it");
     let dir = setup();
     let tests: [Case; 6] = [

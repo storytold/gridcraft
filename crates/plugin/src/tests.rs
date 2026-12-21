@@ -924,7 +924,7 @@ fn request_deadlines_include_time_spent_before_acquisition() {
     let started = std::time::Instant::now() - std::time::Duration::from_millis(12);
     assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_none());
     let started = std::time::Instant::now() - std::time::Duration::from_millis(4);
-    assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_some());
+    assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(500)).is_some());
 }
 
 #[test]

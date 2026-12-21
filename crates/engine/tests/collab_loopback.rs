@@ -33,6 +33,10 @@ fn main() {
             }
         });
     }
+    if args.iter().any(|a| a == "--ignored") {
+        // This suite has no ignored cases; an ignored-only run must not execute it.
+        return;
+    }
     let Some(exe) = std::env::var_os("CRAFT_COLLAB_LOOPBACK") else {
         // Standard output is the test list here: nextest parses it as libtest's, so the skip is
         // reported in that shape (the note goes to stderr, which nextest ignores).

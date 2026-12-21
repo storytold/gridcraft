@@ -1524,11 +1524,6 @@ pub fn unload(id: &str) -> bool {
 }
 
 /// Takes a plugin out of the list, unregisters its functions and stops it (no resolution).
-fn remove(id: &str) -> bool {
-    let _one = lock(&REFRESH_LOCK);
-    remove_unlocked(id)
-}
-
 fn remove_unlocked(id: &str) -> bool {
     let plugin = {
         let mut all = lock(loaded());

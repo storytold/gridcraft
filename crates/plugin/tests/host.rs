@@ -275,7 +275,7 @@ fn discover_finds_plugin_folders() {
     std::fs::write(root.join(".installing-t.tmp-1/plugin.json"), "{}").unwrap();
     std::fs::write(root.join(".replaced-t.tmp-1/plugin.json"), "{}").unwrap();
     assert!(!gridcraft_plugin::yields_plugins(&root.join(".replaced-t.tmp-1")), "a rollback copy is not a plugin folder");
-    let found = gridcraft_plugin::discover(std::slice::from_ref(&root));
+    let found = gridcraft_plugin::discover_roots(std::slice::from_ref(&root));
     assert_eq!(found, vec![root.join("a"), root.join("b"), root.join("t.tmp")], "a crashed backup is restored and discovered");
     assert_eq!(gridcraft_plugin::discover(&[root.join("a")]), vec![root.join("a")]);
     assert_eq!(gridcraft_plugin::discover_roots(std::slice::from_ref(&root)), vec![root.join("a"), root.join("b"), root.join("t.tmp")]);

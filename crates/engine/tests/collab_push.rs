@@ -35,6 +35,10 @@ fn main() {
         serve();
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        // This suite has no ignored cases; an ignored-only run must not execute it.
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("gridcraft-engine-relay-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = std::env::current_exe().unwrap();

@@ -25,6 +25,10 @@ fn main() {
         serve();
         return;
     }
+    if args.iter().any(|a| a == "--ignored") {
+        // This suite has no ignored cases; an ignored-only run must not execute it.
+        return;
+    }
     let tests: [(&str, fn()); 7] = [
         ("macros_run_as_one_undo_step_and_call_the_host", macros_run_as_one_undo_step_and_call_the_host),
         ("a_failing_macro_changes_nothing", a_failing_macro_changes_nothing),
