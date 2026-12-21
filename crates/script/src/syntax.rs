@@ -217,7 +217,8 @@ impl Scan {
     }
 
     fn note(&mut self, c: char) {
-        if c != ')' {
+        // A function's return type (`): void {`) keeps the declaration context until the body.
+        if !matches!(c, ')' | ':' | '<' | '>' | '[' | ']' | '.' | '?') && !c.is_alphanumeric() && !matches!(c, '_' | '$') {
             self.after_function = None;
         }
         let newline = std::mem::replace(&mut self.newline, false);
@@ -447,10 +448,9 @@ impl Scan {
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && !self.word_property && self.word == "for";
-                let block = c == '{'
-                    && self.after_function != Some(false)
-                    && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
-                        || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
+                let statement_body = self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
+                    || matches!(self.word.as_str(), "else" | "do" | "try" | "finally");
+                let block = c == '{' && (self.after_function == Some(true) || (self.after_function != Some(false) && statement_body));
                 if for_header {
                     self.for_headers += 1;
                     self.for_open.push(self.open.len());
@@ -634,6 +634,8 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        // A return type does not end the declaration context.
+        assert!(check("function main(): void {} /\"/.test(\"x\");").is_ok());
         // A default-exported function is a declaration, so a following regex is a statement,
         // even with a comment in its header.
         assert!(check("function main() {}\nexport default function() {}\n/\"/.test(\"x\");").is_ok());

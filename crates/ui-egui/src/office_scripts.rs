@@ -402,20 +402,26 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
             && let Some(pick) = &app.services.pick_folder
             && let Some(path) = pick()
         {
+            let before = app.office_scripts.folder.clone();
             match app.session.run("script.folder", json!({"path": path})) {
                 Ok(_) => {
                     refresh(app);
-                    forget_selection(app);
+                    if app.office_scripts.folder != before {
+                        forget_selection(app);
+                    }
                     app.office_scripts.status = Some(Status::ok("Scripts folder changed."));
                 }
                 Err(e) => app.office_scripts.status = Some(Status::failed(clean_error(&e))),
             }
         }
         if ui.button(lang.tr("Reset Folder")).clicked() {
+            let before = app.office_scripts.folder.clone();
             match app.session.run("script.folder", json!({"path": ""})) {
                 Ok(_) => {
                     refresh(app);
-                    forget_selection(app);
+                    if app.office_scripts.folder != before {
+                        forget_selection(app);
+                    }
                     app.office_scripts.status = Some(Status::ok("Scripts folder reset."));
                 }
                 Err(e) => app.office_scripts.status = Some(Status::failed(clean_error(&e))),
