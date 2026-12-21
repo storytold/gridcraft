@@ -29,7 +29,7 @@ use crate::cmd::dax::{ColumnFilter, ModelView, TableSort, TableView};
 /// What identifies one entity of the data-model state. Names are lowercased: the model matches
 /// table, column, measure and relationship names case-insensitively.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-enum Key {
+pub(crate) enum Key {
     /// The whole model: it was absent, or the edit replaced more than an entity can hold (a load).
     Model,
     /// The whole metadata, for the same reason (a load adds or drops tables and columns).
@@ -63,7 +63,7 @@ enum Key {
 /// A relationship's identity: its four names, lowercased, plus the flags that distinguish two
 /// relationships sharing the same endpoints (active vs inactive, one-way vs bidirectional).
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-struct RelKey {
+pub(crate) struct RelKey {
     from_table: String,
     from_column: String,
     to_table: String,
@@ -160,6 +160,9 @@ pub(crate) struct Writes {
     permanent: HashSet<u64>,
     /// Whole-model rollbacks waiting for a child write to be taken back.
     deferred: HashMap<u64, Vec<Change>>,
+    /// Child stamps a layout-changing load removed, held by that load's marker write so they
+    /// become current again only when the load itself is rolled back.
+    layout_children: HashMap<u64, Vec<(Key, u64)>>,
 }
 
 /// The table name shared by table, column-type, column-metadata and date-key keys; view state
@@ -275,11 +278,31 @@ impl Writes {
         self.next
     }
 
-    /// A layout-changing load replaces every entity, so no older child inverse is current any
-    /// more; its whole-model inverse restores the whole state. Without this, an old formula write
-    /// can become current again after the load marker is retired.
-    pub(crate) fn invalidate_children(&mut self) {
-        self.current.retain(|key, _| !is_child_key(key));
+    /// The write the whole-model entity currently holds.
+    pub(crate) fn model_marker(&self) -> Option<u64> {
+        self.current.get(&Key::Model).copied()
+    }
+
+    /// Removes the child stamps a layout-changing load replaces, returning them for the load
+    /// marker to hold.
+    pub(crate) fn take_child_stamps(&mut self) -> Vec<(Key, u64)> {
+        let mut out = Vec::new();
+        self.current.retain(|key, id| {
+            if is_child_key(key) {
+                out.push((key.clone(), *id));
+                false
+            } else {
+                true
+            }
+        });
+        out
+    }
+
+    /// Holds child stamps under the layout-changing load's marker write.
+    pub(crate) fn hold_child_stamps(&mut self, marker: u64, stamps: Vec<(Key, u64)>) {
+        if !stamps.is_empty() {
+            self.layout_children.insert(marker, stamps);
+        }
     }
 
     /// Every view key any live or historical write touched, plus both toggles. A load resets the
@@ -852,6 +875,15 @@ impl Writes {
     /// Completes a reverted change: advances the entity's current write to the previous one and
     /// releases the changes waiting for this write or for the write it replaced.
     fn finish_reverted(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
+        if change.key == Key::Model
+            && let Some(stamps) = self.layout_children.remove(&change.write)
+        {
+            for (key, id) in stamps {
+                if self.history.contains_key(&id) {
+                    self.current.insert(key, id);
+                }
+            }
+        }
         done.insert(change.write);
         if change.previous == 0 {
             self.current.remove(&change.key);
@@ -873,6 +905,7 @@ impl Writes {
     /// waits for it again.
     fn supersede(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
         done.insert(change.write);
+        self.layout_children.remove(&change.write);
         if self.current.get(&change.key) == Some(&change.write) {
             self.current.remove(&change.key);
         }
