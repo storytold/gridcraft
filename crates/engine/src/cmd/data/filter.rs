@@ -11,8 +11,14 @@ use std::collections::{HashMap, HashSet};
 pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.filter")?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
-    // Popup setup installs the table's filter without toggling its buttons or undo history.
+    // Popup setup installs the table's own filter without toggling its buttons or undo history.
+    // It is only valid where there is no live filter and the range is exactly the table's
+    // canonical filter range, so no applied row state is replaced and the writer can carry it.
     if bool_param(p, "install").unwrap_or(false) {
+        let ready = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.autofilter.is_none() && sh.tables.iter().any(|t| t.filter_range() == Some(r)));
+        if !ready {
+            return Err(bad("data.filter", "install needs an unfiltered table's own filter range"));
+        }
         return install_filter(s, p);
     }
     // The active cell belongs to the active sheet: on another sheet the table is the one at `range`.
