@@ -214,12 +214,13 @@ impl PivotWriter {
     }
 
     /// Writes the PivotTable parts. `fmt_id` maps a number format code to its styles id.
-    pub fn finish(self, wb: &Workbook, out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
+    pub fn finish(self, wb: &Workbook, out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Result<(), IoError> {
         for p in self.pending {
             let Some(pt) = wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx)) else { continue };
-            let xml = table_xml(pt, p.idx, p.cache_id, &p.cache, fmt_id);
+            let xml = table_xml(pt, p.idx, p.cache_id, &p.cache, fmt_id)?;
             out.part(&p.part, Some(CT_PIVOT_TABLE), xml.into_bytes());
         }
+        Ok(())
     }
 }
 
@@ -691,7 +692,7 @@ struct PivotTableLayout<'a> {
     values: Vec<(usize, &'a PivotValue)>,
 }
 
-fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> String {
+fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Result<String, IoError> {
     let find_db = |name: &str| find_db_field(&c.fields, name);
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
     let column_fields: Vec<usize> = c.axis_map.iter().skip(pt.rows.len()).filter_map(|x| *x).collect();
@@ -717,8 +718,28 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
         }
     }
     let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
-    let values: Vec<(usize, &PivotValue)> =
-        pt.values.iter().filter_map(|v| find_db(&v.source_col).or_else(|| find_calc(&v.source_col)).map(|i| (i, v))).collect();
+    let mut values = Vec::new();
+    for v in &pt.values {
+        let source = find_db(&v.source_col);
+        let matches_calculation = || pt.calculated_fields.iter().any(|field| same(field.name.trim(), v.source_col.trim()));
+        let (binding, ambiguous) = match v.origin {
+            PivotValueOrigin::Source => (source, source.is_none() && matches_calculation()),
+            PivotValueOrigin::Calculated => {
+                let calculated = find_calc(&v.source_col);
+                (calculated, calculated.is_none() && source.is_some())
+            }
+            PivotValueOrigin::Unknown => (source, matches_calculation()),
+        };
+        if ambiguous {
+            return Err(IoError::Format(format!(
+                "cannot save PivotTable `{}` with an ambiguous binding for value `{}`. Restore the source header or reselect the value",
+                pt.name, v.name
+            )));
+        }
+        if let Some(i) = binding {
+            values.push((i, v));
+        }
+    }
     let layout = PivotTableLayout { row_fields, column_fields, hidden_fields: hidden, page_fields: pages, values };
 
     let compact = pt.layout == PivotLayout::Compact;
@@ -840,7 +861,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
         s.push_str("</extLst>");
     }
     s.push_str("</pivotTableDefinition>");
-    s
+    Ok(s)
 }
 
 fn axis_field<'a>(pt: &'a PivotTable, c: &Cache, i: usize) -> Option<&'a PivotField> {

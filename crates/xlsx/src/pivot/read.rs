@@ -1,7 +1,7 @@
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
     PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    PivotValueOrigin, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -577,7 +577,8 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
             if let Some(last) = data_value.last_mut() {
                 *last = Some(pt.values.len());
             }
-            pt.values.push(PivotValue { source_col: f.name.clone(), func, name, show_as, number_format });
+            let origin = if f.formula.is_some() { PivotValueOrigin::Calculated } else { PivotValueOrigin::Source };
+            pt.values.push(PivotValue { source_col: f.name.clone(), origin, func, name, show_as, number_format });
         }
     }
     // Sort scopes: each reference must name an item of a field on the other axis.

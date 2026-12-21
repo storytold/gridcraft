@@ -1,8 +1,8 @@
 use super::create::pivot_json;
 use super::params::{area_param, func_param, position_param, show_as_param};
 use super::{
-    Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, Result, Session, Workbook, bad,
-    bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
+    Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, PivotValueOrigin, Result, Session,
+    Workbook, bad, bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
 };
 
 // ---------------------------------------------------------------- layout editing (pure)
@@ -192,7 +192,8 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
                 _ => auto_name(f, &field),
             };
             let nm = unique_value_name(pt, &base, None);
-            let v = PivotValue { source_col: field, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
+            let origin = if is_calc { PivotValueOrigin::Calculated } else { PivotValueOrigin::Source };
+            let v = PivotValue { source_col: field, origin, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
             let at = position.unwrap_or(pt.values.len()).min(pt.values.len());
             pt.values.insert(at, v);
         }
@@ -396,7 +397,7 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
         if delete {
             let i = existing.ok_or_else(|| bad(C, format!("no calculated field `{name}`")))?;
             let gone = pt.calculated_fields.remove(i);
-            pt.values.retain(|v| !v.source_col.eq_ignore_ascii_case(&gone.name));
+            pt.values.retain(|v| v.origin == PivotValueOrigin::Source || !v.source_col.eq_ignore_ascii_case(&gone.name));
             return Ok(json!({"name": gone.name, "deleted": true}));
         }
         let formula = formula.clone().unwrap_or_default();
@@ -425,7 +426,10 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
         if set.is_cyclic(i) {
             return Err(bad(C, format!("`{canon}` refers to itself through its formula")));
         }
-        if existing.is_none() && to_values && !pt.values.iter().any(|v| v.source_col.eq_ignore_ascii_case(&canon)) {
+        if existing.is_none()
+            && to_values
+            && !pt.values.iter().any(|v| v.origin != PivotValueOrigin::Source && v.source_col.eq_ignore_ascii_case(&canon))
+        {
             add_to_area(pt, src, AreaPlacement { cmd: C, field: &canon, area: "values", func: Some(PivotFunc::Sum), name: None, position: None })?;
         }
         Ok(json!({
@@ -567,7 +571,12 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
         let cur = pt.values.get(i).cloned().ok_or_else(|| bad(C, "no value field at that index"))?;
         let mut v = cur.clone();
         if let Some(f) = func {
-            if f == PivotFunc::DistinctCount && src.col(&cur.source_col).is_none() && calc_field(pt, &cur.source_col).is_some() {
+            let is_calc = match cur.origin {
+                PivotValueOrigin::Source => false,
+                PivotValueOrigin::Calculated => true,
+                PivotValueOrigin::Unknown => src.col(&cur.source_col).is_none() && calc_field(pt, &cur.source_col).is_some(),
+            };
+            if f == PivotFunc::DistinctCount && is_calc {
                 return Err(other(NO_CALC_DISTINCT));
             }
             v.func = f;

@@ -122,6 +122,7 @@ fn workbook() -> Workbook {
                 func: PivotFunc::Sum,
                 name: "Sum of Sales".into(),
                 number_format: Some("#,##0.00".into()),
+                origin: PivotValueOrigin::Source,
                 ..PivotValue::default()
             },
             PivotValue {
@@ -129,6 +130,7 @@ fn workbook() -> Workbook {
                 func: PivotFunc::Count,
                 name: "Count of Units".into(),
                 number_format: Some("0.0\" u\"".into()),
+                origin: PivotValueOrigin::Source,
                 ..PivotValue::default()
             },
         ],
@@ -179,14 +181,23 @@ fn workbook() -> Workbook {
                 name: "Share".into(),
                 show_as: PivotShowAs::PercentOfGrandTotal,
                 number_format: None,
+                origin: PivotValueOrigin::Source,
             },
-            PivotValue { source_col: "Sales".into(), func: PivotFunc::Max, name: "Rank".into(), show_as: PivotShowAs::Rank, number_format: None },
+            PivotValue {
+                source_col: "Sales".into(),
+                func: PivotFunc::Max,
+                name: "Rank".into(),
+                show_as: PivotShowAs::Rank,
+                origin: PivotValueOrigin::Source,
+                ..PivotValue::default()
+            },
             PivotValue {
                 source_col: "Sales".into(),
                 func: PivotFunc::Average,
                 name: "Running".into(),
                 show_as: PivotShowAs::RunningTotal,
                 number_format: None,
+                origin: PivotValueOrigin::Source,
             },
             PivotValue {
                 source_col: "Units".into(),
@@ -194,6 +205,7 @@ fn workbook() -> Workbook {
                 name: "Spread".into(),
                 show_as: PivotShowAs::PercentOfColumnTotal,
                 number_format: None,
+                origin: PivotValueOrigin::Source,
             },
             PivotValue {
                 source_col: "Units".into(),
@@ -201,6 +213,7 @@ fn workbook() -> Workbook {
                 name: "RowPct".into(),
                 show_as: PivotShowAs::PercentOfRowTotal,
                 number_format: None,
+                origin: PivotValueOrigin::Source,
             },
         ],
         filters: vec![
@@ -225,7 +238,13 @@ fn workbook() -> Workbook {
         source: "SalesData".into(),
         anchor: at("AB1"),
         rows: vec![field("Product")],
-        values: vec![PivotValue { source_col: "Units".into(), func: PivotFunc::Product, name: "Product of Units".into(), ..PivotValue::default() }],
+        values: vec![PivotValue {
+            source_col: "Units".into(),
+            func: PivotFunc::Product,
+            name: "Product of Units".into(),
+            origin: PivotValueOrigin::Source,
+            ..PivotValue::default()
+        }],
         filters: vec![PivotFilter { source_col: "Channel".into(), selected: None }],
         last_range: Some(rr("AB1:AC6")),
         ..PivotTable::default()
@@ -688,7 +707,12 @@ fn calculated_fields_round_trip() {
         let p = wb.sheet_mut(1).unwrap().pivots.get_mut(0).unwrap();
         p.calculated_fields.push(PivotCalcField { name: "Price".into(), formula: "=Sales/Units".into() });
         p.calculated_fields.push(PivotCalcField { name: "Unit Bonus".into(), formula: "='Price'*0.1".into() });
-        p.values.push(PivotValue { source_col: "Price".into(), name: "Sum of Price".into(), ..PivotValue::default() });
+        p.values.push(PivotValue {
+            source_col: "Price".into(),
+            name: "Sum of Price".into(),
+            origin: PivotValueOrigin::Calculated,
+            ..PivotValue::default()
+        });
     }
     let bytes = write_xlsx(&wb).unwrap();
     let parts = unzip(&bytes);

@@ -91,6 +91,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | Keep the origin of each selected value through header edits and validate every imported calculation by position |
 | 2026-12-20 | Preserve the upstream spelling of headers with spaces and reject collisions with calculated-field names when repairing a source |
 | 2026-11-04 | Generate XLSX imports with direct and indirect calculated-field cycles; assert cycle-specific rejection, cached/source data, saved identity and usable undo/redo for both source parameters and clean/dirty workbooks |
 | 2026-11-03 | Complete old headers and assert validator-specific errors in the calculated-field rejection test; retain separate incomplete-header identity regressions |
@@ -117,13 +118,20 @@ Two generated regressions cover direct/chained calculated values across undo, sa
 and refresh, plus collisions and missing dependencies. Both fail before the correction.
 
 
-Source and calculated values share a name-based storage representation. Repair also
-checks the previous source's canonical headers, including generated duplicate-name
-suffixes and the lookup that ignores outer spaces, before retaining a calculated value. If its identity is ambiguous, or the
-old source can no longer be resolved and a calculated value is selected, repair fails
-without editing anything. Restore the old source reference/headers first so identity
-can be verified; the command never substitutes a formula for an absent source field.
-Reading the old headers does not read its records or relax normal header/work limits.
+Each value records whether it selected a source column or a calculated field. XLSX
+import reads this from the indexed cache field, and XLSX export uses the stored origin
+to choose the field it writes. If XLSX export would bind the value to the wrong field
+or resolve an ambiguous legacy value as a calculation, saving is refused. If the source column was renamed and the replacement
+no longer provides it, repair reports it as dropped and keeps any separately defined
+calculated field intact. A legacy value with no recorded origin is rejected when its
+name matches a calculation. Restore the old source if necessary and reselect the value
+to establish its origin before retrying.
+
+Repair still checks the previous source's canonical headers, including generated
+duplicate-name suffixes and the lookup that ignores outer spaces, before retaining a
+calculated value. Selected values with a source/calculation collision are rejected when
+the old headers are incomplete or still match both. Reading the old headers does not
+read its records or relax normal header/work limits.
 
 
 An empty old header is also incomplete identity information. In particular, a source
@@ -142,7 +150,9 @@ chained dependencies across undo, save/open and refresh.
 
 A separate generated-XLSX regression imports direct and two-field cycles while retaining
 cached report values. With complete old headers and a valid replacement, both `source`
-and `range` must reach the cycle-specific rejection. It checks source records, rendered
+and `range` must reach the cycle-specific rejection. Another import covers an invalid
+second calculation with a name distinguished only by outer spaces. Each definition is
+validated by its compiled position. The cycle tests check source records, rendered
 values, calculation metadata, workbook/saved identity and dirty state, plus an existing
 redo branch and usable undo/redo entries in clean and modified documents. The production
-cycle guard is unchanged; these are synthetic GridCraft-written imports, not Excel tests.
+cycle detector is unchanged. The tests use synthetic GridCraft-written imports.

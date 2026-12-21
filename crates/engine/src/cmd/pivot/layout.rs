@@ -2,8 +2,8 @@ use super::create::source_param;
 use super::fields::{canonical, in_axes, shift_values, stored_name, update, update_with_source};
 use super::params::{group_param, layout_name};
 use super::{
-    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
-    json, other, pv, str_param,
+    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, PivotValueOrigin, Result, Session, bad, bool_param,
+    edit, find_pivot, json, other, pv, str_param,
 };
 
 pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
@@ -265,12 +265,14 @@ fn contains_source_header(headers: &[String], name: &str) -> bool {
 /// retaining a report whose dependent calculated fields can no longer be evaluated.
 fn validate_replacement_calculated_fields(pt: &PivotTable, src: &pv::Source) -> Result<crate::pivot_calc::CalcSet> {
     const C: &str = "pivot.changeSource";
+    if pt.calculated_fields.len() > crate::pivot_calc::MAX_CALC_FIELDS {
+        return Err(bad(C, "too many calculated fields"));
+    }
     let set = crate::pivot_calc::CalcSet::new(pt, &src.headers);
-    for field in &pt.calculated_fields {
+    for (i, field) in pt.calculated_fields.iter().enumerate() {
         if contains_source_header(&src.headers, &field.name) {
             return Err(bad(C, format!("source header conflicts with calculated field `{}`", field.name)));
         }
-        let i = set.index(&field.name).ok_or_else(|| bad(C, "too many calculated fields"))?;
         if let Some(error) = set.error(i) {
             return Err(bad(C, format!("calculated field `{}` is invalid with this source: {error}", field.name)));
         }
@@ -300,11 +302,20 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
     update_with_source(s, p, Some(&source), |pt, src, _| {
         let calculated = validate_replacement_calculated_fields(pt, src)?;
         for value in &pt.values {
-            if calculated.index(&value.source_col).is_some()
-                && previous_headers
+            let calculation = calculated.index(&value.source_col).and_then(|i| pt.calculated_fields.get(i));
+            let ambiguous_headers = || {
+                previous_headers
                     .as_ref()
                     .is_none_or(|headers| headers.iter().any(String::is_empty) || contains_source_header(headers, &value.source_col))
-            {
+            };
+            let ambiguous = match value.origin {
+                PivotValueOrigin::Unknown => calculation.is_some(),
+                PivotValueOrigin::Source => calculation.is_some() && ambiguous_headers(),
+                PivotValueOrigin::Calculated => {
+                    calculation.is_none_or(|field| !field.name.eq_ignore_ascii_case(&value.source_col)) || ambiguous_headers()
+                }
+            };
+            if ambiguous {
                 return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
             }
         }
@@ -330,7 +341,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
-        pt.values.retain(|f| calculated.index(&f.source_col).is_some() || keep(&f.source_col, &mut dropped));
+        pt.values.retain(|f| f.origin == PivotValueOrigin::Calculated || keep(&f.source_col, &mut dropped));
         pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
         Ok(json!({"source": source, "dropped": dropped}))
     })

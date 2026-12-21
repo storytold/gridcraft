@@ -330,6 +330,86 @@ fn repair_rejects_calculated_identity_when_previous_source_header_has_spaces() {
     assert_eq!(value(&s, "I13"), Value::Number(30.0));
 }
 
+/// A selected source column remains a source value after a nonblank header rename.
+#[test]
+fn repair_drops_the_selected_source_value_after_a_nonblank_rename() {
+    for (header, imported, parameter) in [("Margin", false, "source"), (" Margin ", true, "range")] {
+        let mut s = source();
+        add_report(&mut s, OLD_SOURCE, "Repair1", "G10");
+        s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Margin","formula":"=Amount*0.5","values":false})).unwrap();
+        s.execute("range.setValues", json!({"range":"D1","values":[[header],[10],[20]]})).unwrap();
+        s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Margin","area":"values","name":"Selected margin"})).unwrap();
+        if imported {
+            s = reopen(&mut s);
+        }
+        let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+        assert_eq!(pt.calculated_fields[0].name, "Margin");
+        assert_eq!(pt.values[1].source_col, header);
+        s.execute("range.setValues", json!({"range":"D1","values":[["Renamed"]]})).unwrap();
+        assert_eq!(value(&s, "I13"), Value::Number(30.0));
+
+        let mut params = json!({"pivot":"Repair1"});
+        params[parameter] = json!(REPAIRED_SOURCE);
+        let repaired = s.execute("pivot.changeSource", params).unwrap();
+        assert_eq!(repaired["dropped"], json!([header]));
+        assert_eq!(pivot_source(&s, "Repair1"), REPAIRED_SOURCE);
+        assert_eq!(value(&s, "H13"), Value::Number(40.0));
+        assert_eq!(value(&s, "I13"), Value::Empty);
+        assert_eq!(value(&s, "D1"), Value::text("Renamed"));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+        assert_eq!(value(&s, "I13"), Value::Number(30.0));
+        // XLSX must not serialize the unresolved source value as a calculation.
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "ambiguous binding for value `Selected margin`");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(pivot_source(&s, "Repair1"), REPAIRED_SOURCE);
+        assert_eq!(value(&s, "I13"), Value::Empty);
+    }
+}
+
+/// A workbook saved without value origins cannot confirm a matching calculated name.
+#[test]
+fn repair_does_not_guess_legacy_calculated_value_origin() {
+    let mut s = broken_report_with_calculated_values();
+    s.execute("cell.set", json!({"cell":"D1","input":"Unused"})).unwrap();
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let v = &mut wb.sheet_mut(0).unwrap().pivots[0].values[1];
+    let mut legacy = serde_json::to_value(&*v).unwrap();
+    legacy.as_object_mut().unwrap().remove("origin").unwrap();
+    *v = serde_json::from_value(legacy).unwrap();
+
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "cannot identify calculated field");
+    assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+    assert_eq!(value(&s, "H6"), Value::Number(20.0));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "ambiguous binding for value");
+}
+
+/// Imported definitions with space aliases still need their own formula validation.
+#[test]
+fn repair_validates_each_imported_calculated_definition() {
+    let mut s = broken_report_with_calculated_values();
+    s.execute("cell.set", json!({"cell":"D1","input":"Unused"})).unwrap();
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let pt = &mut wb.sheet_mut(0).unwrap().pivots[0];
+    pt.calculated_fields.push(gridcraft_engine::model::PivotCalcField { name: "Margin ".into(), formula: "='Missing Field'".into() });
+    let expected_fields = pt.calculated_fields.clone();
+    let mut s = reopen(&mut s);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].calculated_fields, expected_fields);
+    assert_eq!(value(&s, "I6"), Value::Number(40.0));
+    s.execute("cell.set", json!({"cell":"Z20","input":"redo branch"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    rejects_without_edit(
+        &mut s,
+        "pivot.changeSource",
+        json!({"pivot":"Repair1","source":REPAIRED_SOURCE}),
+        "calculated field `Margin ` is invalid with this source",
+    );
+    assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+    assert_eq!(value(&s, "I6"), Value::Number(40.0));
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
 /// Missing source metadata must not make the repair guess whether a value is calculated.
 #[test]
 fn repair_does_not_guess_calculated_identity_after_source_name_is_deleted() {

@@ -131,11 +131,23 @@ pub enum PivotShowAs {
     Rank,
 }
 
+/// How a field in the Values area was selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PivotValueOrigin {
+    /// Older workbooks stored names without recording what they referred to.
+    #[default]
+    Unknown,
+    Source,
+    Calculated,
+}
+
 /// A field in the Values area.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PivotValue {
     pub source_col: String,
+    /// The field's identity at selection or import, independent of later header edits.
+    pub origin: PivotValueOrigin,
     pub func: PivotFunc,
     /// Caption, e.g. "Sum of Sales".
     pub name: String,

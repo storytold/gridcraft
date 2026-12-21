@@ -6,6 +6,7 @@ use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
     PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
 };
+use gridcraft_model::PivotValueOrigin;
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
 /// edits that cell instead).
@@ -556,9 +557,15 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let vals: Vec<(ValSrc, &PivotValue)> = pt
         .values
         .iter()
-        .filter_map(|v| match src.col(&v.source_col) {
-            Some(c) => Some((ValSrc::Col(c), v)),
-            None => calc.index(&v.source_col).map(|i| (ValSrc::Calc(i), v)),
+        .filter_map(|v| {
+            let source = || src.col(&v.source_col).map(ValSrc::Col);
+            let calculated = || calc.index(&v.source_col).map(ValSrc::Calc);
+            let binding = match v.origin {
+                PivotValueOrigin::Source => source(),
+                PivotValueOrigin::Calculated => calculated(),
+                PivotValueOrigin::Unknown => source().or_else(calculated),
+            };
+            binding.map(|field| (field, v))
         })
         .collect();
     // Source columns summed for the calculated fields, accumulated after the value fields.
