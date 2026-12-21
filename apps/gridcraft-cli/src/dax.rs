@@ -279,7 +279,9 @@ fn measures(args: &[String]) -> Result<(), String> {
 /// The access policy of an existing output file that an in-place rewrite must preserve.
 #[cfg(unix)]
 struct ExistingAccess {
+    #[cfg(target_os = "linux")]
     dev: u64,
+    #[cfg(target_os = "linux")]
     ino: u64,
     uid: u32,
     gid: u32,
@@ -384,14 +386,7 @@ fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingA
                 "the output path is not a regular file; refusing in-place publication",
             ));
         }
-        Ok(Some(ExistingAccess {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            uid: metadata.uid(),
-            gid: metadata.gid(),
-            mode: metadata.mode() & 0o7777,
-            acl: None,
-        }))
+        Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl: None }))
     }
 }
 
@@ -442,7 +437,7 @@ fn existing_access_at(parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr
 /// Gives the temporary file the existing destination's owner, group, mode and access ACL, or
 /// refuses before publication when any of them cannot be preserved. The temporary file is still
 /// owner-only until the caller verifies it is the same inode it created.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let Some(existing) = existing else { return Ok(()) };
@@ -789,6 +784,18 @@ fn publish_existing_bound(
     file: &std::fs::File,
 ) -> Result<(), PublishRejection> {
     use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
+    use std::os::unix::fs::PermissionsExt;
+    // Preflight the policy inside the private 0700 staging directory, then restore owner-only
+    // mode before the exchange: known incompatibilities fail without changing the live path and
+    // the replacement stays inaccessible until the post-exchange policy check succeeds.
+    if let Some(access) = expected_access {
+        let prepared = apply_existing_access(file, Some(access))
+            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)))
+            .and_then(|()| file.sync_all());
+        if let Err(error) = prepared {
+            return Err(PublishRejection { message: format!("cannot preserve the destination's access policy: {error}"), cleanup_staging: true });
+        }
+    }
     let ours = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })?;
     if let Err(error) = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
@@ -820,10 +827,16 @@ fn publish_existing_bound(
         if let Err(error) = applied {
             let target_is_ours =
                 statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
-            if target_is_ours {
-                let _ = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE);
-            }
-            return Err(PublishRejection { message: format!("cannot preserve the destination's access policy: {error}"), cleanup_staging: false });
+            let restored = target_is_ours && renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE).is_ok();
+            let consequence = if restored {
+                "destination restored; staged file preserved for reconciliation"
+            } else {
+                "destination restoration failed and may require manual recovery"
+            };
+            return Err(PublishRejection {
+                message: format!("cannot preserve the destination's access policy: {error}; {consequence}"),
+                cleanup_staging: false,
+            });
         }
         return Ok(());
     }
@@ -1780,7 +1793,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn stage_bytes(staging: &std::os::fd::OwnedFd, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    fn stage_bytes(staging: &std::os::fd::OwnedFd, bytes: &[u8]) -> Result<std::fs::File, Box<dyn std::error::Error>> {
         use rustix::fs::{Mode, OFlags, openat};
         let fd = openat(
             staging,
@@ -1790,7 +1803,7 @@ mod tests {
         )?;
         let mut file = std::fs::File::from(fd);
         file.write_all(bytes)?;
-        Ok(())
+        Ok(file)
     }
 
     #[cfg(target_os = "linux")]
@@ -1803,13 +1816,13 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let (staging, staging_name) = create_private_staging(&parent)?;
-        stage_bytes(&staging, b"new")?;
+        let _staged = stage_bytes(&staging, b"new")?;
         link_fresh(&staging, &parent, name)?;
         assert_eq!(std::fs::read(&target)?, b"new", "the fallback links a fresh destination");
         discard_private_temporary(&staging, &parent, &staging_name);
 
         let (staging, staging_name) = create_private_staging(&parent)?;
-        stage_bytes(&staging, b"other")?;
+        let _staged = stage_bytes(&staging, b"other")?;
         let error = link_fresh(&staging, &parent, name).expect_err("an occupied destination is refused");
         assert_eq!(error, rustix::io::Errno::EXIST);
         assert_eq!(std::fs::read(&target)?, b"new", "the occupied destination is untouched");
@@ -1833,11 +1846,10 @@ mod tests {
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
         let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
         let (staging, staging_name) = create_private_staging(&parent)?;
-        stage_bytes(&staging, b"new")?;
+        let staged = stage_bytes(&staging, b"new")?;
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400))?;
 
-        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &std::fs::File::open(&target)?)
-            .expect_err("a changed policy is refused");
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &staged).expect_err("a changed policy is refused");
         assert!(error.message.contains("access policy changed"), "{error:?}");
         assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"old", "the old inode remains");
@@ -1862,14 +1874,14 @@ mod tests {
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
         let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
         let (staging, staging_name) = create_private_staging(&parent)?;
-        stage_bytes(&staging, b"new")?;
+        let staged = stage_bytes(&staging, b"new")?;
         let replacement = directory.join("replacement");
         std::fs::write(&replacement, b"concurrent")?;
         std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&replacement, &target)?;
 
-        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &std::fs::File::open(&target)?)
-            .expect_err("a changed destination is refused");
+        let error =
+            publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &staged).expect_err("a changed destination is refused");
         assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent writer's file is restored");
         discard_private_temporary(&staging, &parent, &staging_name);
