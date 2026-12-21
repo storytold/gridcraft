@@ -72,14 +72,12 @@ fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
 /// Clips a sampled polyline in plot fractions (`None` = gap) to the plot box (the unit
 /// square), returning the visible runs.
 pub(super) fn clip_unit(pts: &[Option<(f64, f64)>]) -> Vec<Vec<(f64, f64)>> {
-    const LIM: f64 = 1e9;
     let ok = |p: &(f64, f64)| p.0.is_finite() && p.1.is_finite();
-    let cl = |p: (f64, f64)| (p.0.clamp(-LIM, LIM), p.1.clamp(-LIM, LIM));
     let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut run: Vec<(f64, f64)> = Vec::new();
     for w in pts.windows(2) {
         let seg = match w {
-            [Some(a), Some(b)] if ok(a) && ok(b) => clip_segment(cl(*a), cl(*b)),
+            [Some(a), Some(b)] if ok(a) && ok(b) => clip_segment(*a, *b),
             _ => None,
         };
         match seg {
@@ -175,5 +173,19 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
     }
     if let Some(position) = ctx.format.trendline_label_position {
         place_group(ctx, start, position, plot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_segment_crosses_the_plot_without_clamping_its_endpoints() {
+        let runs = clip_unit(&[Some((-1e12, 0.0)), Some((1e11, 1.0))]);
+        assert_eq!(runs.len(), 1);
+        let enter = runs[0][0];
+        assert!((enter.0).abs() < 1e-6, "enters at the left edge: {enter:?}");
+        assert!((enter.1 - 1e12 / 1.1e12).abs() < 1e-6, "the crossing keeps the original slope: {enter:?}");
     }
 }
