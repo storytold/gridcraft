@@ -63,7 +63,7 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
     // An open filter menu would take the Enter that confirms Sort (and apply its filter).
     app.grid.filter_menu = None;
     let restore = app.session.active().map(|doc| doc.selection.clone());
-    let home = sheet_key(app);
+    let home = app.sheet_key();
     let active_col = app.session.active().map(|doc| doc.selection.active.col);
     let first = col_to_letters(active_col.filter(|c| (range.start.col..=range.end.col).contains(c)).unwrap_or(range.start.col));
     if header && range.height() > 1 {
@@ -78,14 +78,6 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
 /// `r` without its header row.
 fn body_of(r: RangeRef) -> RangeRef {
     RangeRef::new(CellRef::new(r.start.row.saturating_add(1), r.start.col), r.end)
-}
-
-/// The active workbook and worksheet by identity (document uid, [`SheetUid`]).
-///
-/// [`SheetUid`]: gridcraft_engine::model::SheetUid
-fn sheet_key(app: &SheetApp) -> Option<(u64, u64)> {
-    let doc = app.session.active()?;
-    Some((doc.uid, doc.wb.active()?.uid.get()))
 }
 
 /// Puts back the selection from before Sort opened (once) on the worksheet it opened on: the
@@ -271,7 +263,7 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
             p["range"] = json!(r);
         }
         // The range has no sheet name, so it must not be read against another worksheet.
-        let failure = if sheet_key(app) != d.sort.home {
+        let failure = if app.sheet_key() != d.sort.home {
             Some("Return to the original worksheet to sort, or cancel.".to_string())
         } else {
             app.run("data.sort", p).err().map(|e| crate::clean_error(&e))

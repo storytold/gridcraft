@@ -3,6 +3,7 @@
 //! Token spans are byte offsets into the source, which the editor uses to colour references.
 
 use gridcraft_core::CellError;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::ast::TrimMode;
 
@@ -233,19 +234,22 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
         j += 1;
     }
-    let value: String = chars.get(i..j).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
-    if ch(j) == Some('!') {
-        emit(src, chars, out, Tok::Sheet(value, None), start, j + 1);
-        j + 1
-    } else if ch(j) == Some(':') && sheet_range_end(chars, locale, array_depth, &value, j, out) {
-        let mut end = j + 1;
-        while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
-            end += 1;
-        }
-        let last: String = chars.get(j + 1..end).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default();
-        emit(src, chars, out, Tok::Sheet(value, Some(last)), start, end + 1);
-        end + 1
-    } else if ch(j) == Some('(') {
+    let local = !after_workbook_prefix(out, start);
+    let sheet_end = sheet_name_tail(chars, locale, array_depth, j, local);
+    let sheet = &src[start..byte_pos(src, chars, sheet_end)];
+    if ch(sheet_end) == Some('!') {
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), None), start, sheet_end + 1);
+        return sheet_end + 1;
+    }
+    if ch(sheet_end) == Some(':')
+        && let Some(end) = sheet_range_end(chars, locale, array_depth, sheet, sheet_end, out, local)
+    {
+        let last = &src[byte_pos(src, chars, sheet_end + 1)..byte_pos(src, chars, end)];
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), Some(last.to_string())), start, end + 1);
+        return end + 1;
+    }
+    let value = src[start..byte_pos(src, chars, j)].to_string();
+    if ch(j) == Some('(') {
         emit(src, chars, out, Tok::Func(value), start, j + 1);
         j + 1
     } else if value.eq_ignore_ascii_case("TRUE") && ch(j) != Some('[') {
@@ -263,16 +267,52 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     }
 }
 
-fn sheet_range_end(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, value: &str, colon: usize, out: &[Token]) -> bool {
-    let ch = |index| char_at(chars, index);
-    let mut end = colon + 1;
-    while ch(end).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
+/// A bracketed workbook prefix can precede either a sheet or a 3D range. A range whose
+/// second endpoint did not qualify on the first scan can reach the next word after the colon.
+fn after_workbook_prefix(tokens: &[Token], start: usize) -> bool {
+    match tokens {
+        [.., Token { tok: Tok::Struct(_), end, .. }] => *end == start,
+        [
+            ..,
+            Token { tok: Tok::Struct(_), end: prefix_end, .. },
+            Token { tok: Tok::Word(_), start: word_start, end: word_end },
+            Token { tok: Tok::Colon, start: colon_start, end: colon_end },
+        ] => prefix_end == word_start && word_end == colon_start && *colon_end == start,
+        _ => false,
+    }
+}
+
+/// Looks past combining marks after a valid sheet-name stem. Only local sheet qualifiers accept
+/// the extra characters. The word scan still determines the end of a bare name or function.
+fn sheet_name_tail(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, mut end: usize, local: bool) -> usize {
+    while char_at(chars, end).is_some_and(|c| {
+        (array_depth == 0 || c != locale.array_column_separator())
+            && (is_word_char(c)
+                || (local && !c.is_ascii() && matches!(get_general_category(c), GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark)))
+    }) {
         end += 1;
     }
+    end
+}
+
+fn sheet_range_end(
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    array_depth: usize,
+    value: &str,
+    colon: usize,
+    out: &[Token],
+    local: bool,
+) -> Option<usize> {
+    let start = colon + 1;
+    if !char_at(chars, start).is_some_and(|c| is_word_char(c) && (array_depth == 0 || c != locale.array_column_separator())) {
+        return None;
+    }
+    let end = sheet_name_tail(chars, locale, array_depth, start + 1, local);
     let repeats_sheet = is_range_end(value)
         && matches!(out.last(), Some(Token { tok: Tok::Sheet(previous, None), .. })
-            if chars.get(colon + 1..end).is_some_and(|s| crate::same_name(&s.iter().map(|c| c.1).collect::<String>(), previous)));
-    end > colon + 1 && ch(end) == Some('!') && !repeats_sheet
+            if chars.get(start..end).is_some_and(|s| crate::same_name(&s.iter().map(|c| c.1).collect::<String>(), previous)));
+    (char_at(chars, end) == Some('!') && !repeats_sheet).then_some(end)
 }
 
 /// Tokenizes formula text (without the leading `=`).
