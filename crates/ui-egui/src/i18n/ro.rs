@@ -1029,6 +1029,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Summarize by Min" => "Rezumare după minim",
         "Summarize by Sum" => "Rezumare după sumă",
         "Tabular" => "Tabelar",
+        "Report Layout|Outline" => "Schiță",
         "Use a field's menu to move it between areas:" => "Folosiți meniul unui câmp ca să-l mutați între zone:",
         "Values" => "Valori",
         "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {

@@ -634,6 +634,57 @@ mod tests {
         }
     }
 
+    /// The PivotTable Fields pane, its field menus and the window its Calculated Field… opens have a
+    /// row in every catalog, with no silent English fallback.
+    #[test]
+    fn the_pivot_pane_is_translated_in_every_catalog() {
+        let keys = [
+            "PivotTable Fields",
+            "Choose fields to add to report:",
+            "Use a field's menu to move it between areas:",
+            "Filters",
+            "Columns",
+            "Rows",
+            "Values",
+            "Move to Row Labels",
+            "Move to Column Labels",
+            "Move to Report Filter",
+            "Move to Values",
+            "Summarize by Sum",
+            "Summarize by Count",
+            "Summarize by Distinct Count",
+            "Summarize by Average",
+            "Summarize by Max",
+            "Summarize by Min",
+            "Show as No Calculation",
+            "Show as % of Grand Total",
+            "Show as Running Total",
+            "Show as Rank",
+            "Sort A to Z",
+            "Sort Z to A",
+            "Group by Years",
+            "Group by Quarters",
+            "Group by Months",
+            "Ungroup",
+            "Remove Field",
+            "Refresh",
+            "Calculated Field…",
+            "Report Layout",
+            "Compact",
+            "Report Layout|Outline",
+            "Tabular",
+            "Insert Calculated Field",
+            "Formula:",
+        ];
+        for key in keys {
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains(['\n', '|']), "{code}: bad translation of {key:?}: {shown:?}");
+            }
+        }
+    }
+
     #[test]
     fn fill_puts_each_value_in_once() {
         // A value holding a placeholder (a macro named `{steps}`) is shown as it is.
