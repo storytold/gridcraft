@@ -265,7 +265,7 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
             && text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| {
                 // A closing bracket that matches an opener inside the link (IPv6 `[::1]`) is
                 // part of the URL, not trailing punctuation.
-                (c != ']' || !text.get(start..end).is_some_and(|s| s.contains('['))) && ".,;:!?}]}'\"".contains(c)
+                (c != ']' || text.get(start..end).is_some_and(|s| s.matches(']').count() > s.matches('[').count())) && ".,;:!?}]}'\"".contains(c)
             })
         {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);

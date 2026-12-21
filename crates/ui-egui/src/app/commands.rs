@@ -22,6 +22,7 @@ impl SheetApp {
                 .get("window")
                 .and_then(Json::as_u64)
                 .and_then(|w| self.session.window(w).map(|w| w.doc_uid))
+                .or_else(|| params.get("doc").and_then(Json::as_u64))
                 .or_else(|| self.session.active().map(|d| d.uid))
         } else {
             self.session.active().map(|d| d.uid)

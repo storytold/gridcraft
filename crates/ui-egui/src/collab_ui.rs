@@ -338,7 +338,8 @@ pub fn reveal(app: &mut SheetApp, p: &Person) {
     if app.session.active().is_some_and(|d| d.wb.active_sheet.get() != sheet) {
         // A rejected activation (for example while Sort is open) must not scroll the
         // still-active sheet to coordinates belonging to another one.
-        if app.run("sheet.activate", json!({"sheet": sheet})).is_err() {
+        if let Err(e) = app.run("sheet.activate", json!({"sheet": sheet})) {
+            app.alert(e);
             return;
         }
     }
