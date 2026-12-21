@@ -280,17 +280,19 @@ pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &
 
 /// Redraws the segments that end at a point with the point's line colour. The segment runs from
 /// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
-pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, plot: Option<Bx>) {
+pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, color: Rgba, plot: Option<Bx>) {
     if !points::has_overrides(chart, si) {
         return;
     }
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     for (j, p) in pts.iter().enumerate().skip(1) {
-        let Some(color) = points::line_color(chart, si, j) else { continue };
+        let Some(point) = points::point(chart, si, j) else { continue };
+        if point.line_color.is_none() && point.line_width.is_none() {
+            continue;
+        }
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
         if inside(&a) && inside(&b) {
-            let width = points::point(chart, si, j).and_then(|point| point.line_width).unwrap_or(width);
-            ctx.line(vec![a, b], color, width);
+            ctx.line(vec![a, b], point.line_color.unwrap_or(color), point.line_width.unwrap_or(width));
         }
     }
 }

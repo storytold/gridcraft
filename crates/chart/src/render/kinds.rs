@@ -937,13 +937,17 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         // The base radar line takes the series line style before point-specific segments and
         // markers, so point format still wins over the series style.
         style_series(ctx, from, chart.format.series.get(&si), s.color);
-        // The segment ending at a point takes the point's line colour; a point's own marker is
-        // drawn even though the series itself has none.
-        for j in 0..ncat {
-            if let Some(color) = points::line_color(chart, si, j)
-                && let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied())
-            {
-                ctx.line(vec![from, to], color, 2.0);
+        // The segment ending at a point takes the point's line style, but only when the series
+        // draws a line at all; a point's own marker stays independent.
+        if !chart.format.series.get(&si).is_some_and(|style| style.no_line) {
+            for j in 0..ncat {
+                let Some(point) = points::point(chart, si, j) else { continue };
+                if point.line_color.is_none() && point.line_width.is_none() {
+                    continue;
+                }
+                if let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied()) {
+                    ctx.line(vec![from, to], point.line_color.unwrap_or(s.color), point.line_width.unwrap_or(2.0));
+                }
             }
         }
         for (j, at) in pts.iter().enumerate().take(ncat) {

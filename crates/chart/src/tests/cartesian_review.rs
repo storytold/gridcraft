@@ -429,3 +429,21 @@ fn a_plus_point_colour_survives_a_zero_width_explicit_border() {
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == blue)), "the fill fallback paints a plus marker");
 }
+
+#[test]
+fn a_width_only_point_override_thickens_its_segment() {
+    let mut c = plain(ChartKind::LineMarkers);
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: [(1u16, ChartPointFormat { line_width: Some(5.0), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let d = data(ChartKind::LineMarkers, &[1.0, 2.0, 3.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == SERIES && (*width - 5.0).abs() < 0.01)),
+        "the point's width applies while its colour stays inherited"
+    );
+}
