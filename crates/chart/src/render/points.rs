@@ -80,6 +80,8 @@ pub(super) struct Mark<'a> {
     r: f32,
     fill: Option<Rgba>,
     stroke: Option<(Rgba, f32)>,
+    /// Whether a point or series explicitly chose the stroke colour (not the white default).
+    stroke_explicit: bool,
 }
 
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
@@ -100,6 +102,7 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
         None if spec.is_some_and(|s| s.marker_no_fill) => None,
         None => Some(color),
     };
+    let stroke_explicit = p.line_color.is_some() || spec.and_then(|s| s.marker_border_color).is_some();
     let stroke = match p.line_color {
         Some(c) => {
             // A point that changes only the colour keeps the series marker-border width.
@@ -120,7 +123,7 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
             }
         }
     };
-    Some(Mark { symbol, r, fill, stroke })
+    Some(Mark { symbol, r, fill, stroke, stroke_explicit })
 }
 
 /// Draws `m` at `p`, using the same shapes as the series-level marker styling.
@@ -133,13 +136,13 @@ pub(super) fn draw_mark(ctx: &mut super::Ctx, p: [f32; 2], m: &Mark) {
         "diamond" => ctx.out.push(poly(vec![[x, y - r], [x + r, y], [x, y + r], [x - r, y]])),
         "triangle" => ctx.out.push(poly(vec![[x, y - r], [x + r, y + r], [x - r, y + r]])),
         "cross" => {
-            let color = m.fill.or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
+            let color = if m.stroke_explicit { m.stroke.map(|(c, _)| c) } else { m.fill.or_else(|| m.stroke.map(|(c, _)| c)) }.unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y - r], [x + r, y + r]], color, width);
             ctx.line(vec![[x - r, y + r], [x + r, y - r]], color, width);
         }
         "plus" | "dash" => {
-            let color = m.fill.or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
+            let color = if m.stroke_explicit { m.stroke.map(|(c, _)| c) } else { m.fill.or_else(|| m.stroke.map(|(c, _)| c)) }.unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y], [x + r, y]], color, width);
             if m.symbol == "plus" {
