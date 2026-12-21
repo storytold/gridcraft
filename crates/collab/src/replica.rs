@@ -775,14 +775,15 @@ impl Replica {
             meta.insert(&mut txn, "app", APP);
             meta.insert(&mut txn, "schema", i64::from(SCHEMA));
             meta.insert(&mut txn, "title", title);
-            let book = txn.get_or_insert_map("book");
-            self.write_book(&mut txn, &book, None, &wb);
             let sheets = txn.get_or_insert_array("sheets");
             for sh in &wb.sheets {
                 let ids = self.write_new_sheet(&mut txn, &wb, sh)?;
                 sheets.push_back(&mut txn, ids.id.as_str());
                 proj.push(ids);
             }
+            self.proj = proj.clone();
+            let book = txn.get_or_insert_map("book");
+            self.write_book(&mut txn, &book, None, &wb);
             crate::chat::seed(&mut txn, &wb.chat);
         }
         for ids in &proj {
@@ -994,7 +995,8 @@ impl Replica {
         }
         if old.is_none_or(|o| o.names != wb.names) {
             let names = txn.get_or_insert_map("names");
-            let want: HashMap<String, String> = wb.names.iter().filter_map(|n| Some((name_key(n), serde_json::to_string(n).ok()?))).collect();
+            let want: HashMap<String, String> =
+                wb.names.iter().filter_map(|n| Some((name_key(n, &self.proj), serde_json::to_string(n).ok()?))).collect();
             let have: Vec<(String, Option<Arc<str>>)> = names.iter(txn).map(|(k, v)| (k.to_string(), out_str(Some(v)))).collect();
             for (k, v) in &have {
                 match want.get(k) {
@@ -1066,12 +1068,12 @@ impl Replica {
                 let Some(ids) = new_proj.get_mut(i) else { continue };
                 self.diff_sheet(&mut txn, &base, cur, before, after, ids, &sheet_ops);
             }
+            self.proj = new_proj;
             let book = txn.get_or_insert_map("book");
             self.write_book(&mut txn, &book, Some(&base), cur);
             if !Arc::ptr_eq(&base.chat, &cur.chat) {
                 crate::chat::write_diff(&mut txn, &base.chat, &cur.chat);
             }
-            self.proj = new_proj;
         }
         for id in added_ids {
             self.observe_sheet(&id);
@@ -1626,8 +1628,8 @@ impl Replica {
             // property-only change still needs a rebuild/recalculation and is a shared change.
             structural = true;
             match txn.get_map("book") {
-                Some(book) => read_book(&txn, &book, &mut wb),
-                None => read_names(&txn, &mut wb),
+                Some(book) => read_book(&txn, &book, &mut wb, &proj),
+                None => read_names(&txn, &mut wb, &self.proj),
             }
         }
         if ch.chat {
@@ -1690,8 +1692,8 @@ impl Replica {
         wb.styles = StyleTable::with_default(normal);
         self.styles_read.clear();
         match txn.get_map("book") {
-            Some(book) => read_book(&txn, &book, &mut wb),
-            None => read_names(&txn, &mut wb),
+            Some(book) => read_book(&txn, &book, &mut wb, &self.proj),
+            None => read_names(&txn, &mut wb, &self.proj),
         }
         // The room's chat replaces the workbook's.
         wb.chat = Arc::new(crate::chat::read(&txn));
@@ -2067,24 +2069,38 @@ fn merge_entry(ids: &SheetIds, m: &RangeRef) -> Option<(String, String)> {
 
 /// A defined name's key in `names`: the name (lower case), and `@<sheet index>` when it's
 /// local to a sheet.
-fn name_key(n: &gridcraft_model::DefinedName) -> String {
+fn name_key(n: &gridcraft_model::DefinedName, proj: &[SheetIds]) -> String {
     match n.scope {
-        Some(s) => format!("{}@{s}", n.name.to_lowercase()),
+        Some(s) => {
+            let scope = proj.get(s).map(|p| p.id.as_str()).map(str::to_string).unwrap_or_else(|| s.to_string());
+            format!("{}@{scope}", n.name.to_lowercase())
+        }
         None => n.name.to_lowercase(),
     }
 }
 
-fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook) {
+fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, proj: &[SheetIds]) {
     let mut names: Vec<(String, gridcraft_model::DefinedName)> = match txn.get_map("names") {
-        Some(m) => m.iter(txn).filter_map(|(k, v)| Some((k.to_string(), serde_json::from_str(&out_str(Some(v))?).ok()?))).collect(),
+        Some(m) => m
+            .iter(txn)
+            .filter_map(|(k, v)| {
+                let key = k.to_string();
+                let mut n: gridcraft_model::DefinedName = serde_json::from_str(&out_str(Some(v))?).ok()?;
+                if !n.name.is_empty() && n.scope.is_some() {
+                    let scope = key.rsplit_once('@')?.1;
+                    n.scope = scope.parse::<usize>().ok().or_else(|| proj.iter().position(|p| p.id == scope));
+                }
+                Some((key, n))
+            })
+            .collect(),
         None => vec![],
     };
     names.sort_by(|a, b| a.0.cmp(&b.0));
     wb.names = names.into_iter().map(|(_, n)| n).collect();
 }
 
-fn read_book<R: ReadTxn>(txn: &R, book: &MapRef, wb: &mut Workbook) {
-    read_names(txn, wb);
+fn read_book<R: ReadTxn>(txn: &R, book: &MapRef, wb: &mut Workbook, proj: &[SheetIds]) {
+    read_names(txn, wb, proj);
     let fresh = Workbook::new();
     macro_rules! r {
         ($k:literal, $f:ident) => {
@@ -2237,7 +2253,7 @@ pub fn fingerprint(wb: &Workbook) -> String {
         };
     }
     book_fields!(b);
-    let mut names: Vec<String> = wb.names.iter().map(|n| format!("{} {}", name_key(n), serde_json::to_string(n).unwrap_or_default())).collect();
+    let mut names: Vec<String> = wb.names.iter().map(|n| format!("{} {}", name_key(n, &[]), serde_json::to_string(n).unwrap_or_default())).collect();
     names.sort();
     out.push_str(&format!("names {names:?}\n"));
     out.push_str(&format!("chat {}\n", wb.chat.to_json()));
