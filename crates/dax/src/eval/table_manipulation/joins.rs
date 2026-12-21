@@ -683,11 +683,22 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         }
     }
 
-    let mut rows: Vec<usize> = selected.into_iter().flatten().collect();
-    rows.sort_unstable();
-    rows.dedup();
-    let rows = rows.into_iter().filter_map(|index| table.rows.get(index).cloned()).collect();
-    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+    let mut selected_rows: Vec<usize> = selected.into_iter().flatten().collect();
+    selected_rows.sort_unstable();
+    selected_rows.dedup();
+    let mut rows = Vec::with_capacity(selected_rows.len());
+    let mut origins = Vec::with_capacity(selected_rows.len());
+    let mut origins_complete = true;
+    for index in selected_rows {
+        let Some(row) = table.rows.get(index) else { continue };
+        rows.push(row.clone());
+        match table.model_index(index) {
+            Some(origin) => origins.push(origin),
+            None => origins_complete = false,
+        }
+    }
+    let sampled = TableValue::new(table.columns, rows).with_lineage_if(table.lineage);
+    Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(origins) } else { sampled })
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.

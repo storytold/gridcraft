@@ -386,3 +386,22 @@ fn a_filtered_iterator_keeps_each_duplicate_rows_axis_position() {
         table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
     assert_eq!(values, vec![Some(40.0), Some(50.0)], "each filtered row accumulates its own model row");
 }
+
+#[test]
+fn range_preserves_selected_row_origins() {
+    let mut model = model();
+    model.tables[0].rows = vec![
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+        vec![Scalar::String("Mar".into()), Scalar::Integer(30)],
+    ];
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(Sales, \"Result\", SUMX(RANGE(0), RUNNINGSUM(Sales[Amount])))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("table");
+    let index = table.column_index("Result").expect("Result column");
+    let values: Vec<Option<f64>> =
+        table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+    assert_eq!(values, vec![Some(10.0), Some(20.0), Some(50.0)], "RANGE keeps each selected row's origin");
+}

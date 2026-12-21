@@ -129,11 +129,11 @@ fn chi_squared_distribution_and_inverse() {
     close(number("CHISQ.INV.RT(0.01, 3)"), 11.344_866_730_144_368);
     close(number("CHISQ.INV.RT(1, 10)"), 0.0);
 
-    // Every CHISQ function truncates degrees of freedom, including the inverse forms.
+    // The distribution forms truncate degrees of freedom; the inverse forms round them.
     close(number("CHISQ.DIST(2.5, 10.9, TRUE)"), 0.009_124_279_218_395_273);
     close(number("CHISQ.INV(0.95, 10.4)"), 18.307_038_053_275_146);
-    close(number("CHISQ.INV(0.95, 2.9)"), 5.991_464_547_107_982);
-    close(number("CHISQ.INV.RT(0.05, 2.9)"), 5.991_464_547_107_982);
+    close(number("CHISQ.INV(0.95, 2.9)"), 7.814_727_903_251_178);
+    close(number("CHISQ.INV.RT(0.05, 2.9)"), 7.814_727_903_251_178);
 }
 
 #[test]

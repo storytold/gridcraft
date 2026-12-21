@@ -211,8 +211,15 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     };
     let lowest = start.max(0);
     let highest = end.min(axis.rows.len() as i64 - 1);
-    let rows = if lowest > highest { Vec::new() } else { axis.rows[lowest as usize..=highest as usize].to_vec() };
-    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table))
+    let (rows, origins) = if lowest > highest {
+        (Vec::new(), axis.origins.as_ref().map(|_| Vec::new()))
+    } else {
+        let (start, end) = (lowest as usize, highest as usize);
+        let rows = axis.rows[start..=end].to_vec();
+        let origins = axis.origins.as_ref().map(|origins| origins[start..=end].to_vec());
+        (rows, origins)
+    };
+    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_origins_if(origins))
 }
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {

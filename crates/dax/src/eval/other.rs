@@ -851,6 +851,8 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
 
     let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut kept: Vec<Vec<Scalar>> = Vec::new();
+    let mut kept_origins = Vec::new();
+    let mut origins_complete = true;
     for (index, x, y, radius) in &points {
         if kept.len() >= size {
             break;
@@ -871,9 +873,14 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         }
         if let Some(source) = table.rows.get(*index) {
             kept.push(source.clone());
+            match table.model_index(*index) {
+                Some(origin) => kept_origins.push(origin),
+                None => origins_complete = false,
+            }
         }
     }
-    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage))
+    let sampled = TableValue::new(table.columns, kept).with_lineage_if(table.lineage);
+    Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(kept_origins) } else { sampled })
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {

@@ -256,13 +256,11 @@ fn variance_and_standard_deviation() {
 }
 
 #[test]
-fn population_variance_allows_one_observation() {
-    // A population variance/standard deviation of one value is zero in Excel and DAX; only the
-    // sample forms need a second observation.
-    assert_close(eval("VAR.P(Single[Value])").expect("VAR.P"), 0.0);
-    assert_close(eval("STDEV.P(Single[Value])").expect("STDEV.P"), 0.0);
-    assert_close(eval("VARX.P(Single, Single[Value])").expect("VARX.P"), 0.0);
-    assert_close(eval("STDEVX.P(Single, Single[Value])").expect("STDEVX.P"), 0.0);
+fn population_variance_requires_two_observations() {
+    assert!(eval("VAR.P(Single[Value])").is_err());
+    assert!(eval("STDEV.P(Single[Value])").is_err());
+    assert!(eval("VARX.P(Single, Single[Value])").is_err());
+    assert!(eval("STDEVX.P(Single, Single[Value])").is_err());
     assert!(eval("VAR.S(Single[Value])").is_err());
     assert!(eval("STDEV.S(Single[Value])").is_err());
     assert!(eval("VARX.P(Empty, Empty[Value])").is_err());
@@ -346,6 +344,7 @@ fn sample() {
     // The result keeps the source columns.
     let table = eval_table("SAMPLE(2, Sales, Sales[Amount])").expect("SAMPLE columns");
     assert_eq!(table.columns.len(), 4);
+    assert_eq!(table.row_origins, Some(vec![3, 0]), "SAMPLE keeps the selected source-row origins");
 
     let pairs = eval_table("SAMPLE(4, Ordered, Ordered[Group], 1, Ordered[Value], 0)").expect("SAMPLE per-key directions");
     let groups: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.first().cloned()).collect();

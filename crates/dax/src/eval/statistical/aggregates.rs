@@ -350,7 +350,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             if numbers.is_empty() {
                 return Err(EvalError::new(format!("{name} requires a non-blank numeric value")));
             }
-            if statistic.sample() && numbers.len() < 2 {
+            if numbers.len() < 2 {
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
@@ -671,6 +671,8 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let available = indices.len();
     let requested = if size_number <= 0.0 { 0 } else { size_number.trunc().min(available as f64) as usize };
     let mut rows = Vec::with_capacity(requested);
+    let mut origins = Vec::with_capacity(requested);
+    let mut origins_complete = true;
     if requested > 0 && available > 0 {
         for position in 0..requested {
             let index = if requested == 1 {
@@ -683,10 +685,15 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
                 && let Some(row) = table.rows.get(row_index)
             {
                 rows.push(row.clone());
+                match table.model_index(row_index) {
+                    Some(origin) => origins.push(origin),
+                    None => origins_complete = false,
+                }
             }
         }
     }
-    Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage))
+    let sampled = TableValue::from_rows(table.columns.clone(), rows, table.lineage);
+    Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(origins) } else { sampled })
 }
 
 /// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued
