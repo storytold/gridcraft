@@ -197,12 +197,6 @@ impl Scan {
             self.pending_function = Some(self.statement_start || (self.word_newline && self.word_ends_expression));
         }
         if let Some(open) = self.for_open.last().and_then(|i| self.open.get_mut(*i)) {
-            if std::env::var_os("SYNTAX_DEBUG").is_some() && matches!(word.as_str(), "of" | "const" | "in") {
-                eprintln!(
-                    "word={word} prop={} start={} done={} depth={} assign={} sep={}",
-                    self.word_property, open.binding_start, open.binding_done, open.binding_depth, open.for_assign, open.for_separator
-                );
-            }
             if !(matches!(word.as_str(), "for" | "const" | "let" | "var") && !self.word_property && open.binding_start && open.binding_depth == 0) {
                 if open.binding_start && open.binding_depth == 0 {
                     // The first binding identifier (which may itself be named `of`).
@@ -465,7 +459,9 @@ impl Scan {
                 };
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
-                let for_header = c == '(' && !self.word_property && (self.word == "for" || (self.word == "await" && self.prev_word == "for"));
+                let for_header = c == '('
+                    && !self.word_property
+                    && (self.word == "for" || (self.word == "await" && self.prev_word == "for" && !self.prev_word_property));
                 let statement_body = self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                     || matches!(self.word.as_str(), "else" | "do" | "try" | "finally");
                 let block = c == '{' && (self.after_function == Some(true) || (self.after_function != Some(false) && statement_body));
@@ -653,6 +649,7 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        assert!(check("async function main(){ const of = 4; obj.for(await(of / 2)); }").is_ok());
         // `for await` is a for header, and prefix ! after return starts a regex.
         assert!(check("async function main() { for await (const s of /\"/.exec(\"x\") || []) {} }").is_ok());
         assert!(check("function main(){ return !/\"/.test('x'); }").is_ok());
