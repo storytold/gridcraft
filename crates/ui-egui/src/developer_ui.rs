@@ -490,7 +490,8 @@ pub fn open_macros(app: &mut SheetApp) {
 
 pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str>) {
     let uid = app.session.active().map(|d| d.uid);
-    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && e.has_drafts()) {
+    let same_plugin = |e: &Editor| plugin.is_none_or(|p| e.plugin.as_deref() == Some(p));
+    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && e.has_drafts() && same_plugin(e)) {
         // Reopening the editor for the same workbook must not discard its drafts; selecting
         // another module keeps the current one's draft attached to it.
         if let Some(e) = app.dev.editor.as_mut()
@@ -513,13 +514,19 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str
     if let Some(doc) = uid
         && let Some(mut parked) = app.dev.editors.remove(&doc)
     {
-        if let Some(name) = module
-            && let Some(i) = parked.modules.iter().position(|m| m.name == name)
-        {
-            parked.select(i);
+        // A parked editor belongs to the add-in whose module it holds. Opening another
+        // add-in's editor must not show (and then save) that add-in's drafts.
+        if parked.has_drafts() && !same_plugin(&parked) {
+            app.dev.editors.insert(doc, parked);
+        } else {
+            if let Some(name) = module
+                && let Some(i) = parked.modules.iter().position(|m| m.name == name)
+            {
+                parked.select(i);
+            }
+            app.dev.editor = Some(parked);
+            return;
         }
-        app.dev.editor = Some(parked);
-        return;
     }
     let mut e = Editor { doc: uid, plugin: plugin.map(str::to_string), ..Editor::default() };
     match app.session.run("developer.modules", plugin_params(json!({}), plugin)) {

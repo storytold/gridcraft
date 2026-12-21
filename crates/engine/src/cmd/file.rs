@@ -381,6 +381,11 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": title})));
         return Ok(json!({"closed": false, "dirty": true}));
     }
+    let path = d.path.clone().or_else(|| d.open_source.clone());
+    let session_id = d.session_id();
     s.close_window(id);
+    if let Some(path) = path {
+        super::plugins::emit(gridcraft_plugin::events::DOCUMENT_CLOSED, &path, None, Some(&session_id));
+    }
     Ok(json!({"closed": true, "document": true}))
 }

@@ -599,11 +599,17 @@ fn forbidden_batch_command(id: &str) -> bool {
                 | "file.new"
                 | "file.open"
                 | "file.close"
+                | "file.save"
+                | "file.saveAs"
                 | "window.activate"
                 | "window.close"
+                | "view.switchWindows"
+                | "view.hideWindow"
+                | "view.unhideWindow"
                 | "collab.join"
                 | "collab.share"
                 | "collab.leave"
+                | "automate.runScript"
         )
 }
 
