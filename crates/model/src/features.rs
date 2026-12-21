@@ -1,6 +1,8 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::borrow::Cow;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gridcraft_core::{CellRef, RangeRef};
@@ -465,9 +467,35 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
-    /// Formatted XLSX text attached to the imported note while it moves with its cell.
+    /// Original XLSX text attached to the imported note while it moves with its cell.
     #[serde(skip)]
     pub preserved_note_text: Option<std::sync::Arc<crate::preserved::PreservedNoteText>>,
+}
+
+impl Comment {
+    pub fn unchanged_legacy_note_text(&self) -> Option<&crate::preserved::PreservedNoteText> {
+        self.matching_legacy_note_text().filter(|_| self.replies.is_empty())
+    }
+
+    pub fn legacy_note_body(&self) -> &str {
+        self.matching_legacy_note_text().and_then(|original| original.stored_text.as_deref()).unwrap_or(&self.text)
+    }
+
+    fn matching_legacy_note_text(&self) -> Option<&crate::preserved::PreservedNoteText> {
+        self.preserved_note_text.as_deref().filter(|original| !self.threaded && original.author == self.author && original.text == self.text)
+    }
+}
+
+/// The legacy-format body and replies, using the same text for PDF and XLSX.
+pub fn legacy_comment_text<'a>(body: &'a str, replies: &[(String, String)]) -> Cow<'a, str> {
+    if replies.is_empty() {
+        return Cow::Borrowed(body);
+    }
+    let mut text = body.to_owned();
+    for (who, reply) in replies {
+        let _ = write!(text, "\n{who}: {reply}");
+    }
+    Cow::Owned(text)
 }
 
 /// One other independent thread attached to a cell with a threaded comment.
@@ -497,6 +525,17 @@ pub struct NoteBox {
     /// The shape's width and height in points (the VML style's `width`/`height`), when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_pt: Option<(f64, f64)>,
+}
+
+impl NoteBox {
+    pub const DEFAULT_SIZE_PT: (f64, f64) = (108.0, 59.25);
+
+    /// The box a note made here gets. XLSX import stores this default as `None`.
+    pub const DEFAULT: Self = Self {
+        from: NoteCorner { col: 1, col_px: 15, row: 0, row_px: 2 },
+        to: NoteCorner { col: 3, col_px: 15, row: 4, row_px: 16 },
+        size_pt: Some(Self::DEFAULT_SIZE_PT),
+    };
 }
 
 /// One corner of a [`NoteBox`].

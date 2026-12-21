@@ -26,6 +26,7 @@ use super::{
 mod draw;
 mod header_footer;
 mod layout;
+mod notes;
 mod objects;
 mod text;
 
@@ -58,6 +59,7 @@ use layout::bands;
 pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
+use notes::{collect_displayed_notes, draw_displayed_notes};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
 #[cfg(test)]
@@ -151,6 +153,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     let mut pics = PicCache::default();
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
+        let print_notes = lay.settings.note_print_mode == Some(gridcraft_model::NotePrintMode::AsDisplayed);
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
@@ -169,6 +172,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             let pg = doc.add_page(lay.page_w, lay.page_h);
             let mut y = oy + lay.heading_h * k;
             let mut body: Option<Block> = None;
+            let mut notes = Vec::new();
             for (rsi, rs) in rsegs.iter().enumerate() {
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
@@ -188,6 +192,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                     if lay.settings.headings {
                         draw_headings(pg, &b, rsi == 0, csi == 0, (ox, oy), (lay.heading_w * k, lay.heading_h * k));
                     }
+                    if print_notes {
+                        collect_displayed_notes(&b, &mut notes);
+                    }
                     x += seg_size(sh, *cs, false) * k;
                     if rsi + 1 == rsegs.len() && csi + 1 == csegs.len() {
                         body = Some(b);
@@ -206,6 +213,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
                 pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
             }
+            draw_displayed_notes(pg, lay, &notes);
             let cx = HfContext {
                 page: page_no,
                 pages: total,
@@ -273,12 +281,27 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let lays = layouts(&d.wb, &opts);
     let mut list = Vec::new();
     let mut n = 0usize;
+    let mut notes_omitted = false;
     for lay in &lays {
-        let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
+        let sheet = d.wb.sheet(lay.sheet);
+        let name = sheet.map(|s| s.name.as_str()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
+            if !notes_omitted
+                && lay.settings.note_print_mode == Some(gridcraft_model::NotePrintMode::AsDisplayed)
+                && let Some(sh) = sheet
+                && !sh.comments.is_empty()
+            {
+                let columns = segments(lay.title_cols, *cb);
+                notes_omitted = segments(lay.title_rows, *rb).into_iter().any(|(r0, r1)| {
+                    columns.iter().any(|&(c0, c1)| {
+                        let block = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+                        notes::displayed_notes(sh, block).next().is_some()
+                    })
+                });
+            }
             list.push(json!({
                 "page": n,
                 "sheet": name,
@@ -294,12 +317,17 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             }));
         }
     }
-    if let Some(page) = u32_param(p, "page") {
+    let mut preview = if let Some(page) = u32_param(p, "page") {
         let one =
             list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
-        return Ok(json!({"pages": n, "page": one}));
+        json!({"pages": n, "page": one})
+    } else {
+        json!({"pages": n, "pageList": list})
+    };
+    if notes_omitted {
+        preview["displayedNotesOmitted"] = json!(true);
     }
-    Ok(json!({"pages": n, "pageList": list}))
+    Ok(preview)
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {

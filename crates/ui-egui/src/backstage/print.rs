@@ -73,6 +73,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 dim(ui, lang.tr("Nothing to print."));
                 return;
             }
+            if bs.preview.as_ref().and_then(|(_, preview)| preview.get("displayedNotesOmitted")).and_then(Json::as_bool) == Some(true) {
+                dim(ui, lang.tr("The preview omits displayed notes, which may appear in the printed document."));
+            }
             let last = pages.len().saturating_sub(1);
             bs.preview_page = bs.preview_page.min(last);
             let Some(page) = pages.get(bs.preview_page) else { return };

@@ -150,7 +150,10 @@ pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).ok_or_else(|| EngineError::Other("There's no comment in this cell.".into()))?;
         c.replies.push((author.clone(), text.clone()));
-        c.preserved_note_text = None;
+        // Replies use the flattened text, but the literal imported body is still part of it.
+        if c.preserved_note_text.as_ref().is_some_and(|original| original.stored_text.is_none()) {
+            c.preserved_note_text = None;
+        }
         Ok(Json::Null)
     })
 }

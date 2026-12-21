@@ -106,17 +106,21 @@ pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut 
 }
 
 fn preserve_note_text(item: &craft_xlsx::StringItem, author: &str, text: &str) -> Option<Arc<PreservedNoteText>> {
-    if !item.runs.iter().any(|run| run.font.is_some()) {
+    let stored_text = (item.text.as_ref() != text).then(|| item.text.to_string());
+    if stored_text.is_none() && !item.runs.iter().any(|run| run.font.is_some()) {
         return None;
     }
     let mut element = item.to_el("text");
     // Keep the base text and run formatting. Phonetic properties can refer to source font IDs.
     element.children.retain(|node| matches!(node, craft_xml::Node::El(el) if matches!(el.name.as_str(), "t" | "r")));
     // If an input mixes direct text with runs, the codec may emit only the runs.
-    if craft_xlsx::rich_text(&element) != item.text.as_ref() {
-        return None;
-    }
-    Some(Arc::new(PreservedNoteText { author: author.to_owned(), text: text.to_owned(), xml: element.to_xml() }))
+    let xml = if craft_xlsx::rich_text(&element) == item.text.as_ref() {
+        element.to_xml()
+    } else {
+        let stored = crate::xml::t_el(stored_text.as_deref()?);
+        format!("<text><r>{stored}</r></text>")
+    };
+    Some(Arc::new(PreservedNoteText { author: author.to_owned(), text: text.to_owned(), stored_text, xml }))
 }
 
 pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &mut Sheet) {
@@ -137,7 +141,7 @@ pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &
                 row_px,
             };
             let nb = NoteBox { from: corner(c1, dx1, r1, dy1), to: corner(c2, dx2, r2, dy2), size_pt: s.size_pt };
-            c.note_box = (nb != crate::sheet_write::DEFAULT_NOTE_BOX).then_some(nb);
+            c.note_box = (nb != NoteBox::DEFAULT).then_some(nb);
         }
     }
 }

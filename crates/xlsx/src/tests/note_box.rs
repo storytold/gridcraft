@@ -81,7 +81,7 @@ fn edited_notes_and_replies_do_not_reuse_old_formatting() {
     for (author, text, reply, expected) in [
         ("A", "Edited <text>", None, "Edited <text>"),
         ("B", original, None, original),
-        ("A", original, Some("Reply"), "Warning: check & <this>\nB: Reply"),
+        ("A", original, Some("Reply"), "A:\nWarning: check & <this>\nB: Reply"),
     ] {
         let (mut wb, _) = read_xlsx(&package_with_comments(FORMATTED_COMMENTS)).unwrap();
         let note = wb.sheet_mut(0).unwrap().comments.get_mut(&b2()).unwrap();
@@ -96,6 +96,7 @@ fn edited_notes_and_replies_do_not_reuse_old_formatting() {
         assert_eq!(run.child("t").unwrap().text, expected);
         let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
         assert_eq!(reopened.sheet(0).unwrap().comments[&b2()].author, author);
+        assert_eq!(reopened.sheet(0).unwrap().comments[&b2()].text, expected.strip_prefix("A:\n").unwrap_or(expected));
     }
 }
 
@@ -108,6 +109,19 @@ fn mixed_direct_text_and_runs_do_not_drop_note_text() {
     let written = written_comment(&wb);
     let text = written.child("text").unwrap().child("r").unwrap().child("t").unwrap();
     assert_eq!(text.text, expected);
+}
+
+#[test]
+fn mixed_note_fallback_preserves_literal_xstring_escapes() {
+    let comments = COMMENTS.replace("<text><t>note</t></text>", "<text><t>A:</t><r><t>_x005F_x0041_</t></r></text>");
+    let (wb, _) = read_xlsx(&package_with_comments(&comments)).unwrap();
+    let note = &wb.sheet(0).unwrap().comments[&b2()];
+    assert_eq!(note.text, "_x0041_");
+    assert_eq!(note.legacy_note_body(), "A:_x0041_");
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let note = &reopened.sheet(0).unwrap().comments[&b2()];
+    assert_eq!(note.text, "_x0041_");
+    assert_eq!(note.legacy_note_body(), "A:_x0041_");
 }
 
 /// The written VML part (GridCraft writes one per sheet with notes).

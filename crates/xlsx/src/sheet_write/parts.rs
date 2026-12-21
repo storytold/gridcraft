@@ -444,10 +444,7 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds) -> String {
         if let Some(preserved) = preserved {
             list.push_str(preserved);
         } else {
-            let mut text = text.to_string();
-            for (who, reply) in replies {
-                let _ = write!(text, "\n{who}: {reply}");
-            }
+            let text = gridcraft_model::legacy_comment_text(text, replies);
             let _ = write!(list, "<text><r>{}</r></text>", crate::xml::t_el(&text));
         }
         list.push_str("</comment>");
@@ -458,12 +455,8 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds) -> String {
                 append(cell, thread.author, thread.text, thread.replies, thread_ids.first().map(String::as_str), None);
             }
         } else {
-            let preserved = c
-                .preserved_note_text
-                .as_deref()
-                .filter(|preserved| !c.threaded && c.replies.is_empty() && preserved.author == c.author && preserved.text == c.text)
-                .map(|preserved| preserved.xml.as_str());
-            append(cell, &c.author, &c.text, &c.replies, None, preserved);
+            let preserved = c.unchanged_legacy_note_text().map(|preserved| preserved.xml.as_str());
+            append(cell, &c.author, c.legacy_note_body(), &c.replies, None, preserved);
         }
     }
     let mut s = if ids.is_empty() {
@@ -581,12 +574,12 @@ pub(super) fn protected_ranges_xml(sheet: &Sheet) -> String {
 }
 
 /// A note box's `<x:Anchor>` text and its width and height in points: the box read from the file
-/// or [`DEFAULT_NOTE_BOX`], its corners moved with the note's `cell` and kept on the sheet.
+/// or [`NoteBox::DEFAULT`], its corners moved with the note's `cell` and kept on the sheet.
 fn note_anchor(cell: CellRef, b: Option<&NoteBox>) -> (String, (f64, f64)) {
-    let b = b.unwrap_or(&DEFAULT_NOTE_BOX);
+    let b = b.unwrap_or(&NoteBox::DEFAULT);
     let at = |base: u32, d: i64, max: u32| (i64::from(base) + d).clamp(0, i64::from(max) - 1);
     let corner = |k: &NoteCorner| format!("{}, {}, {}, {}", at(cell.col, k.col, MAX_COLS), k.col_px, at(cell.row, k.row, MAX_ROWS), k.row_px);
-    (format!("{}, {}", corner(&b.from), corner(&b.to)), b.size_pt.unwrap_or(DEFAULT_NOTE_SIZE_PT))
+    (format!("{}, {}", corner(&b.from), corner(&b.to)), b.size_pt.unwrap_or(NoteBox::DEFAULT_SIZE_PT))
 }
 
 /// Legacy VML shapes Excel uses to display notes (numbered from `base + 1`), followed by the

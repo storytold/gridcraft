@@ -2205,3 +2205,136 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+#[test]
+fn displayed_pdf_keeps_a_stored_note_prefix_without_adding_the_author() {
+    for (text, prefix_count) in [("Fixture:\nVisible note 402", 1), ("Visible note 402", 0)] {
+        let mut workbook = s();
+        workbook.execute("range.setValues", json!({"range": "A1:A2", "values": [["Body one"], ["Body two"]]})).unwrap();
+        workbook.execute("review.newNote", json!({"cell": "A1", "text": text, "author": "Fixture"})).unwrap();
+        workbook.execute("review.showNote", json!({"cell": "A1"})).unwrap();
+        workbook.execute("review.newNote", json!({"cell": "A2", "text": "Hidden note 907", "author": "Fixture"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut workbook.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().print.note_print_mode = Some(gridcraft_model::NotePrintMode::AsDisplayed);
+
+        for _ in 0..2 {
+            let bytes = workbook.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+            let mut reopened = Session::new();
+            reopened.execute("file.open", json!({"name": "notes.xlsx", "base64": bytes["base64"]})).unwrap();
+            let pages = pdf_pages(&mut reopened);
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0].matches("(Fixture:) Tj").count(), prefix_count, "stored body {text:?}");
+            assert!(pages[0].contains("(Visible note 402) Tj"));
+            assert!(!pages[0].contains("Hidden note 907"));
+            workbook = reopened;
+        }
+
+        workbook.execute("review.replyComment", json!({"cell": "A1", "author": "Reader", "text": "Reply"})).unwrap();
+        let live = pdf_pages(&mut workbook);
+        assert!(live[0].contains("(Reader: Reply) Tj"));
+        assert_eq!(live[0].matches("(Fixture:) Tj").count(), prefix_count);
+        let bytes = workbook.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "notes.xlsx", "base64": bytes["base64"]})).unwrap();
+        let saved = pdf_pages(&mut reopened);
+        assert!(saved[0].contains("(Reader: Reply) Tj"));
+        assert_eq!(saved[0].matches("(Fixture:) Tj").count(), prefix_count);
+
+        workbook.execute("review.newNote", json!({"cell": "A1", "text": "Edited note"})).unwrap();
+        let edited = &workbook.doc().unwrap().wb.active().unwrap().comments[&CellRef::new(0, 0)];
+        assert!(edited.visible);
+        assert!(edited.preserved_note_text.is_none());
+        let pages = pdf_pages(&mut workbook);
+        assert_eq!(pages.len(), 1);
+        assert!(!pages[0].contains("Fixture:"));
+        assert!(pages[0].contains("(Edited note) Tj"));
+    }
+}
+
+#[test]
+fn pdf_prints_visible_legacy_notes_without_repaginating_the_sheet() {
+    use gridcraft_model::{NoteBox, NoteCorner, NotePrintMode};
+    use std::sync::Arc;
+
+    let mut source = s();
+    source.execute("range.setValues", json!({"range": "A1", "values": [["First"], ["Detail"], ["Second"], ["Thread"], ["Outside"]]})).unwrap();
+    source
+        .execute(
+            "pageLayout.pageSetup",
+            json!({"paper": "Letter", "printArea": "A1:A4", "rowBreaks": [3], "left": 1, "right": 1, "top": 1, "bottom": 1, "footer": "Page &P of &N"}),
+        )
+        .unwrap();
+    for (cell, text, visible) in
+        [("A1", "Visible note 402", true), ("A2", "Hidden note 907", false), ("A3", "Default note 618", true), ("A5", "Outside note 304", true)]
+    {
+        source.execute("review.newNote", json!({"cell": cell, "text": text, "author": "Fixture"})).unwrap();
+        if visible {
+            source.execute("review.showNote", json!({"cell": cell})).unwrap();
+        }
+    }
+    source.execute("review.newComment", json!({"cell": "A4", "text": "Modern thread 517", "author": "Fixture"})).unwrap();
+    source.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    source.execute("cell.set", json!({"sheet": "Other", "cell": "A1", "input": "Other body"})).unwrap();
+    source.execute("review.newNote", json!({"sheet": "Other", "cell": "A1", "text": "Other sheet note", "author": "Fixture"})).unwrap();
+    source.execute("review.showNote", json!({"sheet": "Other", "cell": "A1"})).unwrap();
+    source.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let a1 = CellRef::new(0, 0);
+    let a4 = CellRef::new(3, 0);
+    let moved = NoteBox {
+        from: NoteCorner { col: 2, col_px: 7, row: 0, row_px: 4 },
+        to: NoteCorner { col: 5, col_px: 7, row: 4, row_px: 4 },
+        size_pt: Some((144.0, 60.0)),
+    };
+    for mode in [None, Some(NotePrintMode::None), Some(NotePrintMode::AsDisplayed)] {
+        let wb = Arc::make_mut(&mut source.doc_mut().unwrap().wb);
+        let other = wb.sheet_index("Other").unwrap();
+        wb.sheet_mut(other).unwrap().print.note_print_mode = mode;
+        let active = wb.active_sheet();
+        let sh = wb.sheet_mut(active).unwrap();
+        sh.comments.get_mut(&a1).unwrap().note_box = Some(moved);
+        sh.print.note_print_mode = mode;
+        let bytes = source.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "notes.xlsx", "base64": bytes["base64"]})).unwrap();
+        let wb = Arc::make_mut(&mut reopened.doc_mut().unwrap().wb);
+        let active = wb.active_sheet();
+        let sh = wb.sheet_mut(active).unwrap();
+        assert_eq!(sh.print.note_print_mode, mode);
+        assert_eq!(sh.comments[&a1].note_box, Some(moved));
+        assert!(sh.comments[&a1].visible);
+        assert!(!sh.comments[&CellRef::new(1, 0)].visible);
+        assert!(sh.comments[&CellRef::new(2, 0)].note_box.is_none());
+        let modern = sh.comments.get_mut(&a4).unwrap();
+        assert!(modern.threaded);
+        modern.visible = true;
+        let expected_x = 72.0 + (sh.col_left(2) as f32 + 7.0) * PX_TO_PT + 2.0;
+
+        let pages = pdf_pages(&mut reopened);
+        assert_eq!(pages.len(), 2, "{mode:?}");
+        let preview = reopened.execute("file.printPreview", json!({})).unwrap();
+        assert_eq!(preview["displayedNotesOmitted"].as_bool(), (mode == Some(NotePrintMode::AsDisplayed)).then_some(true));
+        let only_hidden_note = reopened.execute("file.printPreview", json!({"range": "A2"})).unwrap();
+        assert!(only_hidden_note.get("displayedNotesOmitted").is_none());
+        assert!(pages[0].contains("(First) Tj") && pages[0].contains("(Page 1 of 2) Tj"));
+        assert!(pages[1].contains("(Second) Tj") && pages[1].contains("(Page 2 of 2) Tj"));
+        for page in &pages {
+            assert!(!page.contains("Hidden note 907") && !page.contains("Outside note 304") && !page.contains("Modern thread 517"));
+            assert!(!page.contains("Other body") && !page.contains("Other sheet note"));
+        }
+        if mode == Some(NotePrintMode::AsDisplayed) {
+            assert!(pages[0].contains("72 72 468 648 re W n"), "clip the note to the printable page");
+            let (x, _) = text_at(pages[0].as_bytes(), "Visible note 402").unwrap();
+            assert!((x - expected_x).abs() < 0.02, "the imported box is beyond the printed grid: {x} vs {expected_x}");
+            assert!(pages[1].contains("(Default note 618) Tj"));
+            assert!(!pages[1].contains("Visible note 402") && !pages[0].contains("Default note 618"));
+
+            let result = reopened.execute("file.print", json!({"range": "A3:A4"})).unwrap();
+            assert_eq!(result["pages"], 1);
+            let selected = crate::io::base64_decode(result["base64"].as_str().unwrap()).unwrap();
+            assert!(contains(&selected, "(Second) Tj") && contains(&selected, "(Default note 618) Tj"));
+            assert!(!contains(&selected, "Visible note 402") && !contains(&selected, "Modern thread 517"));
+        } else {
+            assert!(pages.iter().all(|page| !page.contains("Visible note 402") && !page.contains("Default note 618")));
+        }
+    }
+}
