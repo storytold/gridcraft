@@ -266,7 +266,7 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
 fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
     vertical_scroll(h, w)
         .into_iter()
-        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [w - y, x]).collect(), closed: path.closed, hole: path.hole })
+        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [y, x]).collect(), closed: path.closed, hole: path.hole })
         .collect()
 }
 
