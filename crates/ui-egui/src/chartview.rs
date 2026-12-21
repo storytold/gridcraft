@@ -453,7 +453,11 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 })
                 .collect();
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            let mut paths = crate::wordart_glyphs::outlines(&definitions, &text.font.family, &glyphs);
+            // `outlines` caps glyphs per call; stroke every letter through chunks so none vanish.
+            let mut paths = Vec::new();
+            for chunk in glyphs.chunks(256) {
+                paths.extend(crate::wordart_glyphs::outlines(&definitions, &text.font.family, chunk));
+            }
             if let Some(rot) = rot {
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }
@@ -465,10 +469,6 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                     let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
                     target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
                 }
-            }
-            // The outline helper caps its glyph count; keep any letters it omitted visible.
-            if glyphs.len() > 256 {
-                draw(text.pos, g.clone(), oc);
             }
         } else {
             let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
@@ -586,6 +586,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
+        // The authored width, with DrawingML zero as a device hairline; absent is the 1 px default.
+        let stroke_w = match sp.format.stroke_width_pt() {
+            Some(0.0) => p.pixels_per_point().recip(),
+            Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
+            None => 1.0,
+        };
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own); a 3-D format
             // extrudes the letters behind it through the shared craft-libs helper.
@@ -607,7 +613,18 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
                 if !projected_card {
                     p.rect_filled(r, 0.0, fill);
-                    p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                    p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+                } else if let Some(rot) = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref()) {
+                    // The projected card's faces have no stroke; keep the TextBox frame visible.
+                    let centre = [f64::from(r.center().x), f64::from(r.center().y)];
+                    let corners = [[r.left(), r.top()], [r.right(), r.top()], [r.right(), r.bottom()], [r.left(), r.bottom()]];
+                    let pts: Vec<Pos2> = corners
+                        .map(|q| {
+                            let p = crate::wordart_glyphs::project([f64::from(q[0]), f64::from(q[1])], centre, (rot.x, rot.y, rot.z));
+                            pos2(p[0] as f32, p[1] as f32)
+                        })
+                        .to_vec();
+                    p.add(PathShape::closed_line(pts, PathStroke::new(stroke_w, line)));
                 }
                 // A text box's 3-D format offers the same controls and now shows on canvas,
                 // through the same extruder the print path uses (a fill-less one extrudes its
@@ -618,7 +635,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(stroke_w, line), StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
@@ -627,10 +644,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
                     })
                     .collect();
-                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(stroke_w, line)));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(
+                    vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()],
+                    fill,
+                    Stroke::new(stroke_w, line),
+                ));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);

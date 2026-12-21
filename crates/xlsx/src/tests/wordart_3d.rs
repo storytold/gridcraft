@@ -56,6 +56,19 @@ fn explicit_text_frame_false_survives_the_drawing() {
 }
 
 #[test]
+fn authored_outline_width_round_trips() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.line_width_pt = Some(10.0);
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let xml = drawing_xml(&bytes);
+    assert!(xml.contains("w=\"127000\""), "10 pt is written as 127000 EMU: {xml}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheet(0).unwrap().shapes[0].format.line_width_pt, Some(10.0));
+}
+
+#[test]
 fn shape_without_3d_writes_none() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().shapes.push(word_art(None));
