@@ -366,6 +366,7 @@ impl Writes {
         let mut released = Vec::new();
         for change in writes {
             self.permanent.insert(change.write);
+            self.layout_children.remove(&change.write);
             // Permanent writes can never be rolled back, so their payloads are no longer needed.
             self.history.remove(&change.write);
             if let Some(waiting) = self.deferred.remove(&change.write) {

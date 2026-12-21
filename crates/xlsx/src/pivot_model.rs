@@ -1275,11 +1275,13 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
 /// The text with XML comment bodies replaced by spaces, preserving byte positions.
 fn without_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
-    let mut at = 0;
-    while let Some(start) = text.get(at..).and_then(|rest| rest.find("<!--")).map(|i| at + i) {
-        let Some(end) = text.get(start..).and_then(|rest| rest.find("-->")).map(|i| start + i + 3) else { break };
-        bytes[start..end].fill(b' ');
-        at = end;
+    for (open, close) in [("<?", "?>"), ("<!--", "-->")] {
+        let mut at = 0;
+        while let Some(start) = text.get(at..).and_then(|rest| rest.find(open)).map(|i| at + i) {
+            let Some(end) = text.get(start..).and_then(|rest| rest.find(close)).map(|i| start + i + close.len()) else { break };
+            bytes[start..end].fill(b' ');
+            at = end;
+        }
     }
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
 }
@@ -1304,7 +1306,10 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         text.insert_str(at, addition);
         return Some(text);
     }
-    let at = text.rfind("/>")?;
+    let blind = without_comments(&text);
+    let at = blind.rfind("/>")?;
+    let open = blind.get(..at)?.rfind('<')?;
+    let name = blind.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();
     text.replace_range(at..at + 2, &format!(">{addition}</{name}>"));
     Some(text)
 }
