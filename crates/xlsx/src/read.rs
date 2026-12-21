@@ -460,12 +460,28 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
         bytes = bytes.saturating_add(texture.data.len());
         into.textures.push(texture);
     }
+    let mut records = crate::ink_sheet::records_bytes(into);
     for (key, extras) in from.ink {
         match into.ink.get_mut(&key) {
             None => {
+                if into.ink.len() >= crate::ink_sheet::MAX_INK_ENTRIES {
+                    return Err(IoError::TooLarge(format!(
+                        "more than {} ink metadata records across the workbook's ink sheets",
+                        crate::ink_sheet::MAX_INK_ENTRIES
+                    )));
+                }
+                let cost = crate::ink_sheet::extras_record_bytes(&extras);
+                if records.saturating_add(cost) > crate::ink_sheet::MAX_INK_SHEET_BYTES {
+                    return Err(IoError::TooLarge(format!(
+                        "the workbook's ink records exceed the {}-byte budget",
+                        crate::ink_sheet::MAX_INK_SHEET_BYTES
+                    )));
+                }
+                records = records.saturating_add(cost);
                 into.ink.insert(key, extras);
             }
             Some(existing) => {
+                let before = crate::ink_sheet::extras_record_bytes(existing);
                 if existing.texture.is_none() {
                     existing.texture = extras.texture;
                 }
@@ -481,11 +497,33 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
                 if existing.pressure.is_none() {
                     existing.pressure = extras.pressure;
                 }
+                let after = crate::ink_sheet::extras_record_bytes(existing);
+                records = records.saturating_add(after.saturating_sub(before));
+                if records > crate::ink_sheet::MAX_INK_SHEET_BYTES {
+                    return Err(IoError::TooLarge(format!(
+                        "the workbook's ink records exceed the {}-byte budget",
+                        crate::ink_sheet::MAX_INK_SHEET_BYTES
+                    )));
+                }
             }
         }
     }
     for (key, trace) in from.traces {
-        into.traces.entry(key).or_insert(trace);
+        if into.traces.contains_key(&key) {
+            continue;
+        }
+        if into.traces.len() >= crate::ink_sheet::MAX_INK_ENTRIES {
+            return Err(IoError::TooLarge(format!(
+                "more than {} ink trace records across the workbook's ink sheets",
+                crate::ink_sheet::MAX_INK_ENTRIES
+            )));
+        }
+        let cost = crate::ink_sheet::trace_record_bytes(&trace);
+        if records.saturating_add(cost) > crate::ink_sheet::MAX_INK_SHEET_BYTES {
+            return Err(IoError::TooLarge(format!("the workbook's ink records exceed the {}-byte budget", crate::ink_sheet::MAX_INK_SHEET_BYTES)));
+        }
+        records = records.saturating_add(cost);
+        into.traces.insert(key, trace);
     }
     Ok(())
 }

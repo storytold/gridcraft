@@ -628,6 +628,13 @@ fn parse_points(text: &str) -> Option<Vec<[i64; 2]>> {
     Some(out)
 }
 
+/// The stroke text a reader rebuilds after the writer's 1/1000 cm quantization and f32 formatting.
+pub(crate) fn restored_text(text: &str) -> Option<String> {
+    let points = parse_points(text)?;
+    let scale = PX_PER_CM / 1000.0;
+    Some(points.iter().map(|p| format!("{},{}", (p[0] as f64 * scale) as f32, (p[1] as f64 * scale) as f32)).collect::<Vec<_>>().join(";"))
+}
+
 /// A sheet-point coordinate in the trace's 1/1000 cm units, or `None` past Excel's range.
 fn trace_units(px: f64) -> Option<i64> {
     let v = (px * THOUSANDTHS_PER_PX).round();

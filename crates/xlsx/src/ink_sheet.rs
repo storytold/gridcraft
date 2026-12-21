@@ -456,14 +456,26 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     Some(ParsedInkSheet { data, warnings })
 }
 
+pub(crate) fn extras_record_bytes(extras: &InkExtras) -> usize {
+    serde_json::to_string(extras).map_or(usize::MAX, |s| s.len()).saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)))
+}
+
+/// One trace record as the writer will measure it after the InkML round trip.
+pub(crate) fn trace_record_bytes(trace: &InkTrace) -> usize {
+    match crate::drawing::restored_text(&trace.text) {
+        Some(text) => {
+            let mut restored = trace.clone();
+            restored.text = text;
+            serde_json::to_vec(&restored).map_or(usize::MAX, |v| v.len())
+        }
+        None => serde_json::to_vec(trace).map_or(usize::MAX, |v| v.len()),
+    }
+}
+
 /// The bytes the writer's hidden sheet will hold for `data` under the reader's record budget.
 pub(crate) fn records_bytes(data: &InkSheetData) -> usize {
-    let extras = data.ink.values().fold(0usize, |total, extras| {
-        total
-            .saturating_add(serde_json::to_string(extras).map_or(usize::MAX, |s| s.len()))
-            .saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)))
-    });
-    data.traces.values().fold(extras, |total, trace| total.saturating_add(serde_json::to_vec(trace).map_or(usize::MAX, |v| v.len())))
+    let extras = data.ink.values().fold(0usize, |total, extras| total.saturating_add(extras_record_bytes(extras)));
+    data.traces.values().fold(extras, |total, trace| total.saturating_add(trace_record_bytes(trace)))
 }
 
 /// The cell's text without copying a shared string; numbers and booleans format small strings.
@@ -717,7 +729,7 @@ fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &st
     }
     style.key = Some(key.to_string());
     let trace = InkTrace { anchor, fill: trace.fill, line: trace.line, rotation: trace.rotation, text: trace.text.clone(), style };
-    let mut bytes = serde_json::to_vec(&trace).map_or(usize::MAX, |v| v.len());
+    let mut bytes = trace_record_bytes(&trace);
     let ink = &trace.style;
     let points = trace.text.split(';').filter(|p| !p.trim().is_empty()).count();
     let extras = InkExtras {
@@ -728,11 +740,14 @@ fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &st
         pressure: (!ink.pressure.is_empty() && ink.pressure.len() < points).then(|| ink.pressure.clone()),
     };
     if !extras.is_empty() {
-        bytes = bytes
-            .saturating_add(serde_json::to_string(&extras).map_or(usize::MAX, |s| s.len()))
-            .saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)));
+        bytes = bytes.saturating_add(extras_record_bytes(&extras));
     }
     bytes
+}
+
+/// The deferred record keeps the raw trace anchor and style, with extras serialized separately.
+fn deferred_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
+    trace_record_bytes(trace).saturating_add(extras.map(extras_record_bytes).unwrap_or(0))
 }
 
 /// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
@@ -843,13 +858,14 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
             let output_cost = recovered_output_cost(trace, extras, &key, &image, already_deferred);
+            let deferred_cost = if already_deferred { 0 } else { deferred_record_bytes(trace, extras) };
             let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
             let too_many_output =
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, output_cost)?;
+                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, deferred_cost)?;
                 if too_many_output && !over_serialized {
                     over_serialized = true;
                     outcome.warnings.push(format!(

@@ -22,7 +22,7 @@ mod ink;
 mod inkml;
 
 pub use inkml::creation_id;
-pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts};
+pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts, restored_text};
 #[cfg(test)]
 pub(crate) use inkml::{mint_ink_key, push_mint_candidates};
 
@@ -163,7 +163,9 @@ pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> R
         }
     }
     for part in parts {
-        let Ok(Some(bytes)) = cx.pkg.read(&part) else { continue };
+        // An optional pre-scan must not end the package's decompression budget on a damaged or
+        // oversized part: charge the failed part alone and let the worksheet reader report it.
+        let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&part, crate::package::MAX_PART) else { continue };
         let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
             max_input: crate::package::MAX_PART as usize,
             max_depth: crate::xml::MAX_DEPTH,
