@@ -845,13 +845,11 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
         }
         Err(e) => {
             let restored = plugin::install::restore_old(&dir, old.as_deref());
-            Err(restore(
-                app,
-                match restored {
-                    Ok(()) => e,
-                    Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
-                },
-            ))
+            Err(match restored {
+                // Only reload the managed predecessor after its files were restored.
+                Ok(()) => restore(app, e),
+                Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
+            })
         }
     }
 }

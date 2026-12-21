@@ -166,8 +166,11 @@ pub fn install_fetched(
     let mut info = match load_from(s, id, &dir) {
         Ok(info) => info,
         Err(e) => {
-            gridcraft_plugin::install::restore_old(&dir, old.as_deref());
-            return Err(e);
+            let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+            return Err(match restored {
+                Ok(()) => e,
+                Err(restore) => bad(id, format!("{e}; restoring the previous install failed: {restore}")),
+            });
         }
     };
     gridcraft_plugin::install::commit_old(old);
@@ -220,8 +223,11 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
                 check_conflicts(ID, got, force).map_err(|e| e.to_string())?;
                 let (dir, old) = fetched.unpack_keep_old(root)?;
                 if let Err(e) = load_from(s, ID, &dir) {
-                    gridcraft_plugin::install::restore_old(&dir, old.as_deref());
-                    return Err(e.to_string());
+                    let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+                    return Err(match restored {
+                        Ok(()) => e.to_string(),
+                        Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
+                    });
                 }
                 gridcraft_plugin::install::commit_old(old);
                 Ok(json!({"id": m.id, "name": got.name, "version": got.version, "release": fetched.release}))
