@@ -1190,6 +1190,15 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
             }
             return true;
         }
+        Incoming::Overflow => {
+            // A pushed collaboration update was evicted before it reached the app. Ask every
+            // room of that transport for its state again; a replica that never saw the update
+            // cannot otherwise know it has a gap.
+            for r in s.collab.rooms.iter().filter(|r| r.plugin == p.plugin && r.state == RoomState::Online) {
+                notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
+            }
+            return true;
+        }
     };
     let method = msg.get("method").and_then(Json::as_str).unwrap_or("").to_string();
     let params = msg.get("params").cloned().unwrap_or(Json::Null);

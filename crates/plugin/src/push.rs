@@ -33,6 +33,9 @@ pub enum Incoming {
     Overlong,
     /// The plugin flooded the app and was cut off.
     Flood,
+    /// A collaboration update was evicted because the app was not taking pushes; ask the room
+    /// to synchronize again rather than leaving a replica silently stale.
+    Overflow,
 }
 
 /// One pushed message, the plugin it came from and the connection generation that sent it.
@@ -60,7 +63,7 @@ fn bytes_of(incoming: &Incoming) -> usize {
     match incoming {
         Incoming::Message(m) => m.to_string().len() + 24,
         Incoming::Exited { why, .. } => why.len() + 48,
-        Incoming::Overlong | Incoming::Flood => 48,
+        Incoming::Overlong | Incoming::Flood | Incoming::Overflow => 48,
     }
 }
 
@@ -83,7 +86,7 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     // Lifecycle events are coalesced per connection: a queued Flood/Exited can never be
     // evicted by unrelated payloads, and a replacement's event supersedes its predecessor's.
     // An older generation's delayed event must not remove a newer generation's event.
-    let lifecycle = matches!(incoming, Incoming::Flood | Incoming::Exited { .. });
+    let lifecycle = matches!(incoming, Incoming::Flood | Incoming::Overflow | Incoming::Exited { .. });
     if lifecycle {
         // A delayed event from an older generation than a queued lifecycle event is obsolete:
         // it must neither replace nor ride along with the newer event.
@@ -108,15 +111,23 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
         q.bytes = q.items.iter().map(|m| m.bytes).sum();
     }
     let bytes = bytes_of(&incoming);
+    let mut overflowed = false;
     // Full either by count or by bytes: the oldest *payload* goes first. Lifecycle records stay.
     while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
         let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
         let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);
+        if matches!(&old.pushed.incoming, Incoming::Message(m) if m.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync2"))
+        {
+            overflowed = true;
+        }
         log::warn!("plugin {}: the app isn't taking pushed messages; the oldest was dropped", old.pushed.plugin);
     }
     q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
     q.bytes = q.bytes.saturating_add(bytes);
+    if overflowed {
+        q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming: Incoming::Overflow, generation }, bytes: 0 });
+    }
 }
 
 /// Everything pushed since the last call, oldest first.
