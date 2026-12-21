@@ -303,9 +303,9 @@ fn list(app: &mut SheetApp, ui: &mut Ui) {
 fn editor(app: &mut SheetApp, ui: &mut Ui, open: &mut bool) {
     let lang = app.ui.language;
     ui.horizontal(|ui| {
-        ui.label(lang.tr("Name"));
+        let name_label = ui.label(lang.tr("Name"));
         let name = &mut app.office_scripts.name;
-        if ui.add(egui::TextEdit::singleline(name).desired_width(190.0).hint_text(lang.tr("Recorded Script"))).changed() {
+        if ui.add(egui::TextEdit::singleline(name).desired_width(190.0).hint_text(lang.tr("Recorded Script"))).labelled_by(name_label.id).changed() {
             app.office_scripts.dirty = true;
         }
         if ui.button(lang.tr("Save")).clicked() {
@@ -450,6 +450,7 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
         {
             match app.session.run("script.import", json!({"path": path})) {
                 Ok(record) => {
+                    let published = serde_json::from_value::<ScriptRecord>(record.clone()).ok();
                     if let Some(id) = record.get("id").and_then(Json::as_str).map(str::to_string) {
                         refresh(app);
                         if app.office_scripts.dirty {
@@ -458,7 +459,17 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
                                 Some(Status::ok("Script imported; it is in the list. The draft is unsaved, so the editor keeps it."));
                         } else {
                             select(app, &id);
-                            app.office_scripts.status = Some(Status::ok("Script imported."));
+                            let same = published.is_some_and(|record| {
+                                app.office_scripts.selected.as_deref() == Some(record.id.as_str())
+                                    && app.office_scripts.selected_modified == Some(record.revision_token())
+                            });
+                            if same {
+                                app.office_scripts.status = Some(Status::ok("Script imported."));
+                            } else {
+                                app.office_scripts.status = Some(Status::failed(
+                                    "The imported script changed before it could be selected; choose it from the list.".to_string(),
+                                ));
+                            }
                         }
                     } else {
                         app.office_scripts.status = Some(Status::ok("Script imported."));
