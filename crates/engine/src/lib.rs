@@ -1049,7 +1049,9 @@ impl Session {
         if !(id.starts_with("dataModel.") && find_command(id).is_some_and(|spec| spec.journal)) {
             return Ok(None);
         }
-        if let Some(owner) = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.dax_changed && Some(g.doc) != active_doc) {
+        let owner =
+            self.groups.iter().find(|g| g.dax_changed && Some(g.doc) != active_doc).or_else(|| self.closed_groups.iter().find(|g| g.dax_changed));
+        if let Some(owner) = owner {
             return Err(EngineError::Disabled(
                 id.to_string(),
                 format!(
@@ -1108,6 +1110,12 @@ impl Session {
     /// inside it and still open end with it. Returns whether the workbook changed.
     pub fn group_end(&mut self, token: GroupToken) -> Result<bool> {
         let g = self.take_group(&token)?;
+        // Close cleared this group's workbook snapshot and history offset; completing it after a
+        // same-UID reattachment must not truncate the new document's undo/redo history or create
+        // an undo entry over the placeholder workbook.
+        if g.closed {
+            return Ok(false);
+        }
         let outer = self.in_group(g.doc);
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(false) };
         // Steps pushed directly while the group was open fold into the group's step.
@@ -1268,9 +1276,14 @@ impl Session {
                 // this buffer, cut through its end because only reverted Data Model steps are cut.
                 let current_generation = rec.mark().0;
                 let should_cut = match (g.recorded, g.recorded_end) {
-                    // Only the buffer active when the group began is the group's recording; a close
-                    // mark from another buffer does not authorize trimming that buffer's history.
-                    (Some((start_generation, _)), _) => current_generation == start_generation,
+                    // The buffer active when the group began is the group's recording, unless
+                    // recording was restarted inside the group: then the newer close buffer owns
+                    // the group's steps. A close mark from an older swapped-in buffer does not
+                    // authorize trimming that buffer's earlier history.
+                    (Some((start_generation, _)), Some((end_generation, _))) => {
+                        current_generation == start_generation || (current_generation == end_generation && end_generation > start_generation)
+                    }
+                    (Some((start_generation, _)), None) => current_generation == start_generation,
                     (None, Some((end_generation, _))) => current_generation == end_generation,
                     (None, None) => false,
                 };

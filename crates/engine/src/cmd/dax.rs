@@ -2380,6 +2380,85 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_group_blocks_model_writes_to_its_reattached_same_uid_document() {
+        use crate::{DocState, Trust};
+        use gridcraft_model::Workbook;
+
+        let (path, dir) = write_model("closed-doc-same-uid-model-write", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let uid = s.doc().expect("document").uid;
+        let token = s.group_begin("Model action").expect("group");
+        let group = token.id;
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.close_document(s.active_index());
+        let mut reattached = DocState::new(Workbook::new(), None, "Book1".into(), Trust::Local);
+        reattached.uid = uid;
+        s.add_document(reattached);
+        let error = s
+            .execute("dataModel.addMeasure", json!({"name": "Accepted", "formula": "2", "table": "Sales"}))
+            .expect_err("the retained group still owns the Data Model");
+        assert!(error.to_string().contains("holding Data Model changes"), "{error:?}");
+        let stopped = s.execute("automate.stopAction", json!({"group": group})).expect("stop closed group");
+        assert_eq!(stopped["stopped"], json!(true));
+        assert_eq!(s.dax_model, before, "the old snapshot restores only what it owned");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ending_a_closed_group_after_reattach_keeps_the_new_history() {
+        use crate::{DocState, Trust};
+        use gridcraft_model::Workbook;
+
+        let mut s = Session::new();
+        s.new_workbook();
+        let uid = s.doc().expect("document").uid;
+        let token = s.group_begin("Closed action").expect("group");
+        s.execute("cell.set", json!({"cell":"A1","input":"during"})).expect("edit during group");
+        s.close_document(0);
+        let mut reattached = DocState::new(Workbook::new(), None, "Book1".into(), Trust::Local);
+        reattached.uid = uid;
+        s.add_document(reattached);
+        s.execute("cell.set", json!({"cell":"A2","input":"after"})).expect("edit after reattach");
+        let before = {
+            let d = s.doc().expect("document");
+            (d.undo.len(), d.redo.len(), d.wb.clone())
+        };
+        assert!(!s.group_end(token).expect("ending the closed group is inert"));
+        let after = {
+            let d = s.doc().expect("document");
+            (d.undo.len(), d.redo.len(), d.wb.clone())
+        };
+        assert_eq!(after.0, before.0, "the new undo history is untouched");
+        assert_eq!(after.1, before.1, "the new redo history is untouched");
+        assert!(std::sync::Arc::ptr_eq(&after.2, &before.2), "the reattached workbook is untouched");
+    }
+
+    #[test]
+    fn rolling_back_a_closed_group_removes_steps_from_a_recording_restarted_inside_it() {
+        let (path, dir) = write_model("closed-doc-restarted-recording", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.start_recording();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("restarted recording");
+        assert!(
+            recording.steps.iter().all(|step| step.id != "dataModel.addMeasure"),
+            "the reverted step is removed from the recording started inside the group: {:?}",
+            recording.steps
+        );
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Extra").is_none()), "the model reverted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_does_not_trim_a_swapped_recorder_buffer() {
         let (path, dir) = write_model("closed-doc-swapped-buffer", SALES_MODEL);
         let mut s = Session::new();
