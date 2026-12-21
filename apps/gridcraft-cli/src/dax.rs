@@ -514,6 +514,12 @@ fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::f
     Ok(open(directory, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
 }
 
+#[cfg(all(unix, not(target_os = "linux")))]
+fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open};
+    Ok(open(directory, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
+}
+
 /// Creates and opens a private 0700 staging directory inside the pinned parent, returning
 /// `(staging, staging_name)`. The descriptor stays pinned to the directory it names, so a
 /// concurrent rename or symlink swap cannot redirect file creation, verification, publication or
@@ -897,7 +903,10 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
                 return Err(format!("can't write {path}: {error}"));
             }
         };
-        if named.st_mode & 0o170000 != 0o100000 || named.st_dev != ours.dev() || named.st_ino != ours.ino() {
+        if named.st_mode & 0o170000 != 0o100000
+            || u64::try_from(named.st_dev).ok() != Some(ours.dev())
+            || u64::try_from(named.st_ino).ok() != Some(ours.ino())
+        {
             discard();
             return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
         }
