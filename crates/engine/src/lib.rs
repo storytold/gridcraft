@@ -765,7 +765,7 @@ impl Session {
             0
         };
         let mut kept = self.journal_bytes.saturating_sub(self.journal_sizes.iter().take(n).sum());
-        if self.journal_bytes > JOURNAL_MAX_BYTES {
+        if self.script_recording_end.is_none() && self.journal_bytes > JOURNAL_MAX_BYTES {
             // The newest entry stays even when it is larger than the cap on its own.
             while kept > JOURNAL_MAX_BYTES / 2 && n + 1 < len {
                 kept = kept.saturating_sub(self.journal_sizes.get(n).copied().unwrap_or(0));
@@ -779,6 +779,8 @@ impl Session {
             self.sheet_names.drain(..n.min(self.sheet_names.len()));
             self.write_values.drain(..n.min(self.write_values.len()));
             self.cell_inputs.drain(..n.min(self.cell_inputs.len()));
+            self.insert_positions.drain(..n.min(self.insert_positions.len()));
+            self.journal_docs.drain(..n.min(self.journal_docs.len()));
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
             self.script_recording = self.script_recording.map(|r| r.saturating_sub(n));

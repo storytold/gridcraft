@@ -369,7 +369,10 @@ fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &st
         return false;
     }
     // A postfix non-null assertion ends an expression: `value! / 2` divides.
-    if previous == Some('!') && before_previous.is_some_and(|c| c.is_alphanumeric() || ")]}`\"'".contains(c)) {
+    if previous == Some('!')
+        && before_previous.is_some_and(|c| c.is_alphanumeric() || ")]}`\"'".contains(c))
+        && !matches!(word, "return" | "typeof" | "case" | "delete" | "void" | "in" | "of" | "new" | "throw")
+    {
         return false;
     }
     match previous {
