@@ -479,9 +479,16 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
         _ => {
             let low = lower.number();
             let high = upper.number();
-            // `low + (high - low) * fraction` preserves equal endpoints (including subnormals)
-            // where the weighted sum rounds both products to zero.
-            Ok(Scalar::Decimal(if low == high { low } else { low + (high - low) * fraction }))
+            // Equal endpoints keep subnormals exact, same-sign interpolation avoids cancellation,
+            // and opposite-sign endpoints use the weighted sum because `high - low` can overflow.
+            let value = if low == high {
+                low
+            } else if (low < 0.0 && high > 0.0) || (low > 0.0 && high < 0.0) {
+                low * (1.0 - fraction) + high * fraction
+            } else {
+                low + (high - low) * fraction
+            };
+            Ok(Scalar::Decimal(value))
         }
     }
 }

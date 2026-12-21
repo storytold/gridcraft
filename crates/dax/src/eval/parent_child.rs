@@ -549,10 +549,13 @@ fn column_argument(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &Con
         Some(BoundExpr::Column { table, column }) => Ok((*table, *column)),
         Some(BoundExpr::UnqualifiedColumn { name: column_name }) => {
             for frame in ctx.rows.iter().rev() {
-                if let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(column_name))
-                    && let Some(origin) = frame.model_columns.get(position).copied().flatten()
-                {
-                    return Ok(origin);
+                if let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(column_name)) {
+                    if let Some(origin) = frame.model_columns.get(position).copied().flatten() {
+                        return Ok(origin);
+                    }
+                    // The innermost matching name shadows any outer model column, and a derived
+                    // column cannot back a hierarchy key.
+                    return Err(EvalError::new(format!("{name} column `[{column_name}]` is a derived column without a model identity")));
                 }
             }
             let tables = ev.model().tables_with_column(column_name);

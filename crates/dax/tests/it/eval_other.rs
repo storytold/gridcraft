@@ -216,10 +216,12 @@ mod inner {
 
     #[test]
     fn keyword_match_bounds_retry_work() {
-        // Ten thousand leading `a`s followed by `b` against twenty thousand `a`s used to restart
-        // the suffix match after each failure; the bounded matcher returns promptly.
-        assert!(eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000))").is_err());
-        let message = eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000) & \"b\")").expect_err("budget exhaustion");
+        // Literal patterns take the bounded substring fast path even at ten-thousand characters.
+        assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000))"), Scalar::Boolean(false));
+        assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 10000) & \"b\", REPT(\"a\", 20000) & \"b\")"), Scalar::Boolean(true));
+        // Wildcard patterns still charge the bounded DP matcher and report budget exhaustion.
+        assert!(eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"*b\", REPT(\"a\", 20000))").is_err());
+        let message = eval("KEYWORDMATCH(REPT(\"a\", 10000) & \"*b\", REPT(\"a\", 20000) & \"b\")").expect_err("budget exhaustion");
         assert!(message.contains("budget"), "{message}");
         assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"Mountain Bike\")"), Scalar::Boolean(true));
     }
@@ -924,6 +926,7 @@ mod inner {
         // `İ` folds to two units, but `?` still consumes the one original character.
         assert_eq!(scalar("KEYWORDMATCH(\"a?b\", \"aİb\")"), Scalar::Boolean(true));
         assert_eq!(scalar("KEYWORDMATCH(\"a~b\", \"a~b\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 1500), REPT(\"a\", 1500))"), Scalar::Boolean(true));
     }
 
     #[test]

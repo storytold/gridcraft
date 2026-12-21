@@ -101,7 +101,7 @@ fn validate_call_at(call: &Call, call_span: Span) -> Vec<ValidationError> {
         }
         // `RANK(ORDERBY(...), 0)` omits the Relation argument: the trailing zero is the Reset
         // slot, not a scalar passed as a table. Nonzero resets still fail validation.
-        if spec.name == "RANK" && index == 1 && is_zero_literal(argument) && call.args.first().is_some_and(is_window_clause) {
+        if spec.name == "RANK" && index == 1 && is_zero_literal(argument) && call.args.first().is_some_and(is_orderby_clause) {
             continue;
         }
         let expected = expected_kinds(&matching, index);
@@ -168,14 +168,8 @@ fn accepts(kind: ParamKind, argument: &Expr) -> bool {
     }
 }
 
-fn is_window_clause(expr: &Expr) -> bool {
-    matches!(
-        &expr.kind,
-        ExprKind::Call(call)
-            if call.name.text.eq_ignore_ascii_case("ORDERBY")
-                || call.name.text.eq_ignore_ascii_case("PARTITIONBY")
-                || call.name.text.eq_ignore_ascii_case("MATCHBY")
-    )
+fn is_orderby_clause(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Call(call) if call.name.text.eq_ignore_ascii_case("ORDERBY"))
 }
 
 fn is_zero_literal(expr: &Expr) -> bool {

@@ -1525,7 +1525,14 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let mut rows = Vec::new();
     for row in &table.rows {
         let matches = needle.iter().enumerate().all(|(index, value)| {
-            row.get(index).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
+            let needle_key = ScalarKey::from(value);
+            if crate::value::is_nan_key(&needle_key) {
+                return false;
+            }
+            row.get(index).is_some_and(|candidate| {
+                let candidate_key = ScalarKey::from(candidate);
+                !crate::value::is_nan_key(&candidate_key) && folded_key(&candidate_key) == folded_key(&needle_key)
+            })
         });
         if matches {
             rows.push(row[width..].to_vec());

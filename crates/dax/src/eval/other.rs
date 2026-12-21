@@ -318,6 +318,12 @@ fn keyword_match(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut 
 
 /// Implicitly surrounds the pattern with `*` so it matches anywhere in the text.
 fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError> {
+    // A literal pattern is an ordinary folded substring search: the DP wildcard matcher would
+    // otherwise scan the whole text once per pattern character and exhaust its work budget on a
+    // long literal match.
+    if !pattern.contains(['*', '?']) {
+        return Ok(text.to_lowercase().contains(&pattern.to_lowercase()));
+    }
     // KEYWORDMATCH treats every character except `*` and `?` literally; `wildcard_text_position`
     // uses `~` as its escape, so double any literal tilde before wrapping the pattern.
     let escaped = pattern.replace('~', "~~");

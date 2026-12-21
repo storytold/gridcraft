@@ -397,4 +397,29 @@ mod inner {
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(4.0));
     }
+
+    #[test]
+    fn path_stops_at_an_inner_derived_column_name() {
+        let model = DataModel {
+            tables: vec![ModelTable {
+                name: "Account".into(),
+                columns: vec![
+                    ModelColumn { name: "AccountKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ParentAccountKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let mut model = model;
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(
+            "SUMX(Account, SUMX(ROW(\"AccountKey\", 99, \"ParentAccountKey\", BLANK()), IFERROR(LEN(PATH([AccountKey], [ParentAccountKey])), 0)))",
+        )
+        .expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate(&bound).expect("evaluate").to_number(), Some(0.0));
+    }
 }

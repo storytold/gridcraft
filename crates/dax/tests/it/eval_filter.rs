@@ -2603,6 +2603,28 @@ mod inner {
     }
 
     #[test]
+    fn dependon_rejects_nan_keys() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Decimal(f64::NAN), Scalar::Integer(1)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let expr = parse_expression("ADDCOLUMNS(T, \"N\", COUNTROWS(DEPENDON(T, T[K])))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(column(&table, "N"), vec![Scalar::Blank]);
+    }
+
+    #[test]
     fn allselectedapply_filter_state_is_explicitly_unsupported() {
         let error = eval_table("GROUPCROSSAPPLY(Sales[Region], ALLSELECTEDAPPLY(FILTER(Sales, Sales[ProductKey] = 1)), \"Amount\", [Total Amount])")
             .expect_err("hidden state is unsupported");
