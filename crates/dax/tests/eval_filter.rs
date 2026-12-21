@@ -1022,6 +1022,13 @@ fn window_dedup_and_partition_selection_use_the_filter_collation() {
     let grouped = eval_table_on(&model, "GROUPCROSSAPPLY(Sales[Region], ALL(Sales), \"N\", COUNTROWS(Sales))").expect("grouped collation");
     assert_eq!(column(&grouped, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
     assert_eq!(column(&grouped, "N"), vec![Scalar::Integer(2), Scalar::Integer(1)]);
+    model.tables[sales].rows.push(vec![
+        Scalar::Integer(4),
+        Scalar::Integer(2),
+        Scalar::String("East".into()),
+        Scalar::Integer(400),
+        Scalar::DateTime(45295.0),
+    ]);
 
     let selected = eval_table_on(
         &model,
@@ -1029,7 +1036,7 @@ fn window_dedup_and_partition_selection_use_the_filter_collation() {
          Sales[Region] = \"East\")",
     )
     .expect("known partition coordinate");
-    assert_eq!(column(&selected, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(3)]);
+    assert_eq!(column(&selected, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(4)]);
 }
 
 #[test]

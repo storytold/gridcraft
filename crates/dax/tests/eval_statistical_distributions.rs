@@ -111,8 +111,10 @@ fn beta_distribution_and_inverse() {
     // Probability 1 is documented as valid for BETA.INV and returns the upper bound.
     close(number("BETA.INV(1, 2, 5)"), 1.0);
     close(number("BETA.INV(1, 2, 5, 10, 20)"), 20.0);
-    // A uniform inverse must converge even for a very small probability.
-    close(number("BETA.INV(1e-100, 1, 1)"), 1e-100);
+    // A uniform inverse must converge even for a very small probability. Use a relative check
+    // because `close`'s absolute floor would accept 0.0 or the old unconverged midpoint.
+    let tiny = number("BETA.INV(1e-100, 1, 1)");
+    assert!((tiny / 1e-100 - 1.0).abs() < 1e-9, "expected 1e-100, got {tiny:e}");
 }
 
 #[test]

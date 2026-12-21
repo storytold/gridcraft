@@ -726,7 +726,7 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-    let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
     if expected.is_some() {
         return Err(format!("can't write {path}: refusing in-place publication on this platform because the source identity cannot be verified"));
     }
@@ -779,10 +779,15 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
     })?;
-    std::fs::rename(&temporary, target).map_err(|e| {
+    // Publish the fresh output with an atomic no-replace link: unlike rename, a link fails if
+    // another writer claimed the destination after our admission check, instead of replacing
+    // their file and its access policy.
+    std::fs::hard_link(&temporary, target).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
-    })
+    })?;
+    let _ = std::fs::remove_file(&temporary);
+    Ok(())
 }
 
 /// Bits another user cannot predict, drawn from the OS-seeded hasher state.

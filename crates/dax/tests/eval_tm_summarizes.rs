@@ -287,6 +287,17 @@ fn summarize_columns_expression_only_rolls_up_removefilters_and_keeps_true_exist
         vec![vec![text("East"), money(45.0)], vec![text("North"), money(50.0)], vec![text("West"), money(20.0)], vec![Scalar::Blank, money(7.0)],]
     );
 
+    let zero_argument_removal =
+        eval_table("CALCULATETABLE(SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(), \"Amount\", SUM(Sales[Amount])), Sales[Region] = \"East\")")
+            .expect("zero-argument REMOVEFILTERS in SUMMARIZECOLUMNS");
+    assert_eq!(zero_argument_removal.rows.len(), 4, "all region groups remain after REMOVEFILTERS()");
+    let cleared = eval_table(
+        "ADDCOLUMNS(CALCULATETABLE(VALUES(Sales[Region]), Sales[Region] = \"East\"), \
+         \"Total\", CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS()))",
+    )
+    .expect("zero-argument REMOVEFILTERS in CALCULATE");
+    assert_eq!(cleared.rows.iter().map(|row| row[1].clone()).collect::<Vec<_>>(), vec![money(122.0)]);
+
     let existing = eval_table("SUMMARIZECOLUMNS(Sales[Region], Sales[Product], \"X\", 1)").expect("auto-exist with extension");
     assert_eq!(existing.rows.len(), 5, "only source combinations survive the constant extension");
     assert!(existing.rows.iter().all(|row| row[2] == int(1)));

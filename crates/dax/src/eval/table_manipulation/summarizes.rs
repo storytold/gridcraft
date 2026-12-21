@@ -913,7 +913,9 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 return Ok(());
             }
             "REMOVEFILTERS" => {
-                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if args.is_empty() {
+                    filters.clear();
+                } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
                             filters.remove_column(*table, *column)?;

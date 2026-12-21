@@ -1771,7 +1771,9 @@ impl<'a> Evaluator<'a> {
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
-                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if spec.name == "REMOVEFILTERS" && args.is_empty() {
+                    filters.clear();
+                } else if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {

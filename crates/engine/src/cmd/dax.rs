@@ -1282,11 +1282,15 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
 
 /// Numeric-aware comparison for view sort values; nonnumeric values and blanks keep the key order.
 fn view_sort_cmp(left: &Scalar, right: &Scalar) -> Ordering {
-    if left.is_numeric()
-        && right.is_numeric()
-        && let Some(ordering) = left.compare(right)
-    {
-        return ordering;
+    if left.is_numeric() && right.is_numeric() {
+        let left_nan = left.to_number().is_some_and(f64::is_nan);
+        let right_nan = right.to_number().is_some_and(f64::is_nan);
+        if left_nan || right_nan {
+            return left_nan.cmp(&right_nan);
+        }
+        if let Some(ordering) = left.compare(right) {
+            return ordering;
+        }
     }
     ScalarKey::from(left).cmp(&ScalarKey::from(right))
 }
@@ -2305,6 +2309,29 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_keeps_a_reattached_workbooks_later_steps() {
+        use crate::{DocState, Trust};
+        use gridcraft_model::Workbook;
+
+        let mut s = Session::new();
+        s.new_workbook();
+        let uid = s.doc().expect("document").uid;
+        s.start_recording();
+        let token = s.group_begin("Closed macro").expect("group");
+        s.execute("cell.set", json!({"cell":"A1","input":"during"})).expect("edit during group");
+        s.close_document(0);
+        let mut reattached = DocState::new(Workbook::new(), None, "Book1".into(), Trust::Local);
+        reattached.uid = uid;
+        s.add_document(reattached);
+        s.execute("cell.set", json!({"cell":"A2","input":"after"})).expect("edit after reattach");
+        s.group_rollback(token).expect("rollback retained group");
+        let recording = s.stop_recording().expect("recording");
+        let inputs: Vec<&str> = recording.steps.iter().filter_map(|step| step.params.get("input").and_then(Json::as_str)).collect();
+        assert!(!inputs.contains(&"during"), "the rolled-back group step is removed: {inputs:?}");
+        assert!(inputs.contains(&"after"), "the reattached workbook's later recording step stays: {inputs:?}");
+    }
+
+    #[test]
     fn recorded_scripts_omit_steps_playback_refuses_and_report_them() {
         let (path, dir) = write_model("record-boundary", SALES_MODEL);
         let mut s = Session::new();
@@ -2481,6 +2508,23 @@ mod tests {
         let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view after delete");
         assert!(view["sort"].is_null(), "deleting the relationship clears the dependent sort: {view}");
         assert_eq!(view["row_numbers"], json!([0, 1]), "the view no longer silently sorts by the local key");
+    }
+
+    #[test]
+    fn data_view_sort_places_nan_after_numeric_values() {
+        let mut s = Session::new();
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{
+                "tables": [{"name":"Nums","columns":[{"name":"Value"}],"rows":[[1.5],[{"$decimal":"NaN"}],[{"$dateTime":1}]]}],
+                "relationships": [],
+                "measures": []
+            }"#}),
+        )
+        .expect("load");
+        s.execute("dataModel.sortTable", json!({"table":"Nums","column":"Value"})).expect("sort");
+        let view = s.execute("dataModel.view", json!({"table":"Nums"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([2, 0, 1]), "DateTime(1) < Decimal(1.5) < NaN");
     }
 
     #[test]

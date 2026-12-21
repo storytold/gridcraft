@@ -125,6 +125,11 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// Recording mark at the moment a group's document closed. A closed group may be rolled back
+    /// after the same document UID is reattached and records independent steps; only steps before
+    /// this mark belong to the group.
+    recorded_end: Option<(u64, u64)>,
+    closed: bool,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -671,6 +676,7 @@ impl Session {
             // Model snapshot when they changed it, and recorder bounds when recording. Their
             // workbook/redo/selection snapshots cannot be applied to a closed document and would
             // otherwise keep that workbook data alive until the token is consumed or reclaimed.
+            let recorder_mark = self.recorder.as_ref().map(record::Recorder::mark);
             let mut closed = Vec::new();
             self.groups.retain(|g| {
                 if g.doc == d.uid {
@@ -679,6 +685,8 @@ impl Session {
                     group.selection = Selection::default();
                     group.redo.clear();
                     group.start = 0;
+                    group.closed = true;
+                    group.recorded_end = recorder_mark;
                     if !group.dax_changed {
                         group.dax_model = None;
                         group.dax_metadata = Default::default();
@@ -1085,6 +1093,8 @@ impl Session {
             dax_changed: false,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            recorded_end: None,
+            closed: false,
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1248,8 +1258,11 @@ impl Session {
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group). This runs even when the group's document closed:
         // its rollback restored the Data Model, so its recorded steps are reverted too.
-        if let Some(rec) = self.recorder.as_mut() {
-            rec.cut_back(g.recorded.unwrap_or((0, 0)), g.doc);
+        if let Some(rec) = self.recorder.as_mut()
+            && (!g.closed || g.recorded_end.is_some())
+        {
+            let end = if g.closed { g.recorded_end } else { None };
+            rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc);
         }
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {

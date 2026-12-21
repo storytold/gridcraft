@@ -144,9 +144,16 @@ impl Recorder {
     /// What a step ran ([`Recorder::ran`]) goes with its step, and stays with a kept one under its
     /// new index. A mark from another recording (the recording started again inside the group)
     /// means every step of this one came after it.
-    pub(crate) fn cut_back(&mut self, (generation, seq): (u64, u64), doc: u64) {
+    pub(crate) fn cut_back(&mut self, (generation, seq): (u64, u64), end: Option<(u64, u64)>, doc: u64) {
         let from = if generation == self.generation { seq } else { 0 };
-        let gone = |i: usize, step: &RecordedStep| step.doc == doc && self.seqs.get(i).is_some_and(|&n| n >= from);
+        let to = match end {
+            None => u64::MAX,
+            Some((end_generation, end_seq)) if end_generation == self.generation => end_seq,
+            // The recording this closed group belonged to was stopped and replaced; steps in the
+            // current recording are an independent successor and must not be removed.
+            Some(_) => 0,
+        };
+        let gone = |i: usize, step: &RecordedStep| step.doc == doc && self.seqs.get(i).is_some_and(|&n| n >= from && n < to);
         if !self.steps.iter().enumerate().any(|(i, s)| gone(i, s)) {
             return;
         }

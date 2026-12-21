@@ -525,9 +525,15 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<S
     let mut any_known = false;
     for (table, column) in &clause.partitions {
         let known = match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if keys.len() == 1 => {
-                any_known = true;
-                Some(keys.iter().next()?.clone())
+            Some(keys) if !keys.is_empty() => {
+                let first = keys.iter().next()?.clone();
+                let folded = folded_key(&first);
+                if keys.iter().all(|key| folded_key(key) == folded) {
+                    any_known = true;
+                    Some(first)
+                } else {
+                    None
+                }
             }
             _ => None,
         };
