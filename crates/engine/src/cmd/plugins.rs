@@ -680,6 +680,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if failure.is_some() {
         restore_before_host(s, &before_host, &settings_before);
+        super::office::restore_token_store(tokens_before.clone());
     }
     if let Some(why) = failure {
         return Err(bad(ID, format!("{plugin} › {command} failed, nothing was changed: {why}")));

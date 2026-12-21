@@ -1576,6 +1576,9 @@ pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(root) else { continue };
         let entries: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         recover_replaced(root, &entries);
+        // Recovery may have renamed a restored backup into the canonical folder; read the root
+        // again so the restored directory is included in this scan.
+        let entries: Vec<PathBuf> = std::fs::read_dir(root).ok().into_iter().flat_map(|e| e.filter_map(|e| e.ok()).map(|e| e.path())).collect();
         let mut dirs: Vec<PathBuf> = entries.iter().filter(|p| discoverable_plugin(p)).cloned().collect();
         dirs.sort();
         out.extend(dirs);
