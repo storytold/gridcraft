@@ -483,6 +483,10 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
             // and opposite-sign endpoints use the weighted sum because `high - low` can overflow.
             let value = if low == high {
                 low
+            } else if fraction == 0.5 {
+                // `f64::midpoint` is correctly rounded, avoiding the intermediate subnormal
+                // rounding in `low + (high - low) * 0.5`.
+                low.midpoint(high)
             } else if (low < 0.0 && high > 0.0) || (low > 0.0 && high < 0.0) {
                 low * (1.0 - fraction) + high * fraction
             } else {

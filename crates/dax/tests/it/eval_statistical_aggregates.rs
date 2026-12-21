@@ -658,5 +658,6 @@ mod inner {
         assert_eq!(eval("PERCENTILEX.INC({5e-324, 5e-324}, [Value], 0.5)"), Ok(Scalar::Decimal(5e-324)));
         assert_eq!(eval("PERCENTILEX.EXC({5e-324, 5e-324, 5e-324}, [Value], 0.5)"), Ok(Scalar::Decimal(5e-324)));
         assert_eq!(eval("PERCENTILEX.INC({-1e308, 1e308}, [Value], 0.5)"), Ok(Scalar::Decimal(0.0)));
+        assert_eq!(eval("PERCENTILEX.INC({5e-324, 2e-323}, [Value], 0.5)"), Ok(Scalar::Decimal(1e-323)));
     }
 }
