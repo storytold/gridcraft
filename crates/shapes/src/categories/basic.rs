@@ -434,7 +434,8 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
 // ---------------------------------------------------------------------------------------------
 
 fn button(w: f32, h: f32, mut glyphs: Vec<Path>) -> Vec<Path> {
-    let mut paths = rounded_rect(w, h, 0.14 * w.min(h));
+    // Native action-button backgrounds have square corners.
+    let mut paths = polygon(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
     paths.append(&mut glyphs);
     paths
 }
@@ -642,7 +643,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Funnel => funnel(w, h),
 
         // Action buttons.
-        ShapePreset::ActionButtonBlank => rounded_rect(w, h, 0.14 * w.min(h)),
+        ShapePreset::ActionButtonBlank => polygon(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::ActionButtonBackPrevious => action_button_back_previous(w, h),
         ShapePreset::ActionButtonBeginning => action_button_beginning(w, h),
         ShapePreset::ActionButtonDocument => action_button_document(w, h),
