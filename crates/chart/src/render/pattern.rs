@@ -572,10 +572,18 @@ fn tile_motifs(
                             if !mb.overlaps(*pb) {
                                 continue;
                             }
-                            if let Some((p0, p1)) = clip_segment(a, b, piece)
-                                && distance(p0, p1) > EPS
-                            {
-                                out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
+                            // Clip the stroke's filled outline, not its centreline: a motif on
+                            // the shape edge must not paint outside the target. A stroke wholly
+                            // inside keeps the cheaper line primitive.
+                            if let Some(quad) = stroke_polygon(a, b, *width) {
+                                if quad.iter().all(|q| contains(piece, *q)) {
+                                    out.push(Prim::Line { pts: vec![a, b], color: pattern.foreground, width: *width, dash: false });
+                                } else {
+                                    let clipped = clip_to(piece, &quad);
+                                    if clipped.len() >= 3 {
+                                        out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
+                                    }
+                                }
                                 if out.len() - base >= MAX_PATTERN_PRIMS {
                                     return false;
                                 }
@@ -625,8 +633,35 @@ fn line_bbox(a: [f32; 2], b: [f32; 2], width: f32) -> Option<Bounds> {
     Some(Bounds { x0: a[0].min(b[0]) - h, y0: a[1].min(b[1]) - h, x1: a[0].max(b[0]) + h, y1: a[1].max(b[1]) + h })
 }
 
-fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
-    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
+/// A line's stroke as a filled quad, so clipping the geometry clips the whole stroke.
+fn stroke_polygon(a: [f32; 2], b: [f32; 2], width: f32) -> Option<Vec<[f32; 2]>> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if !(len > EPS && width.is_finite() && width > 0.0) {
+        return None;
+    }
+    let (nx, ny) = (-dy / len * width * 0.5, dx / len * width * 0.5);
+    Some(vec![[a[0] + nx, a[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny]])
+}
+
+/// Whether `p` is inside the convex polygon `poly` (edges may be either winding).
+fn contains(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let area: f32 = (0..poly.len())
+        .map(|i| {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    (0..poly.len()).all(|i| {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) * sign >= -EPS
+    })
 }
 
 /// Sutherland–Hodgman clip of the convex `subject` by the convex polygon `clip_poly`.
@@ -655,45 +690,4 @@ fn clip_to(clip_poly: &[[f32; 2]], subject: &[[f32; 2]]) -> Vec<[f32; 2]> {
         poly = clip(&poly, n, c, true);
     }
     poly
-}
-
-/// Cyrus–Beck clip of segment `a..b` against the convex polygon `poly`.
-fn clip_segment(a: [f32; 2], b: [f32; 2], poly: &[[f32; 2]]) -> Option<([f32; 2], [f32; 2])> {
-    if poly.len() < 3 {
-        return None;
-    }
-    let area: f32 = (0..poly.len())
-        .map(|i| {
-            let p = poly[i];
-            let q = poly[(i + 1) % poly.len()];
-            p[0] * q[1] - q[0] * p[1]
-        })
-        .sum();
-    let ccw = area >= 0.0;
-    let (mut t0, mut t1) = (0.0f32, 1.0f32);
-    for i in 0..poly.len() {
-        let p0 = poly[i];
-        let p1 = poly[(i + 1) % poly.len()];
-        let e = [p1[0] - p0[0], p1[1] - p0[1]];
-        let n = if ccw { [-e[1], e[0]] } else { [e[1], -e[0]] };
-        let fa = (a[0] - p0[0]) * n[0] + (a[1] - p0[1]) * n[1];
-        let fb = (b[0] - p0[0]) * n[0] + (b[1] - p0[1]) * n[1];
-        if fa < -EPS && fb < -EPS {
-            return None;
-        }
-        let denom = fa - fb;
-        if denom.abs() > f32::EPSILON {
-            let t = fa / denom;
-            if fa < 0.0 {
-                t0 = t0.max(t);
-            } else if fb < 0.0 {
-                t1 = t1.min(t);
-            }
-        }
-        if t0 > t1 {
-            return None;
-        }
-    }
-    let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    Some((at(t0), at(t1)))
 }
