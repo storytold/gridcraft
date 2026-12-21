@@ -103,7 +103,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         let t = ctx.fit_weight_font(&shown, size, area.h, format.bold.unwrap_or(false), format.name.as_deref());
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
-            ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref(), format.bold.unwrap_or(false));
+            ctx.text_picture_vertical(area.x, area.cy(), &t, size, format.picture.as_ref(), format.bold.unwrap_or(false));
             ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
                 size,

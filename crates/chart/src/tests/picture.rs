@@ -206,6 +206,26 @@ fn a_text_picture_paints_behind_its_text_role() {
 }
 
 #[test]
+fn y_axis_title_picture_box_follows_the_rotated_title() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = false;
+    c.y_title = Some("A long vertical axis title".into());
+    c.format.text.insert("y_axis_title".into(), ChartTextFormat { picture: Some(red_picture(None)), ..Default::default() });
+    let data = sample(ChartKind::ColumnClustered);
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let image = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Image { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
+            _ => None,
+        })
+        .expect("the y title picture draws");
+    let (x, _, w, h) = image;
+    assert!(h > w * 3.0, "the picture box is vertical, matching the rotated title: {image:?}");
+    assert!(x < 80.0, "the picture stays in the left title band: {image:?}");
+}
+
+#[test]
 fn raster_paints_the_picture_into_the_centre_pixel() {
     let prim = Prim::Image {
         x: 0.0,

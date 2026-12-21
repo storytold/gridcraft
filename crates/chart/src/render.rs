@@ -583,6 +583,20 @@ impl Ctx<'_> {
         };
         self.extend_tiles(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
     }
+    /// Paints a picture fill into the vertical box a rotated (y-axis) title occupies. The image
+    /// primitive is axis-aligned, but the box follows the title's height instead of extending
+    /// horizontally into the plot.
+    fn text_picture_vertical(&mut self, x: f32, y: f32, s: &str, size: f32, picture: Option<&ChartPictureFill>, bold: bool) {
+        let Some(picture) = picture else { return };
+        let length = self.tw_weight(s, size, bold);
+        if length <= 0.0 {
+            return;
+        }
+        let thickness = size * 1.3;
+        self.extend_tiles(
+            fill::picture_prims(Bx { x: x - thickness / 2.0, y: y - length / 2.0, w: thickness, h: length }, picture, None).unwrap_or_default(),
+        );
+    }
     /// Appends one filled datum's picture tiles and records their range, so selection treats
     /// them as that datum's box without comparing them with other datums' tiles.
     pub(crate) fn extend_tiles(&mut self, prims: Vec<Prim>) {
