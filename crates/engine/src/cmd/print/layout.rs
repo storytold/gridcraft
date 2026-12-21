@@ -163,6 +163,11 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if r.is_none() && has_objects {
         r = Some(RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
     }
+    fn grow(sh: &Sheet, r: &mut Option<RangeRef>, x0: f64, y0: f64, x1: f64, y1: f64) {
+        let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1.max(y0)), sh.col_at(x1.max(x0))));
+        *r = Some(r.map_or(ar, |u| u.union(&ar)));
+    }
+
     fn grow_anchor(sh: &Sheet, r: &mut Option<RangeRef>, a: &Anchor) {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
@@ -192,12 +197,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let (sn, cs) = angle.sin_cos();
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
-        // Ordinary shapes only have projected text, no card: an empty one paints its flat frame
-        // alone, so its camera projection adds nothing.
-        if s.text.is_empty() && !card_kind {
-            continue;
-        }
-        // The renderer also paints the flat face with the shape rotation alone.
+        // The renderer paints the flat face with the shape rotation alone, even for empty shapes.
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let (dx, dy) = (px - cx, py - cy);
             let (px, py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
@@ -205,6 +205,12 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             y0 = y0.min(py);
             x1 = x1.max(px);
             y1 = y1.max(py);
+        }
+        // Ordinary shapes only have projected text, no card: an empty one paints its flat frame
+        // alone, so its camera projection adds nothing beyond the flat corners above.
+        if s.text.is_empty() && !card_kind {
+            grow(sh, &mut r, x0, y0, x1, y1);
+            continue;
         }
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let [qx, qy] = match rot {
@@ -264,18 +270,26 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
                 y1 = y1.max(qy);
             }
         }
-        // A card extrudes symmetrically; a fill-less glyph stack only runs down and right.
+        // A card extrudes symmetrically. A fill-less glyph stack paints copies offset down and
+        // right in the shape's frame, plus a top-bevel rim offset up and left: rotate both
+        // offsets with the shape and widen each side by its component.
         if card {
             gx = x0 - reach;
             gy = y0 - reach;
             gw = (x1 - x0) + reach * 2.0;
             gh = (y1 - y0) + reach * 2.0;
         } else if !s.text.is_empty() {
-            let (ddx, ddy) = (depth * 0.35, depth);
-            gx = x0;
-            gy = y0;
-            gw = (x1 - x0) + ddx;
-            gh = (y1 - y0) + ddy;
+            let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
+            let (gdx, gdy) = rotate(depth * 0.35, depth);
+            let rim_pt = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * scale / 3.0).clamp(0.25, 4.0));
+            let rim = f64::from(rim_pt) / k;
+            let (rdx, rdy) = rotate(-rim, -1.2 * rim);
+            let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
+            let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
+            gx = px0;
+            gy = py0;
+            gw = px1 - px0;
+            gh = py1 - py0;
         }
         let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
         r = Some(r.map_or(ar, |u| u.union(&ar)));
@@ -283,6 +297,16 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r
+}
+
+/// The negative part of an offset (0 when it moves right/down).
+fn ddx_min(d: f64) -> f64 {
+    d.min(0.0)
+}
+
+/// The positive part of an offset (0 when it moves left/up).
+fn ddx_max(d: f64) -> f64 {
+    d.max(0.0)
 }
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
