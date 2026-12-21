@@ -844,8 +844,14 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
             Ok(info)
         }
         Err(e) => {
-            plugin::install::restore_old(&dir, old.as_deref());
-            Err(restore(app, e))
+            let restored = plugin::install::restore_old(&dir, old.as_deref());
+            Err(restore(
+                app,
+                match restored {
+                    Ok(()) => e,
+                    Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),
+                },
+            ))
         }
     }
 }

@@ -920,14 +920,16 @@ impl Ctx {
                 for id in sheet_ids.iter().rev() {
                     if let Some(m) = self.sheet_moves.remove(id) {
                         for (old, new, prop, g) in m.owned.iter().rev() {
-                            if rejected.contains(&(old.clone(), prop.clone())) {
-                                continue;
-                            }
                             let current = self.cache_gen.get(&format!("{new}::{prop}")).copied().unwrap_or(0);
                             if current != *g {
                                 continue;
                             }
                             let value = self.cache.get_mut(new).and_then(|entry| entry.remove(prop));
+                            // A rejected assignment is removed from the destination but never
+                            // restored to the source.
+                            if rejected.contains(&(old.clone(), prop.clone())) {
+                                continue;
+                            }
                             if let Some(value) = value {
                                 self.cache.entry(old.clone()).or_default().insert(prop.clone(), value);
                             }

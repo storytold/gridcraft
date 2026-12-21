@@ -291,19 +291,29 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Restores a replaced installation after its replacement failed to load.
-pub fn restore_old(target: &Path, old: Option<&Path>) {
-    let id = target.file_name().and_then(|n| n.to_str());
-    let _lock = id.and_then(|id| target.parent().map(|root| (root, id))).and_then(|(root, id)| crate::install_lock(root, id).ok());
-    let _ = std::fs::remove_dir_all(target);
+/// Restores a replaced installation after its replacement failed to load. The install lock is
+/// required: without it another installer may be publishing, and rollback must not touch its
+/// files. Errors are returned so the caller can report a failed restore.
+pub fn restore_old(target: &Path, old: Option<&Path>) -> Result<(), String> {
+    let id = target.file_name().and_then(|n| n.to_str()).ok_or("the install has no plugin id")?;
+    let root = target.parent().ok_or("the install has no root")?;
+    let _lock = crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?;
+    let aside = root.join(format!(".failed-{id}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&aside);
+    if target.exists() {
+        std::fs::rename(target, &aside).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
     if let Some(old) = old {
-        let _ = std::fs::rename(old, target);
+        if let Err(e) = std::fs::rename(old, target) {
+            if aside.exists() {
+                let _ = std::fs::rename(&aside, target);
+            }
+            return Err(format!("{}: {e}", target.display()));
+        }
     }
-    // Keep ownership through the filesystem transition: another installer must not publish
-    // between the cleanup and the lease release.
-    if let Some(id) = id {
-        crate::release_install_lease(&id);
-    }
+    let _ = std::fs::remove_dir_all(&aside);
+    crate::release_install_lease(id);
+    Ok(())
 }
 
 /// Disposes of a backup once the replacement has loaded.
@@ -511,7 +521,7 @@ mod tests {
         let (dir, old) = unpack_keep_old(&zip_manifest_bytes("t.backup"), &root).unwrap();
         assert!(old.is_some(), "the old files stay until the replacement loads");
         assert!(dir.join("plugin.json").exists());
-        restore_old(&dir, old.as_deref());
+        restore_old(&dir, old.as_deref()).unwrap();
         assert_eq!(std::fs::read_to_string(target.join("old.txt")).unwrap(), "old");
         commit_old(old);
         let _ = std::fs::remove_dir_all(&root);
