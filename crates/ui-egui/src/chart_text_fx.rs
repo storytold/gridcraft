@@ -228,9 +228,14 @@ pub(crate) fn paint(
         return true;
     }
     let pad = effect_padding(effects);
+    // The ink bounds include negative bearings (for example a leading `j`), so size the mask
+    // from them rather than the one-pixel margin around the galley rectangle.
+    let ink = galley.mesh_bounds;
+    let (ink_w, ink_h) =
+        if ink.width() > 0.0 && ink.height() > 0.0 { (ink.width(), ink.height()) } else { (galley.rect.width(), galley.rect.height()) };
     // Pick the mask density that fits both the pixel budget and the frame work budget; an
     // oversized expansion is rejected before `expand` allocates.
-    let Some((scale, border, work)) = fit_effect_scale(effects, galley.rect.width(), galley.rect.height(), pad, zoom, base_scale) else {
+    let Some((scale, border, work)) = fit_effect_scale(effects, ink_w, ink_h, pad, zoom, base_scale) else {
         return false;
     };
     if !spend_frame_budget(p, frame, work) {
@@ -454,6 +459,10 @@ fn layer_key(galley: &egui::Galley, color: Color32, effects: &ChartEffects, scal
     galley.job.sections.hash(&mut hasher);
     galley.rect.width().to_bits().hash(&mut hasher);
     galley.rect.height().to_bits().hash(&mut hasher);
+    galley.mesh_bounds.min.x.to_bits().hash(&mut hasher);
+    galley.mesh_bounds.min.y.to_bits().hash(&mut hasher);
+    galley.mesh_bounds.width().to_bits().hash(&mut hasher);
+    galley.mesh_bounds.height().to_bits().hash(&mut hasher);
     color.to_array().hash(&mut hasher);
     scale.to_bits().hash(&mut hasher);
     zoom.to_bits().hash(&mut hasher);
@@ -608,13 +617,18 @@ fn expand(mask: &Mask, border: usize) -> Mask {
 fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f32) -> Option<(Mask, Pos2)> {
     let atlas = p.ctx().fonts(|f| f.image());
     let (aw, ah) = (atlas.size[0], atlas.size[1]);
-    let w = (galley.rect.width() * scale).ceil() as usize + 2;
-    let h = (galley.rect.height() * scale).ceil() as usize + 2;
+    let ink = galley.mesh_bounds;
+    let (ink_w, ink_h) =
+        if ink.width() > 0.0 && ink.height() > 0.0 { (ink.width(), ink.height()) } else { (galley.rect.width(), galley.rect.height()) };
+    let w = (ink_w * scale).ceil() as usize + 2;
+    let h = (ink_h * scale).ceil() as usize + 2;
     if w == 0 || h == 0 || w * h > MAX_PIXELS || aw == 0 || ah == 0 {
         return None;
     }
-    // Pixel (0,0) sits one mask pixel up-left of the galley's top-left corner.
-    let origin = top_left - vec2(1.0 / scale, 1.0 / scale);
+    // Pixel (0,0) sits one mask pixel up-left of the ink bounds' top-left corner.
+    let ink_min =
+        if galley.mesh_bounds.width() > 0.0 && galley.mesh_bounds.height() > 0.0 { galley.mesh_bounds.min.to_vec2() } else { egui::Vec2::ZERO };
+    let origin = top_left + ink_min - vec2(1.0 / scale, 1.0 / scale);
     let mut alpha = vec![0.0f32; w * h];
     let mut any = false;
     for placed in &galley.rows {
