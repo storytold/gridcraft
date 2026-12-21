@@ -438,7 +438,7 @@ fn full_crop(source: [f32; 4]) -> Option<[f32; 4]> {
     }
     let c = source.map(|v| v.clamp(0.0, 1.0));
     let (l, t, r, b) = (c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3]));
-    (r - l > 0.001 && b - t > 0.001 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
+    (r - l > 1e-4 && b - t > 1e-4 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
 }
 
 /// A clip id derived from the picture's box and crop: the same geometry on another chart yields

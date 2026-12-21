@@ -534,8 +534,9 @@ impl Ctx<'_> {
     ) {
         if let Some(picture) = picture
             && let Some(prims) = fill::picture_prims(rect, picture, None)
-            && !prims.is_empty()
         {
+            // An empty result is a valid picture fill that paints nothing (zero tile scale);
+            // only `None` means the picture is invalid and falls through to the solid fill.
             self.extend_tiles(prims);
             if let Some(stroke) = stroke {
                 self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
