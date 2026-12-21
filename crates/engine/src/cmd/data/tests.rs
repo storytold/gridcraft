@@ -714,7 +714,7 @@ fn circle_invalid_data_finds_blank_cells_and_cells_under_a_rule_with_the_alert_o
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().to_string();
         let mut data = String::new();
         std::io::Read::read_to_string(&mut f, &mut data).unwrap();
         if name == "xl/worksheets/sheet1.xml" {
