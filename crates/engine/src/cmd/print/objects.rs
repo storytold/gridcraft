@@ -378,7 +378,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         // The extruder's faces are built after the camera projection; the shape's own rotation
         // applies to every emitted point, not only the outline.
-        draw_card_3d(pg, td, base, depth, rotated, &outline, b.k, &turn);
+        draw_card_3d(pg, CardPaint { td, base, depth, rotated, outline: &outline, k: b.k, turn: &turn });
     }
     if shp.text.is_empty() {
         return;
@@ -500,16 +500,18 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(
-    pg: &mut Page,
-    td: &gridcraft_model::Shape3d,
+struct CardPaint<'a> {
+    td: &'a gridcraft_model::Shape3d,
     base: [u8; 3],
     depth: f32,
     rotated: bool,
-    outline: &[[f32; 2]],
+    outline: &'a [[f32; 2]],
     k: f32,
-    turn: &impl Fn([f32; 2]) -> [f32; 2],
-) {
+    turn: &'a dyn Fn([f32; 2]) -> [f32; 2],
+}
+
+fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
+    let CardPaint { td, base, depth, rotated, outline, k, turn } = card;
     // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
     // zero depth, so only a plain zero-depth card skips it.
     let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
@@ -613,13 +615,14 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     }
     // Unwrapped text paints past its anchor: measure it as the renderer does and include the
     // aligned box, projected like the card.
-    if shp.format.no_wrap && !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+    if !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
         let fm = &shp.format;
         // Measure in the renderer's page points (font_size * scale, a 1,000,000-point wrap
         // limit), then convert back to sheet pixels.
         let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * scale;
         let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        let wrapped: Vec<_> = wrap_lines(&shp.text, font, size, 1_000_000.0, TextDirection::Auto).into_iter().take(500).collect();
+        let wrap = if fm.no_wrap { 1_000_000.0 } else { (w as f32 * k - 4.0).max(size) };
+        let wrapped: Vec<_> = wrap_lines(&shp.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
         let widest_page = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let widest = widest_page / k;
         let height = wrapped.len() as f32 * size * 1.2 / k;

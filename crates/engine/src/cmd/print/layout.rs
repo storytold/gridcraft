@@ -150,6 +150,12 @@ fn split_areas(r: &str) -> Vec<&str> {
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
 /// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
+    print_range_with(sh, sh.print.fit_to.is_some())
+}
+
+/// [`print_range`] with the effective fit-to-page setting the command resolved (the option can
+/// override the sheet's own setting).
+pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
@@ -234,12 +240,15 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
         let (gx, gy, gw, gh);
         // Unwrapped text paints past the anchor: the page must keep the measured box.
-        if s.format.no_wrap && !s.text.is_empty() {
+        if !s.text.is_empty() {
             let fm = &s.format;
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, 1_000_000.0 / k as f32, TextDirection::Auto).into_iter().take(500).collect();
+            // Wrapped text breaks at the shape width, unwrapped at the renderer's 1,000,000-point
+            // limit; both in the page points the renderer uses.
+            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { ((w * k) as f32 - 4.0).max(size) };
+            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
@@ -286,8 +295,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
             // sheet pixels; reserve that worst case only when fitting, and the configured scale
             // otherwise. No bevel paints no rim.
-            let rim =
-                if td.format.bevel_top.is_some() { if sh.print.fit_to.is_some() { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 4.0 / k } } else { 0.0 };
+            let rim = if td.format.bevel_top.is_some() { if fit_to_page { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 4.0 / k } } else { 0.0 };
             let (rdx, rdy) = rotate(-rim, -1.2 * rim);
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
@@ -450,7 +458,13 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => {
+            let fit = match opts.fit_to_page {
+                Some(v) => v,
+                None => sh.print.fit_to.is_some(),
+            };
+            print_range_with(sh, fit).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0)))
+        }
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
