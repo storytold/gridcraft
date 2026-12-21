@@ -532,6 +532,37 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         };
         normals.push(normal);
     }
+    // Coordinate fold repairs across shared joins: zero interior normals first, preserving terminal
+    // cross-sections, and iterate because a shared normal affects both adjacent segments.
+    let half = |w: f32| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 };
+    for _ in 0..n {
+        let mut changed = false;
+        for i in 0..n.saturating_sub(1) {
+            let (h0, h1) = (half(width_at(i)), half(width_at(i + 1)));
+            if !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
+                continue;
+            }
+            let mut fixed = false;
+            for idx in [(i > 0).then_some(i), (i + 1 < n - 1).then_some(i + 1)].into_iter().flatten() {
+                let old = normals[idx];
+                normals[idx] = egui::Vec2::ZERO;
+                if !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
+                    changed = true;
+                    fixed = true;
+                    break;
+                }
+                normals[idx] = old;
+            }
+            if !fixed {
+                normals[i] = egui::Vec2::ZERO;
+                normals[i + 1] = egui::Vec2::ZERO;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     let mut along = 0.0;
     for i in 0..pts.len() - 1 {
         let (p0, p1) = (pts[i], pts[i + 1]);
@@ -545,24 +576,11 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         let u0 = start / tile;
         let u1 = end / tile;
         along += len;
-        let half = |w: f32| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 };
         let (half0, half1) = (half(width_at(i)), half(width_at(i + 1)));
-        let (mut n0, mut n1) = (normals[i], normals[i + 1]);
-        if segment_folds(p0, n0, half0, p1, n1, half1) {
-            let zero = egui::Vec2::ZERO;
-            if !segment_folds(p0, n0, half0, p1, zero, half1) {
-                n1 = zero;
-            } else if !segment_folds(p0, zero, half0, p1, n1, half1) {
-                n0 = zero;
-            } else {
-                n0 = zero;
-                n1 = zero;
-            }
-        }
         let base = mesh.vertices.len() as u32;
-        for (p, n, u, half) in [(p0, n0, u0, half0), (p1, n1, u1, half1)] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p + n * half, uv: egui::pos2(u, 0.0), color: tint });
-            mesh.vertices.push(egui::epaint::Vertex { pos: p - n * half, uv: egui::pos2(u, across_repeats), color: tint });
+        for (p, n, u, h) in [(p0, normals[i], u0, half0), (p1, normals[i + 1], u1, half1)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: p + n * h, uv: egui::pos2(u, 0.0), color: tint });
+            mesh.vertices.push(egui::epaint::Vertex { pos: p - n * h, uv: egui::pos2(u, across_repeats), color: tint });
         }
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
     }
@@ -1187,6 +1205,11 @@ mod tests {
                 assert!(area >= -1e-3, "the near-reversal triangle {p:?} folds: {area}");
             }
         }
+        let m =
+            stroke_mesh(&[egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 2.5)], 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
+        let tail = m.vertices.len();
+        let width = (m.vertices[tail - 2].pos - m.vertices[tail - 1].pos).length();
+        assert!((width - 4.0).abs() < 1e-3, "the terminal cross-section keeps its width: {width}");
     }
 
     /// The upload admission check measures the decoded size it will retain.
