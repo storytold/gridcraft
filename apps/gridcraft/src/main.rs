@@ -1,11 +1,19 @@
 //! GridCraft desktop app.
 //!
-//! Usage: `gridcraft [--control <port> [--control-token <token>]] [--sample <name>] [files…]`
+//! Usage: `gridcraft [--control <port> [--control-token <token>] [--automation-read-root <dir>]
+//! [--automation-write-root <dir>]] [--sample <name>] [--region <tag>] [files…]`
 //!
-//! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control
-//! server: `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`.
-//! The first line of each connection must carry the token (`docs/control-protocol.md`).
-//! See `gridcraft_ui_egui::control` and `docs/control-protocol.md` for the methods.
+//! `--region <tag>` (or `--region=<tag>`) overrides the saved region for DATEVALUE and
+//! TIMEVALUE for this launch before the first workbook recalculation. The default is en-US; this choice
+//! is independent of interface language and does not change canonical command input.
+//!
+//! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) serves the framework's loopback control server
+//! for the whole run (`craft_automation::server`, the one agents reach through the ArtCraft
+//! Launcher's switch): `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`,
+//! after the challenge handshake with the token in `agent-control.token` in the settings folder
+//! (or `--control-token` / `GRIDCRAFT_CONTROL_TOKEN`, 64 hex characters). Its file commands are
+//! confined to the agent folders, or to the automation roots given. See `gridcraft_ui_egui::control`
+//! and `docs/control-protocol.md` for the methods.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -16,7 +24,6 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
-mod control_server;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod graphics;
 mod launch_profile;
@@ -64,9 +71,13 @@ impl eframe::App for App {
             }
             apple_events::poll(&self.apple_events, &mut self.app, ctx);
         }
-        self.app.logic(ctx);
-        self.windows.logic(&mut self.app, ctx);
-        self.app.close_path(ctx);
+        // While input an agent sent is being applied, the passes run with the agent folders.
+        let windows = &mut self.windows;
+        self.app.with_agent_input(|app| {
+            app.logic(ctx);
+            windows.logic(app, ctx);
+            app.close_path(ctx);
+        });
     }
     /// Forwards raw input to the shared app, then opens every non-empty dropped file path as a workbook.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -81,7 +92,8 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         gridcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
-        self.windows.show(&mut self.app, ui);
+        let windows = &mut self.windows;
+        self.app.with_agent_input(|app| windows.show(app, ui));
     }
     fn on_exit(&mut self) {
         print::finish_pending_jobs();
@@ -114,6 +126,60 @@ fn config_dir() -> Option<std::path::PathBuf> {
     app_dirs::config_dir()
 }
 
+/// Agents in the open window (`gridcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
+/// names GridCraft, the window serves agents on loopback and publishes the connection in its
+/// settings folder, where `gridcraft-cli mcp` finds it. A connection file a crashed run left is
+/// removed first. `settings` false (`GRIDCRAFT_NO_PREFS`) reads and saves no agent settings.
+fn agents_for(ctx: &egui::Context, settings: bool) -> gridcraft_ui_egui::agents::Agents {
+    use gridcraft_mcp::agents::{LAUNCHER_APP_ID, read_settings, write_settings};
+    let dir = config_dir().filter(|_| settings);
+    if let Some(dir) = &dir {
+        craft_control::agents::remove_stale_connection(dir);
+    }
+    let switch = craft_control::agents::AgentSwitch::watch(LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let save_dir = dir.clone();
+    let save: gridcraft_ui_egui::agents::SaveFn = Box::new(move |s| match &save_dir {
+        Some(d) => write_settings(d, s).map_err(|e| format!("couldn't save the agent settings in {}: {e}", d.display())),
+        None => Err("this run keeps no settings (GRIDCRAFT_NO_PREFS)".into()),
+    });
+    let saved = dir.as_deref().map(read_settings).unwrap_or_default();
+    let version = format!("GridCraft {}", env!("GRIDCRAFT_BUILT_VERSION"));
+    gridcraft_ui_egui::agents::Agents::new(dir, version, switch, saved, save)
+}
+
+/// The `--control` server bound before the window opens.
+struct LaunchControl {
+    listener: std::net::TcpListener,
+    token: String,
+    /// The roots the launch named, if any (otherwise the agent folders apply).
+    folders: Option<craft_control::agents::AgentFolders>,
+}
+
+/// Binds `127.0.0.1:port` for `--control` with its token: the one given (64 hex characters),
+/// otherwise the one in `agent-control.token` in the settings folder (created when missing), which
+/// `gridcraft-cli send` reads.
+fn bind_control(port: u16, token: Option<&str>, args: &DesktopArgs) -> Result<LaunchControl, String> {
+    use craft_automation::security::server_token;
+    let token = match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => server_token(Some(t), None).map_err(|e| format!("the control token: {e}"))?,
+        None => {
+            let dir = config_dir().ok_or("no settings folder for the control token; set GRIDCRAFT_CONTROL_TOKEN (64 hex characters)")?;
+            server_token(None, Some(&dir.join(craft_control::agents::TOKEN_FILE))).map_err(|e| format!("the control token: {e}"))?
+        }
+    };
+    let folders = (args.read_root.is_some() || args.write_root.is_some()).then(|| {
+        let mut f = craft_control::agents::AgentFolders::default();
+        f.read = args.read_root.as_deref().map(std::path::PathBuf::from);
+        f.write = args.write_root.as_deref().map(std::path::PathBuf::from);
+        f
+    });
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("couldn't listen on 127.0.0.1:{port}: {e}"))?;
+    Ok(LaunchControl { listener, token, folders })
+}
+
 /// Runs without preferences (`GRIDCRAFT_NO_PREFS`, agents' test runs) neither read nor write
 /// them, and keep no log file.
 fn prefs_enabled() -> bool {
@@ -125,6 +191,7 @@ fn log_dir() -> Option<std::path::PathBuf> {
     app_dirs::log_dir()
 }
 
+/// Load saved interface and engine preferences, canonicalizing unsupported legacy region tags.
 fn load_prefs(app: &mut SheetApp) {
     if !prefs_enabled() {
         return;
@@ -143,23 +210,33 @@ fn load_prefs(app: &mut SheetApp) {
         app.ui.language = language;
     }
     if let Ok(b) = std::fs::read(dir.join("prefs.json"))
-        && let Ok(p) = serde_json::from_slice(&b)
+        && let Ok(p) = serde_json::from_slice::<gridcraft_engine::Prefs>(&b)
     {
         app.session.prefs = p;
+        // Preference files may predate regions or contain an unsupported tag.
+        app.session.prefs.region = app.session.region().tag.into();
     }
 }
 
+/// Persist interface preferences and deliberate engine choices; session-only overrides are excluded.
 fn save_prefs(app: &SheetApp) {
     if !prefs_enabled() {
         return;
     }
     let Some(dir) = config_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(b) = serde_json::to_vec_pretty(&app.ui) {
-        let _ = std::fs::write(dir.join("ui.json"), b);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        log::warn!("could not create the settings folder {}: {error}", dir.display());
+        return;
     }
-    if let Ok(b) = serde_json::to_vec_pretty(&app.session.prefs) {
-        let _ = std::fs::write(dir.join("prefs.json"), b);
+    for (name, bytes) in [("ui.json", serde_json::to_vec_pretty(&app.ui)), ("prefs.json", serde_json::to_vec_pretty(&app.session.prefs))] {
+        match bytes {
+            Ok(bytes) => {
+                if let Err(error) = std::fs::write(dir.join(name), bytes) {
+                    log::warn!("could not save {name}: {error}");
+                }
+            }
+            Err(error) => log::warn!("could not serialize {name}: {error}"),
+        }
     }
 }
 
@@ -204,6 +281,13 @@ fn services() -> Services {
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
+        pick_text: Some(Box::new(|| {
+            rfd::FileDialog::new()
+                .add_filter("Text files", &["csv", "tsv", "txt", "json"])
+                .add_filter("CSV", &["csv"])
+                .pick_file()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
                 .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
@@ -214,8 +298,13 @@ fn services() -> Services {
             let path = std::path::Path::new(suggested);
             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
             // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
-            const TYPES: [(&str, &str); 4] =
-                [("Excel Workbook (.xlsx)", "xlsx"), ("CSV UTF-8 (.csv)", "csv"), ("Web Page (.html)", "html"), ("PDF (.pdf)", "pdf")];
+            const TYPES: [(&str, &str); 5] = [
+                ("Excel Workbook (.xlsx)", "xlsx"),
+                ("CSV UTF-8 (.csv)", "csv"),
+                ("Web Page (.html)", "html"),
+                ("PDF (.pdf)", "pdf"),
+                ("GridCraft Workbook (.json)", "json"),
+            ];
             let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).filter(|e| TYPES.iter().any(|(_, x)| x == e));
             let ext = ext.unwrap_or_else(|| "xlsx".to_string());
             let mut dialog = rfd::FileDialog::new().set_file_name(format!("{stem}.{ext}"));
@@ -304,52 +393,79 @@ fn report_launch_profile_error(error: &str) {
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let nightly_build = build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1;
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, IPC or any window (a dialog
-    // here would hang a headless runner and fail a Linux build).
-    if nightly_build && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
+    // Plain `--version` / `-V` on a nightly build is answered before any profile resolution,
+    // process identity, IPC, or window (a dialog here would hang a headless runner and fail a
+    // Linux build, and `--version` must still work when HOME / LOCALAPPDATA is unset).
+    if nightly_build && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let version = build_flavor::version(build_flavor::COMPILED, env!("GRIDCRAFT_BUILT_VERSION"));
         let _ = writeln!(std::io::stdout(), "{} {version}", gridcraft_ui_egui::channel::name_for(gridcraft_ui_egui::channel::Channel::Stable));
         return None;
     }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity().map_err(|error| error.to_string())?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
+    let spec = profile_root::app_spec();
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv.iter().cloned(), &craft_nightly::StartupOptions::default())
         .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
+            report_launch_profile_error(&error.to_string());
             std::process::exit(2)
         });
+    // Launcher's `--launch-profile nightly-v1 --profile-root <dir> [--] --version`:
+    // `craft_nightly::prepare_launch` performs no filesystem preparation and installs no profile.
+    if nightly_build && launch.is_version_query() {
+        use std::io::Write as _;
+        let version = build_flavor::version(build_flavor::COMPILED, env!("GRIDCRAFT_BUILT_VERSION"));
+        let _ = writeln!(std::io::stdout(), "{} {version}", gridcraft_ui_egui::channel::name_for(gridcraft_ui_egui::channel::Channel::Stable));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let channel =
-        if early.profile.is_nightly() { gridcraft_ui_egui::channel::Channel::NightlyV1 } else { gridcraft_ui_egui::channel::Channel::Stable };
-    if let Err(error) =
-        launch_profile::install(early.profile).and_then(|()| gridcraft_ui_egui::channel::select(channel, env!("GRIDCRAFT_BUILT_VERSION")))
-    {
+        if launch.profile.is_nightly() { gridcraft_ui_egui::channel::Channel::NightlyV1 } else { gridcraft_ui_egui::channel::Channel::Stable };
+    if let Err(error) = gridcraft_ui_egui::channel::select(channel, env!("GRIDCRAFT_BUILT_VERSION")) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    Some(early.args)
+    Some(launch_profile::restore_launcher_separator(&argv, launch.passthrough_args))
 }
 
 /// The app's own command line, once the launch profile's tokens are gone: `--control`,
 /// `--control-token`, `--sample` and the files to open. `--` ends the options, and everything after
 /// it is a file, even a name that reads like one — that is how the Launcher hands a nightly its
-/// documents (`launch_profile::parse` puts the separator first), so the separator itself is never
-/// opened as a file.
-#[derive(Debug, Default, PartialEq)]
+/// documents (`launch_profile::restore_launcher_separator` preserves the separator first), so the
+/// separator itself is never opened as a file.
+#[derive(Default, PartialEq)]
 struct DesktopArgs {
     control_port: Option<u16>,
     control_token: Option<String>,
+    /// `--automation-read-root` / `--automation-write-root`: the folders `--control` requests may
+    /// use instead of the agent folders.
+    read_root: Option<String>,
+    write_root: Option<String>,
+    /// An option given without its value (`--automation-write-root` last, or followed by another
+    /// option): the launch is refused rather than run with other folders.
+    invalid: Option<String>,
     sample: Option<String>,
+    region: Option<&'static gridcraft_engine::core::Region>,
     files: Vec<String>,
+}
+
+impl std::fmt::Debug for DesktopArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Destructured without `..`, so a field added later does not compile until it is decided
+        // here whether it may appear in diagnostics.
+        let Self { control_port, control_token, read_root, write_root, invalid, sample, region, files } = self;
+        f.debug_struct("DesktopArgs")
+            .field("control_port", control_port)
+            .field("control_token", &control_token.as_ref().map(|_| "<redacted>"))
+            .field("read_root", read_root)
+            .field("write_root", write_root)
+            .field("invalid", invalid)
+            .field("sample", sample)
+            .field("region", &region.map(|r| r.tag))
+            .field("files", files)
+            .finish()
+    }
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -369,9 +485,36 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
                 i += 1;
                 parsed.control_token = args.get(i).cloned();
             }
+            flag @ ("--automation-read-root" | "--automation-write-root") => {
+                i += 1;
+                match args.get(i).filter(|v| !v.is_empty() && !v.starts_with("--")) {
+                    Some(dir) if flag == "--automation-read-root" => parsed.read_root = Some(dir.clone()),
+                    Some(dir) => parsed.write_root = Some(dir.clone()),
+                    None => {
+                        parsed.invalid.get_or_insert_with(|| format!("{flag} needs a folder"));
+                        // The option in the value position is read as an option again.
+                        i -= 1;
+                    }
+                }
+            }
             "--sample" => {
                 i += 1;
                 parsed.sample = Some(args.get(i).cloned().unwrap_or_else(|| "sales".into()));
+            }
+            flag if flag == "--region" || flag.starts_with("--region=") => {
+                let value = flag.strip_prefix("--region=").or_else(|| {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                });
+                let result = value
+                    .ok_or_else(|| "--region needs a tag such as en-GB or it-IT".to_owned())
+                    .and_then(|tag| gridcraft_engine::find_region(tag).map_err(|e| format!("--region: {e}")));
+                match result {
+                    Ok(region) => parsed.region = Some(region),
+                    Err(error) => {
+                        parsed.invalid.get_or_insert(error);
+                    }
+                }
             }
             a if a.starts_with("-psn_") => {}
             a => parsed.files.push(a.to_string()),
@@ -385,7 +528,10 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
 /// document named `--control` is opened rather than read as a flag.
 fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
     let options_end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    nightly && args[..options_end].iter().any(|a| a == "--control" || a == "--control-token")
+    nightly
+        && args[..options_end]
+            .iter()
+            .any(|a| matches!(a.as_str(), "--control" | "--control-token" | "--automation-read-root" | "--automation-write-root"))
 }
 
 fn main() -> eframe::Result<()> {
@@ -402,8 +548,10 @@ fn main() -> eframe::Result<()> {
     // A nightly profile owns its control tokens as well, so even a nightly build that is asked
     // for a control server can never write the stable app's token file.
     if let Some(root) = launch_profile::current().root() {
-        match profile_root::control_directory(root).and_then(gridcraft_mcp::control_auth::set_token_root) {
-            Ok(()) => {}
+        // The nightly channel has no control server; its profile's control folder must still be
+        // its own, as the profile's other folders are.
+        match profile_root::control_directory(root) {
+            Ok(_) => {}
             Err(error) => {
                 report_launch_profile_error(&error);
                 std::process::exit(2);
@@ -457,7 +605,20 @@ fn main() -> eframe::Result<()> {
     let control_port: Option<u16> = (!nightly).then(|| std::env::var("GRIDCRAFT_CONTROL_PORT").ok().and_then(|p| p.parse().ok())).flatten();
     let control_token: Option<String> = (!nightly).then(|| std::env::var("GRIDCRAFT_CONTROL_TOKEN").ok()).flatten();
     let parsed = desktop_args(&args, control_port, control_token);
-    let (control_port, control_token, sample, files) = (parsed.control_port, parsed.control_token, parsed.sample, parsed.files);
+    let (control_port, control_token, sample, files) =
+        (parsed.control_port, parsed.control_token.clone(), parsed.sample.clone(), parsed.files.clone());
+    if let Some(problem) = &parsed.invalid {
+        eprintln!("gridcraft: {problem}");
+        std::process::exit(2);
+    }
+    // `--control`: bound now, so a taken port or a bad token fails before a window opens.
+    let control = match control_port.map(|port| bind_control(port, control_token.as_deref(), &parsed)).transpose() {
+        Ok(control) => std::cell::Cell::new(control),
+        Err(e) => {
+            eprintln!("gridcraft: --control: {e}");
+            std::process::exit(2);
+        }
+    };
     // The log file lives in the settings folder, next to the preferences; opened after the
     // arguments, so `--version` leaves no file behind. Records logged until now are written to it
     // first. Runs without preferences (agents' test runs) log to standard error only, so they
@@ -474,25 +635,27 @@ fn main() -> eframe::Result<()> {
             None => logger.no_file(),
         }
     }
-    let mut session = Session::new();
+    let mut app = SheetApp::new(Session::new(), services());
+    app.watch_desktop_theme();
+    // Load the saved region and then the explicit override before a sample, blank workbook
+    // or command-line file can perform its first recalculation.
+    load_prefs(&mut app);
+    if let Some(region) = parsed.region {
+        app.session.set_region_override(region);
+    }
     if let Some(s) = &sample
-        && let Err(e) = session.execute("file.new", json!({"sample": s}))
+        && let Err(e) = app.session.execute("file.new", json!({"sample": s}))
     {
         log::warn!("sample {s}: {e}");
     }
-    let mut app = SheetApp::new(session, services());
-    app.watch_desktop_theme();
-    // The updater is a stable-only service: a nightly is installed, replaced and updated by the
-    // Launcher, so it never checks for one, never prompts and never writes craft-update's state.
-    if !nightly {
-        app.start_update_check();
-    }
-    load_prefs(&mut app);
-    // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
         app.session.new_workbook();
     }
     app.after_engine(); // Show warnings from the sample.
+    // Nightly installations are updated by the Launcher.
+    if !nightly {
+        app.start_update_check();
+    }
     // Nightly session health: the record is written before the window exists and finished by
     // `on_exit`. A record left by an interrupted run is reported once, then cleared on the next
     // clean quit.
@@ -582,11 +745,13 @@ fn main() -> eframe::Result<()> {
                 };
                 gridcraft_ui_egui::framework::install(&cc.egui_ctx)?;
                 SheetApp::setup_context_for_language(&cc.egui_ctx, app.ui.dark, app.ui.language);
-                if let Some(port) = control_port {
-                    match control_server::start(port, control_token.clone(), cc.egui_ctx.clone()) {
-                        Ok(rx) => app.control_rx = Some(rx),
-                        Err(e) => log::error!("control channel on port {port}: {e}"),
-                    }
+                if let Some(control) = control.take() {
+                    let host = craft_ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
+                    let (requests, server) = craft_automation::server::serve(control.listener, control.token, host)?;
+                    eprintln!("gridcraft: control server listening on {}", server.addr);
+                    app.agents = Some(agents_for(&cc.egui_ctx, prefs_enabled()).launched_with_control(server, requests, control.folders));
+                } else if !nightly && prefs_enabled() && config_dir().is_some() {
+                    app.agents = Some(agents_for(&cc.egui_ctx, true));
                 }
                 let windows = DocWindows::new(&mut app, window_builder.clone(), DocWindows::platform_quits_with_last_window());
                 Ok(Box::new(App {
@@ -626,6 +791,114 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(test)]
+mod region_tests {
+    use super::desktop_args;
+
+    /// Build owned startup arguments for synthetic parser tests.
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn region_override_preserves_other_startup_arguments() {
+        let parsed = desktop_args(
+            &args(&["--control", "7979", "--control-token", "fixture", "--region", "it-IT", "--sample", "sales", "book.xlsx"]),
+            None,
+            None,
+        );
+        assert_eq!(parsed.control_port, Some(7979));
+        assert_eq!(parsed.control_token.as_deref(), Some("fixture"));
+        assert_eq!(parsed.sample.as_deref(), Some("sales"));
+        assert_eq!(parsed.files, ["book.xlsx"]);
+        assert_eq!(parsed.region.map(|r| r.tag), Some("it-IT"));
+        assert!(parsed.invalid.is_none());
+        assert!(desktop_args(&args(&["book.xlsx"]), None, None).region.is_none());
+    }
+
+    #[test]
+    fn region_override_stops_at_file_delimiter() {
+        let files = ["--region=invalid", "--region", "--control", "book.xlsx"];
+        let argv = args(&[&["--"][..], &files].concat());
+        let parsed = desktop_args(&argv, None, None);
+        assert_eq!(parsed.files, args(&files));
+        assert!(parsed.region.is_none() && parsed.invalid.is_none());
+    }
+
+    #[test]
+    fn region_override_preserves_other_option_values() {
+        for option in ["--control", "--control-token", "--sample"] {
+            for payload in ["--region=it-IT", "--region"] {
+                let parsed = desktop_args(&args(&[option, payload, "--region", "en-GB", "book.xlsx"]), None, None);
+                assert_eq!(parsed.region.map(|r| r.tag), Some("en-GB"));
+                assert_eq!(parsed.files, ["book.xlsx"]);
+                assert!(parsed.invalid.is_none());
+            }
+        }
+        let parsed = desktop_args(&args(&["--automation-read-root", "--region", "en-GB", "book.xlsx"]), None, None);
+        assert!(parsed.invalid.is_some(), "a missing folder is not repaired by consuming the region flag");
+    }
+
+    #[test]
+    fn region_override_accepts_both_forms_and_canonicalizes_tags() {
+        for (argv, tag) in [(&["--region=en_gb"][..], "en-GB"), (&["--region", "IT_it"][..], "it-IT"), (&["--region=ja-JP"][..], "ja-JP")] {
+            let parsed = desktop_args(&args(argv), None, None);
+            assert_eq!(parsed.region.map(|r| r.tag), Some(tag));
+            assert!(parsed.invalid.is_none());
+        }
+    }
+
+    #[test]
+    fn native_region_override_does_not_persist_across_launches() {
+        for saved in ["en-US", "en-GB"] {
+            let mut s = gridcraft_engine::Session::new();
+            s.prefs = serde_json::from_value(serde_json::json!({"region": saved})).unwrap();
+            let region = desktop_args(&args(&["--region=it_IT"]), None, None).region;
+            s.set_region_override(region.unwrap());
+            s.new_workbook();
+            s.execute("cell.set", serde_json::json!({"cell":"A1", "input":"=DATEVALUE(\"13/01/2026\")"})).unwrap();
+            assert_eq!(s.region().tag, "it-IT");
+            assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+            assert_eq!(
+                s.doc().unwrap().wb.active().unwrap().value(gridcraft_engine::core::CellRef::new(0, 0)),
+                gridcraft_engine::core::Value::Number(46035.0)
+            );
+            let bytes = serde_json::to_vec(&s.prefs).unwrap();
+            let mut restarted = gridcraft_engine::Session::new();
+            restarted.prefs = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(restarted.region().tag, saved);
+        }
+    }
+
+    /// Explicit app.region choices replace the transient override, even when selecting its current tag.
+    #[test]
+    fn native_region_override_preserves_deliberate_preference_changes() {
+        for chosen in ["it-IT", "ja-JP", "en-US"] {
+            let mut s = gridcraft_engine::Session::new();
+            let region = desktop_args(&args(&["--region", "it-IT"]), None, None).region;
+            s.set_region_override(region.unwrap());
+            assert!(s.execute("app.region", serde_json::json!({"region":"unsupported"})).is_err());
+            assert_eq!(s.region().tag, "it-IT");
+            assert_eq!(s.prefs.region, "en-US");
+            s.execute("app.region", serde_json::json!({"region": chosen})).unwrap();
+            s.new_workbook();
+            assert_eq!(s.region().tag, chosen);
+            assert_eq!(s.doc().unwrap().wb.region.tag, chosen);
+            let mut restarted = gridcraft_engine::Session::new();
+            restarted.prefs = serde_json::from_slice(&serde_json::to_vec(&s.prefs).unwrap()).unwrap();
+            assert_eq!(restarted.region().tag, chosen);
+        }
+    }
+
+    #[test]
+    /// Reject missing values and unsupported tags before any workbook is opened.
+    fn region_override_rejects_missing_and_unsupported_tags() {
+        for values in [&["--region"][..], &["--region", "--sample"], &["--region="], &["--region=unknown"], &["--region=42"]] {
+            assert!(desktop_args(&args(values), None, None).invalid.is_some(), "{values:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod packaging_tests {
     use gridcraft_engine::io::FileKind;
 
@@ -660,8 +933,9 @@ mod launch_separator_tests {
     use crate::build_flavor::BuildFlavor;
 
     /// The profile root a Launcher run is started with: absolute for the platform the test runs on.
-    /// `launch_profile::parse` refuses a root that is relative there, and a POSIX path has no drive
-    /// or UNC prefix, so it is not absolute on Windows - where CI runs these tests too.
+    /// `craft_nightly::validate_and_prepare_root` refuses a root that is relative there, and a
+    /// POSIX path has no drive or UNC prefix, so it is not absolute on Windows - where CI runs
+    /// these tests too.
     fn launcher_root() -> &'static str {
         if cfg!(windows) { r"C:\NightlyData\profiles\gridcraft" } else { "/nightly-data/profiles/gridcraft" }
     }
@@ -671,21 +945,41 @@ mod launch_separator_tests {
         let mut argv: Vec<std::ffi::OsString> =
             ["--launch-profile", "nightly-v1", "--profile-root", launcher_root(), "--"].iter().map(std::ffi::OsString::from).collect();
         argv.extend(tail.iter().map(std::ffi::OsString::from));
-        launch_profile::parse(argv).unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        let launch = craft_nightly::parse_startup(
+            BuildFlavor::NightlyV1,
+            &profile_root::app_spec(),
+            argv.iter().cloned(),
+            &craft_nightly::StartupOptions::default(),
+        )
+        .unwrap();
+        launch_profile::restore_launcher_separator(&argv, launch.passthrough_args).iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
     #[test]
     fn the_other_platforms_root_spelling_is_refused_as_relative() {
         let foreign = if cfg!(windows) { "/nightly-data/profiles/gridcraft" } else { r"C:\NightlyData\profiles\gridcraft" };
-        let argv: Vec<std::ffi::OsString> =
-            ["--launch-profile", "nightly-v1", "--profile-root", foreign, "--"].iter().map(std::ffi::OsString::from).collect();
-        assert!(launch_profile::parse(argv).is_err(), "a root that is not absolute on this platform must be refused");
+        let result = craft_nightly::validate_and_prepare_root(std::path::Path::new(foreign), &profile_root::app_spec());
+        assert!(
+            matches!(result, Err(craft_nightly::ProfileError::RelativeProfileRoot(_))),
+            "a root that is not absolute on this platform must be refused"
+        );
     }
 
     #[test]
     fn the_launchers_separator_is_never_a_file() {
         let parsed = desktop_args(&launcher_argv(&[]), None, None);
         assert_eq!(parsed, DesktopArgs::default(), "the separator must not reach the file list");
+    }
+
+    #[test]
+    fn the_control_token_stays_out_of_debug_output() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let argv = ["--control-token".to_string(), token.to_string()];
+        let shown = format!("{:?}", desktop_args(&argv, None, None));
+        assert!(!shown.contains(token), "the token must not be printed: {shown}");
+        assert!(shown.contains("<redacted>"), "a set token must show as redacted: {shown}");
+        let unset = format!("{:?}", desktop_args(&[], None, None));
+        assert!(!unset.contains("<redacted>"), "an unset token must not show as redacted: {unset}");
     }
 
     #[test]
@@ -702,6 +996,17 @@ mod launch_separator_tests {
         assert!(!nightly_control_refused(true, &argv), "a document named --control must open, not refuse");
         let parsed = desktop_args(&argv, None, None);
         assert_eq!((parsed.control_port, parsed.files), (None, vec!["--control".to_string()]));
+    }
+
+    #[test]
+    fn an_automation_root_without_its_folder_is_refused() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(desktop_args(&args(&["--control", "7979", "--automation-write-root"]), None, None).invalid.is_some());
+        let next_is_an_option = desktop_args(&args(&["--automation-read-root", "--control", "7979"]), None, None);
+        assert!(next_is_an_option.invalid.is_some());
+        assert_eq!(next_is_an_option.control_port, Some(7979), "the option in the value position still counts");
+        let read_only = desktop_args(&args(&["--control", "7979", "--automation-read-root", "in"]), None, None);
+        assert_eq!((read_only.read_root.as_deref(), read_only.write_root.as_deref(), read_only.invalid), (Some("in"), None, None));
     }
 
     #[test]
