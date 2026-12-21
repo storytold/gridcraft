@@ -1,4 +1,5 @@
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
+use super::legend::cat_label;
 use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
