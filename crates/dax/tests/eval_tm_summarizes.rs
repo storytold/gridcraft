@@ -144,6 +144,13 @@ fn eval_table(source: &str) -> Result<TableValue, String> {
     evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
 }
 
+fn eval_table_with(model: &DataModel, source: &str) -> Result<TableValue, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(source).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
 fn header(table: &TableValue) -> Vec<String> {
     table.columns.iter().map(|column| column.name.clone()).collect()
 }
@@ -265,6 +272,56 @@ fn summarize_columns_requires_a_group_column() {
     assert!(error("SUMMARIZECOLUMNS()").contains("at least one group-by column"));
     assert!(error("SUMMARIZECOLUMNS(Sales[Region], Sales[Region])").contains("more than once"));
     assert!(error("SUMMARIZECOLUMNS(Sales[Region], \"Amount\")").contains("needs an expression"));
+}
+
+#[test]
+fn summarize_columns_expression_only_rolls_up_removefilters_and_keeps_true_existence() {
+    let expression_only = eval_table("SUMMARIZECOLUMNS(\"N\", 1)").expect("expression-only summary");
+    assert_columns(&expression_only, &["N"]);
+    assert_eq!(expression_only.rows, vec![vec![int(1)]]);
+
+    let removed =
+        eval_table("SUMMARIZECOLUMNS(Sales[Region], REMOVEFILTERS(Sales[Region]), \"Amount\", SUM(Sales[Amount]))").expect("REMOVEFILTERS filter");
+    assert_eq!(
+        removed.rows,
+        vec![vec![text("East"), money(45.0)], vec![text("North"), money(50.0)], vec![text("West"), money(20.0)], vec![Scalar::Blank, money(7.0)],]
+    );
+
+    let existing = eval_table("SUMMARIZECOLUMNS(Sales[Region], Sales[Product], \"X\", 1)").expect("auto-exist with extension");
+    assert_eq!(existing.rows.len(), 5, "only source combinations survive the constant extension");
+    assert!(existing.rows.iter().all(|row| row[2] == int(1)));
+    assert!(!existing.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Gadget")));
+}
+
+#[test]
+fn summarize_columns_grouping_and_missing_items_use_model_collation() {
+    let model = DataModel {
+        tables: vec![table(
+            "Sales",
+            vec![column("Region", "String"), column("Amount", "Double")],
+            vec![vec![text("East"), money(10.0)], vec![text("east"), money(20.0)], vec![text("West"), money(30.0)]],
+        )],
+        relationships: vec![],
+        measures: vec![],
+    };
+    let grouped = eval_table_with(&model, "SUMMARIZECOLUMNS(Sales[Region], \"Amount\", SUM(Sales[Amount]))").expect("folded grouping");
+    assert_eq!(grouped.rows, vec![vec![text("East"), money(30.0)], vec![text("West"), money(30.0)]]);
+}
+
+#[test]
+fn summarize_columns_multi_column_filter_keeps_row_combinations() {
+    let model = DataModel {
+        tables: vec![table(
+            "Sales",
+            vec![column("A", "Int64"), column("B", "Int64")],
+            vec![vec![int(1), int(1)], vec![int(1), int(2)], vec![int(2), int(1)], vec![int(2), int(2)]],
+        )],
+        relationships: vec![],
+        measures: vec![],
+    };
+    let table = eval_table_with(&model, "SUMMARIZECOLUMNS(Sales[A], Sales[B], FILTER(Sales, Sales[A] = Sales[B]), \"N\", COUNTROWS(Sales))")
+        .expect("correlated filter");
+    assert_eq!(table.rows, vec![vec![int(1), int(1), int(1)], vec![int(2), int(2), int(1)]]);
 }
 
 #[test]
@@ -519,6 +576,14 @@ fn topnskip_requires_lineage_when_skipping() {
 }
 
 #[test]
+fn topnskip_accepts_keyword_directions() {
+    let ascending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], ASC)").expect("keyword ASC");
+    assert_eq!(ascending.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![money(7.0), money(10.0)]);
+    let descending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], DESC)").expect("keyword DESC");
+    assert_eq!(descending.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![money(30.0), money(20.0)]);
+}
+
+#[test]
 fn topnperlevel_returns_rows_per_level_with_restart_indicators() {
     let table = eval_table("TOPNPERLEVEL(2, Items, Levels, Nodes, Bounds, \"Restart\")").expect("topnperlevel");
     assert_columns(&table, &["Item", "Rank", "Restart"]);
@@ -611,11 +676,10 @@ fn topnskip_orders_mixed_type_keys_without_losing_stability() {
 }
 
 #[test]
-fn summarize_rejects_cross_column_table_filters_that_leak_rows() {
-    // The predicate compares two columns, so one value set per column cannot rebuild the group:
-    // East keeps (Amount 5, Cost 3) and (9, 8), while the removed (5, 8) matches the Amount set
-    // {5, 9} and the Cost set {3, 8}. Aggregating that row would return 19 instead of 14, so the
-    // evaluation has to fail rather than answer with rows the filter removed.
+fn summarize_evaluates_cross_column_table_filters_exactly() {
+    // The predicate compares two columns: East keeps (5, 3) and (9, 8), while the removed (5, 8)
+    // matches the independent Amount set {5, 9} and Cost set {3, 8}. The exact tuple restriction
+    // keeps that row out, so the aggregate is 14 rather than 19.
     let mut model = DataModel {
         tables: vec![table(
             "Sales",
@@ -630,12 +694,8 @@ fn summarize_rejects_cross_column_table_filters_that_leak_rows() {
     let expression =
         parse_expression("SUMMARIZE(FILTER(Sales, Sales[Amount] > Sales[Cost]), Sales[Region], \"T\", SUM(Sales[Amount]))").expect("parse");
     let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
-    let message = match evaluator.evaluate_table(&bound) {
-        Ok(table) => panic!("cross-column filter should fail, returned {table:?}"),
-        Err(error) => error.to_string(),
-    };
-    assert!(message.contains("SUMMARIZE"), "error names the operation: {message}");
-    assert!(message.contains("table argument"), "error names the table argument: {message}");
+    let table = evaluator.evaluate_table(&bound).expect("cross-column filter evaluates exactly");
+    assert_eq!(table.rows, vec![vec![text("East"), money(14.0)]]);
 }
 
 #[test]
@@ -855,9 +915,32 @@ fn addmissingitems_marks_a_generated_blank_detail_as_a_detail() {
 
 #[test]
 fn summarize_columns_caps_cumulative_expression_evaluations() {
-    // Each selection's own row and combination counts stay under the caps, but 500 x 499
-    // combinations x 5 expressions is 1,247,500 evaluations of an expression that only answers
-    // BLANK() — the cumulative budget must stop them.
+    // Multi-table grouping has no single-table auto-exist projection: 500 x 499 combinations x 5
+    // expressions is 1,247,500 evaluations of an expression that only answers BLANK(), so the
+    // cumulative budget must stop them.
+    let rows: Vec<Vec<Scalar>> = (0..500).map(|index| vec![int(index as i64)]).collect();
+    let other: Vec<Vec<Scalar>> = (0..499).map(|index| vec![int(index as i64)]).collect();
+    let mut model = DataModel {
+        tables: vec![table("Wide", vec![column("A", "Int64")], rows), table("Other", vec![column("B", "Int64")], other)],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let source = "SUMMARIZECOLUMNS(Wide[A], Other[B], \"X\", BLANK(), \"Y\", BLANK(), \"Z\", BLANK(), \"W\", BLANK(), \"V\", BLANK())";
+    let expression = parse_expression(source).expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
+    let message = match evaluator.evaluate_table(&bound) {
+        Ok(table) => panic!("the evaluation budget should trip, returned {} rows", table.rows.len()),
+        Err(error) => error.to_string(),
+    };
+    assert!(message.contains("evaluation budget"), "{message}");
+}
+
+#[test]
+fn summarize_columns_auto_exist_skips_unused_cartesian_combinations() {
+    // 500 rows with 500 A values and 499 B values would form a 249,500-row Cartesian product and
+    // exceed the expression budget if it were evaluated; auto-exist keeps only the 500 real pairs.
     let rows: Vec<Vec<Scalar>> = (0..500).map(|index| vec![int(index as i64), int((index % 499) as i64)]).collect();
     let mut model = DataModel {
         tables: vec![table("Wide", vec![column("A", "Int64"), column("B", "Int64")], rows)],
@@ -869,9 +952,6 @@ fn summarize_columns_caps_cumulative_expression_evaluations() {
     let source = "SUMMARIZECOLUMNS(Wide[A], Wide[B], \"X\", BLANK(), \"Y\", BLANK(), \"Z\", BLANK(), \"W\", BLANK(), \"V\", BLANK())";
     let expression = parse_expression(source).expect("parse");
     let bound = Binder::new(&model).bind_expression(&expression).expect("bind");
-    let message = match evaluator.evaluate_table(&bound) {
-        Ok(table) => panic!("the evaluation budget should trip, returned {} rows", table.rows.len()),
-        Err(error) => error.to_string(),
-    };
-    assert!(message.contains("evaluation budget"), "{message}");
+    let table = evaluator.evaluate_table(&bound).expect("auto-exist keeps real combinations only");
+    assert!(table.rows.is_empty(), "all extension values are BLANK, so visibility drops every real row");
 }

@@ -21,7 +21,7 @@ use super::super::FilterContext;
 use super::super::support::{SubtotalGuard, frame_for};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
-use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, fold_intersect, relationship_key_of};
+use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
 
 /// Hard cap on the rows a grouping function materializes: group sets come from the model and the
 /// cartesian product of column domains is unbounded otherwise.
@@ -223,7 +223,7 @@ fn compare_scalar(left: &Scalar, right: &Scalar) -> Ordering {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => ScalarKey::from(left).cmp(&ScalarKey::from(right)),
+        (false, false) => distinct_key(left).cmp(&distinct_key(right)),
     }
 }
 
@@ -461,7 +461,7 @@ fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef]) 
         for access in &accesses {
             values.push(group_value(ev, row, access, &mut related_keys)?);
         }
-        let key: Vec<ScalarKey> = values.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = values.iter().map(distinct_key).collect();
         groups.entry(key).or_insert_with(|| (values, Vec::new())).1.push(row.clone());
     }
     if groups.len() > MAX_GROUP_ROWS {
@@ -483,7 +483,7 @@ fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayo
         let mut prefixes: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
         for (values, _) in details {
             let prefix: Vec<ScalarKey> =
-                values.iter().enumerate().filter(|(index, _)| !rolled.contains(index)).map(|(_, value)| ScalarKey::from(value)).collect();
+                values.iter().enumerate().filter(|(index, _)| !rolled.contains(index)).map(|(_, value)| distinct_key(value)).collect();
             if !prefixes.insert(prefix) {
                 continue;
             }
@@ -497,12 +497,19 @@ fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayo
                     *slot = false;
                 }
             }
-            let key = (subtotal.iter().map(ScalarKey::from).collect::<Vec<_>>(), active.clone());
+            let key = (subtotal.iter().map(distinct_key).collect::<Vec<_>>(), active.clone());
             if seen.insert(key) {
                 // A subtotal covers the union of its groups' source rows.
                 let covered: Vec<Vec<Scalar>> = details
                     .iter()
-                    .filter(|(values, _)| active.iter().enumerate().all(|(index, on)| !on || values.get(index) == subtotal.get(index)))
+                    .filter(|(values, _)| {
+                        active.iter().enumerate().all(|(index, on)| {
+                            !on || values
+                                .get(index)
+                                .zip(subtotal.get(index))
+                                .is_some_and(|(left, right)| folded_key(&ScalarKey::from(left)) == folded_key(&ScalarKey::from(right)))
+                        })
+                    })
                     .flat_map(|(_, rows)| rows.iter().cloned())
                     .collect();
                 rows.push((subtotal, active, covered));
@@ -575,11 +582,11 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
             let owned: BTreeSet<Vec<ScalarKey>> = group
                 .rows
                 .iter()
-                .map(|row| mapped.iter().map(|(position, _)| row.get(*position).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect())
+                .map(|row| mapped.iter().map(|(position, _)| row.get(*position).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect())
                 .collect();
             let lineage_rows = ev.table(lineage, &filters);
             let leaked = lineage_rows.rows.iter().any(|row| {
-                let key: Vec<ScalarKey> = mapped.iter().map(|(_, index)| row.get(*index).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect();
+                let key: Vec<ScalarKey> = mapped.iter().map(|(_, index)| row.get(*index).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
                 !owned.contains(&key)
             });
             if leaked {
@@ -616,7 +623,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     }
     rows.sort_by(|left, right| compare_values(&left.0, &right.0));
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
-    rows.retain(|(values, active, _)| seen.insert((values.iter().map(ScalarKey::from).collect(), active.clone())));
+    rows.retain(|(values, active, _)| seen.insert((values.iter().map(distinct_key).collect(), active.clone())));
 
     let mut columns: Vec<TableColumn> = layout.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
     for (name, _) in &parsed.expressions {
@@ -863,6 +870,14 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     };
                     filters.filters.insert(key, merged);
                 }
+                for (table, restrictions) in applied.tuples {
+                    let existing = filters.tuples.entry(table).or_default();
+                    for restriction in restrictions {
+                        if !existing.iter().any(|current| current.columns == restriction.columns && current.rows == restriction.rows) {
+                            existing.push(restriction);
+                        }
+                    }
+                }
                 return Ok(());
             }
             "TREATAS" => {
@@ -871,11 +886,41 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 if table.columns.len() != args.len().saturating_sub(1) {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
                 }
+                let mut targets = Vec::with_capacity(table.columns.len());
                 for (index, column_expr) in args[1..].iter().enumerate() {
                     let column = resolve_column(ev, column_expr)?;
-                    let position = index;
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    targets.push((index, column));
+                }
+                for (position, column) in &targets {
+                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
                     filters.set(column.table, column.column, keys);
+                }
+                if targets.len() > 1 && targets.iter().all(|(_, column)| column.table == targets[0].1.table) {
+                    let target_table = targets[0].1.table;
+                    let columns: Vec<usize> = targets.iter().map(|(_, column)| column.column).collect();
+                    let rows: BTreeSet<Vec<ScalarKey>> = table
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            targets
+                                .iter()
+                                .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                                .collect()
+                        })
+                        .collect();
+                    filters.tuples.entry(target_table).or_default().push(super::super::RowFilter { columns, rows });
+                }
+                return Ok(());
+            }
+            "REMOVEFILTERS" => {
+                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                    for arg in args {
+                        if let BoundExpr::Column { table, column } = arg {
+                            filters.remove_column(*table, *column)?;
+                        }
+                    }
+                } else if let Some(BoundExpr::Table(table)) = args.first() {
+                    filters.remove_table(*table);
                 }
                 return Ok(());
             }
@@ -906,6 +951,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
 /// Turns a table filter into column filters. When the table keeps its lineage, its columns are
 /// model columns of that table; otherwise a column is matched by name against the model.
 fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut FilterContext) {
+    let mut mapped = Vec::with_capacity(table.columns.len());
     for (position, column) in table.columns.iter().enumerate() {
         let target = match table.lineage {
             Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
@@ -914,7 +960,28 @@ fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
                 if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
             }
         };
-        let Some((table_index, column_index)) = target else { continue };
+        if let Some((table_index, column_index)) = target {
+            mapped.push((position, table_index, column_index));
+        }
+    }
+    if let Some(lineage) = table.lineage
+        && mapped.len() > 1
+        && mapped.iter().all(|(_, table_index, _)| *table_index == lineage)
+    {
+        let columns: Vec<usize> = mapped.iter().map(|(_, _, column_index)| *column_index).collect();
+        let rows: BTreeSet<Vec<ScalarKey>> = table
+            .rows
+            .iter()
+            .map(|row| {
+                mapped
+                    .iter()
+                    .map(|(position, _, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                    .collect()
+            })
+            .collect();
+        filters.tuples.entry(lineage).or_default().push(super::super::RowFilter { columns, rows });
+    }
+    for (position, table_index, column_index) in mapped {
         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
         filters.set(table_index, column_index, keys);
     }
@@ -925,7 +992,7 @@ fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext
     let mut seen = BTreeSet::new();
     let mut values: Vec<Scalar> = Vec::new();
     for value in table.column(column.column) {
-        if seen.insert(ScalarKey::from(&value)) {
+        if seen.insert(distinct_key(&value)) {
             values.push(value);
         }
     }
@@ -1027,7 +1094,7 @@ fn combination_products(domains: &[Vec<Option<Scalar>>]) -> Vec<Vec<Option<Scala
 
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
-    if parsed.columns.is_empty() {
+    if parsed.columns.is_empty() && parsed.expressions.is_empty() {
         return Err(EvalError::new("SUMMARIZECOLUMNS needs at least one group-by column"));
     }
     let mut group_filters = ev.transitioned_filters(ctx);
@@ -1054,17 +1121,12 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     // measure filters and the projections of its group values are looked up instead. Multi-table
     // layouts keep the per-combination scan: there a filter on one table can remove rows from
     // another over a relationship, which a per-table projection cannot model.
-    // Whether an expression decides visibility only depends on the IGNORE markers, so the answer
-    // is the same for every combination.
-    let auto_exist_only = parsed.expressions.iter().all(|(_, _, ignore)| *ignore);
-    let single_table = if auto_exist_only {
+    let single_table = {
         let mut tables = parsed.columns.iter().map(|column| column.table);
         match tables.next() {
             Some(first) if tables.all(|table| table == first) => Some(first),
             _ => None,
         }
-    } else {
-        None
     };
     let auto_exist_rows = if parsed.rollup_filters.is_empty() {
         single_table.and_then(|table| {
@@ -1105,9 +1167,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 domains.push(values.into_iter().map(Some).collect());
             }
         }
-        if combinations > MAX_GROUP_ROWS {
-            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-        }
         let mut flags = Vec::new();
         for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
             let keep = dimension.levels.len().saturating_sub(*depth);
@@ -1118,20 +1177,58 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         // For a single-table layout this selection's existing group values are hashed once; the
         // per-combination check below then only looks a key up. The empty projection is the grand
         // total, which exists whenever the table has a row under the measure filters.
-        let auto_exist = match (auto_exist_only, &auto_exist_rows) {
-            (true, Some(table_rows)) => {
+        let auto_exist = match &auto_exist_rows {
+            Some(table_rows) => {
                 let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
                 let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
                 for row in table_rows {
                     projections.insert(
-                        varying.iter().map(|&index| row.get(parsed.columns[index].column).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect(),
+                        varying.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect(),
                     );
                 }
                 Some((varying, projections))
             }
-            _ => None,
+            None => None,
         };
-        let products = combination_products(&domains);
+        let products = if let Some((varying, projections)) = &auto_exist {
+            let mut domain_lookup: Vec<BTreeMap<ScalarKey, Scalar>> = Vec::with_capacity(domains.len());
+            for domain in &domains {
+                let mut lookup = BTreeMap::new();
+                for value in domain.iter().flatten() {
+                    lookup.entry(distinct_key(value)).or_insert_with(|| value.clone());
+                }
+                domain_lookup.push(lookup);
+            }
+            let mut products = Vec::new();
+            for key in projections {
+                if key.len() != varying.len() {
+                    continue;
+                }
+                let mut combination = vec![None; parsed.columns.len()];
+                let mut valid = true;
+                for (&index, key_value) in varying.iter().zip(key) {
+                    match domain_lookup[index].get(key_value) {
+                        Some(value) => combination[index] = Some(value.clone()),
+                        None => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+                if valid {
+                    if products.len() >= MAX_GROUP_ROWS {
+                        return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+                    }
+                    products.push(combination);
+                }
+            }
+            products
+        } else {
+            if combinations > MAX_GROUP_ROWS {
+                return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+            }
+            combination_products(&domains)
+        };
         for combination in products {
             let mut filters = selection_measure_filters.clone();
             for (column, value) in parsed.columns.iter().zip(&combination) {
@@ -1160,27 +1257,12 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             let judged: Vec<&Scalar> =
                 parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
-            if judged.is_empty() {
-                // No measure decides visibility: keep only combinations that exist in the data,
-                // which is the auto-exist rule for columns of one table.
-                match &auto_exist {
-                    Some((varying, projections)) => {
-                        let key: Vec<ScalarKey> = varying
-                            .iter()
-                            .map(|&index| combination.get(index).and_then(|value| value.as_ref()).map(ScalarKey::from).unwrap_or(ScalarKey::Blank))
-                            .collect();
-                        if !projections.contains(&key) {
-                            continue;
-                        }
-                    }
-                    None => {
-                        let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                        if tables.iter().any(|table| ev.table(*table, &inner.filters).rows.is_empty()) {
-                            continue;
-                        }
-                    }
+            if judged.is_empty() && auto_exist.is_none() {
+                let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
+                if tables.iter().any(|table| ev.table(*table, &inner.filters).rows.is_empty()) {
+                    continue;
                 }
-            } else if judged.iter().all(|value| value.is_blank()) {
+            } else if !judged.is_empty() && judged.iter().all(|value| value.is_blank()) {
                 continue;
             }
             let mut row = Vec::with_capacity(columns.len());
@@ -1197,7 +1279,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     }
     rows.sort_by(|left, right| compare_values(left, right));
     let mut seen: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-    rows.retain(|row| seen.insert(row.iter().map(ScalarKey::from).collect()));
+    rows.retain(|row| seen.insert(row.iter().map(distinct_key).collect()));
     Ok(TableValue::new(columns, rows))
 }
 
@@ -1294,7 +1376,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     let mut existing: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
     for row in &table.rows {
         let values: Vec<ScalarKey> =
-            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(ScalarKey::from).unwrap_or(ScalarKey::Blank)).collect();
+            positions.iter().map(|position| position.and_then(|index| row.get(index)).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
         let flags: Vec<bool> = flag_positions
             .iter()
             .map(|position| position.and_then(|index| row.get(index)).is_some_and(|value| matches!(value, Scalar::Boolean(true))))
@@ -1326,7 +1408,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         .collect();
     let mut missing = Vec::new();
     for values in products {
-        let key: Vec<ScalarKey> = values.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = values.iter().map(distinct_key).collect();
         if existing.contains(&(key, flags.clone())) {
             continue;
         }
@@ -1356,12 +1438,21 @@ fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &st
     ev.eval(expr, ctx)?.to_number().ok_or_else(|| EvalError::new(format!("{what} must be numeric")))
 }
 
-fn order_is_ascending(expr: &BoundExpr) -> bool {
+fn order_direction(expr: &BoundExpr) -> Option<bool> {
     match expr {
-        BoundExpr::Literal(Literal::Boolean(value)) => *value,
-        BoundExpr::Literal(Literal::Integer(value)) => *value != 0,
-        BoundExpr::Literal(Literal::Decimal(value)) => *value != 0.0,
-        _ => false,
+        BoundExpr::Literal(Literal::Boolean(value)) => Some(*value),
+        BoundExpr::Literal(Literal::Integer(value)) => Some(*value != 0),
+        BoundExpr::Literal(Literal::Decimal(value)) => Some(*value != 0.0),
+        BoundExpr::Keyword(word) => {
+            if word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("TRUE") {
+                Some(true)
+            } else if word.eq_ignore_ascii_case("DESC") || word.eq_ignore_ascii_case("FALSE") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1397,13 +1488,12 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut index = 3usize;
     while index < args.len() {
-        match &args[index] {
-            BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Boolean(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
-                if let Some(last) = keys.last_mut() {
-                    last.1 = order_is_ascending(&args[index]);
-                }
+        if let Some(ascending) = order_direction(&args[index]) {
+            if let Some(last) = keys.last_mut() {
+                last.1 = ascending;
             }
-            other => keys.push((other, false)),
+        } else {
+            keys.push((&args[index], false));
         }
         index += 1;
     }
