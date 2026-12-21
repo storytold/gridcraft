@@ -165,11 +165,15 @@ fn inside(points: &[[f32; 2]], index: &[usize], p: [f32; 2]) -> bool {
 /// Signed area (shoelace) of the polygon `points[index]`. Positive is counter-clockwise.
 fn signed_area(points: &[[f32; 2]], index: &[usize]) -> f32 {
     let n = index.len();
+    let Some(&first) = index.first() else { return 0.0 };
+    let Some(origin) = points.get(first) else { return 0.0 };
+    let (ox, oy) = (origin[0], origin[1]);
     let mut sum = 0.0;
     for i in 0..n {
         let a = points[index[i]];
         let b = points[index[(i + 1) % n]];
-        sum += a[0] * b[1] - b[0] * a[1];
+        // Subtract a reference vertex so large absolute coordinates do not cancel.
+        sum += (a[0] - ox) * (b[1] - oy) - (b[0] - ox) * (a[1] - oy);
     }
     sum * 0.5
 }
@@ -450,4 +454,14 @@ mod tests {
     fn ring_area(points: &[[f32; 2]]) -> f32 {
         signed_area(points, &(0..points.len()).collect::<Vec<_>>()).abs()
     }
+}
+
+#[test]
+fn signed_area_is_translation_stable() {
+    let polygon = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.6, 1.0], [0.6, 0.4], [0.4, 0.4], [0.4, 1.0], [0.0, 1.0]];
+    let index: Vec<usize> = (0..polygon.len()).collect();
+    let area = signed_area(&polygon, &index);
+    let shifted: Vec<[f32; 2]> = polygon.iter().map(|[x, y]| [x + 10_000.0, y + 10_000.0]).collect();
+    assert!(area.abs() > 0.8, "base area: {area}");
+    assert!((signed_area(&shifted, &index) - area).abs() < 1e-3, "translation keeps the area");
 }
