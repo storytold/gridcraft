@@ -1312,7 +1312,8 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
 fn named_type(entry: &Json) -> &'static str {
     let refers = entry["refersTo"].as_str().unwrap_or_default().trim_start_matches('=');
     let (qualifier, local) = refers.rsplit_once('!').map_or(("", refers), |(q, l)| (q, l));
-    let qualifier_is_sheet = !qualifier.chars().any(|c| "+-*/(){},&|<>=".contains(c));
+    let quoted = qualifier.starts_with('\'') && qualifier.ends_with('\'') && qualifier.len() > 1;
+    let qualifier_is_sheet = quoted || !qualifier.chars().any(|c| "+-*/(){},&|<>=".contains(c));
     if qualifier_is_sheet && RangeRef::parse(local).is_some() {
         return "Range";
     }

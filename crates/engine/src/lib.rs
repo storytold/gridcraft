@@ -740,6 +740,7 @@ impl Session {
         self.sheet_names.push(sheet);
         self.write_values.push(written);
         self.cell_inputs.push(stored);
+        self.insert_positions.push(None);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
         let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
