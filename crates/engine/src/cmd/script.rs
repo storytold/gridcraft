@@ -439,6 +439,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         "code": saved.code,
         "steps": recording.calls.len(),
         "skipped": skipped,
+        "revision": saved.revision,
+        "modified": saved.modified,
     }))
 }
 

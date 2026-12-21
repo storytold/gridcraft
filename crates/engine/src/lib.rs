@@ -756,7 +756,14 @@ impl Session {
         self.journal_docs.push(self.doc().map(|d| d.uid).unwrap_or(0));
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
-        let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
+        // A failed Stop keeps its extent; do not evict the work it needs before a retry.
+        let mut n = if self.script_recording_end.is_some() {
+            0
+        } else if len > JOURNAL_MAX_ENTRIES {
+            len - JOURNAL_MAX_ENTRIES / 2
+        } else {
+            0
+        };
         let mut kept = self.journal_bytes.saturating_sub(self.journal_sizes.iter().take(n).sum());
         if self.journal_bytes > JOURNAL_MAX_BYTES {
             // The newest entry stays even when it is larger than the cap on its own.
