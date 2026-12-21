@@ -72,7 +72,12 @@ impl SheetApp {
         } else {
             return Err("Printing is unavailable here; export a PDF instead.".into());
         }
-        Ok(json!({"printing": true, "bytes": len, "pending": self.services.print_native.is_some()}))
+        Ok(json!({
+            "printing": true,
+            "bytes": len,
+            "pending": self.services.print_native.is_some(),
+            "truncated": pdf.get("truncated").and_then(Json::as_bool).unwrap_or(false),
+        }))
     }
 
     /// Terminal feedback also reaches the normal window when printing starts through control.

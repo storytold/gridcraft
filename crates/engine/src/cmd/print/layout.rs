@@ -191,6 +191,12 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+        let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+        // Ordinary shapes only have projected text, no card: an empty one paints its flat frame
+        // alone, so its camera projection adds nothing.
+        if s.text.is_empty() && !card_kind {
+            continue;
+        }
         // The renderer also paints the flat face with the shape rotation alone.
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let (dx, dy) = (px - cx, py - cy);
@@ -214,21 +220,19 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         }
         // Only content the renderer paints expands the page: a card (a fill, or a frame form) or
         // glyphs for a fill-less WordArt. An empty fill-less extrusion paints nothing.
-        let card = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox)
-            && (!matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false));
-        let paints = card || !s.text.is_empty();
+        let card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false));
         // The renderer draws the extrusion in page units (`height * scale`); sheet pixels are
-        // that divided by k.
-        let depth = if paints { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
+        // that divided by k, and only the kinds it extrudes reserve it.
+        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
         let reach = depth * 1.1;
-        let (mut gx, mut gy, mut gw, mut gh) = (x0 - reach, y0 - reach, (x1 - x0) + reach * 2.0, (y1 - y0) + reach * 2.0);
+        let (mut gx, mut gy, mut gw, mut gh) = (x0, y0, x1 - x0, y1 - y0);
         // Unwrapped text paints past the anchor: the page must keep the measured box.
         if s.format.no_wrap && !s.text.is_empty() {
             let fm = &s.format;
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, 1_000_000.0, TextDirection::Auto).into_iter().take(500).collect();
+            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, 1_000_000.0 / k as f32, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
@@ -259,10 +263,19 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
                 x1 = x1.max(qx);
                 y1 = y1.max(qy);
             }
+        }
+        // A card extrudes symmetrically; a fill-less glyph stack only runs down and right.
+        if card {
             gx = x0 - reach;
             gy = y0 - reach;
             gw = (x1 - x0) + reach * 2.0;
             gh = (y1 - y0) + reach * 2.0;
+        } else if !s.text.is_empty() {
+            let (ddx, ddy) = (depth * 0.35, depth);
+            gx = x0;
+            gy = y0;
+            gw = (x1 - x0) + ddx;
+            gh = (y1 - y0) + ddy;
         }
         let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
         r = Some(r.map_or(ar, |u| u.union(&ar)));
