@@ -1295,7 +1295,7 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
         d = 1.0 / d;
         let delta = d * c;
         h *= delta;
-        if (delta - 1.0).abs() < 1e-17 {
+        if (delta - 1.0).abs() < 4.0 * f64::EPSILON {
             converged = true;
             break;
         }
@@ -1400,7 +1400,7 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         d = 1.0 / d;
         let delta = d * c;
         h *= delta;
-        if (delta - 1.0).abs() < 1e-17 {
+        if (delta - 1.0).abs() < 4.0 * f64::EPSILON {
             converged = true;
             break;
         }
