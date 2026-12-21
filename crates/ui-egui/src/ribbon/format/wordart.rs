@@ -26,10 +26,10 @@ const COL_W: f32 = 60.0;
 /// the first three in the strip; all four are offered by the More menu.
 fn style_tiles() -> [Tile; 4] {
     [
-        (Color32::BLACK, "Fill: Black, Text 1; Shadow"),
-        (Color32::from_rgb(0x44, 0x72, 0xC4), "Fill: Blue, Accent 1; Shadow"),
-        (Color32::from_rgb(0xC0, 0x00, 0x00), "Fill: Red, Accent 2; Outline: Red, Accent 2"),
-        (Color32::from_rgb(0x70, 0x30, 0xA0), "Fill: Purple, Accent 4; Soft Bevel"),
+        (Color32::BLACK, "Text Fill: Black, Text 1"),
+        (Color32::from_rgb(0x44, 0x72, 0xC4), "Text Fill: Blue, Accent 1"),
+        (Color32::from_rgb(0xC0, 0x00, 0x00), "Text Fill: Red, Accent 2"),
+        (Color32::from_rgb(0x70, 0x30, 0xA0), "Text Fill: Purple, Accent 4"),
     ]
     .map(|(text, tip)| Tile { glyph: "A", text, fill: Color32::WHITE, border: Color32::from_gray(190), tip })
 }

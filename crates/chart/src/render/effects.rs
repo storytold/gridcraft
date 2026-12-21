@@ -146,6 +146,27 @@ pub(super) fn filtered_fill(
     soft_edge_applied: &mut bool,
 ) -> Option<Prim> {
     *soft_edge_applied = false;
+    // A blur and a soft edge compose into one filtered mask; returning after the blur would let
+    // the vector soft-edge bands paint sharp edges back over it.
+    if let (Some(blur), Some(soft)) = (&effects.blur, &effects.soft_edge)
+        && blur.radius > 0.0
+        && soft.radius > 0.0
+    {
+        let points = shape_outline(shape);
+        let pad = blur.radius * 2.0 + soft.radius * 2.0 + 1.0;
+        if rasterfx::try_spend(&points, pad, blur.radius.max(soft.radius), budget)
+            && let Some(mut prim) = rasterfx::coverage(&points, pad)
+                .map(|mask| mask.blurred(blur.radius).multiply(&mask.blurred(soft.radius)))
+                .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
+        {
+            if let Prim::Image { clip, .. } = &mut prim {
+                *clip = Some(points.clone());
+            }
+            *soft_edge_applied = true;
+            return Some(prim);
+        }
+        return None;
+    }
     if let Some(blur) = &effects.blur
         && blur.radius > 0.0
         && let Some(prim) = rasterfx::blurred_shape(shape, fill, blur.radius, budget)
@@ -1022,6 +1043,18 @@ mod tests {
             assert!(pts.len() >= 3);
             assert!(pts.iter().all(|q| q[1] >= 30.0 - 0.01), "below the wedge's bottom: {pts:?}");
         }
+    }
+
+    #[test]
+    fn blur_and_soft_edge_compose_into_one_raster() {
+        let effects = ChartEffects {
+            blur: Some(gridcraft_model::ChartBlur { radius: 3.0 }),
+            soft_edge: Some(ChartSoftEdge { radius: 4.0 }),
+            ..Default::default()
+        };
+        let out = prims(&effects);
+        assert_eq!(out.iter().filter(|p| image_size(p).is_some()).count(), 1, "one composed mask: {out:?}");
+        assert!(!out.iter().any(|p| rect_prim(p).is_some()), "no sharp soft-edge bands over the blur: {out:?}");
     }
 
     #[test]
