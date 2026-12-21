@@ -560,7 +560,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             out.default_type("png", "image/png");
             let file = out.image_part("png", &parts.png);
             let image = drels.add("image", &format!("../media/{file}"));
-            objs.push(Obj::Ink(sh, crate::drawing::InkRefs { content, image, creation_id: parts.creation_id }));
+            objs.push(Obj::Ink(sh, crate::drawing::InkRefs { content, image, creation_id: parts.creation_id, pad: parts.pad }));
             continue;
         }
         objs.push(Obj::Shape(sh));

@@ -486,7 +486,7 @@ fn the_fallback_picture_is_a_transparent_png_in_the_stroke_colour() {
         let info = reader.info();
         (info.width, info.height, info.color_type)
     };
-    assert_eq!((width, height), (90, 45), "the picture keeps the anchor's aspect");
+    assert_eq!((width, height), (94, 49), "the picture expands the anchor bounds by the brush radius");
     assert_eq!(color_type, png::ColorType::Rgba);
     let size = reader.output_buffer_size().expect("allocated size");
     let mut pixels = vec![0; size];
@@ -917,6 +917,35 @@ fn a_fallback_picture_past_the_save_budget_is_a_placeholder() {
     let reader = png::Decoder::new(std::io::Cursor::new(parts.png)).read_info().expect("a valid PNG");
     assert_eq!((reader.info().width, reader.info().height), (1, 1), "the placeholder is one transparent pixel");
     assert_eq!(budget, 0, "a placeholder spends nothing");
+}
+
+/// A horizontal stroke's centreline bounds are only one unit high; the fallback canvas still
+/// includes the brush radius above and below so the picture is not clipped to a thin strip.
+#[test]
+fn a_horizontal_stroke_fallback_is_padded_by_the_brush_radius() {
+    let shape = Shape {
+        id: 11,
+        kind: ShapeKind::Ink,
+        anchor: Anchor { cell: CellRef::parse("B2").unwrap(), dx: 0.0, dy: 0.0, width: 90.0, height: 1.0, mode: AnchorMode::Absolute },
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        text: "10,10;80,10".into(),
+        format: Default::default(),
+        math: Default::default(),
+        rotation: 0.0,
+        ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.4, height_cm: 0.4, key: Some(GUIDE.into()), ..InkStyle::default() }),
+    };
+    let mut budget = 1_000_000u64;
+    let parts = crate::drawing::ink_parts(&shape, &gridcraft_model::Theme::default(), &mut budget).expect("native ink");
+    let decoder = png::Decoder::new(std::io::Cursor::new(parts.png));
+    let mut reader = decoder.read_info().expect("a valid PNG");
+    let info = reader.info();
+    let (width, height) = (info.width, info.height);
+    assert!(height > 1, "the 1-unit anchor is padded to the brush height, not clamped to one pixel: {height}");
+    let mut buf = vec![0; reader.output_buffer_size().expect("output buffer size")];
+    reader.next_frame(&mut buf).expect("frame");
+    let row_has_ink = |y: u32| (0..width).any(|x| buf[((y * width + x) * 4 + 3) as usize] > 0);
+    assert!((0..height).filter(|&y| row_has_ink(y)).count() > 1, "the brush paints above and below the one-unit centreline");
 }
 
 /// A fallback whose budget covers the canvas but only part of the stroke is the placeholder, never

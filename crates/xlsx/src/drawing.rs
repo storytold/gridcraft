@@ -627,8 +627,27 @@ fn write_equation(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
 
 /// A native ink stroke: the `xdr:contentPart` choice (an InkML part) plus the picture fallback
 /// Excel requires. The anchor's `from`/`to` and `xdr14:xfrm` describe the same box.
+fn pad_anchor(sheet: &Sheet, a: &Anchor, pad: f32) -> Anchor {
+    if pad <= 0.0 {
+        return *a;
+    }
+    let pad = f64::from(pad);
+    let x1 = (sheet.col_left(a.cell.col) + f64::from(a.dx) - pad).max(0.0);
+    let y1 = (sheet.row_top(a.cell.row) + f64::from(a.dy) - pad).max(0.0);
+    let (col, row) = (sheet.col_at(x1), sheet.row_at(y1));
+    Anchor {
+        cell: CellRef::new(row, col),
+        dx: (x1 - sheet.col_left(col)) as f32,
+        dy: (y1 - sheet.row_top(row)) as f32,
+        width: a.width + 2.0 * pad as f32,
+        height: a.height + 2.0 * pad as f32,
+        mode: a.mode,
+    }
+}
+
 fn write_ink(s: &mut String, sh: &Shape, id: usize, sheet: &Sheet, refs: &InkRefs) {
     let name = id.saturating_sub(1);
+    let fallback_anchor = pad_anchor(sheet, &sh.anchor, refs.pad);
     let _ = write!(
         s,
         "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:xdr14=\"http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing\" xmlns:aink=\"http://schemas.microsoft.com/office/drawing/2016/ink\" Requires=\"xdr14 aink\"><xdr:contentPart xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"{}\"><xdr14:nvContentPartPr><xdr14:cNvPr id=\"{id}\" name=\"Ink {name}\"><a:extLst><a:ext uri=\"{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}\"><a16:creationId xmlns:a16=\"http://schemas.microsoft.com/office/drawing/2014/main\" id=\"{}\"/></a:ext></a:extLst></xdr14:cNvPr><xdr14:cNvContentPartPr/></xdr14:nvContentPartPr><xdr14:nvPr macro=\"\"/>{}</xdr:contentPart></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Ink {name}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent>",
@@ -637,7 +656,7 @@ fn write_ink(s: &mut String, sh: &Shape, id: usize, sheet: &Sheet, refs: &InkRef
         inkml::xfrm_xml(sh, sheet),
         esc_attr(&crate::ink_sheet::fallback_descr(&refs.creation_id)),
         refs.image,
-        xfrm(&sh.anchor, "a:xfrm")
+        xfrm(&fallback_anchor, "a:xfrm")
     );
 }
 
@@ -765,6 +784,8 @@ pub struct InkRefs {
     /// The fallback picture (`image` relationship).
     pub image: String,
     pub creation_id: String,
+    /// Brush-radius padding of the fallback PNG canvas, in the anchor's point units.
+    pub pad: f32,
 }
 
 /// One drawing object to write.
@@ -868,7 +889,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> Result<S
                 }
             }
             Obj::Ink(sh, refs) => {
-                let placement = to_placement(sheet, &sh.anchor);
+                let placement = to_placement(sheet, &pad_anchor(sheet, &sh.anchor, refs.pad));
                 let mut xml = String::new();
                 write_ink(&mut xml, sh, id, sheet, refs);
                 if let Some(object) = parse_craft_fragment(&xml) {
