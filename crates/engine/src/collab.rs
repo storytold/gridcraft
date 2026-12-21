@@ -393,7 +393,7 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         // The title: as given, else the file's name; an unsaved workbook has none.
         let title = title.clone().unwrap_or_else(|| if d.path.is_some() { d.display_title() } else { String::new() });
         let wb = d.wb.clone();
-        if wb.sheets.iter().any(|sh| sh.cells.values().any(|c| c.py.is_some())) {
+        if wb.sheets.iter().any(|sh| sh.cells.iter().any(|(_, c)| c.py.is_some())) {
             return Err(EngineError::Other(
                 "this workbook has Python cells; sharing keeps formulas and values, not Python source yet. Remove or convert them first".into(),
             ));
