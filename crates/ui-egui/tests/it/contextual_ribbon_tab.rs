@@ -732,6 +732,11 @@ fn shape_gallery_tile_sends_its_preset() {
     assert_eq!(params["preset"], json!("arc"), "the tile sends its ECMA-376 preset token");
     assert_eq!(params["at"], json!("E3"), "it inserts at the chart's anchor cell");
 
+    // The insert selected the new shape and moved the ribbon off the chart-only Format tab;
+    // reselect the chart and return to Format before opening the gallery again.
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
     h.get_by_label("More Shapes").click();
     h.run_steps(3);
     assert!(h.query_by_label("Recent").is_some(), "the last pick opens the Recent section");
