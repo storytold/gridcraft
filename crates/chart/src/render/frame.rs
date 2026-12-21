@@ -89,16 +89,20 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
 pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
     let lh = ctx.font_size("x_axis_title", AXIS_TITLE_SIZE).max(ctx.font_size("y_axis_title", AXIS_TITLE_SIZE)) * 1.4 + 2.0;
     if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, ctx.font_size("x_axis_title", AXIS_TITLE_SIZE), area.w);
-        ctx.text_role("x_axis_title", area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
+        let style = ctx.format.text_style("x_axis_title");
+        let shown = if style.caps { t.to_uppercase() } else { t.to_string() };
+        let size = style.size.unwrap_or(AXIS_TITLE_SIZE);
+        let t = ctx.fit_weight(&shown, size, area.w, style.bold.unwrap_or(false));
+        ctx.text_role("x_axis_title", area.cx(), area.bottom(), &t, size, TEXT, HAlign::Center, VAlign::Bottom);
         area.h -= lh;
     }
     if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, ctx.font_size("y_axis_title", AXIS_TITLE_SIZE), area.h);
+        let format = ctx.format.text_style("y_axis_title");
+        let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
+        let shown = if format.caps { t.to_uppercase() } else { t.to_string() };
+        let t = ctx.fit_weight(&shown, size, area.h, format.bold.unwrap_or(false));
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
-            let t = if format.caps { t.to_uppercase() } else { t };
-            let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
             ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref(), format.bold.unwrap_or(false));
             ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
