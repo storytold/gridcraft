@@ -1258,11 +1258,28 @@ impl Session {
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group). This runs even when the group's document closed:
         // its rollback restored the Data Model, so its recorded steps are reverted too.
-        if let Some(rec) = self.recorder.as_mut()
-            && (!g.closed || g.recorded_end.is_some())
-        {
-            let end = if g.closed { g.recorded_end } else { None };
-            rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc, g.closed);
+        if let Some(rec) = self.recorder.as_mut() {
+            if !g.closed {
+                rec.cut_back(g.recorded.unwrap_or((0, 0)), None, g.doc, false);
+            } else {
+                // A host may pause the action recording before close and restore the same buffer
+                // before rollback, or a different buffer may have supplied the close mark. Cut
+                // when the current buffer matches either mark; without a matching close mark for
+                // this buffer, cut through its end because only reverted Data Model steps are cut.
+                let current_generation = rec.mark().0;
+                let should_cut = match (g.recorded, g.recorded_end) {
+                    (Some((start_generation, _)), Some((end_generation, _))) => {
+                        current_generation == start_generation || current_generation == end_generation
+                    }
+                    (Some((start_generation, _)), None) => current_generation == start_generation,
+                    (None, Some((end_generation, _))) => current_generation == end_generation,
+                    (None, None) => false,
+                };
+                if should_cut {
+                    let end = g.recorded_end.filter(|(end_generation, _)| *end_generation == current_generation);
+                    rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc, true);
+                }
+            }
         }
         // A group retained after its document closed cannot revert workbook effects: the host may
         // have kept or saved that workbook, and a reattached document is independent work. Its

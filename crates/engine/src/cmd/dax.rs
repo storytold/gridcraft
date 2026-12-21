@@ -2336,6 +2336,50 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_clears_reverted_model_steps_after_recorder_resume() {
+        let (path, dir) = write_model("closed-doc-paused-recording", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        let paused = s.recorder.take().expect("recording buffer");
+        s.close_document(s.active_index());
+        s.recorder = Some(paused);
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recording");
+        assert!(
+            recording.steps.iter().all(|step| step.id != "dataModel.addMeasure"),
+            "the restored action buffer drops the reverted model step: {:?}",
+            recording.steps
+        );
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Extra").is_none()), "the model reverted");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (path, dir) = write_model("closed-doc-other-close-buffer", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        let action = s.recorder.take().expect("action buffer");
+        s.start_recording();
+        s.close_document(s.active_index());
+        s.recorder = Some(action);
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recording");
+        assert!(
+            recording.steps.iter().all(|step| step.id != "dataModel.addMeasure"),
+            "a different buffer's close mark does not suppress the action buffer's cleanup: {:?}",
+            recording.steps
+        );
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Extra").is_none()), "the model reverted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_keeps_a_reattached_workbooks_later_steps() {
         use crate::{DocState, Trust};
         use gridcraft_model::Workbook;
