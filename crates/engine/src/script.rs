@@ -100,10 +100,10 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 .ok_or_else(|| BridgeError::invalid_argument(format!("there is no name called `{name}`")))?;
             Ok(match method {
                 "NamedItem.getRefersTo" | "NamedItem.getFormula" => entry["refersTo"].clone(),
-                "NamedItem.getScope" => entry["scope"].clone(),
+                "NamedItem.getScope" => Json::String(if entry["scope"].as_str() == Some("Workbook") { "Workbook" } else { "Worksheet" }.into()),
                 "NamedItem.getComment" => entry["comment"].clone(),
                 "NamedItem.getVisible" => Json::Bool(true),
-                _ => Json::String("Range".into()),
+                _ => Json::String(named_type(&entry).into()),
             })
         }
 
@@ -1292,6 +1292,28 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
         }
     }
     Ok(Json::Null)
+}
+
+/// ExcelScript's `NamedItemType` for a name: a range reference, or the type of its value.
+fn named_type(entry: &Json) -> &'static str {
+    let refers = entry["refersTo"].as_str().unwrap_or_default().trim_start_matches('=');
+    if RangeRef::parse(refers).is_some() {
+        return "Range";
+    }
+    match &entry["value"] {
+        Json::String(_) => "String",
+        Json::Bool(_) => "Boolean",
+        Json::Number(n) => {
+            if n.as_f64().is_some_and(|v| v.fract() == 0.0 && v >= i32::MIN as f64 && v <= i32::MAX as f64) {
+                "Integer"
+            } else {
+                "Double"
+            }
+        }
+        Json::Array(_) => "Array",
+        Json::Null => "Range",
+        _ => "Error",
+    }
 }
 
 fn formula(text: &str) -> String {

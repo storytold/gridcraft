@@ -26,6 +26,8 @@ pub struct Pane {
     pub selected: Option<String>,
     /// The revision the editor loaded: Save and Export refuse a record that moved since.
     pub selected_modified: Option<u64>,
+    /// An execution error to restore after the refresh that opening the pane performs.
+    pub(crate) pending_error: Option<String>,
     pub name: String,
     pub code: String,
     pub dirty: bool,
@@ -109,6 +111,9 @@ pub fn refresh(app: &mut SheetApp) {
             pane.selected = None;
             pane.selected_modified = None;
         }
+    }
+    if let Some(message) = pane.pending_error.take() {
+        pane.status = Some(Status::failed(message));
     }
     // Initialization is done even when the read failed: the error is shown and the person can
     // retry, instead of every UI pass repeating Bun discovery and the list call.
