@@ -88,10 +88,10 @@ fn ellipse(w: f32, h: f32) -> Vec<Path> {
 }
 
 /// Regular `n`-gon inscribed in the box, first vertex at 12 o'clock.
-fn regular_polygon(w: f32, h: f32, sides: usize) -> Vec<[f32; 2]> {
+fn regular_polygon(w: f32, h: f32, sides: usize, offset: f32) -> Vec<[f32; 2]> {
     (0..sides)
         .map(|i| {
-            let angle = -FRAC_PI_2 + TAU * i as f32 / sides as f32;
+            let angle = -FRAC_PI_2 + offset + TAU * i as f32 / sides as f32;
             [w / 2.0 + w / 2.0 * angle.cos(), h / 2.0 + h / 2.0 * angle.sin()]
         })
         .collect()
@@ -575,12 +575,12 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Trapezoid => polygon(vec![[0.25 * w, 0.0], [0.75 * w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::NonIsoscelesTrapezoid => polygon(vec![[0.15 * w, 0.0], [0.65 * w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::Diamond => polygon(vec![[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]]),
-        ShapePreset::Pentagon => polygon(regular_polygon(w, h, 5)),
-        ShapePreset::Hexagon => polygon(regular_polygon(w, h, 6)),
-        ShapePreset::Heptagon => polygon(regular_polygon(w, h, 7)),
-        ShapePreset::Octagon => polygon(regular_polygon(w, h, 8)),
-        ShapePreset::Decagon => polygon(regular_polygon(w, h, 10)),
-        ShapePreset::Dodecagon => polygon(regular_polygon(w, h, 12)),
+        ShapePreset::Pentagon => polygon(regular_polygon(w, h, 5, 0.0)),
+        ShapePreset::Hexagon => polygon(regular_polygon(w, h, 6, PI / 6.0)),
+        ShapePreset::Heptagon => polygon(regular_polygon(w, h, 7, 0.0)),
+        ShapePreset::Octagon => polygon(regular_polygon(w, h, 8, PI / 8.0)),
+        ShapePreset::Decagon => polygon(regular_polygon(w, h, 10, PI / 10.0)),
+        ShapePreset::Dodecagon => polygon(regular_polygon(w, h, 12, PI / 12.0)),
         ShapePreset::Pie => {
             let (cx, cy) = (w / 2.0, h / 2.0);
             let mut points = vec![[cx, cy]];
@@ -588,9 +588,10 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
             polygon(points)
         }
         ShapePreset::PieWedge => {
-            let (cx, cy) = (w / 2.0, h / 2.0);
-            let mut points = vec![[cx, cy]];
-            points.extend(arc_points(cx, cy, w / 2.0, h / 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 20));
+            // Native `pieWedge`: a quarter ellipse centred at the bottom-right corner, closed
+            // through that corner.
+            let mut points = vec![[w, h]];
+            points.extend(arc_points(w, h, w, h, PI, 1.5 * PI, 20));
             polygon(points)
         }
         ShapePreset::Chord => polygon(arc_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, FRAC_PI_2 / 2.0, 3.0 * FRAC_PI_2, 28)),
