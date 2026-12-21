@@ -660,8 +660,11 @@ impl Writes {
                     if compatible && crate::cmd::dax::validate_date_column(model, "dataModel.markDateTable", table_index, column_index).is_err() {
                         for key in [Key::TableRows(table.to_string()), Key::Model] {
                             if let Some(&id) = self.current.get(&key)
-                                && id > change.write
+                                && id != change.write
                             {
+                                // A load records its row inverse before its date-mark inverse. When
+                                // the rows are still the invalid ones, wait for that earlier row
+                                // restoration rather than retiring the mark (CodeRabbit, #3412).
                                 return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
                             }
                         }
