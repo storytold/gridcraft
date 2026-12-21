@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use gridcraft_model::Theme;
+use gridcraft_model::{ScriptDefault, TextDefaults, Theme};
 
 use crate::xml::{El, esc_attr};
 
@@ -115,8 +115,12 @@ fn script_fonts_xml(fonts: &[(String, String)]) -> String {
     fonts.iter().map(|(script, face)| format!("<a:font script=\"{}\" typeface=\"{}\"/>", esc_attr(script), esc_attr(face))).collect()
 }
 
+fn body_face<'a>(face: &'a str, default: &'a ScriptDefault) -> &'a str {
+    if face.is_empty() { default.font.as_deref().unwrap_or_default() } else { face }
+}
+
 /// A minimal, schema-complete theme part for `t`.
-pub fn write_theme(t: &Theme) -> String {
+pub fn write_theme(t: &Theme, defaults: &TextDefaults) -> String {
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
     let name = if t.name.is_empty() { "Craft" } else { &t.name };
     let _ = write!(s, "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"{}\"><a:themeElements>", esc_attr(name));
@@ -135,8 +139,8 @@ pub fn write_theme(t: &Theme) -> String {
         esc_attr(&t.major_font_cs),
         script_fonts_xml(&t.major_font_scripts),
         esc_attr(&t.minor_font),
-        esc_attr(&t.minor_font_ea),
-        esc_attr(&t.minor_font_cs),
+        esc_attr(body_face(&t.minor_font_ea, &defaults.asian)),
+        esc_attr(body_face(&t.minor_font_cs, &defaults.complex)),
         script_fonts_xml(&t.minor_font_scripts)
     );
     // Format scheme: three entries per list, as the schema requires.
@@ -178,7 +182,7 @@ mod tests {
         t.colors[9] = 0x123456;
         t.major_font = "Cambria".into();
         t.name = "Mine".into();
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         let back = read_theme(&crate::xml::parse(x.as_bytes()).unwrap());
         assert_eq!(back, t);
     }
@@ -194,7 +198,7 @@ mod tests {
         assert_eq!(t.minor_font_ea, "ＭＳ Ｐゴシック");
         assert!(t.minor_font_cs.is_empty());
 
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         assert!(
             x.contains(r#"<a:majorFont><a:latin typeface="Calibri"/><a:ea typeface="游ゴシック"/><a:cs typeface="Arial"/></a:majorFont>"#),
             "{x}"
@@ -209,7 +213,7 @@ mod tests {
     #[test]
     fn theme_without_ea_or_cs_writes_empty_attributes() {
         let t = Theme::default();
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         assert!(x.contains(r#"<a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>"#), "{x}");
         assert!(x.contains(r#"<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>"#), "{x}");
     }
@@ -222,7 +226,7 @@ mod tests {
         let t = read_theme(&crate::xml::parse(xml.as_bytes()).unwrap());
         assert!(t.major_font_ea.is_empty() && t.minor_font_ea.is_empty());
         assert_eq!(t.major_font_cs, "Arial");
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         assert!(x.contains(r#"<a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface="Arial"/></a:majorFont>"#), "{x}");
         assert_eq!(read_theme(&crate::xml::parse(x.as_bytes()).unwrap()), t);
     }
@@ -230,7 +234,7 @@ mod tests {
     #[test]
     fn ea_and_cs_typefaces_are_escaped() {
         let t = Theme { major_font_ea: "游&ゴシック".into(), minor_font_cs: "A<B>\"C\"".into(), ..Theme::default() };
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         assert!(x.contains(r#"<a:ea typeface="游&amp;ゴシック"/>"#), "{x}");
         assert!(x.contains(r#"<a:cs typeface="A&lt;B&gt;&quot;C&quot;"/>"#), "{x}");
         assert_eq!(read_theme(&crate::xml::parse(x.as_bytes()).unwrap()), t);
@@ -247,7 +251,7 @@ mod tests {
             |a: &str, j: &str| vec![("Arab".to_string(), a.to_string()), ("Hebr".to_string(), a.to_string()), ("Jpan".to_string(), j.to_string())];
         assert_eq!(pairs(&t.major_font_scripts), expect("Times New Roman", "游ゴシック Light"));
         assert_eq!(pairs(&t.minor_font_scripts), expect("Arial", "游ゴシック"));
-        let x = write_theme(&t);
+        let x = write_theme(&t, &TextDefaults::default());
         assert!(
             x.contains(r#"<a:cs typeface="Times New Roman"/><a:font script="Arab" typeface="Times New Roman"/><a:font script="Hebr" typeface="Times New Roman"/><a:font script="Jpan" typeface="游ゴシック Light"/></a:majorFont>"#),
             "{x}"

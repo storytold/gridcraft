@@ -194,8 +194,9 @@ impl ScriptDefault {
 }
 
 /// Default language and fonts of Western, Asian (CJK) and complex (right-to-left, Indic) text.
-/// Empty unless a reader for a format that states them fills them (OpenDocument puts them on
-/// its default cell style); Excel has no equivalent, so XLSX neither reads nor writes them.
+/// OpenDocument puts these on its default cell style. XLSX imports only the Asian and complex
+/// fonts from the theme's minor (body) faces. On export each nonempty minor face takes precedence
+/// over the corresponding default. XLSX carries none of the language settings here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextDefaults {
     #[serde(default, skip_serializing_if = "ScriptDefault::is_empty")]
