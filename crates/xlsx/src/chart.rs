@@ -1657,9 +1657,23 @@ fn read_rgba(fill: &El) -> Option<[u8; 4]> {
 
 /// One `a:pattFill` colour child: any supported DrawingML colour resolved against the default
 /// theme, keeping the colour's own alpha. Absent or unsupported, the caller's default applies.
+thread_local! {
+    /// Theme used while reading chart pattern colours; drawing import sets it from the workbook.
+    static PATTERN_THEME: std::cell::RefCell<gridcraft_model::Theme> = std::cell::RefCell::new(gridcraft_model::Theme::default());
+}
+
+/// Runs `f` with `theme` used to resolve theme-coloured pattern fills.
+pub(crate) fn with_pattern_theme<R>(theme: &gridcraft_model::Theme, f: impl FnOnce() -> R) -> R {
+    let previous = PATTERN_THEME.with(|slot| slot.replace(theme.clone()));
+    let out = f();
+    PATTERN_THEME.with(|slot| *slot.borrow_mut() = previous);
+    out
+}
+
 fn pattern_colour(fill: &El, name: &str) -> Option<[u8; 4]> {
     let holder = fill.child(name)?;
-    let rgb = dml_color(holder)?.resolve(&Default::default())?;
+    let theme = PATTERN_THEME.with(|slot| slot.borrow().clone());
+    let rgb = dml_color(holder)?.resolve(&theme)?;
     let alpha = ["srgbClr", "schemeClr", "sysClr"]
         .iter()
         .find_map(|tag| holder.child(tag))

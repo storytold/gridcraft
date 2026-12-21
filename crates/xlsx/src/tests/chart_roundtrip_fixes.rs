@@ -245,3 +245,13 @@ fn an_explicit_native_cap_none_clears_stored_capitals() {
     let chart = read(&xml);
     assert_eq!(chart.format.text_style("title").caps, Some(false), "cap=\"none\" is an explicit clear, not an absent value");
 }
+
+#[test]
+fn pattern_theme_colours_resolve_against_the_workbook_theme() {
+    let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:pattFill prst="pct5"><a:fgClr><a:schemeClr val="accent1"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill></c:spPr><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>"#;
+    let xml = chart_xml("", series, None);
+    let mut theme = gridcraft_model::Theme::default();
+    theme.colors[4] = 0xFF0000;
+    let chart = crate::chart::with_pattern_theme(&theme, || read(&xml));
+    assert_eq!(chart.format.series.get(&0).and_then(|s| s.pattern.as_ref()).map(|p| p.foreground), Some([255, 0, 0, 255]));
+}

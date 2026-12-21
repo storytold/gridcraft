@@ -1268,6 +1268,7 @@ mod tests {
             palette: vec![],
             date_system: DateSystem::D1900,
             styles: Default::default(),
+            theme: Default::default(),
             persons: Default::default(),
             next_id: 1,
             num_fmts: Default::default(),

@@ -31,6 +31,8 @@ pub struct Ctx<'a> {
     pub palette: Vec<u32>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
+    /// The workbook theme, used to resolve theme-coloured chart pattern fills.
+    pub theme: gridcraft_model::Theme,
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
@@ -307,6 +309,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        cx.theme = wb.theme.clone();
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.
     let mut checkboxes = Vec::new();
@@ -422,6 +425,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         palette: crate::tables::INDEXED.to_vec(),
         date_system: DateSystem::D1900,
         styles: StyleTable::default(),
+        theme: Default::default(),
         persons: Default::default(),
         next_id: 1,
         num_fmts: Default::default(),
