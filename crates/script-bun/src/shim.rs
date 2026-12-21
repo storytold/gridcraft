@@ -562,8 +562,8 @@ class Range {
   getNumberFormats(): string[][] {
     return bridge("Range.getNumberFormats", this.params({}));
   }
-  setValue(value: any): void {
-    bridge("Range.setValue", this.params({ value }));
+  setValue(value: any, decode?: boolean): void {
+    bridge("Range.setValue", this.params({ value, decode: !!decode }));
   }
   setValues(values: any[][], decode?: boolean): void {
     bridge("Range.setValues", this.params({ values, decode: !!decode }));

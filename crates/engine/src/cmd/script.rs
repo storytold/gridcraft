@@ -1531,7 +1531,7 @@ mod tests {
         assert!(code.contains("setValues([[\"'=1+1\"]]);"), "{code}");
         // The generated call, through the bridge: the marked text is stored as text.
         let mut replay = session("record-text-formula-replay");
-        replay.execute("range.setValues", json!({"range": "A1", "values": [["'=1+1"]], "parse": false})).unwrap();
+        replay.execute("range.setValues", json!({"range": "A1", "values": [["'=1+1"]], "parse": false, "decode": true})).unwrap();
         assert_eq!(value(&replay, 0, "A1"), Value::Text("=1+1".into()));
     }
 
@@ -1557,7 +1557,7 @@ mod tests {
             assert_eq!(value(bridge.session, 0, "A3"), Value::Text("'=1+1".into()));
         }
         // The recording's marker still decodes: `'=1+1` with `parse: false` is the text `=1+1`.
-        s.execute("range.setValues", json!({"range": "A3", "values": [["'=1+1"]], "parse": false})).unwrap();
+        s.execute("range.setValues", json!({"range": "A3", "values": [["'=1+1"]], "parse": false, "decode": true})).unwrap();
         assert_eq!(value(&s, 0, "A3"), Value::Text("=1+1".into()));
     }
 

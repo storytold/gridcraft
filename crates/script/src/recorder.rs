@@ -117,6 +117,8 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
     }
     match step.id.as_str() {
         "cell.set" => {
+            // Captured text uses the replay encoding; the single-cell write carries the same
+            // decoding signal as range writes.
             let cell = p.get("cell").and_then(Json::as_str)?;
             let value = p.get("input")?;
             // The literal is what the engine resolved the cell to store: `record()` already
@@ -126,6 +128,7 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
             let mut call = range_call("Range.setValue", step, cell, "value", value.clone());
             if let Json::Object(map) = &mut call.params {
                 map.insert("parse".into(), Json::Bool(false));
+                map.insert("decode".into(), Json::Bool(true));
             }
             Some((call, format!("{}.setValue({literal});", target(step, cell))))
         }
@@ -140,8 +143,7 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
                 map.insert("parse".into(), Json::Bool(p.get("parse").and_then(Json::as_bool).unwrap_or(true)));
                 map.insert("decode".into(), Json::Bool(true));
             }
-            let decode = p.get("parse").and_then(Json::as_bool) == Some(false);
-            Some((call, format!("{}.setValues({literal}{});", target(step, range), if decode { ", true" } else { "" })))
+            Some((call, format!("{}.setValues({literal});", target(step, range))))
         }
         "home.bold" => {
             let range = p.get("range").and_then(Json::as_str)?;

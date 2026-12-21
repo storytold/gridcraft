@@ -145,9 +145,15 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let mut input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    if bool_param(p, "decode").unwrap_or(false)
+        && let Some(rest) = input.strip_prefix("''")
+    {
+        input = format!("'{rest}");
+    }
     let array = bool_param(p, "array").unwrap_or(false);
     let verbatim = bool_param(p, "verbatim").unwrap_or(false);
+
     if array && verbatim {
         return Err(bad("cell.set", "verbatim applies to a single cell"));
     }
