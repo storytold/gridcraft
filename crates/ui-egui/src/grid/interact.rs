@@ -173,9 +173,14 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                 let legend = element == ChartElement::Legend;
                 if primary_drag && handle.is_none() && (element == ChartElement::TrendlineText || (legend && chart.format.legend_overlay)) {
                     let bounds_key = crate::chartview::bounds_id(input.ui.ctx(), obj.id);
-                    let bounds = input.ui.ctx().data_mut(|d| d.get_temp::<(ChartElement, Rect)>(bounds_key)).map(|(_, r)| r.min).unwrap_or_default();
-                    let position = if legend { chart.format.legend_position } else { chart.format.trendline_label_position }
-                        .unwrap_or([bounds.x / chart.anchor.width.max(1.0), bounds.y / chart.anchor.height.max(1.0)]);
+                    let rendered = input.ui.ctx().data_mut(|d| d.get_temp::<(ChartElement, Rect)>(bounds_key)).map(|(_, r)| r.min);
+                    // Start from the visible group origin: the stored position can exceed the
+                    // clamped render origin after a drag reaches the plot edge.
+                    let stored = if legend { chart.format.legend_position } else { chart.format.trendline_label_position };
+                    let position = rendered
+                        .map(|origin| [origin.x / chart.anchor.width.max(1.0), origin.y / chart.anchor.height.max(1.0)])
+                        .or(stored)
+                        .unwrap_or_default();
                     label_drag = Some(Drag::ChartLabel {
                         id: obj.id,
                         legend,
