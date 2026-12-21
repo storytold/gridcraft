@@ -421,9 +421,33 @@ impl Ctx {
                 *path = pending.clone();
             }
         }
-        for (i, path, _, _, _) in &mut self.sets {
-            if let Some((_, wire, _)) = updates.iter().find(|(j, _, _)| j == i) {
+        let mut set_moves = Vec::new();
+        for (i, path, prop, _, _) in &mut self.sets {
+            if let Some((_, wire, _)) = updates.iter().find(|(j, _, _)| j == i)
+                && *path != *wire
+            {
+                set_moves.push((key(path), key(wire), prop.clone()));
                 *path = wire.clone();
+            }
+        }
+        for (old, new, prop) in set_moves {
+            let mut emptied = false;
+            let value = self.cache.get_mut(&old).and_then(|entry| {
+                let value = entry.remove(&prop);
+                emptied = entry.is_empty();
+                value
+            });
+            if let Some(value) = value {
+                self.cache.entry(new.clone()).or_default().insert(prop.clone(), value);
+            }
+            if emptied {
+                self.cache.remove(&old);
+            }
+            if let Some(g) = self.cache_gen.remove(&format!("{old}::{prop}")) {
+                self.cache_gen.insert(format!("{new}::{prop}"), g);
+            }
+            if let Some(w) = self.latest_write.remove(&format!("{old}::{prop}")) {
+                self.latest_write.insert(format!("{new}::{prop}"), w);
             }
         }
     }
