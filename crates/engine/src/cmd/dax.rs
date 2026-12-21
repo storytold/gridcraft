@@ -1554,7 +1554,13 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         "row_numbers": row_numbers,
         "hidden": hidden,
         "sort": sort_json(sort.as_ref()),
-        "filters": filters_json(filters),
+        "filters": filters_json(
+            &filters
+                .iter()
+                .filter(|filter| model_table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&filter.column)))
+                .cloned()
+                .collect::<Vec<_>>(),
+        ),
         "total_rows": total_rows,
         "visible_rows": order.len(),
         "truncated": truncated,

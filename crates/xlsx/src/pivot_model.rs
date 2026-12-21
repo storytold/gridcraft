@@ -1518,8 +1518,10 @@ enum ExistingPivot {
 
 /// Whether `part` is a kept PivotTable definition.
 fn is_pivot_part(part: &PreservedPart) -> bool {
-    let lower = part.name.to_ascii_lowercase();
-    lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
+    part.content_type.eq_ignore_ascii_case(CT_PIVOT_TABLE)
+        || (part.content_type.is_empty()
+            && part.name.to_ascii_lowercase().starts_with("xl/pivottables/")
+            && part.name.to_ascii_lowercase().ends_with(".xml"))
 }
 
 /// Every PivotTable definition part the workbook carries: the ones it keeps itself and the ones its
@@ -2437,8 +2439,9 @@ fn read_table(
         let mut seen: Vec<HashSet<ScalarId>> = positions.iter().map(|_| HashSet::new()).collect();
         let Some(items) = x.child(tag) else { return out };
         for item in items.kids("i").filter(|i| i.attr("t") != Some("grand")) {
+            let offset = item.attr_u32("r").map(|r| r as usize).unwrap_or(0);
             for (k, idx) in item.kids("x").enumerate() {
-                let Some(&position) = positions.get(k) else { break };
+                let Some(&position) = positions.get(k + offset) else { break };
                 let value = idx.attr_i64("v").unwrap_or(0).try_into().ok().and_then(|v: usize| {
                     let field = cache.fields.get(position)?;
                     let pivot_items = pivot_fields.get(position).and_then(|p| p.child("items"));
