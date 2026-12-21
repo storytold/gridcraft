@@ -722,6 +722,20 @@ impl Writes {
                         }
                         return Some(wait.map_or(Blocker::Superseded, Blocker::Wait));
                     }
+                    // The restored text must still resolve: another group may have deleted the
+                    // table, column or measure it names.
+                    if gridcraft_dax::bind_formula(&candidate, formula).is_err() {
+                        let mut wait: Option<u64> = None;
+                        for (key, id) in &self.current {
+                            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..)) {
+                                continue;
+                            }
+                            if self.is_live(*id) {
+                                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+                            }
+                        }
+                        return Some(wait.map_or(Blocker::Superseded, Blocker::Wait));
+                    }
                 }
                 blocker
             }
