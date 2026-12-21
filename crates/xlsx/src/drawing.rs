@@ -289,14 +289,24 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let text_effect = obj.path(&["txBody"]).is_some_and(|tb| {
         tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
     });
+    // An empty WordArt has no run to carry the text-effect evidence; the warp and `sp3d` are
+    // then the only marker it can keep.
+    let empty_text =
+        obj.path(&["txBody"]).is_none_or(|tb| !tb.kids("p").any(|p| p.kids("r").any(|r| r.child("t").is_some_and(|t| !t.text.trim().is_empty()))));
     // Our WordArt marker is the `textNoShape` warp on a rectangle; a filled WordArt whose
     // `txBox` the writer omitted stays WordArt only with text-effect evidence (`a:rPr` outline or
     // no fill), which Excel writes for text effects and never for a plain box. A plain rectangle
     // with a no-warp warp and 3-D format stays a rectangle.
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
     let word_art = prst == "rect"
-        && ((no_warp && (tx_box_attr.is_some() || none_fill || (sp.child("sp3d").is_some() && text_effect)))
-            || (none_fill && sp.child("sp3d").is_some() && text_effect));
+        && ((no_warp && (tx_box_attr.is_some() || none_fill || (sp.child("sp3d").is_some() && (text_effect || empty_text))))
+            // Excel's warp-less text effects: the run outline alone cannot tell a text box from
+            // WordArt, but word art does not wrap its text (`wrap="none"`), which an ordinary
+            // text box sets to square or leaves absent.
+            || (none_fill
+                && sp.child("sp3d").is_some()
+                && text_effect
+                && obj.path(&["txBody", "bodyPr"]).and_then(|b| b.attr("wrap")) == Some("none")));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
