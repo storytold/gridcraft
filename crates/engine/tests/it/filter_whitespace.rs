@@ -713,3 +713,20 @@ fn slicer_groups_unicode_case_variants_into_single_tile_2943() {
     assert!(!sh.is_row_hidden(2), "école row stays visible");
     assert!(sh.is_row_hidden(3), "autre row hidden");
 }
+
+/// Clearing a sheet filter reveals the rows its own criterion hid, even though the now-empty
+/// AutoFilter is omitted from the active-filter list (#2147).
+#[test]
+fn clear_filter_reveals_rows_hidden_by_the_cleared_autofilter_2147() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "parse": false, "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2));
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "the passing row stays visible");
+    assert!(!sh.is_row_hidden(2), "the row hidden by the cleared criterion is revealed");
+}

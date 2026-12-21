@@ -877,13 +877,32 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        if let Some(a) = sh.autofilter.as_mut() {
+        // The AutoFilter is dropped from `collect_sheet_filters` once its criteria are empty, so
+        // remember the rows it covered and reveal them (minus retained table exclusions) here.
+        let range = cx.sheet_mut(sheet)?.autofilter.as_ref().map(|a| a.range);
+        if let Some(a) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
             a.criteria.clear();
         }
-        // Re-evaluate every filter: an empty sheet filter reveals its own rows, while retained
-        // table filters keep their exclusions hidden.
-        reapply_moved_sheet_filters(&mut cx.wb, sheet, 0, gridcraft_core::MAX_COLS - 1, 0);
+        if let Some(range) = range {
+            let candidates: Vec<u32> = (range.start.row.saturating_add(1)..=range.end.row).collect();
+            let keep = filter_excluded_rows(&cx.wb, sheet, &candidates);
+            let sh = cx.sheet_mut(sheet)?;
+            for row in candidates {
+                if keep.contains(&row) {
+                    continue;
+                }
+                if let Some(info) = sh.rows.get_mut(&row)
+                    && !info.manual
+                    && !info.advanced
+                {
+                    info.hidden = false;
+                    info.filtered = false;
+                }
+            }
+        }
+        // Re-evaluate every retained filter after `commit` recalculates: table criteria that read
+        // visibility-dependent values must see the final values, not the pre-edit ones.
+        cx.reapply_filters.push((sheet, 0, gridcraft_core::MAX_COLS - 1, 0));
         cx.structural = true;
         Ok(Json::Null)
     })

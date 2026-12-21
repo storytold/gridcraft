@@ -464,6 +464,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
+    // `d.calc` is not tentative: snapshot the state belonging to `d.wb` before this edit's
+    // recalculation so a rejected header change can be rolled back completely.
+    let calc_before = (!reapply_filters.is_empty()).then(|| d.calc.clone());
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
     } else if rebuild_deps {
@@ -480,8 +483,6 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     // The criteria and the formulas that read visibility can depend on each other: repeat
     // reapply/recalculation until a reapply changes no row flag (bounded).
-    // `d.calc` is not tentative: restore it if the header change is rejected below.
-    let calc_before = (!reapply_filters.is_empty()).then(|| d.calc.clone());
     let mut settled = reapply_filters.is_empty();
     for _ in 0..4 {
         let mut changed = false;
