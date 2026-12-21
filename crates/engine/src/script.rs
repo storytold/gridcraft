@@ -68,8 +68,23 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if params.get("position").is_some_and(|v| !v.is_null()) {
                 return Err(BridgeError::not_supported("Workbook.addWorksheet(position)"));
             }
+            // ExcelScript appends the sheet and leaves the active sheet alone; the engine's
+            // insert-after-active command activates the new sheet, so move it to the end and
+            // reactivate the original.
+            let before = command(s, "script.sheets", json!({}))?;
+            let active = before["active"].as_str().map(str::to_string);
+            let count = before["sheets"].as_array().map_or(0, Vec::len);
             let result = command(s, "home.insertSheet", Json::Object(p))?;
             let name = result.get("name").cloned().unwrap_or(Json::Null);
+            if let Some(index) = result["index"].as_u64()
+                && count > 0
+                && index + 1 != count as u64
+            {
+                command(s, "sheet.move", json!({"sheet": index, "to": count}))?;
+            }
+            if let Some(active) = active {
+                command(s, "sheet.activate", json!({"sheet": active}))?;
+            }
             Ok(json!({"sheet": name}))
         }
         "Workbook.getNames" => command(s, "formulas.nameManager", json!({})),
