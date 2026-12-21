@@ -155,8 +155,13 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     } else {
         let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
             let sum = alpha + beta;
-            let p = alpha / sum;
-            let displacement = z - p;
+            // Compensate the rounded sum and quotient when forming the distance to the exact mean.
+            let sum_tail = sum - alpha;
+            let sum_error = (alpha - (sum - sum_tail)) + (beta - sum_tail);
+            let p_hi = alpha / sum;
+            let product_error = p_hi.mul_add(sum, -alpha);
+            let mean_shift = (-product_error - p_hi * sum_error) / sum;
+            let displacement = (z - p_hi) - mean_shift;
             let ratio_a = displacement * sum / alpha;
             let ratio_b = -displacement * sum / beta;
             // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
@@ -1472,7 +1477,7 @@ fn ln1p_minus_x(x: f64) -> f64 {
     let mut sum = -0.5 * power;
     for k in 3..=80 {
         power *= x;
-        let term = if k % 2 == 0 { power / k as f64 } else { -power / k as f64 };
+        let term = if k % 2 == 0 { -power / k as f64 } else { power / k as f64 };
         let next = sum + term;
         if next == sum {
             break;
