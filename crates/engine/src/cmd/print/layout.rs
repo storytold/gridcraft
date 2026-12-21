@@ -206,7 +206,10 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             x1 = x1.max(qx);
             y1 = y1.max(qy);
         }
-        let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * k;
+        // Only content the renderer paints expands the page: a card (a fill, or a frame form) or
+        // glyphs for a fill-less WordArt. An empty fill-less extrusion paints nothing.
+        let paints = !s.text.is_empty() || !matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false);
+        let depth = if paints { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * k } else { 0.0 };
         let reach = depth * 1.1;
         let (mut gx, mut gy, mut gw, mut gh) = (x0 - reach, y0 - reach, (x1 - x0) + reach * 2.0, (y1 - y0) + reach * 2.0);
         // Unwrapped text paints past the anchor: the page must keep the measured box.

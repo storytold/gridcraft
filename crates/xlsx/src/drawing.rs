@@ -289,10 +289,11 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let text_effect = obj.path(&["txBody"]).is_some_and(|tb| {
         tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
     });
-    let word_art = prst == "rect"
-        && ((tx_box_attr.is_some() || none_fill)
-            && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
-            || (none_fill && sp.child("sp3d").is_some() && text_effect));
+    // The `textNoShape` warp is this writer's WordArt marker; a filled WordArt whose `txBox`
+    // attribute the writer omitted on purpose stays WordArt when it reopens.
+    let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+    let word_art = (no_warp && (tx_box_attr.is_some() || none_fill || obj.child("txBody").is_some() && sp.child("sp3d").is_some()))
+        || (none_fill && sp.child("sp3d").is_some() && text_effect);
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
@@ -956,10 +957,11 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     // An absent value must not turn an unfilled WordArt into a plain rectangle on reload; only
     // an explicit Some(false) selects the frame form. That false is written as `txBox="0"`,
     // because omitting it reopens as `None`, which both renderers read as a text frame.
+    // The reader keeps an absent attribute as `None`; writing it back as `Some(true)` would turn
+    // an imported WordArt frame into an explicit text box, so absence stays absent.
     let tx_attr = match sh.format.tx_box {
         Some(true) => " txBox=\"1\"",
         Some(false) => " txBox=\"0\"",
-        None if matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt) => " txBox=\"1\"",
         None => "",
     };
     let _ = write!(
