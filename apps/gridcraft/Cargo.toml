@@ -43,7 +43,7 @@ gridcraft-mcp = { workspace = true }
 craft-control = { workspace = true, features = ["agents"] }
 # `--control`: the framework's control server and its token, the ones the agents link runs.
 craft-automation = { workspace = true, features = ["agents", "ui"] }
-craft-ui = { git = "https://github.com/alosslessdev/craft-libs", rev = "8456be7a552761afc3442b26d2fcca9c7dc65993" }
+craft-ui = { git = "https://github.com/alosslessdev/craft-libs", rev = "55c127ba790beb161659d9a84a2b47c86668d65f" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }
