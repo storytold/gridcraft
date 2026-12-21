@@ -97,6 +97,7 @@ impl Launcher for ProcessLauncher {
         cmd.arg("--control")
             .arg(port.to_string())
             .env("GRIDCRAFT_NO_PREFS", "1")
+            .env("GRIDCRAFT_OFFICE_SAMPLES", "1")
             .env("GRIDCRAFT_CONTROL_TOKEN", &token)
             .env("HOME", &profile)
             .env("APPDATA", &profile)

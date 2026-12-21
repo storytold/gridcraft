@@ -712,6 +712,12 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 _ => admit(app, ctx, path, req.reply, Some(roots.clone())),
             },
+            Outcome::OfficeEval { pane, script, timeout_ms } if std::env::var_os("GRIDCRAFT_OFFICE_SAMPLES").is_some() => {
+                // The sample runner opts in explicitly: it evaluates pages it started itself,
+                // under its own profile and write root. Ordinary agents stay blocked because a
+                // page runs later, outside this request's snapshot/confine scope.
+                crate::office_pane::eval(app, &pane, &script, timeout_ms, req.reply);
+            }
             Outcome::OfficeEval { .. } => {
                 // The page runs later, outside this request's `confine` scope and workbook
                 // snapshots; its `office.sync` writes cannot be attributed to the agent.
