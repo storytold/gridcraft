@@ -4,7 +4,55 @@ use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
 use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
 use std::sync::Arc;
 
+/// What a call of a function can evaluate to, by [`Evaluator::call`]'s dispatch (see
+/// [`call_gives`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallGives {
+    /// A value or a LAMBDA, never a reference.
+    Value,
+    /// A reference, on some arguments.
+    MayBeReference,
+    /// Not a function: the call of a name (a LAMBDA in a defined name or a LET variable), which
+    /// gives what that LAMBDA gives.
+    ByName,
+}
+
+/// Whether a call of `name` (as the parser stores it: upper case, with one leading `_xlfn.`,
+/// `_xlws.` or `_xlfn._xlws.` dropped, so `_xlws._xlfn.DSUM` is stored as `_XLFN.DSUM`) can evaluate
+/// to a reference. The source is [`Evaluator::call`] and what it dispatches to, so a change there
+/// changes this: IF, IFS, IFERROR, IFNA, CHOOSE and SWITCH give what the branch they pick gives;
+/// OFFSET, INDIRECT, INDEX, XLOOKUP and TRIMRANGE make references; LET gives what its result gives,
+/// and LAMBDA's body gives whatever it gives where the LAMBDA is called. The other functions it
+/// handles itself give values, and so does every function in the registry
+/// (`gridcraft_functions::call` returns a `Value`). A function the evaluator handles itself and
+/// this list doesn't name counts as one that may. Every name [`Evaluator::call`] dispatches on is
+/// listed here, which a test checks against its source.
+pub fn call_gives(name: &str) -> CallGives {
+    match name {
+        "IF" | "IFS" | "IFERROR" | "IFNA" | "CHOOSE" | "SWITCH" | "OFFSET" | "INDIRECT" | "INDEX" | "XLOOKUP" | "TRIMRANGE" | "LET" | "LAMBDA" => {
+            CallGives::MayBeReference
+        }
+        "ROW" | "COLUMN" | "ROWS" | "COLUMNS" | "AREAS" | "ISREF" | "ISFORMULA" | "FORMULATEXT" | "SHEET" | "SHEETS" | "CELL" | "GETPIVOTDATA"
+        | "SUBTOTAL" | "AGGREGATE" | "TEXT" | "ISOMITTED" | "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL" | "MAKEARRAY" | "GROUPBY" | "PIVOTBY"
+        | "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY" => CallGives::Value,
+        _ if super::special::is_special(name) => CallGives::MayBeReference,
+        _ if gridcraft_functions::lookup(name).is_some() => CallGives::Value,
+        _ => CallGives::ByName,
+    }
+}
+
 impl<'h> Evaluator<'h> {
+    /// `IF` with an array condition: element-wise.
+    pub(super) fn if_elementwise(&mut self, arr: &Array, args: &[Expr]) -> Ev {
+        let t = self.arg_val(args, 1).unwrap_or(Value::Bool(true));
+        let f = if args.len() > 2 { self.arg_val(args, 2).unwrap_or(Value::Bool(false)) } else { Value::Bool(false) };
+        Ev::V(zip3(arr, &t, &f, |c, t, f| match c.to_bool() {
+            Ok(true) => t.clone(),
+            Ok(false) => f.clone(),
+            Err(e) => Value::Error(e),
+        }))
+    }
+
     pub(super) fn call(&mut self, name: &str, args: &[Expr]) -> Ev {
         match name {
             "IF" => self.if_call(args),
@@ -52,13 +100,16 @@ impl<'h> Evaluator<'h> {
             "ISFORMULA" | "FORMULATEXT" => {
                 let Some(Ev::R(a)) = args.first().map(|a| self.eval(a)) else { return err(CellError::NA) };
                 let Some(a) = a.first() else { return err(CellError::NA) };
-                let f = self.host.workbook().sheet(a.sheet).and_then(|s| s.cell(a.range.start)).and_then(|c| c.formula.clone());
+                let wb = self.host.workbook();
+                let f = wb.sheet(a.sheet).and_then(|s| s.cell(a.range.start)).and_then(|c| c.formula.clone());
+                // A formula formatted Hidden on a protected sheet stays hidden from FORMULATEXT too.
+                let hidden = wb.sheet(a.sheet).is_some_and(|s| s.is_protected() && wb.styles.get(s.style_id(a.range.start)).protection.hidden);
                 if name == "ISFORMULA" {
                     Ev::V(Value::Bool(f.is_some()))
                 } else {
                     match f {
-                        Some(f) => Ev::V(Value::text(format!("={}", f.text))),
-                        None => err(CellError::NA),
+                        Some(f) if !hidden => Ev::V(Value::text(format!("={}", f.text))),
+                        _ => err(CellError::NA),
                     }
                 }
             }
@@ -69,6 +120,7 @@ impl<'h> Evaluator<'h> {
             "XLOOKUP" => self.xlookup(args),
             "CELL" => self.cell_info(args),
             "TRIMRANGE" => self.trimrange(args),
+            "GETPIVOTDATA" => self.getpivotdata(args),
             "SUBTOTAL" | "AGGREGATE" => self.subtotal(name, args),
             "TEXT" => {
                 if args.len() != 2 {
@@ -108,7 +160,7 @@ impl<'h> Evaluator<'h> {
                 Ev::L(Arc::new(Lambda { params, body: body.clone(), env: self.env.clone() }))
             }
             "ISOMITTED" => {
-                let r = matches!(args.first(), Some(Expr::Name(n)) if self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)).is_some_and(|(_, v)| matches!(v, Ev::V(Value::Empty))));
+                let r = matches!(args.first(), Some(Expr::Name(n)) if matches!(self.binding(n), Some(Ev::V(Value::Empty))));
                 Ev::V(Value::Bool(r))
             }
             "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL" | "MAKEARRAY" => self.higher_order(name, args),
@@ -203,9 +255,9 @@ impl<'h> Evaluator<'h> {
         let index = self.value(&args[0]);
         if let Value::Array(_) = index {
             let Some(spec) = gridcraft_functions::lookup("CHOOSE") else { return err(CellError::Name) };
-            let mut evaluated = vec![Arg { value: index, from_ref: false }];
+            let mut evaluated = vec![Arg::val(index)];
             for argument in &args[1..] {
-                evaluated.push(Arg { value: self.value(argument), from_ref: false });
+                evaluated.push(Arg::val(self.value(argument)));
             }
             let mut context = FnCtx { ev: self, criteria: None, lambda: None };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
@@ -286,8 +338,10 @@ impl<'h> Evaluator<'h> {
 
     pub(super) fn builtin(&mut self, name: &str, args: &[Expr]) -> Ev {
         let Some(spec) = gridcraft_functions::lookup(name) else {
-            // A defined name holding a LAMBDA, or a LET-bound lambda.
-            return match self.name(name) {
+            // A defined name holding a LAMBDA, or a LET-bound lambda. `Walk::collect` in
+            // `eval/special.rs` follows such a call as a name lookup by the same rule.
+            let missing = if self.track_unavailable { CellError::UnavailableFunction } else { CellError::Name };
+            return match self.name_or_error(name, missing) {
                 Ev::L(l) => self.apply_lambda(&l, args),
                 Ev::V(Value::Error(x)) => err(x),
                 _ => err(CellError::Name),
@@ -351,10 +405,25 @@ impl<'h> Evaluator<'h> {
                 }
                 ev => self.deref(ev),
             };
-            evaluated.push(Arg { value, from_ref });
+            // Only an argument left out (`f(a,,b)`) is omitted; one that computes a blank is given.
+            let blank_value = !from_ref && value == Value::Empty && lambda_at != Some(i) && !matches!(a, Expr::Missing);
+            evaluated.push(Arg { value, from_ref, blank_value });
         }
+        // The function may go through every value it is given (a SUM inside each call of a
+        // LAMBDA over a large array): the values count against the cell's work.
+        let values = evaluated.iter().fold(0u64, |n, a| n.saturating_add(if let Value::Array(x) = &a.value { x.data.len() as u64 } else { 1 }));
+        if !self.spend(values) {
+            return err(CellError::Calc);
+        }
+        let database = criteria.is_some();
         let mut ctx = FnCtx { ev: self, criteria, lambda };
-        gridcraft_functions::call(spec, &evaluated, &mut ctx).pipe(Ev::V)
+        let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
+        // A computed criterion that ran out of work counted as not met: the result leaves
+        // records out.
+        if database && self.exhausted {
+            return err(CellError::Calc);
+        }
+        Ev::V(v)
     }
 
     /// Performs aggregation operations without copying its ranges: blocks are folded over the stored
@@ -383,6 +452,21 @@ impl<'h> Evaluator<'h> {
     /// Adds one area to `acc`; `Err` is the result the function ends with.
     fn aggregate_area(&mut self, kind: Agg, a: &Area, acc: &mut Acc) -> Result<(), Ev> {
         if !a.range.is_single() {
+            // COUNT never reads the sum, so it may reuse every block's remembered count.
+            // SUM and AVERAGE must walk so SUM can snap only its last addition (the remembered
+            // block sum does not keep that last add).
+            if kind == Agg::Count
+                && let Some((_sum, count)) = self.host.range_sum(a.sheet, a.range)
+            {
+                acc.add_range_sum(0.0, count);
+                return Ok(());
+            }
+            // Folded without building an array, but still walked: the part inside the used
+            // range counts against the cell's work.
+            let r = self.read_range(a);
+            if !self.spend(u64::from(r.height()) * u64::from(r.width())) {
+                return Err(err(CellError::Calc));
+            }
             let mut error = None;
             let walked = self.host.visit_range(a.sheet, a.range, &mut |v| match acc.add_cell(kind, v) {
                 Ok(()) => true,
@@ -399,17 +483,21 @@ impl<'h> Evaluator<'h> {
         self.aggregate_value(kind, value, true, acc)
     }
 
-    /// Adds one argument's value by calling `SUM` and `COUNT` on it, so coercion and error rules
-    /// stay in one place (`AVERAGE` of an argument is its `SUM` over its `COUNT`).
+    /// Adds one argument's value with `SUM`'s numbers and a call to `COUNT`, so coercion and error
+    /// rules stay in one place (`AVERAGE` of an argument is its `SUM` over its `COUNT`). The numbers
+    /// are added one by one so `SUM` can snap only its last addition.
     fn aggregate_value(&mut self, kind: Agg, value: Value, from_ref: bool, acc: &mut Acc) -> Result<(), Ev> {
-        let (Some(sum), Some(count)) = (gridcraft_functions::lookup("SUM"), gridcraft_functions::lookup("COUNT")) else {
+        if !from_ref && !self.spend_on(&value) {
+            return Err(err(CellError::Calc));
+        }
+        let Some(count) = gridcraft_functions::lookup("COUNT") else {
             return Err(err(CellError::Name));
         };
-        let args = [Arg { value, from_ref }];
+        let args = [Arg { value, from_ref, blank_value: false }];
         if kind != Agg::Count {
-            match gridcraft_functions::call(sum, &args, &mut FnCtx { ev: self, criteria: None, lambda: None }) {
-                Value::Number(n) => acc.sum += n,
-                other => return Err(Ev::V(other)),
+            match gridcraft_functions::numbers(&args) {
+                Ok(ns) => ns.into_iter().for_each(|n| acc.add(n)),
+                Err(e) => return Err(err(e)),
             }
         }
         if kind != Agg::Sum {
@@ -426,10 +514,60 @@ impl<'h> Evaluator<'h> {
     /// that name.
     pub(super) fn function_by_name(&self, e: &Expr) -> Option<String> {
         let Expr::Name(n) = e else { return None };
-        if self.env.iter().any(|(k, _)| gridcraft_formula::same_name(k, n)) || self.host.workbook().name(n, self.sheet).is_some() {
+        if self.binding(n).is_some() || self.host.workbook().name(n, self.sheet).is_some() {
             return None;
         }
         let u = n.to_ascii_uppercase();
         gridcraft_functions::lookup(&u).map(|_| u)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CallGives, call_gives};
+
+    /// The quoted upper-case words (function names) in `text`.
+    fn quoted_names(text: &str) -> Vec<&str> {
+        text.split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '.' || c == '_'))
+            .collect()
+    }
+
+    /// The text of `source` from `start` to the first `end` after it.
+    fn between<'s>(source: &'s str, start: &str, end: &str) -> &'s str {
+        let from = source.find(start).unwrap_or_else(|| panic!("`{start}` not found")) + start.len();
+        let to = source[from..].find(end).unwrap_or_else(|| panic!("`{end}` not found after `{start}`"));
+        &source[from..from + to]
+    }
+
+    #[test]
+    fn call_gives_names_every_function_the_evaluator_dispatches_on() {
+        // `call_gives` is read where a name's definition is judged by its tree: a function the
+        // evaluator handles itself that `call_gives` doesn't list falls to a default, which must
+        // not be what a new arm gives. So every name `Evaluator::call` matches is in one of
+        // `call_gives`'s explicit lists, read from the source of both, and every special function
+        // is a function to `call_gives`.
+        let source = include_str!("call.rs");
+        let dispatch = between(source, "pub(super) fn call(&mut self, name: &str, args: &[Expr]) -> Ev {", "\n        }\n");
+        let arms: Vec<&str> = dispatch
+            .lines()
+            .filter(|line| line.starts_with("            \"") || line.starts_with("            | \""))
+            .flat_map(|line| quoted_names(line.split("=>").next().unwrap_or(line)))
+            .collect();
+        for expected in ["IF", "INDIRECT", "XLOOKUP", "GROUPBY", "RANDARRAY"] {
+            assert!(arms.contains(&expected), "the scan of the dispatch finds {expected}: {arms:?}");
+        }
+        let listed = quoted_names(between(source, "pub fn call_gives(name: &str) -> CallGives {", "_ if super::special::is_special"));
+        for name in &arms {
+            assert!(listed.contains(name), "{name} is dispatched by `Evaluator::call` but not listed in `call_gives`");
+        }
+        let special = include_str!("special.rs");
+        let is_special = quoted_names(between(special, "pub(super) fn is_special(n: &str) -> bool {", "\n}\n"));
+        assert!(is_special.contains(&"LAMBDA"), "the scan of `is_special` finds LAMBDA: {is_special:?}");
+        for name in is_special.iter().chain(crate::SPECIAL_FUNCTIONS) {
+            assert_ne!(call_gives(name), CallGives::ByName, "{name}");
+        }
     }
 }

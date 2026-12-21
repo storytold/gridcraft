@@ -54,12 +54,13 @@ fn string_literals(f: &str) -> String {
 }
 
 fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
-    wb.names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
+    let mut names = wb.names_mut();
+    names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
     if list.is_empty() {
         return;
     }
     let text = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
-    wb.names.push(DefinedName {
+    names.push(DefinedName {
         name: SCENARIO_NAME.into(),
         scope: None,
         // Excel caps string literals at 255 characters: store `"…"&"…"` chunks.
@@ -73,6 +74,15 @@ fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
         comment: "GridCraft Scenario Manager data".into(),
         hidden: true,
     });
+}
+
+/// A protected sheet keeps its scenarios as they are: replacing or deleting one is refused,
+/// as Excel does with "Edit scenarios" off (GridCraft scenarios are all "Prevent changes").
+fn check_scenario_unprotected(wb: &Workbook, sc: &Scenario) -> Result<()> {
+    if wb.sheet_index(&sc.sheet).and_then(|i| wb.sheet(i)).is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+    }
+    Ok(())
 }
 
 fn scenario_json(sc: &Scenario) -> Json {
@@ -115,6 +125,9 @@ pub(super) fn scenario_add(s: &mut Session, p: &Json) -> Result<Json> {
     let mut list = load_scenarios(&d.wb);
     match list.iter().position(|x| x.name.eq_ignore_ascii_case(&name) && x.sheet.eq_ignore_ascii_case(&sc.sheet)) {
         Some(i) if replace => {
+            if let Some(old) = list.get(i) {
+                check_scenario_unprotected(&d.wb, old)?;
+            }
             if let Some(slot) = list.get_mut(i) {
                 *slot = sc.clone();
             }
@@ -153,6 +166,13 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
     let sc = list.get(i).cloned().ok_or_else(|| bad(CMD, "no such scenario"))?;
     let si = d.wb.sheet_index(&sc.sheet).ok_or_else(|| bad(CMD, format!("the scenario's sheet `{}` no longer exists", sc.sheet)))?;
     let (_, cells) = cell_list(&d.wb, &sc.changing, CMD, MAX_SCENARIO_CELLS)?;
+    // A changing cell merged after capture (anchor or covered) is refused, as Excel does, so no
+    // value is hidden beneath a merge. Checked before any write: the workbook stays unchanged.
+    if let Some(sh) = d.wb.sheet(si)
+        && cells.iter().any(|c| sh.merge_at(*c).is_some())
+    {
+        return Err(EngineError::Other("Cannot show this scenario: a changing cell is in a merged range.".into()));
+    }
     edit(s, |cx| {
         for (c, v) in cells.iter().zip(sc.values.iter()) {
             // Stored numbers are values, not typed text: entering them through the parser would
@@ -160,7 +180,7 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
             let cell = match v.as_f64() {
                 Some(n) => {
                     let style = cx.wb.sheet(si).map(|sh| sh.style_id(*c)).unwrap_or_default();
-                    Some(Cell { value: Value::Number(n), formula: None, style })
+                    Some(Cell { value: Value::Number(n), formula: None, style, py: None })
                 }
                 None => crate::cmd::edit::input_to_cell(&crate::cmd::edit::json_to_input(v), si, *c, &mut cx.wb)?,
             };
@@ -181,6 +201,9 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn scenario_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let (mut list, i) = find_scenario(&d.wb, p, "data.scenarioDelete")?;
+    if let Some(sc) = list.get(i) {
+        check_scenario_unprotected(&d.wb, sc)?;
+    }
     let removed = list.remove(i);
     edit(s, |cx| {
         store_scenarios(&mut cx.wb, &list);
@@ -188,6 +211,9 @@ pub(super) fn scenario_delete(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     Ok(json!({"deleted": removed.name}))
 }
+
+/// Most changing-cell-by-scenario cells one Scenario Summary writes.
+const MAX_SUMMARY_CELLS: usize = 1_000_000;
 
 pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.scenarioSummary";
@@ -211,25 +237,39 @@ pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     // Changing cells of every scenario, first-seen order; per scenario its values.
     let mut changing: Vec<CellRef> = Vec::new();
     let mut per: Vec<HashMap<CellRef, Value>> = Vec::new();
+    let mut seen: std::collections::HashSet<CellRef> = Default::default();
     for sc in &scenarios {
         let (_, cells) = cell_list(&d.wb, &sc.changing, CMD, MAX_SCENARIO_CELLS)?;
         let mut m = HashMap::new();
         for (c, v) in cells.iter().zip(sc.values.iter()) {
-            if !changing.contains(c) {
+            if seen.insert(*c) {
                 changing.push(*c);
             }
             m.insert(*c, json_value(v, &d.wb));
         }
         per.push(m);
     }
+    // The summary has a cell for every changing cell in every scenario, filled from the current
+    // value where a scenario doesn't set it, so small disjoint scenarios multiply.
+    // Each result cell is a row of the summary too, with a cell per scenario.
+    if changing.len().saturating_add(results.len()).saturating_mul(per.len()) > MAX_SUMMARY_CELLS {
+        return Err(bad(CMD, "the scenarios together change too many cells for a summary"));
+    }
     let current: Vec<Value> = changing.iter().map(|c| sh.value(*c)).collect();
     let current_results: Vec<Value> = results.iter().map(|c| sh.value(*c)).collect();
     let mut trial = Trial::new(d);
     let reads: Vec<(usize, CellRef)> = results.iter().map(|c| (si, *c)).collect();
+    let mut displayed_precision = d.wb.calc.precision_as_displayed.then(gridcraft_calc::DisplayedPrecision::new);
     let scenario_results: Vec<Vec<Value>> = per
         .iter()
         .map(|m| {
-            let sets: Vec<(usize, CellRef, Value)> = m.iter().map(|(c, v)| (si, *c, v.clone())).collect();
+            let sets: Vec<(usize, CellRef, Value)> = m
+                .iter()
+                .map(|(c, v)| {
+                    let value = displayed_precision.as_mut().map_or_else(|| v.clone(), |precision| precision.round_value(&d.wb, si, *c, v.clone()));
+                    (si, *c, value)
+                })
+                .collect();
             trial.run(&sets, &reads)
         })
         .collect();
@@ -245,7 +285,7 @@ pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
         let bold = cx.wb.styles.derive(StyleId::DEFAULT, |st| st.font.bold = true);
         let mut sheet = Sheet::new(name.clone());
         let put = |sheet: &mut Sheet, row: u32, col: u32, v: Value, style: StyleId| {
-            sheet.set_cell(CellRef::new(row, col), Cell { value: v, formula: None, style });
+            sheet.set_cell(CellRef::new(row, col), Cell { value: v, formula: None, style, py: None });
         };
         put(&mut sheet, 1, 1, Value::text("Scenario Summary"), bold);
         put(&mut sheet, 2, 2, Value::text("Current Values:"), bold);
