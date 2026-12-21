@@ -309,6 +309,10 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     if !older.macros.shares(&newer.macros) {
         bytes = bytes.saturating_add(older.macros.estimated_bytes());
     }
+    // The same for the custom table styles a file brought.
+    if !older.custom_table_styles.shares(&newer.custom_table_styles) {
+        bytes = bytes.saturating_add(older.custom_table_styles.estimated_bytes());
+    }
     bytes
 }
 

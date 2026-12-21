@@ -735,6 +735,22 @@ fn a_custom_style_from_the_file_paints_the_refreshed_report() {
     assert_ne!(at(&s, "B4").num_fmt.as_str(), "0.0%");
 }
 
+#[test]
+fn undo_snapshots_share_the_custom_styles_until_they_change() {
+    // Each undo entry is a workbook copy; the styles a file brought are held once, not per entry,
+    // and the undo budget charges them only once an entry has lists of its own.
+    let mut wb = gridcraft_model::Workbook::new();
+    let header = gridcraft_model::Style { font: gridcraft_model::Font { bold: true, ..Default::default() }, ..Default::default() };
+    wb.custom_table_styles.push("Ours", true, vec![("headerRow".into(), header.clone())]);
+    let snapshot = wb.clone();
+    assert!(wb.custom_table_styles.shares(&snapshot.custom_table_styles));
+    let shared = crate::history_retained_bytes(&snapshot, &wb);
+    wb.custom_table_styles.push("More", true, vec![("headerRow".into(), header)]);
+    assert!(!wb.custom_table_styles.shares(&snapshot.custom_table_styles), "a write copies the lists first");
+    assert!(snapshot.custom_table_styles.pivot_style("More").is_none());
+    assert!(crate::history_retained_bytes(&snapshot, &wb) > shared);
+}
+
 /// Edits the active sheet's last PivotTable in the model (settings only a file sets) and
 /// refreshes it.
 fn edit_pt(s: &mut Session, f: impl FnOnce(&mut gridcraft_model::PivotTable)) {
