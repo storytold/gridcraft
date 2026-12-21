@@ -85,6 +85,14 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         if let Some(cycles) = guard.cycles.get(&columns) {
             Arc::clone(cycles)
         } else {
+            if guard.cycles_dropped.contains(&columns) {
+                if guard.reconstruction_budget == 0 {
+                    return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+                }
+                guard.reconstruction_budget -= 1;
+                guard.reconstructions = guard.reconstructions.saturating_add(1);
+                guard.cycles_dropped.remove(&columns);
+            }
             let computed = Arc::new(hierarchy_cycles(&parents));
             guard.cycles.insert(columns, Arc::clone(&computed));
             computed
@@ -155,6 +163,9 @@ pub(crate) struct ParentScratchCache {
     entries: ParentScratchEntries,
     /// Nodes whose parent chain reaches a cycle, classified once per hierarchy.
     cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
+    /// Retained parent maps whose cycle classification was dropped by parking; the next lookup
+    /// must charge a reconstruction before recomputing the classification.
+    cycles_dropped: BTreeSet<ParentKey>,
     /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
     /// refusal is returned again instead of rebuilding the rejected map on every row.
     refused: BTreeSet<ParentKey>,
@@ -193,6 +204,7 @@ pub(crate) struct ParentScratchState {
     refusal_hits: u64,
     dropped: BTreeSet<ParentKey>,
     cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
+    cycles_dropped: BTreeSet<ParentKey>,
 }
 
 impl ParentScratchState {
@@ -219,8 +231,8 @@ impl ParentScratchState {
         self.cycles.clear();
     }
 
-    pub(crate) fn has_dropped_maps(&self) -> bool {
-        !self.dropped.is_empty()
+    pub(crate) fn has_dropped_work(&self) -> bool {
+        !self.dropped.is_empty() || !self.cycles_dropped.is_empty()
     }
 
     /// Successful hierarchy maps held in this state (validation outcomes weigh zero).
@@ -230,6 +242,7 @@ impl ParentScratchState {
 
     /// Drops cycle classifications while keeping the hierarchy maps and refusal memory they index.
     pub(crate) fn clear_cycles(&mut self) {
+        self.cycles_dropped.extend(self.cycles.keys().copied());
         self.cycles.clear();
     }
 }
@@ -249,7 +262,11 @@ pub(crate) struct ParentScratchSnapshot {
 impl ParentScratchCache {
     /// Whether the scratch cache has no state from any hierarchy lookup yet.
     pub(crate) fn is_clean(&self) -> bool {
-        self.entries.is_empty() && self.refused.is_empty() && self.capacity_refused.is_empty() && self.cycles.is_empty()
+        self.entries.is_empty()
+            && self.refused.is_empty()
+            && self.capacity_refused.is_empty()
+            && self.cycles.is_empty()
+            && self.cycles_dropped.is_empty()
     }
 
     pub(crate) fn take_state(&mut self) -> ParentScratchState {
@@ -266,6 +283,7 @@ impl ParentScratchCache {
             refusal_hits: std::mem::replace(&mut self.refusal_hits, 0),
             dropped: std::mem::take(&mut self.dropped),
             cycles: std::mem::take(&mut self.cycles),
+            cycles_dropped: std::mem::take(&mut self.cycles_dropped),
         }
     }
 
@@ -276,6 +294,7 @@ impl ParentScratchCache {
         self.refusal_hits = state.refusal_hits;
         self.dropped = state.dropped;
         self.cycles = state.cycles;
+        self.cycles_dropped = state.cycles_dropped;
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();

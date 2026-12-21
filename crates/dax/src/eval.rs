@@ -890,7 +890,7 @@ impl<'a> Evaluator<'a> {
         };
         let original_saved = saved.clone();
         let saved_touches = saved.as_ref().map(|saved| saved.touches.clone()).unwrap_or_default();
-        let saved_degraded = saved.as_ref().is_some_and(|saved| saved.state.has_dropped_maps());
+        let saved_degraded = saved.as_ref().is_some_and(|saved| saved.state.has_dropped_work());
         let had_saved = saved.is_some();
         let mut previous_active = None;
         if let Some(saved) = saved {
@@ -986,10 +986,9 @@ impl<'a> Evaluator<'a> {
                 parked.state.drop_maps();
             }
             if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
-                if state.map_count() > 1 {
+                state.clear_cycles();
+                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES && state.map_count() > 1 {
                     state.drop_maps();
-                } else {
-                    state.clear_cycles();
                 }
             }
         }

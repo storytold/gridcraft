@@ -404,9 +404,10 @@ mod inner {
     fn linest_keeps_small_terms_when_large_terms_cancel() {
         let table = eval_table("LINEST(SplitScale[Y], SplitScale[X1], SplitScale[X2], SplitScale[X3])").expect("LINEST evaluates");
         let slopes: Vec<f64> = (1..=3).map(|index| cell(&table, &format!("Slope{index}"))).collect();
-        assert!(slopes.iter().all(|slope| slope.is_finite()), "slopes = {slopes:?}");
-        assert!(slopes.iter().any(|slope| (slope.abs() / 2.409_919_865_102_884e-181 - 1.0).abs() < 1e-9), "{slopes:?}");
-        assert!(slopes.iter().any(|slope| (slope.abs() / 3.273_390_607_896_142e150 - 1.0).abs() < 1e-9), "{slopes:?}");
+        let expected = [2.409_919_865_102_884e-181, 3.273_390_607_896_142e150, 2.409_919_865_102_884e-181];
+        for (slope, want) in slopes.iter().zip(expected) {
+            assert!(slope.is_finite() && slope > &0.0 && (slope / want - 1.0).abs() < 1e-9, "slope {slope} expected {want}; slopes = {slopes:?}");
+        }
     }
 
     #[test]

@@ -888,7 +888,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             let nonzero: Vec<(i32, f64)> = bins
                 .into_iter()
                 .filter_map(|(exponent, (sum, compensation))| {
-                    let value = sum + compensation;
+                    let value = sum - compensation;
                     (value != 0.0).then_some((exponent, value))
                 })
                 .collect();
