@@ -653,8 +653,8 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Vec<Option<ScalarKe
         .map(|(table, column)| {
             // A row frame of the partition table is the most specific current-row partition; an
             // outer single-value filter is the fallback when no frame cell supplies it.
-            if let Some(value) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(*table)).and_then(|frame| frame.get(*column)) {
-                return Some(ScalarKey::from(value));
+            if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(*table, *column).cloned()) {
+                return Some(ScalarKey::from(&value));
             }
             match ctx.filters.filters.get(&(*table, *column)) {
                 Some(keys) if keys.len() == 1 => keys.iter().next().cloned(),
@@ -1314,6 +1314,24 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         filters.drop_column_from_tuples(search_table, *column, false);
         filters.set_argument(&inherited, search_table, *column, [ScalarKey::from(value)]);
     }
+    // The saved window selection gets the same lookup coordinates (and totals removals), without
+    // restoring the caller's transitioned row filters, so a nested inferred window evaluates the
+    // lookup cell rather than the caller's pre-lookup selection.
+    let lookup_selection = ctx.window_filters.as_deref().map(|selection| {
+        let mut selected = selection.clone();
+        if totals {
+            selected.filters.clear();
+            selected.tuples.clear();
+        }
+        let mut selected_inherited = selected.clone();
+        selected_inherited.mark_inherited();
+        selected.mark_inherited();
+        for (_, column, value) in &pairs {
+            selected.drop_column_from_tuples(search_table, *column, false);
+            selected.set_argument(&selected_inherited, search_table, *column, [ScalarKey::from(value)]);
+        }
+        selected
+    });
     // The visual coordinates are the search pairs plus every filter the call did not override, so
     // the matched rows are resolved under those coordinates and not under the unfiltered source.
     // A coordinate combination that excludes every matched row is a cell that does not exist in
@@ -1347,7 +1365,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             for row in visible_rows.iter().copied() {
                 let value = lookup.value(ev, row)?;
                 match &found {
-                    Some(previous) if !values_equal(previous, &value) => {
+                    Some(previous) if !lookup_results_equal(previous, &value) => {
                         return Err(EvalError::new(format!("{name} result column matches more than one row")));
                     }
                     Some(_) => {}
@@ -1373,7 +1391,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
                     rows: Vec::new(),
                     vars: ctx.vars.clone(),
                     grouping_scope: ctx.grouping_scope.clone(),
-                    window_filters: ctx.window_filters.clone(),
+                    window_filters: lookup_selection.map(std::rc::Rc::new).or_else(|| ctx.window_filters.clone()),
                     depth: ctx.depth,
                 };
                 ev.eval(expression, &mut inner)
@@ -1477,8 +1495,10 @@ impl RelatedLookup<'_> {
     }
 }
 
-fn values_equal(left: &Scalar, right: &Scalar) -> bool {
-    left.strict_eq(right) || matches!(left.compare(right), Some(Ordering::Equal))
+/// Lookup ambiguity equality: exact type/value equality, with case-folded text and without the
+/// coercive cross-type comparison that treats BLANK and zero as the same result.
+fn lookup_results_equal(left: &Scalar, right: &Scalar) -> bool {
+    left.strict_eq(right) || matches!((left, right), (Scalar::String(left), Scalar::String(right)) if left.eq_ignore_ascii_case(right))
 }
 
 /// The equality a lookup search uses: text folds under the model collation, the numeric variants

@@ -470,11 +470,12 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                             return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
                         }
                         _ => {
-                            if let Some(direction) = direction_desc(word) {
-                                match keys.last_mut() {
-                                    Some(entry) => entry.1 = direction,
-                                    None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
-                                }
+                            let Some(direction) = direction_desc(word) else {
+                                return Err(EvalError::new(format!("{name} does not support blanks clause `{word}`")));
+                            };
+                            match keys.last_mut() {
+                                Some(entry) => entry.1 = direction,
+                                None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
                             }
                         }
                     }

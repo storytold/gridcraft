@@ -703,7 +703,7 @@ fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef], 
 
 /// The subtotal rows of a rollup: for each level boundary from the finest to the coarsest, the
 /// rolled-up columns are blank and excluded from the measure filter context.
-fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Vec<SummaryRow> {
+fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Result<Vec<SummaryRow>, EvalError> {
     let count = layout.levels.len();
     let mut rows: Vec<SummaryRow> = Vec::new();
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
@@ -739,11 +739,14 @@ fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Vec<SummaryRo
         for (subtotal, covered) in collected {
             let key = (group_key(&subtotal), active.clone());
             if seen.insert(key) {
+                if details.len().saturating_add(rows.len()) >= MAX_GROUP_ROWS {
+                    return Err(EvalError::new("grouping produced too many rows"));
+                }
                 rows.push((subtotal, active.clone(), covered));
             }
         }
     }
-    rows
+    Ok(rows)
 }
 
 /// One summarised row: its group values, which columns stay active, and the table-argument rows
@@ -1007,7 +1010,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let mut rows: Vec<SummaryRow> =
         details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
     if !layout.levels.is_empty() {
-        rows.extend(subtotal_rows(&details, &layout));
+        rows.extend(subtotal_rows(&details, &layout)?);
     }
     rows.sort_by(|left, right| compare_values(&left.0, &right.0));
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
@@ -1652,6 +1655,36 @@ impl LineageBase {
     }
 }
 
+/// Whether a table has a virtual all-BLANK row because an active relationship's many side has a
+/// visible key that matches no physical row of this dimension table.
+fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterContext) -> bool {
+    let model = ev.model();
+    for relationship in &model.relationships {
+        if relationship.inactive {
+            continue;
+        }
+        let Some(to) = model.table_index(&relationship.to_table) else { continue };
+        if to != table {
+            continue;
+        }
+        let Some(from) = model.table_index(&relationship.from_table) else { continue };
+        let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
+        let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
+        let Some(target) = model.tables.get(to) else { continue };
+        let target_keys: BTreeSet<ScalarKey> =
+            target.rows.iter().filter_map(|row| row.get(to_column)).map(relationship_key).filter(|key| !crate::value::is_nan_key(key)).collect();
+        if ev.table(from, filters).rows.iter().any(|row| {
+            row.get(from_column).is_some_and(|value| {
+                let key = relationship_key(value);
+                !crate::value::is_nan_key(&key) && !target_keys.contains(&key)
+            })
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext) -> Vec<Scalar> {
     let table = ev.table(column.table, filters);
     let mut seen = BTreeSet::new();
@@ -1660,6 +1693,9 @@ fn column_domain(ev: &Evaluator<'_>, column: &ColumnRef, filters: &FilterContext
         if seen.insert(folded_key(&ScalarKey::from(&value))) {
             values.push(value);
         }
+    }
+    if table_has_virtual_blank(ev, column.table, filters) && seen.insert(folded_key(&ScalarKey::Blank)) {
+        values.push(Scalar::Blank);
     }
     values.sort_by(compare_scalar);
     values
@@ -1840,6 +1876,9 @@ fn single_table_projection(
                 .collect(),
         );
     }
+    if !varying.is_empty() && table_has_virtual_blank(ev, table, level_filters) {
+        projections.insert(vec![folded_key(&ScalarKey::Blank); varying.len()]);
+    }
     Some((varying, projections))
 }
 
@@ -1861,7 +1900,7 @@ fn per_table_projections(
     }
     let mut per_table = Vec::new();
     for (table, indices) in by_table {
-        let tuples: BTreeSet<Vec<ScalarKey>> = ev
+        let mut tuples: BTreeSet<Vec<ScalarKey>> = ev
             .table(table, level_filters)
             .rows
             .iter()
@@ -1872,6 +1911,9 @@ fn per_table_projections(
                     .collect::<Option<Vec<_>>>()
             })
             .collect();
+        if table_has_virtual_blank(ev, table, level_filters) {
+            tuples.insert(vec![folded_key(&ScalarKey::Blank); indices.len()]);
+        }
         per_table.push((indices, tuples));
     }
     per_table
@@ -2152,7 +2194,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             selection_filters: &selection_filters,
             window_filters: (!parsed.expressions.is_empty()).then(|| Rc::new(selection_filters.clone())),
             per_table: &per_table,
-            scan_existence: auto_exist.is_none() && (single_table.is_some() || auto_exist_only),
+            scan_existence: auto_exist.is_none() && single_table.is_some(),
             auto_exist_only,
             flags: &flags,
         };

@@ -2520,11 +2520,22 @@ impl<'a> Evaluator<'a> {
             let source = self.table(*target_table, &FilterContext::default());
             // `positions` index the TREATAS arguments, so they are source columns; the target
             // table's rows must be read at the target column each argument resolved to.
-            let keys: BTreeSet<Vec<ScalarKey>> = source
+            let mut keys: BTreeSet<Vec<ScalarKey>> = source
                 .rows
                 .iter()
                 .map(|row| positions.iter().filter_map(|position| row.get(targets[*position].1)).map(distinct_key).collect())
                 .collect();
+            // A dimension table with an active many-to-one relationship has a virtual all-BLANK
+            // member for unmatched fact keys; TREATAS must admit that member while still rejecting
+            // ordinary keys absent from the physical target domain.
+            let has_virtual_blank = self
+                .model
+                .relationships
+                .iter()
+                .any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(*target_table));
+            if has_virtual_blank {
+                keys.insert(vec![distinct_key(&Scalar::Blank); positions.len()]);
+            }
             allowed.insert(*target_table, keys);
         }
         // A source row that carries fewer values than the table has columns is incomplete: it

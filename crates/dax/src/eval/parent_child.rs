@@ -228,6 +228,7 @@ impl ParentScratchState {
             }
         });
         self.dropped.extend(dropped);
+        self.cycles_dropped.extend(self.cycles.keys().copied());
         self.cycles.clear();
     }
 

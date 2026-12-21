@@ -584,20 +584,18 @@ impl TableValue {
     pub fn distinct_rows(&self) -> Self {
         let mut seen = BTreeSet::new();
         let mut rows = Vec::new();
-        for row in &self.rows {
+        let mut kept = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
             let key: Vec<ScalarKey> = row.iter().map(distinct_key).collect();
             if seen.insert(key) {
                 rows.push(row.clone());
+                kept.push(index);
             }
         }
-        TableValue {
-            columns: self.columns.clone(),
-            rows,
-            lineage: self.lineage,
-            origins: self.origins.clone(),
-            row_positions: None,
-            row_position_axis: None,
-        }
+        let row_positions =
+            self.row_positions.as_ref().map(|positions| kept.iter().filter_map(|index| positions.get(*index).copied()).collect::<Vec<usize>>());
+        let row_position_axis = if row_positions.is_some() { self.row_position_axis } else { None };
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, origins: self.origins.clone(), row_positions, row_position_axis }
     }
 }
 

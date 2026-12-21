@@ -701,10 +701,21 @@ fn default_relation<'a>(
     partition: &[&'a BoundExpr],
     filters: &FilterContext,
 ) -> TableValue {
+    let resolve_column = |expr: &BoundExpr| -> Option<(usize, usize)> {
+        if let Some(pair) = column_reference(expr) {
+            return Some(pair);
+        }
+        let BoundExpr::UnqualifiedColumn { name } = expr else { return None };
+        let tables = ev.model().tables_with_column(name);
+        if tables.len() != 1 {
+            return None;
+        }
+        ev.model().column_index(tables[0], name).map(|column| (tables[0], column))
+    };
     let mut projected: Vec<usize> = Vec::new();
     for key in order {
         let column = match key.source {
-            KeySource::Expr(expr) => match column_reference(expr) {
+            KeySource::Expr(expr) => match resolve_column(expr) {
                 Some((table, column)) if table == relation_table => column,
                 _ => return ev.table(relation_table, filters),
             },
@@ -715,7 +726,7 @@ fn default_relation<'a>(
         }
     }
     for expr in partition {
-        match column_reference(expr) {
+        match resolve_column(expr) {
             Some((table, column)) if table == relation_table => {
                 if !projected.contains(&column) {
                     projected.push(column);

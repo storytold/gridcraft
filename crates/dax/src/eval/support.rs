@@ -147,6 +147,17 @@ pub(crate) fn table_fingerprint(rows: &[Vec<Scalar>]) -> u64 {
     let mut hash = OFFSET;
     for row in rows {
         for value in row {
+            let tag: u8 = match value {
+                Scalar::Blank => 0,
+                Scalar::Boolean(_) => 1,
+                Scalar::Integer(_) => 2,
+                Scalar::Currency(_) => 3,
+                Scalar::Decimal(_) => 4,
+                Scalar::DateTime(_) => 5,
+                Scalar::String(_) => 6,
+            };
+            hash ^= u64::from(tag);
+            hash = hash.wrapping_mul(PRIME);
             for byte in value.to_text().as_bytes() {
                 hash ^= u64::from(*byte);
                 hash = hash.wrapping_mul(PRIME);

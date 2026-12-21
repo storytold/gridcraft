@@ -80,6 +80,9 @@ fn column_position(ev: &Evaluator<'_>, table: &TableValue, expr: &BoundExpr) -> 
 
 /// The model origin of one output column, resolved from its recorded origin or its table lineage.
 fn resolved_origin(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
+    if table.origins.iter().any(Option::is_some) {
+        return table.column_origin(position);
+    }
     table.column_origin(position).or_else(|| {
         let lineage = table.lineage?;
         let column = table.columns.get(position)?;
