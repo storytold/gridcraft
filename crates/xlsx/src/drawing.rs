@@ -360,8 +360,14 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         "roundRect" => ShapeKind::RoundedRectangle,
         "ellipse" => ShapeKind::Ellipse,
         "triangle" => ShapeKind::Triangle,
-        "line" | "straightConnector1" if arrow => ShapeKind::Arrow,
-        "line" | "straightConnector1" => ShapeKind::Line,
+        "line" | "lineInv" | "straightConnector1" | "bentConnector2" | "bentConnector3" | "bentConnector4" | "bentConnector5"
+        | "curvedConnector2" | "curvedConnector3" | "curvedConnector4" | "curvedConnector5" | "arc"
+            if arrow =>
+        {
+            ShapeKind::Arrow
+        }
+        "line" | "lineInv" | "straightConnector1" | "bentConnector2" | "bentConnector3" | "bentConnector4" | "bentConnector5"
+        | "curvedConnector2" | "curvedConnector3" | "curvedConnector4" | "curvedConnector5" | "arc" => ShapeKind::Line,
         "rightArrow" => ShapeKind::Arrow,
         _ => ShapeKind::Rectangle,
     };
