@@ -975,10 +975,15 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         Some(false) => " txBox=\"0\"",
         None => "",
     };
+    // The object name is the WordArt evidence an empty body relies on; ordinary shapes keep the
+    // generic name so they never claim it.
+    let name = match sh.kind {
+        ShapeKind::WordArt => format!("WordArt {}", id - 1),
+        _ => format!("Shape {}", id - 1),
+    };
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
-        id - 1,
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"{name}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
         tx_attr,
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );

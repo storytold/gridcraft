@@ -278,11 +278,12 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             gy = y0 - reach;
             gw = (x1 - x0) + reach * 2.0;
             gh = (y1 - y0) + reach * 2.0;
-        } else if !s.text.is_empty() {
+        } else if depth > 0.0 && card_kind && !s.text.is_empty() {
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
             let (gdx, gdy) = rotate(depth * 0.35, depth);
-            let rim_pt = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * scale / 3.0).clamp(0.25, 4.0));
-            let rim = f64::from(rim_pt) / k;
+            // Fit-to-page can shrink the render scale, so reserve the rim's maximum (4 pt) rather
+            // than the configured scale's value.
+            let rim = 4.0 / k;
             let (rdx, rdy) = rotate(-rim, -1.2 * rim);
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
