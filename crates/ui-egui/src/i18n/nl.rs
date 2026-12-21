@@ -577,7 +577,7 @@ scripts"
         "Record" => "Opnemen",
         "One undo step per run." => "Eén stap ongedaan maken per uitvoering.",
         "A failed run or timeout rolls back workbook changes, not external ones." => {
-            "Een mislukte of getimede uitvoering draait werkmapwijzigingen terug, geen externe."
+            "Een mislukte uitvoering of een time-out draait werkmapwijzigingen terug, maar geen externe wijzigingen."
         }
         "Scripts" => "Scripts",
         "Run Script" => "Script uitvoeren",

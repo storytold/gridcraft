@@ -446,7 +446,7 @@ impl Scan {
                 };
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
-                let for_header = c == '(' && self.word == "for";
+                let for_header = c == '(' && !self.word_property && self.word == "for";
                 let block = c == '{'
                     && self.after_function != Some(false)
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
@@ -665,6 +665,8 @@ mod tests {
         assert!(check("function main(){ for (const of of /\"/.exec(\"x\") || []) {} }").is_ok());
         // A property named `const`, an empty binding pattern, and a destructured `of`.
         assert!(check("function main(){ for (obj.const of [of / 2]) {} }").is_ok());
+        // A property call named `for` is not a for header.
+        assert!(check("function main(){ const obj = { for(x: number) { return x; } }; const of = 4; obj.for(of / 2); }").is_ok());
         assert!(check("function main(){ for (const [] of [[of / 2]]) {} }").is_ok());
         assert!(check("function main(){ for (const {a: of} of /\"/.exec(\"x\") || []) {} }").is_ok());
         // An object initializer closes an expression, so the next line's function is a declaration.

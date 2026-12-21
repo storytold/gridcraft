@@ -64,8 +64,7 @@ impl SheetApp {
                 // A pane can become dirty while the quit is asking about workbooks; check again
                 // before the close that cannot be taken back.
                 if let Some(window) = self.parked_window_with_script_draft() {
-                    self.enter_window(window);
-                    self.show_window(window);
+                    self.show_script_draft_window(window);
                     self.alert("Save or discard the Office Scripts draft before quitting.".into());
                     return;
                 }

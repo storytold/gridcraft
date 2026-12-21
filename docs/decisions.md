@@ -83,8 +83,9 @@ claim honest as the object model grows.
 
 ## Scripts live beside the settings, never in the workbook
 
-A script is `<config>/scripts/<id>.json`; an id is `[a-z0-9-]`, made from the name, so a name
-cannot address another file. Unlike the older `automate.*` scripts and macros, which are workbook
+A managed script is `<config>/scripts/<id>.json` (the default); runnable scripts may also be
+`.osts` files in the configured folder, which can differ from `/scripts`. An id is `[a-z0-9-]`,
+made from the name, so a name cannot address another file. Unlike the older `automate.*` scripts and macros, which are workbook
 content and therefore travel with a file, Office Scripts belong to the application: opening a
 workbook never brings code, so there is no trust prompt for them. Code is checked for balanced
 strings, comments and brackets before it is saved or run; the runtime reports real grammar errors

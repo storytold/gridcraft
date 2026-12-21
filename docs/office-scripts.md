@@ -176,8 +176,7 @@ controls are left out) into a script. It writes only what the bridge can replay:
 
 A range write records the block its values cover: a declared `A1:C3` given two rows of two values
 records `getRange("A1:B2").setValues(…)`, so the script names the cells the values reach. Rows of
-different lengths record their bounding block and the rows as given, which Excel refuses — write
-such data as a rectangle. Above 10,000 cells the stored values are not captured, so the step is
+different lengths are skipped, with a comment in the recording: write such data as a rectangle. Above 10,000 cells the stored values are not captured, so the step is
 left out with a comment saying why: split a large write into blocks of at most 10,000 cells. The
 values are the ones the write stored — typed input and the destination format applied, a formula
 kept as a formula, text that would read as a formula written back with the apostrophe that keeps
@@ -218,8 +217,9 @@ editor, where it can be edited, run, saved and exported.
 - Known limits: no events, no `getUsedRange` outside the worksheet, no async API; chart and table
   operations are on the active worksheet; `setValue` fills every cell of the range (use a
   single-cell range to change only its top-left cell), while `setValue(null)` is ignored — use
-  `clear(ExcelScript.ClearApplyTo.contents)` to clear (a checked checkbox becomes false on the
-  first clear and its format goes on the second; an unchecked one is emptied the first time);
+  `clear(ExcelScript.ClearApplyTo.contents)` to clear. In a range with a checked checkbox, the
+  first clear sets every checkbox to false and removes checked formats; unchecked checkboxes are
+  emptied on that pass or the next;
   runtime-reported line numbers can be off
   by the transpiler wrapper's few
   lines; the web build has no child processes and disables Office Scripts.
