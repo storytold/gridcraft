@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use gridcraft_core::{RangeRef, Value};
 use serde_json::{Value as Json, json};
+use unicode_normalization::UnicodeNormalization;
 
 use super::{CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cmd, has_doc, ok, str_param, target_range, target_sheet};
 
@@ -94,9 +95,10 @@ fn known(s: &Session, w: &str) -> bool {
     // Common Portuguese inflections represented by the bundled Hunspell rules. Keep
     // stem-preserving suffixes separate from gender/verb transformations: accepting every
     // final vowel would make words such as `casaa` look valid merely because `casa` exists.
-    for (plural, singular) in [("\u{f5}es", "\u{e3}o"), ("\u{e3}es", "\u{e3}o"), ("\u{e3}os", "\u{e3}o")] {
+    for plural in ["\u{f5}es", "\u{e3}es", "\u{e3}os"] {
         if let Some(stem) = l.strip_suffix(plural)
-            && dict.contains(&format!("{stem}{singular}"))
+            && dict.contains(&format!("{stem}\u{e3}o"))
+            && ["\u{f5}es", "\u{e3}es", "\u{e3}os"].into_iter().find(|candidate| dict.contains(&format!("{stem}{candidate}"))) == Some(plural)
         {
             return true;
         }
@@ -299,13 +301,20 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
             continue;
         }
         let Value::Text(t) = &cell.value else { continue };
-        for w in t.split(|ch: char| !(ch.is_alphabetic() || ch == '\'')) {
-            let w = w.trim_matches('\'');
-            if w.chars().count() < 2 || w.chars().all(char::is_uppercase) {
+        let normalized = t.nfkc().collect::<String>();
+        for raw in normalized.split_whitespace() {
+            let compound = raw.trim_matches(|ch: char| !ch.is_alphabetic() && ch != '-' && ch != '\'');
+            if compound.contains('-') && known(s, compound) {
                 continue;
             }
-            if !known(s, w) {
-                issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w)}));
+            for w in raw.split(|ch: char| !(ch.is_alphabetic() || ch == '\'')) {
+                let w = w.trim_matches('\'');
+                if w.chars().count() < 2 || w.chars().all(char::is_uppercase) {
+                    continue;
+                }
+                if !known(s, w) {
+                    issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w)}));
+                }
             }
         }
         if issues.len() >= 500 {
