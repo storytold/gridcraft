@@ -811,13 +811,21 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut over_pressure = false;
     let mut deferred_keys = std::collections::BTreeSet::new();
     let mut promoted_keys = std::collections::HashSet::new();
+    // A fallback picture with a hidden trace owns that key's metadata: keep it for the picture's
+    // recovery decision instead of overlaying it on a live stroke that happens to share the key.
+    let picture_keys: std::collections::HashSet<String> =
+        wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
+    let picture_owned = |key: &str| picture_keys.contains(key) && traces.contains_key(key);
     // Apply the hidden sheet's extras to existing strokes first and charge their final partial
     // pressure lists, so the recovery limit matches what the writer will count.
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
             let key = shape.ink.as_ref().and_then(|i| i.key.clone());
-            if let Some(extras) = key.as_deref().and_then(|k| ink.get(k)) {
+            if let Some(key) = key.as_deref()
+                && !picture_owned(key)
+                && let Some(extras) = ink.get(key)
+            {
                 apply_extras(shape, extras);
             }
             let samples = shape
