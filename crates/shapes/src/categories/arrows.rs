@@ -373,16 +373,27 @@ fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, h
     let dy = end[1] - previous[1];
     let length = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
     let tangent = [dx / length, dy / length];
-    let normal = [-tangent[1], tangent[0]];
+    let end_normal = [-tangent[1], tangent[0]];
+    // A band following a curve needs a normal per sample; a single end normal makes the band
+    // width collapse or spread along the bend.
+    let normals: Vec<[f32; 2]> = (0..=SEGMENTS)
+        .map(|i| {
+            let a = centre[i.saturating_sub(1)];
+            let b = centre[(i + 1).min(SEGMENTS)];
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+            [-dy / len, dx / len]
+        })
+        .collect();
 
     let mut points = Vec::with_capacity(2 * (SEGMENTS + 1) + 3);
-    for point in &centre {
+    for (point, normal) in centre.iter().zip(&normals) {
         points.push([point[0] + normal[0] * half_thickness, point[1] + normal[1] * half_thickness]);
     }
-    points.push([end[0] + normal[0] * head_half, end[1] + normal[1] * head_half]);
+    points.push([end[0] + end_normal[0] * head_half, end[1] + end_normal[1] * head_half]);
     points.push([end[0] + tangent[0] * head_len, end[1] + tangent[1] * head_len]);
-    points.push([end[0] - normal[0] * head_half, end[1] - normal[1] * head_half]);
-    for point in centre.iter().rev() {
+    points.push([end[0] - end_normal[0] * head_half, end[1] - end_normal[1] * head_half]);
+    for (point, normal) in centre.iter().zip(&normals).rev() {
         points.push([point[0] - normal[0] * half_thickness, point[1] - normal[1] * half_thickness]);
     }
     polygon(points)
