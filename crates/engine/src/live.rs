@@ -23,6 +23,9 @@ use serde_json::{Value as Json, json};
 use crate::Session;
 use crate::collab::User;
 
+/// A seed download that takes longer than this fails instead of leaving the editor loading.
+const LOAD_TIMEOUT_MS: u64 = 120_000;
+
 /// The transport id of craft-live rooms (served in memory: no plugin).
 pub const TRANSPORT: &str = "craft-live";
 /// What the session's popover calls the transport.
@@ -433,6 +436,8 @@ pub struct LiveClient {
     retry_at: Option<u64>,
     backoff: u64,
     now: u64,
+    /// When the seed download started, for the loading deadline.
+    loading_since: Option<u64>,
     actions: Vec<Action>,
     http: BTreeMap<u64, Purpose>,
     next_http: u64,
@@ -499,6 +504,7 @@ impl LiveClient {
             retry_at: None,
             backoff: BACKOFF_MIN_MS,
             now: 0,
+            loading_since: None,
             actions: Vec::new(),
             http: BTreeMap::new(),
             next_http: 1,
@@ -637,6 +643,7 @@ impl LiveClient {
 
     fn load_file(&mut self) {
         self.phase = Phase::Loading;
+        self.loading_since = Some(self.now);
         let url = self.cfg.file.clone();
         self.request(Purpose::SeedFile, "GET", url, vec![], None);
     }
@@ -1311,6 +1318,10 @@ impl LiveClient {
                     self.connect();
                     changed = true;
                 }
+            }
+            Phase::Loading if self.loading_since.is_some_and(|t| now.saturating_sub(t) > LOAD_TIMEOUT_MS) => {
+                self.fail("the file took too long to download");
+                changed = true;
             }
             Phase::Closing if self.close_deadline.is_some_and(|t| now >= t) => {
                 // The save that was to close the file never answered: without a result the
