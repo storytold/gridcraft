@@ -393,18 +393,35 @@ pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
 /// Every worksheet name a preserved chart sheet's formulas refer to, whether or not it exists.
 pub(crate) fn chart_referenced_sheet_names(wb: &Workbook) -> Vec<String> {
     let Some(p) = wb.preserved.as_deref() else { return Vec::new() };
+    let mut seen_roots = HashSet::new();
+    let mut seen_parts = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut out = Vec::new();
-    for s in &p.sheets {
-        let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { continue };
-        let parts = reachable(p, root);
-        let mut formulas = Vec::new();
-        for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
-            if let Ok(x) = xml::parse(&q.data) {
-                chart_formulas(&x, &mut formulas);
+    let mut push = |names: Vec<String>| {
+        for name in names {
+            if seen_names.insert(name.to_ascii_lowercase()) {
+                out.push(name);
             }
         }
-        for formula in &formulas {
-            out.extend(sheet_names_in(formula));
+    };
+    for s in &p.sheets {
+        let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { continue };
+        if !seen_roots.insert(normalize(&root.target)) {
+            continue;
+        }
+        let parts = reachable(p, root);
+        for q in p
+            .parts
+            .iter()
+            .filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart") && seen_parts.insert(normalize(&q.name)))
+        {
+            if let Ok(x) = xml::parse(&q.data) {
+                let mut formulas = Vec::new();
+                chart_formulas(&x, &mut formulas);
+                for formula in &formulas {
+                    push(sheet_names_in(formula));
+                }
+            }
         }
     }
     for sheet in &wb.sheets {
@@ -412,7 +429,7 @@ pub(crate) fn chart_referenced_sheet_names(wb: &Workbook) -> Vec<String> {
             for chart in &kept.charts {
                 for part in &chart.parts {
                     if let Some(names) = plotted_sheets(part) {
-                        out.extend(names);
+                        push(names);
                     }
                 }
             }

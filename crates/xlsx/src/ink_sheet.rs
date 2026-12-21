@@ -77,7 +77,8 @@ std::thread_local! {
 }
 /// The most bytes one `trace` row's JSON may decode to: enough for the model's longest stroke
 /// (20,000 points) with its full brush, without letting a hostile sheet allocate without bound.
-const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INK_TEXTURE_ATTEMPTS: usize = gridcraft_model::ink::MAX_INK_TEXTURE_STORE_BYTES / 3 * 4 + 4 * gridcraft_model::ink::MAX_INK_TEXTURES;
 /// The most decoded trace/extras bytes one ink sheet may retain, so many valid rows cannot make
 /// the reader keep an unbounded set of records.
 pub(crate) const MAX_INK_SHEET_BYTES: usize = 64 * 1024 * 1024;
@@ -337,6 +338,8 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let mut records_warned = false;
     let mut trace_attempts = 0usize;
     let mut trace_attempts_warned = false;
+    let mut texture_attempts = 0usize;
+    let mut texture_attempts_warned = false;
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     for row in rows.values() {
@@ -354,6 +357,17 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 // Collect the base64 chunks while counting, so an over-long payload is refused
                 // before its string is ever built rather than after.
                 let parts = chunks(6);
+                let attempt_len: usize = parts.iter().map(|c| c.len()).sum();
+                if texture_attempts.saturating_add(attempt_len) > MAX_INK_TEXTURE_ATTEMPTS {
+                    if !texture_attempts_warned {
+                        texture_attempts_warned = true;
+                        warnings.push(format!(
+                            "the GridCraft ink sheet's texture rows exceed the {MAX_INK_TEXTURE_ATTEMPTS}-byte attempt budget; the later textures were skipped"
+                        ));
+                    }
+                    continue;
+                }
+                texture_attempts = texture_attempts.saturating_add(attempt_len);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TEXTURE_BYTES) else { continue };
                 let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
                 if !gridcraft_model::ink::fits_store(store_bytes, bytes.len()) {

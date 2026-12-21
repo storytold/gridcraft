@@ -51,6 +51,8 @@ the existing file-too-large error; accepted overlaps retain their existing last-
 Ink created with Draw is written as native Office ink: an `mc:AlternateContent` whose choice holds
 an `xdr:contentPart` pointing at an InkML part (`xl/ink/inkN.xml`, `application/inkml+xml`, through
 a `customXml` relationship) and whose fallback is a deterministic PNG of the stroke in its colour.
+When a stroke exceeds the remaining rasterization budget, the fallback is a 1×1 transparent
+placeholder instead of a picture of the stroke; the native InkML trace remains intact.
 The InkML part carries Excel's shape (definitions, context, traceFormat, channelProperties, brush,
 trace) with the W3C difference encoding, and the trace points are read back with all prefixes (`!`,
 `'`, `"`, `*`, inheritance) and 1/1000 cm resolution. A part that holds several `<trace>`s, or a
@@ -70,7 +72,9 @@ worksheet, together with each native stroke's editable trace, and read back on o
 with neither ink nor textures gains no sheet. Each fallback picture's `descr` names its stroke's
 key (`gridcraft:ink:<GUID>`), so an older GridCraft version that only understands the picture
 writes it back as an ordinary picture with that description intact, and reopening here rebuilds
-the editable stroke from the trace instead of losing it. Excel preserves the sheet and its cell
+the editable stroke from the trace instead of losing it. When fallback pictures exceed the
+reader's recovery budget, the excess stay pictures, their records are deferred, and the reader
+warns instead of making every stroke editable. Excel preserves the sheet and its cell
 values, so a textured stroke survives save → Excel open/save → reopen here while Excel shows the
 base stroke (colour plus the nearest built-in effect or none). Legacy DrawingML polylines
 written by older GridCraft versions still read,

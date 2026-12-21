@@ -543,20 +543,24 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
             if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
                 let h = (prev_h + half0) * 0.5;
                 let m = (prev_n + normal) / (1.0 + dot) * h;
-                let along_prev = m.dot(prev_dir);
-                let limit = prev_len.min(len);
-                let m = if along_prev.abs() > limit && along_prev.abs() > 0.0 {
-                    // Clamp only the longitudinal extension; keep the full perpendicular offset.
-                    prev_dir * along_prev.signum() * limit + prev_n * h
-                } else {
-                    m
-                };
-                let inner = if cross > 0.0 { p0 + m } else { p0 - m };
+                // A miter may extend at most a quarter of either adjacent segment from the join,
+                // so the two joins on a shared short segment can never meet or reverse it.
+                let budget_prev = prev_len * 0.25;
+                let budget_next = len * 0.25;
+                let miter_fits = m.dot(prev_dir).abs() <= budget_prev && m.dot(dir).abs() <= budget_next;
                 let (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next) =
                     if cross > 0.0 { (prev_l, prev_r, base, base + 1) } else { (prev_r, prev_l, base + 1, base) };
-                mesh.vertices[idx_inner_prev as usize].pos = inner;
-                mesh.vertices[idx_inner_next as usize].pos = inner;
-                push_tri(&mut mesh, idx_inner_prev, idx_outer_prev, idx_outer_next);
+                if miter_fits {
+                    let inner = if cross > 0.0 { p0 + m } else { p0 - m };
+                    mesh.vertices[idx_inner_prev as usize].pos = inner;
+                    mesh.vertices[idx_inner_next as usize].pos = inner;
+                    push_tri(&mut mesh, idx_inner_prev, idx_outer_prev, idx_outer_next);
+                } else {
+                    // A true bevel keeps each segment's own perpendicular corners instead of
+                    // moving an inner corner across the next segment or reversing a shared
+                    // short segment; the two cross-sections meet at the path point.
+                    let _ = (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next);
+                }
             }
         }
         push_tri(&mut mesh, base, base + 1, base + 2);
@@ -1186,6 +1190,51 @@ mod tests {
             let area = a.x * b.y - a.y * b.x;
             assert!(area >= 0.0, "the triangle {p:?} is wound the other way: {area}");
         }
+    }
+
+    /// Joins on a short shared segment are bounded and a bevel never moves a corner across the
+    /// outgoing segment's inner side.
+    #[test]
+    fn joined_ribbons_keep_short_shared_segments_and_bevel_sides() {
+        let m = stroke_mesh(
+            &[egui::pos2(100.0, 100.0), egui::pos2(140.0, 100.0), egui::pos2(140.0, 110.0), egui::pos2(100.0, 110.0)],
+            16.0,
+            Color32::WHITE,
+            TextureId::Managed(1),
+            1.0,
+            5.0,
+        );
+        // The middle segment runs from p1=(140,100) to p2=(140,110); its inner corners stay in
+        // path order instead of reversing and folding the middle quad.
+        assert!(m.vertices[4].pos.y < m.vertices[6].pos.y, "the short shared segment's inner corners keep their order");
+        let middle_cover = m
+            .indices
+            .chunks(3)
+            .skip(2)
+            .take(2)
+            .filter(|t| {
+                point_in_triangle(
+                    egui::pos2(137.0, 103.5),
+                    m.vertices[t[0] as usize].pos,
+                    m.vertices[t[1] as usize].pos,
+                    m.vertices[t[2] as usize].pos,
+                )
+            })
+            .count();
+        assert_eq!(middle_cover, 1, "the short shared segment's own triangles cover it once, not folded over each other");
+        let m = stroke_mesh(
+            &[egui::pos2(100.0, 100.0), egui::pos2(110.0, 100.0), egui::pos2(100.0, 101.0)],
+            4.0,
+            Color32::WHITE,
+            TextureId::Managed(1),
+            1.0,
+            5.0,
+        );
+        let p0 = egui::pos2(110.0, 100.0);
+        let dir = (egui::pos2(100.0, 101.0) - p0).normalized();
+        let normal = egui::vec2(-dir.y, dir.x);
+        assert!((m.vertices[2].pos - p0).dot(egui::vec2(0.0, 1.0)) > 0.0, "the previous segment keeps its own inner corner");
+        assert!((m.vertices[4].pos - p0).dot(normal) > 0.0, "the outgoing segment's inner corner keeps its side: {:?}", m.vertices[4].pos);
     }
 
     /// A near reversal pinches to the path instead of folding a quad with opposite winding.

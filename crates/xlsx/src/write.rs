@@ -365,12 +365,19 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
         .filter_map(|s| s.ink.as_ref().and_then(|i| i.key.as_deref()))
         .filter_map(gridcraft_model::ink_guid)
         .collect();
+    let mut claimed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let picture_keys: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| crate::ink_sheet::fallback_key(&img.alt)).collect();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
-            let missing = shape.ink.as_ref().is_some_and(|ink| ink.key.as_deref().and_then(gridcraft_model::ink_guid).is_none());
+            let valid = shape.ink.as_ref().and_then(|ink| ink.key.as_deref()).and_then(gridcraft_model::ink_guid);
+            if let Some(valid) = valid
+                && claimed.insert(valid)
+            {
+                continue;
+            }
+            let missing = shape.ink.is_some();
             if !missing {
                 continue;
             }
@@ -388,8 +395,9 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
                 }
             };
             if let Some(ink) = shape.ink.as_mut() {
-                ink.key = Some(key);
+                ink.key = Some(key.clone());
             }
+            claimed.insert(key);
         }
     }
 }
@@ -436,6 +444,12 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
         return Err(IoError::TooLarge(format!(
             "the ink sheet's records hold {records} bytes, more than the {} the reader retains",
             crate::ink_sheet::MAX_INK_SHEET_BYTES
+        )));
+    }
+    if let Some((key, _)) = data.traces.iter().find(|(_, t)| crate::ink_sheet::trace_record_bytes(t) > crate::ink_sheet::MAX_INK_TRACE_BYTES) {
+        return Err(IoError::TooLarge(format!(
+            "the ink sheet trace {key} exceeds the {} byte per-record limit the reader accepts",
+            crate::ink_sheet::MAX_INK_TRACE_BYTES
         )));
     }
     let name = crate::ink_sheet::unique_name(&copy);

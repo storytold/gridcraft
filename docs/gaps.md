@@ -166,6 +166,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   each native stroke's editable trace also travels there and its PNG fallback names the stroke in
   its alt text, so an older GridCraft save that replaces the InkML part with the picture is
   recovered as editable ink here (a workbook with neither ink nor textures writes no sheet);
+  fallback pictures beyond the reader's recovery budget stay pictures with deferred records and a
+  warning; a stroke beyond the writer's raster budget gets a 1×1 transparent fallback placeholder;
   Excel itself sees the base stroke (colour plus the nearest built-in effect). A worksheet whose layout a newer
   GridCraft wrote is kept as an ordinary hidden sheet rather than dropped, so this version's save
   never deletes it. Inserted icons

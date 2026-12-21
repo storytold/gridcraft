@@ -690,6 +690,7 @@ impl Workbook {
     pub fn add_ink_texture(&mut self, texture: crate::ink::InkTexture) -> Option<(usize, bool)> {
         match self.ink_texture_index(&texture.id) {
             Some(i) => Some((i, false)),
+            None if self.ink_textures.len() >= crate::ink::MAX_INK_TEXTURES => None,
             None if !crate::ink::fits_store(self.ink_texture_bytes(), texture.data.len()) => None,
             None => {
                 self.ink_textures.push(texture);

@@ -1127,8 +1127,14 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
     for (i, pair) in pts.windows(2).enumerate() {
-        let w = width * (press(i) + press(i + 1)) / 2.0;
-        p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), color));
+        let (w0, w1) = (width * press(i), width * press(i + 1));
+        let steps = 4usize;
+        for k in 0..steps {
+            let (t0, t1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
+            let (a, b) = (pair[0] + (pair[1] - pair[0]) * t0, pair[0] + (pair[1] - pair[0]) * t1);
+            let (wa, wb) = ((w0 + (w1 - w0) * t0).max(1.0), (w0 + (w1 - w0) * t1).max(1.0));
+            p.line_segment([a, b], Stroke::new((wa + wb) * 0.5, color));
+        }
     }
 }
 /// Whether the sample at `out[pos]` carries a painted-width deviation from its neighbours that the
@@ -1573,7 +1579,7 @@ pub(crate) mod tests {
                 tile: 100.0,
             },
         );
-        assert_eq!(mesh.indices.len() / 6 + 1, MAX_PAINT_POINTS, "the zigzag uses the whole point budget");
+        assert_eq!(mesh.vertices.len() / 4 + 1, MAX_PAINT_POINTS, "the zigzag uses the whole point budget");
         let max_u = mesh.vertices.iter().map(|v| v.uv.x).fold(f32::NEG_INFINITY, f32::max);
         let expected = total / 100.0;
         assert!((max_u - expected).abs() < 0.05, "the mesh keeps the full travel {expected} after decimation, not {max_u}");

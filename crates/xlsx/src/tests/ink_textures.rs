@@ -926,14 +926,18 @@ fn picture_promotion_reserves_writer_trace_rows() {
     let legacy = legacy_picture_save(&bytes);
     {
         let _limits = InkRecordLimits::set(usize::MAX, 1);
-        let (back, report) = read_xlsx(&legacy).expect("reads");
-        assert_eq!(back.sheets[0].shapes.len(), 1, "one promotion fits the one trace row");
-        assert_eq!(back.sheets[0].images.len(), 1, "the second picture stays a picture");
-        assert!(report.warnings.iter().any(|w| w.contains("trace rows")), "{:?}", report.warnings);
-        write_xlsx(&back).expect("saving at the trace-row limit succeeds with the deferred trace");
+        assert!(
+            matches!(read_xlsx(&legacy), Err(crate::IoError::TooLarge(_))),
+            "distinct keys need two trace rows, so a one-row read refuses instead of dropping one"
+        );
     }
     let (again, _) = read_xlsx(&legacy).expect("reopens at the default trace-row limit");
     assert_eq!(again.sheets[0].shapes.len(), 2);
+    assert_ne!(
+        again.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.key.as_deref()),
+        again.sheets[0].shapes[1].ink.as_ref().and_then(|i| i.key.as_deref()),
+        "a duplicate-key shape gets a fresh key before writing"
+    );
 }
 
 /// With distinct keys and no trace row left for a deferred record, the open is refused instead of

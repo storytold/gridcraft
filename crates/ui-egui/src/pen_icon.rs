@@ -376,8 +376,9 @@ pub fn pen_tile(ui: &mut Ui, tile: PenTile<'_>) -> (Response, Response) {
     if tile.selected {
         p.rect_stroke(rect, 5.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
-    // A focused body or arrow shows the accent ring too, so keyboard focus is visible.
-    if (main.has_focus() || chevron.has_focus()) && !tile.selected {
+    // A focused body or arrow shows the accent ring too, so keyboard focus is visible even when
+    // the tile is already selected (the selection border is inside, the focus ring outside).
+    if main.has_focus() || chevron.has_focus() {
         p.rect_stroke(rect.expand(1.0), 5.0, Stroke::new(2.0, t.accent), StrokeKind::Outside);
     }
     // Each tile is its own pen ("Galaxy pen", "Red pen", …), so the tool's generic name would
