@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gridcraft_core::date::{datetime_from_serial, serial_from_ymd};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelMetadata, summarize_by_name};
+use gridcraft_dax::value::relationship_key_of_value;
 use gridcraft_dax::{
     Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross, pivot_fields,
 };
@@ -532,23 +533,101 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatTokenKind {
+    Placeholder,
+    Literal,
+}
+
+struct FormatToken {
+    start: usize,
+    end: usize,
+    ch: char,
+    kind: FormatTokenKind,
+}
+
+/// Splits a format-code section into active numeric characters and quoted/escaped literals.
+fn format_tokens(text: &str) -> Vec<FormatToken> {
+    let mut tokens = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        let end = start + ch.len_utf8();
+        let (kind, end) = match ch {
+            '"' => {
+                let mut quoted_end = end;
+                while let Some((index, next)) = chars.next() {
+                    quoted_end = index + next.len_utf8();
+                    if next == '"' {
+                        break;
+                    }
+                }
+                (FormatTokenKind::Literal, quoted_end)
+            }
+            '\\' | '_' | '*' => {
+                let mut skipped_end = end;
+                if let Some((index, next)) = chars.next() {
+                    skipped_end = index + next.len_utf8();
+                }
+                (FormatTokenKind::Literal, skipped_end)
+            }
+            '[' => {
+                let mut bracket_end = end;
+                while let Some((index, next)) = chars.next() {
+                    bracket_end = index + next.len_utf8();
+                    if next == ']' {
+                        break;
+                    }
+                }
+                (FormatTokenKind::Literal, bracket_end)
+            }
+            '0' | '#' | '?' => (FormatTokenKind::Placeholder, end),
+            _ => (FormatTokenKind::Literal, end),
+        };
+        tokens.push(FormatToken { start, end, ch, kind });
+    }
+    tokens
+}
+
+fn active_dot(head: &str) -> Option<usize> {
+    format_tokens(head).into_iter().find(|token| token.ch == '.' && token.kind == FormatTokenKind::Literal).map(|token| token.start)
+}
+
 /// Byte positions of the decimal placeholders after the decimal point (format codes are ASCII).
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    head.get(dot + 1..)
-        .map(|rest| rest.char_indices().filter(|(_, c)| matches!(c, '0' | '#' | '?')).map(|(index, _)| dot + 1 + index).collect())
-        .unwrap_or_default()
+    let mut digits = Vec::new();
+    let mut after_dot = false;
+    let mut previous_end = dot + 1;
+    for token in format_tokens(head) {
+        if !after_dot {
+            if token.start == dot && token.ch == '.' && token.kind == FormatTokenKind::Literal {
+                after_dot = true;
+            }
+            continue;
+        }
+        if token.start != previous_end || token.kind != FormatTokenKind::Placeholder {
+            break;
+        }
+        digits.push(token.start);
+        previous_end = token.end;
+    }
+    digits
 }
 
 /// One more decimal place in the first format section.
 fn increase_decimal(head: &mut String) {
-    match head.find('.') {
+    match active_dot(head) {
         Some(dot) => {
             let digits = decimal_digits(head, dot);
             let at = digits.last().map(|index| index + 1).unwrap_or(dot + 1);
             head.insert(at, '0');
         }
         None => {
-            let at = head.rfind(['0', '#', '?']).map(|index| index + 1).unwrap_or(head.len());
+            let at = format_tokens(head)
+                .iter()
+                .rev()
+                .find(|token| token.kind == FormatTokenKind::Placeholder)
+                .map(|token| token.end)
+                .unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
     }
@@ -557,7 +636,7 @@ fn increase_decimal(head: &mut String) {
 /// One fewer decimal place in the first format section; at zero places the decimal point goes too,
 /// as Excel does.
 fn decrease_decimal(head: &mut String) {
-    let Some(dot) = head.find('.') else { return };
+    let Some(dot) = active_dot(head) else { return };
     let digits = decimal_digits(head, dot);
     let Some(&last) = digits.last() else { return };
     head.remove(last);
@@ -920,10 +999,10 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
                 }
             }
             Err(_) => {
-                // A broken formula can still contain `[Target]` after the error point. Scan the
-                // parsed AST so a rename/delete cannot leave a dangling reference behind, while
-                // an unrelated broken measure does not block the edit.
-                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target)) {
+                // A broken formula can still contain `[Target]` or `Sales[Target]` after the error
+                // point. Scan the parsed AST so a rename/delete cannot leave a dangling reference
+                // behind, while an unrelated broken measure does not block the edit.
+                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, model, target)) {
                     found.insert(measure.name.clone());
                 }
             }
@@ -933,15 +1012,26 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
     Ok(found)
 }
 
-/// Whether a parsed expression contains `[name]` as an unqualified measure reference.
-fn references_measure(expr: &Expr, name: &str) -> bool {
+/// Whether a parsed expression contains a reference to the measure `name`, resolving each name
+/// node independently against the model when the full formula cannot bind.
+fn references_measure(expr: &Expr, model: &DataModel, name: &str) -> bool {
+    let target = model.measures.iter().find(|measure| measure.name.eq_ignore_ascii_case(name));
     let mut found = false;
     expr.walk(&mut |node| {
         if let ExprKind::Name(reference) = &node.kind
-            && reference.table.is_none()
             && reference.name.text.eq_ignore_ascii_case(name)
         {
-            found = true;
+            match &reference.table {
+                None => found = true,
+                Some(table_ref) => {
+                    let table = model.table_index(&table_ref.text);
+                    let is_column = table.and_then(|index| model.column_index(index, &reference.name.text)).is_some();
+                    let measure_table = target.and_then(|measure| measure.table.as_deref()).and_then(|home| model.table_index(home));
+                    if !is_column && table.is_some() && table == measure_table {
+                        found = true;
+                    }
+                }
+            }
         }
     });
     found
@@ -1065,7 +1155,31 @@ fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
         .position(|existing| same_ends(existing, from_table, from_column, to_table, to_column))
         .ok_or_else(|| bad(CMD, format!("no relationship from {from_table}[{from_column}] to {to_table}[{to_column}]")))?;
     model.relationships.remove(index);
-    commit(s, CMD, model)
+    let mut view = s.dax_view.clone();
+    for (table_key, state) in view.tables.iter_mut() {
+        let clear = match state.sort.as_ref() {
+            Some(sort) if sort.by_table.is_some() && sort.by_column.is_some() => {
+                let sort = sort.clone();
+                let valid = (|| -> Option<()> {
+                    let table_index = model.table_index(table_key)?;
+                    let column_index = model.column_index(table_index, &sort.column)?;
+                    let by_index = model.table_index(sort.by_table.as_deref()?)?;
+                    model.column_index(by_index, sort.by_column.as_deref()?)?;
+                    related_key_column(&model, table_index, column_index, by_index)?;
+                    Some(())
+                })()
+                .is_some();
+                !valid
+            }
+            _ => false,
+        };
+        if clear {
+            state.sort = None;
+        }
+    }
+    store_model(s, CMD, model)?;
+    s.dax_view = view;
+    status(s, &Json::Null)
 }
 
 // ---------------------------------------------------------------- Data View (session view state)
@@ -1110,20 +1224,20 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     if let Some(sort) = sort
         && let Some(column) = model.column_index(index, &sort.column)
     {
-        let related: Option<BTreeMap<ScalarKey, ScalarKey>> = match (&sort.by_table, &sort.by_column) {
+        let related: Option<BTreeMap<ScalarKey, Scalar>> = match (&sort.by_table, &sort.by_column) {
             (Some(by_table), Some(by_column)) => related_sort_map(model, index, column, by_table, by_column),
             _ => None,
         };
-        let key_of = |row: usize| -> Option<ScalarKey> {
-            let key = rows.get(row)?.get(column).map(ScalarKey::from);
+        let key_of = |row: usize| -> Option<Scalar> {
+            let key = rows.get(row)?.get(column)?.clone();
             match &related {
-                None => key,
-                Some(map) => key.and_then(|key| map.get(&key).cloned()),
+                None => Some(key),
+                Some(map) => map.get(&relationship_key_of_value(&key)).cloned(),
             }
         };
         order.sort_by(|left, right| {
             let ordering = match (key_of(*left), key_of(*right)) {
-                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(left), Some(right)) => view_sort_cmp(&left, &right),
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
@@ -1166,16 +1280,27 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     }))
 }
 
+/// Numeric-aware comparison for view sort values; nonnumeric values and blanks keep the key order.
+fn view_sort_cmp(left: &Scalar, right: &Scalar) -> Ordering {
+    if left.is_numeric()
+        && right.is_numeric()
+        && let Some(ordering) = left.compare(right)
+    {
+        return ordering;
+    }
+    ScalarKey::from(left).cmp(&ScalarKey::from(right))
+}
+
 /// A sort key map for a sort that follows a relationship: each of the sorted table's key values
 /// maps to the related table's sort-key value. `None` when the relationship or column is gone.
-fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
+fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table: &str, by_column: &str) -> Option<BTreeMap<ScalarKey, Scalar>> {
     let by_index = model.table_index(by_table)?;
     let by_column = model.column_index(by_index, by_column)?;
     let by_key = related_key_column(model, table, key_column, by_index)?;
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            map.insert(ScalarKey::from(key), ScalarKey::from(value));
+            map.insert(relationship_key_of_value(key), value.clone());
         }
     }
     Some(map)
@@ -1550,7 +1675,12 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() && serial.fract() == 0.0 && datetime_from_serial(DateSystem::D1900, serial).is_some() => {
+                serials.push((serial, row))
+            }
+            Scalar::DateTime(_) => {
+                return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds a time-of-day value, not a whole date", row + 1)));
+            }
             Scalar::String(text) => match iso_date_serial(&text) {
                 Some(serial) => serials.push((serial, row)),
                 None => return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
@@ -2282,5 +2412,109 @@ mod tests {
         s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"}))
             .expect("four decimals are representable at this magnitude");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn decimal_adjustment_ignores_literal_sections() {
+        assert_eq!(adjust_decimals("0.00 \"v0\"", 1), "0.000 \"v0\"");
+        assert_eq!(adjust_decimals("0.00 \"v0\"", -2), "0 \"v0\"");
+        assert_eq!(adjust_decimals("0.00E+00", 1), "0.000E+00");
+        assert_eq!(adjust_decimals("0.00\\0", 1), "0.000\\0");
+    }
+
+    #[test]
+    fn broken_formula_qualified_measure_and_column_references_stay_distinct() {
+        let (path, dir) = write_model(
+            "broken-qualified-reference",
+            r#"{
+                "tables": [{"name":"Sales","columns":[{"name":"Region"},{"name":"Amount"}],"rows":[["East",10]]}],
+                "relationships": [],
+                "measures": [
+                    {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                    {"name":"Broken","formula":"Missing[Value] + Sales[Total]","table":"Sales"},
+                    {"name":"Amount","formula":"1","table":"Sales"},
+                    {"name":"BrokenColumn","formula":"Missing[Value] + Sales[Amount]","table":"Sales"}
+                ]
+            }"#,
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        assert!(s.execute("dataModel.deleteMeasure", json!({"name":"Total"})).is_err(), "qualified measure reference must block delete");
+        assert!(
+            s.execute("dataModel.updateMeasure", json!({"name":"Total","new_name":"Renamed"})).is_err(),
+            "qualified measure reference must block rename"
+        );
+        assert!(
+            s.execute("dataModel.deleteMeasure", json!({"name":"Amount"})).is_ok(),
+            "Sales[Amount] is a real column, not a reference to the measure named Amount"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn data_view_sorts_numeric_values_and_clears_invalid_related_sort() {
+        let mut s = Session::new();
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{
+                "tables": [
+                    {"name":"Local","columns":[{"name":"Value"}],"rows":[[2],[1.5]]},
+                    {"name":"A","columns":[{"name":"Key"}],"rows":[[1],[2]]},
+                    {"name":"B","columns":[{"name":"Key"},{"name":"Rank"}],"rows":[[1.0,20],[2.0,10]]}
+                ],
+                "relationships": [{"from_table":"A","from_column":"Key","to_table":"B","to_column":"Key"}],
+                "measures": []
+            }"#}),
+        )
+        .expect("load");
+
+        s.execute("dataModel.sortTable", json!({"table":"Local","column":"Value"})).expect("sort local");
+        let view = s.execute("dataModel.view", json!({"table":"Local"})).expect("local view");
+        assert_eq!(view["row_numbers"], json!([1, 0]), "1.5 sorts before 2 despite the mixed Decimal/Integer variants");
+
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Rank"})).expect("related sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("related view");
+        assert_eq!(view["row_numbers"], json!([1, 0]), "Integer A keys join Decimal B keys and sort by Rank");
+
+        s.execute("dataModel.deleteRelationship", json!({"from_table":"A","from_column":"Key","to_table":"B","to_column":"Key"}))
+            .expect("delete relationship");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("view after delete");
+        assert!(view["sort"].is_null(), "deleting the relationship clears the dependent sort: {view}");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "the view no longer silently sorts by the local key");
+    }
+
+    #[test]
+    fn mark_date_table_rejects_time_fractions_and_accepts_whole_days() {
+        let mut s = Session::new();
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{
+                "tables": [
+                    {"name":"Bad","columns":[{"name":"Date"}],"rows":[[{"$dateTime":45000.5}],[{"$dateTime":45001.5}]]},
+                    {"name":"One","columns":[{"name":"Date"}],"rows":[[{"$dateTime":45000.25}]]},
+                    {"name":"Good","columns":[{"name":"Date"}],"rows":[[{"$dateTime":45001}],[{"$dateTime":45000}]]}
+                ],
+                "relationships": [],
+                "measures": []
+            }"#}),
+        )
+        .expect("load");
+        assert!(s.execute("dataModel.markDateTable", json!({"table":"Bad","column":"Date"})).is_err());
+        assert!(s.execute("dataModel.markDateTable", json!({"table":"One","column":"Date"})).is_err());
+        assert!(s.execute("dataModel.markDateTable", json!({"table":"Good","column":"Date"})).is_ok());
+    }
+
+    #[test]
+    fn recording_refuses_workbook_switches() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.new_workbook();
+        s.execute("automate.recordActions", json!({})).expect("start recording");
+        s.execute("cell.set", json!({"cell":"A1","input":"A"})).expect("edit A");
+        s.execute("window.activate", json!({"index":1})).expect("switch to B");
+        s.execute("cell.set", json!({"cell":"A1","input":"B"})).expect("edit B");
+        s.execute("window.activate", json!({"index":0})).expect("switch back to A");
+        let error = s.execute("automate.recordActions", json!({"stop":true,"name":"Cross"})).expect_err("workbook switch refused");
+        assert!(error.to_string().contains("switches workbooks"), "{error}");
     }
 }

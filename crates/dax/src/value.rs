@@ -349,7 +349,7 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
 
 /// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
 /// numeric rule.
-pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
+pub fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
     relationship_key_of(&ScalarKey::from(value))
 }
 
