@@ -191,5 +191,7 @@ fn a_list_of_only_wildcards_is_any_version() {
 fn a_partial_upper_bound_excludes_its_prereleases() {
     let beta = Version::parse("2.0.0-beta.1").unwrap();
     assert!(!Range::parse("<2").unwrap().matches(&beta), "Cargo's `<2` excludes 2.x prereleases");
+    assert!(!Range::parse("<2, >=2.0.0-beta.1").unwrap().matches(&beta), "the prerelease gate does not reopen a partial upper bound");
+    assert!(!Range::parse("^1.2.3, >=2.0.0-beta.1").unwrap().matches(&beta), "a caret upper bound stays synthetic");
     assert!(Range::parse("<2.0.0, >=2.0.0-beta.1").unwrap().matches(&beta), "an explicit `<2.0.0` stays distinct");
 }

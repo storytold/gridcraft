@@ -45,6 +45,8 @@ pub struct DevState {
 
 #[derive(Default)]
 pub struct MacrosWindow {
+    /// The workbook the list was read from.
+    pub doc: Option<u64>,
     pub list: Vec<Json>,
     pub selected: usize,
     pub new_name: String,
@@ -480,6 +482,7 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
 
 pub fn open_macros(app: &mut SheetApp) {
     let mut w = MacrosWindow::default();
+    w.doc = app.session.active().map(|d| d.uid);
     match app.session.run("developer.macros", json!({})) {
         Ok(r) => w.list = r.get("macros").and_then(Json::as_array).cloned().unwrap_or_default(),
         Err(e) => w.error = Some(e),
@@ -582,6 +585,12 @@ pub fn windows(app: &mut SheetApp, ctx: &egui::Context) {
 
 fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut w) = app.dev.macros.take() else { return };
+    // The window belongs to the workbook it listed: after a workbook switch, refresh it before
+    // any row can run against the new workbook.
+    if w.doc != app.session.active().map(|d| d.uid) {
+        open_macros(app);
+        return;
+    }
     let mut open = true;
     let mut close = false;
     let mut edit: Option<(String, Option<String>)> = None;

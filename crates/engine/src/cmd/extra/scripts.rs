@@ -53,6 +53,11 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
     stash_map(wb, SCRIPTS_NAME).as_object().is_some_and(|o| !o.is_empty())
 }
 
+/// The stored script map, for comparing a workbook replaced by a remote update.
+pub(crate) fn scripts_snapshot(wb: &Workbook) -> Json {
+    stash_get(wb, SCRIPTS_NAME)
+}
+
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the
 /// workbook. Anything that reads or writes files (`file.*`, or any `path` parameter: Get Data,
 /// From Text/CSV, Insert Picture) or leaves the app (`link.*` opens URLs) is the caller's to run

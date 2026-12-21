@@ -397,6 +397,9 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
         (Some(">"), Some(mi), None) => vec![b(Op::Ge, bump_minor(p, mi)?)],
         (Some(">"), None, _) => vec![b(Op::Ge, bump_major(p)?)],
         (Some(">="), ..) => vec![b(Op::Ge, low)],
+        // `<2` and `<2.0` are partial: their synthetic upper bound also excludes that
+        // version's prereleases. An explicit `<2.0.0` stays a full bound.
+        (Some("<"), ..) if p.minor.is_none() || p.patch.is_none() => vec![bu(Op::Lt, low)],
         (Some("<"), ..) => vec![b(Op::Lt, low)],
         // `<=1.2` is `<1.3.0`; `<=1` is `<2.0.0`.
         (Some("<="), Some(_), Some(_)) => vec![b(Op::Le, low)],
@@ -415,7 +418,9 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
                 (0, Some(mi), _) => Version::new(0, mi.checked_add(1)?, 0),
                 (_, _, _) => bump_major(p)?,
             };
-            vec![b(Op::Ge, low), if patch.is_none() { bu(Op::Lt, upper) } else { b(Op::Lt, upper) }]
+            // The caret's upper bound is synthetic even when the written version was full;
+            // it must not admit a prerelease of the next breaking version.
+            vec![b(Op::Ge, low), bu(Op::Lt, upper)]
         }
         _ => return None,
     })
