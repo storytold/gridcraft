@@ -327,10 +327,9 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     }
                     // A dynamic spill that only partly overlaps the shifted columns would be
                     // blocked when its anchor moves.
-                    let split_spill = sh
-                        .spill_ranges
-                        .values()
-                        .any(|r| r.intersects(&shift_rect) && !(r.start.row >= start && r.start.col >= c0 && r.end.col <= c1));
+                    let split_spill = sh.spill_ranges.values().any(|r| {
+                        r.intersects(&shift_rect) && (!(r.start.row >= start && r.start.col >= c0 && r.end.col <= c1) || r.end.row >= MAX_ROWS - 1)
+                    });
                     if split_spill {
                         return Err(EngineError::Other("A spill would be split by the inserted header row.".into()));
                     }
@@ -496,6 +495,8 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
         }
         if let Some(info) = sh.rows.get_mut(row) {
             if info.manual || info.advanced {
+                // The removed filter no longer owns the row, even though the hide stays.
+                info.filtered = false;
                 continue;
             }
             info.hidden = false;

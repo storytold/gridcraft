@@ -503,11 +503,21 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     // The criteria and the formulas that read visibility can depend on each other: repeat
     // reapply/recalculation until a reapply changes no row flag (bounded).
-    let mut settled = reapply_filters.is_empty();
+    let mut settled = reapply_filters.is_empty() && keep_visible.is_empty();
     for _ in 0..4 {
         let mut changed = false;
         for &(si, c0, c1, start) in &reapply_filters {
             changed |= crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
+        }
+        // Visibility overrides are part of the reconciliation: a retained table may hide a row
+        // the user unhid, and restoring it can change another table's visibility-dependent
+        // criterion, which the next pass re-evaluates.
+        for &(si, row) in &keep_visible {
+            if let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row)) {
+                changed |= info.hidden || info.filtered;
+                info.hidden = false;
+                info.filtered = false;
+            }
         }
         if !changed {
             settled = true;
@@ -515,19 +525,11 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
         d.calc.recalc_all(&mut wb);
     }
-    if !keep_visible.is_empty() {
-        // A tolerated (unsettled) clear still preserves the rows the user unhid, and any restored
-        // visibility is recalculated so visibility-dependent formulas see the final flags.
-        let mut restored = false;
-        for &(si, row) in &keep_visible {
-            if let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row)) {
-                restored |= info.hidden;
-                info.hidden = false;
-                info.filtered = false;
-            }
-        }
-        if restored {
-            d.calc.recalc_all(&mut wb);
+    // A tolerated (unsettled) clear still leaves the rows the user unhid visible.
+    for &(si, row) in &keep_visible {
+        if let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row)) {
+            info.hidden = false;
+            info.filtered = false;
         }
     }
     if !settled && !tolerate_unsettled_filters {
