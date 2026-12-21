@@ -56,10 +56,17 @@ pub struct KeptReader {
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
+    /// The model database when the reader could not keep it; saving must refuse rather than lose it.
+    dropped_model: Option<gridcraft_model::preserved::DroppedPart>,
 }
 
 impl KeptReader {
     /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
+    /// The model database the reader could not keep, if any, with the reason.
+    pub fn dropped_model(&self) -> Option<gridcraft_model::preserved::DroppedPart> {
+        self.dropped_model.clone()
+    }
+
     pub fn keeps(&self) -> bool {
         self.on
     }
@@ -73,6 +80,7 @@ impl KeptReader {
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
             pivot_caches: vec![],
+            dropped_model: None,
         };
         if let Ok(root) = raw_rels(cx, "")
             && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
@@ -237,7 +245,13 @@ impl KeptReader {
             };
             match kept {
                 Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
-                Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
+                Err(why) => {
+                    cx.warn(format!("the workbook's Data Model was dropped: {why}"));
+                    // Saving would lose the model and every PivotTable built on it: refuse.
+                    if connections {
+                        self.dropped_model = Some(gridcraft_model::preserved::DroppedPart { name: r.target.clone(), size: None, reason: why });
+                    }
+                }
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the

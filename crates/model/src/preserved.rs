@@ -125,3 +125,15 @@ impl Preserved {
             .fold(0usize, |n, p| n.saturating_add(p.data.len()))
     }
 }
+
+/// A package part the reader could not keep (above the per-part limit or out of the keep budget).
+/// The writer refuses to save a workbook that lost one, rather than drop it silently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DroppedPart {
+    /// The package part name (`xl/model/item.data`).
+    pub name: String,
+    /// Its unpacked size in bytes, `None` when the package has no size for it.
+    pub size: Option<u64>,
+    /// Why the keep failed: the limit or the budget it exhausted.
+    pub reason: String,
+}
