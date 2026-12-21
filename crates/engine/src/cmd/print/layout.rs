@@ -284,8 +284,10 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
             let (gdx, gdy) = rotate(depth * 0.35, depth);
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
-            // sheet pixels; reserve that worst case. No bevel paints no rim.
-            let rim = if td.format.bevel_top.is_some() { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 0.0 };
+            // sheet pixels; reserve that worst case only when fitting, and the configured scale
+            // otherwise. No bevel paints no rim.
+            let rim =
+                if td.format.bevel_top.is_some() { if sh.print.fit_to.is_some() { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 4.0 / k } } else { 0.0 };
             let (rdx, rdy) = rotate(-rim, -1.2 * rim);
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
