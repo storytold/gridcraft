@@ -1266,6 +1266,7 @@ mod tests {
             xf_map: vec![],
             dxfs: vec![],
             palette: vec![],
+            shape_outline_theme: None,
             date_system: DateSystem::D1900,
             styles: Default::default(),
             persons: Default::default(),

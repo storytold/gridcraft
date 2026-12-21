@@ -19,6 +19,9 @@ use crate::xml::{El, esc, esc_attr};
 use gridcraft_model::{Bevel3d, BevelPreset, Camera3d, LightRig3d, Rotation3d, Scene3d, Shape3d, Sp3d};
 
 mod ink;
+mod outline;
+
+pub(crate) use outline::OutlineTheme;
 
 // ---------------------------------------------------------------- reading
 
@@ -249,7 +252,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     }
                 }
                 "sp" | "cxnSp" => {
-                    if let Some(s) = read_shape(obj, anchor) {
+                    if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
                         let id = cx.next_object_id();
                         sheet.shapes.push(Shape { id, ..s });
                     }
@@ -262,7 +265,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     Ok(())
 }
 
-fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
+fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
@@ -336,12 +339,15 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         });
     }
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
-    let line = ln.and_then(|l| l.child("solidFill")).and_then(dml_color).unwrap_or_default();
+    // The outline colour, no-line flag and width, resolving `style/lnRef` against the theme when
+    // the shape has no explicit line paint.
+    let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
-    format.line_width_pt =
-        ln.and_then(|l| l.attr("w")).and_then(|w| w.trim().parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0).map(|emu| emu / 12700.0);
+    format.no_line = outline.no_line;
+    // The default 9525 EMU (0.75 pt) is the writer's value for `None`; keep it absent so a
+    // default shape round-trips unchanged. Any other authored width is kept.
+    format.line_width_pt = outline.width_pt.filter(|w| (w - 0.75).abs() > 1e-9);
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
     let rotation = sp
@@ -350,7 +356,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default() })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -416,12 +422,15 @@ fn read_rotation(e: &El) -> Rotation3d {
 }
 
 fn read_bevel(e: &El) -> Bevel3d {
-    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(3.0, |v| (v / EMU_PER_PT) as f32);
+    let pt = |name: &str| {
+        e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite()).unwrap_or(3.0)
+    };
     Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
 }
 
 fn read_sp3d(e: &El) -> Sp3d {
-    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32);
+    // A non-finite coordinate (an overflowing extrusion height) would make print bounds infinite.
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite());
     Sp3d {
         bevel_top: e.child("bevelT").map(read_bevel),
         bevel_bottom: e.child("bevelB").map(read_bevel),
@@ -967,10 +976,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
     } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        // Absent width means the schema default 9525; only an authored width is written, so a
-        // save/reopen of a default shape keeps `None`.
-        let width = sh.format.line_width_pt.map_or_else(String::new, |w| format!(" w=\"{:.0}\"", (w.clamp(0.0, 1584.0) * 12700.0).round()));
-        let _ = write!(s, "<a:ln{width}>");
+        // Omitting `w` means zero (a device hairline) per MS-OI29500 20.1.2.2.24(e), so the
+        // default outline writes 9525 (0.75 pt) as before; the reader maps it back to `None`.
+        let width = sh.format.line_width_pt.map_or(9525.0, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
+        let _ = write!(s, "<a:ln w=\"{width:.0}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
@@ -1137,5 +1146,31 @@ mod math_fallback_tests {
         let text = math_body_text(&tb);
         assert_eq!(text.len(), (1 << 20) - 1);
         assert!(text.starts_with('a') && text.ends_with('λ'));
+    }
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::outline;
+    use crate::xml::parse;
+    use craft_drawingml::color::{ColorScheme, Rgba};
+    use craft_drawingml::part::NoSource;
+
+    fn el(s: &str) -> crate::xml::El {
+        parse(s.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn themed_outline_resolves_when_no_explicit_line_paint() {
+        let theme_line = el(r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#);
+        let lines = vec![craft_drawingml::read::line(&mut NoSource, &crate::chart::to_craft_el(&theme_line))];
+        let theme = outline::OutlineTheme { colors: ColorScheme::new("Office", [Rgba::rgb(0, 0, 0); 12]), lines };
+        let reference = el(r#"<a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef>"#);
+        let got = outline::read(None, Some(&reference), Some(&theme));
+        assert_eq!(got.color, gridcraft_model::Color::Rgb(0xFF0000), "the theme line colour is resolved");
+        assert!(!got.no_line);
+        // An explicit line paint still wins over the reference.
+        let explicit = el(r#"<a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#);
+        assert_eq!(outline::read(Some(&explicit), Some(&reference), Some(&theme)).color, gridcraft_model::Color::Rgb(0x00FF00));
     }
 }
