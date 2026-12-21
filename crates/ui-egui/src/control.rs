@@ -517,6 +517,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             if app.has_script_draft() {
                 return err("Save or discard the Office Scripts draft before quitting.".to_string());
             }
+            if app.script_recording {
+                return err("Stop the Office Scripts recording before quitting; the capture is not saved yet.".to_string());
+            }
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Json::Null)

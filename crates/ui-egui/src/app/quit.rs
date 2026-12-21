@@ -90,6 +90,10 @@ impl SheetApp {
         match answer {
             SaveAnswer::Cancel => {}
             SaveAnswer::DontSave => {
+                if self.script_recording {
+                    self.alert("Stop the Office Scripts recording before closing; the capture is not saved yet.".into());
+                    return false;
+                }
                 // A script draft is not a workbook change: the forced close must refuse only a
                 // draft in the workbook being closed, not an unrelated parked window's.
                 if let Some((window, message)) = crate::window_ui::draft_blocks_close(self, "file.close", &json!({"document": true})) {
