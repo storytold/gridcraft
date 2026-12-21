@@ -312,7 +312,7 @@ impl LiveConfig {
         let file = s("file");
         let api = s("api").trim_end_matches('/').to_string();
         let https = |u: &str| u.starts_with("https://");
-        if seed && !https(&file) {
+        if !file.is_empty() && !https(&file) {
             return Err("`file` must be an https:// URL; plaintext transfers expose the file".into());
         }
         if !api.is_empty() && !https(&api) {

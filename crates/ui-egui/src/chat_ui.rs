@@ -344,10 +344,12 @@ enum Action {
     Reply(String),
     Edit(String, String),
     Delete(String),
+    Open(String),
 }
 
 #[allow(clippy::too_many_arguments)] // The message's context and theme travel together; one call site.
 fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], now: f64, offset: i32, t: &Tokens) -> Option<Action> {
+    let mut open_link: Option<String> = None;
     let mut action = None;
     let inner = ui.horizontal_top(|ui| {
         circle(ui, &m.author.name, color(&m.author.color));
@@ -391,7 +393,7 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
                         if let Some(u) = &url {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             if resp.clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                                open_link = Some(u.clone());
                             }
                         }
                         // A label has no keyboard focus; expose each link as a real control too.
@@ -402,7 +404,7 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
                                     continue;
                                 }
                                 if ui.add(egui::Link::new(egui::RichText::new(u).small())).clicked() {
-                                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                                    open_link = Some(u.clone());
                                 }
                             }
                         });
@@ -430,7 +432,7 @@ fn message(ui: &mut Ui, c: &Chat, m: &ChatMessage, me: &str, names: &[String], n
             action = Some(Action::Delete(id.clone()));
         }
     });
-    action
+    open_link.map(Action::Open).or(action)
 }
 
 /// Sends (or saves the edit of) what the box holds.
@@ -578,6 +580,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
                 ui.memory_mut(|m| m.request_focus(input_id));
             }
             Action::Delete(id) => app.run_or_alert("chat.delete", json!({"id": id})),
+            Action::Open(url) => app.open_dialog("openLink", json!({"url": url})),
         }
     }
     // Typing: told to the session when it starts and stops.

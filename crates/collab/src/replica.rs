@@ -1180,7 +1180,10 @@ impl Replica {
                     arr.insert_range(txn, yi, new);
                     let at = op.at as usize;
                     line.ids.splice(at..at, fresh);
-                    line.ids.truncate(limit as usize);
+                    if line.ids.len() > limit as usize {
+                        let dropped: HashSet<Arc<str>> = line.ids.drain(limit as usize..).collect();
+                        remove_ids(arr, txn, &dropped);
+                    }
                     line.reindex();
                 }
             } else {
