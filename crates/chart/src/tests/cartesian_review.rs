@@ -459,3 +459,21 @@ fn a_radar_series_marker_reaches_the_plot() {
         "a series-level radar marker is drawn, not just its legend key"
     );
 }
+
+#[test]
+fn an_outside_point_endpoint_keeps_its_styled_visible_segment() {
+    let mut c = plain(ChartKind::LineMarkers);
+    c.format.y_axis.minimum = Some(0.0);
+    c.format.y_axis.maximum = Some(10.0);
+    let blue = Rgba::from([0, 0, 255, 255]);
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: [(1u16, ChartPointFormat { line_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let d = data(ChartKind::LineMarkers, &[-5.0, 5.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == blue)), "the visible part of the segment keeps the point colour");
+}

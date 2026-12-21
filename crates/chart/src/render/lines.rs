@@ -291,10 +291,46 @@ pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: 
             continue;
         }
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
-        if inside(&a) && inside(&b) {
+        let segment = match plot {
+            Some(bounds) => clip_segment(a, b, bounds),
+            None if inside(&a) && inside(&b) => Some((a, b)),
+            None => None,
+        };
+        if let Some((a, b)) = segment {
             ctx.line(vec![a, b], point.line_color.unwrap_or(color), point.line_width.unwrap_or(width));
         }
     }
+}
+
+/// The visible part of segment `a`–`b` inside `plot`, or `None` when it misses the plot.
+fn clip_segment(a: [f32; 2], b: [f32; 2], plot: Bx) -> Option<([f32; 2], [f32; 2])> {
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    for (p, q) in [(-dx, a[0] - plot.x), (dx, plot.right() - a[0]), (-dy, a[1] - plot.y), (dy, plot.bottom() - a[1])] {
+        if p.abs() < f32::EPSILON {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return None;
+            }
+            t0 = t0.max(r);
+        } else {
+            if r < t0 {
+                return None;
+            }
+            t1 = t1.min(r);
+        }
+    }
+    (t0 <= t1).then(|| {
+        let at = |t: f32| [a[0] + dx * t, a[1] + dy * t];
+        (at(t0), at(t1))
+    })
 }
 
 /// Clips disconnected runs to the plot before drawing or smoothing them.
