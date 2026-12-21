@@ -739,6 +739,37 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
     assert_eq!(wb.sheets[0].images[0].id, 2);
 }
 
+/// Repeated pictures naming one key share one deferred record instead of cloning it per picture.
+#[test]
+fn repeated_refused_pictures_share_one_deferred_record() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let image = |id| Image { id, anchor, data: Arc::new(Vec::new()), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.images.push(image(1));
+        sheet.images.push(image(2));
+    }
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("applies");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(outcome.refused_pictures, 2);
+    assert_eq!(wb.sheets[0].images.len(), 2);
+    assert!(wb.sheets[0].images.iter().all(|img| img.alt == fallback_descr(key)), "both pictures keep the shared deferred key");
+    let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("deferred records")).expect("JSON");
+    assert_eq!(pending["traces"].as_object().map_or(0, |o| o.len()), 1, "one shared deferred trace");
+}
+
 /// A picture refused by the recovery budget with a distinct trace keeps its records through the
 /// next save: the consumed ink sheet is retained while the picture is deferred, and a later open
 /// with the normal budget recovers the editable stroke from it.

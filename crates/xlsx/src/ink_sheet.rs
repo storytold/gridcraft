@@ -790,28 +790,35 @@ fn add_deferred_record(
     Ok(())
 }
 
-/// Gives a refused picture whose key collides with a pre-existing live stroke its own key.
-fn deferred_key_for_refused(
-    key: &str,
-    image: &mut Image,
-    used: &mut std::collections::HashSet<String>,
-    picture_keys: &std::collections::HashSet<String>,
-    traces: &mut BTreeMap<String, InkTrace>,
-    ink: &mut BTreeMap<String, InkExtras>,
-) -> String {
-    if !used.contains(key) {
-        used.insert(key.to_string());
-        return key.to_string();
+struct DeferredContext<'a> {
+    used: &'a mut std::collections::HashSet<String>,
+    picture_keys: &'a std::collections::HashSet<String>,
+    traces: &'a mut BTreeMap<String, InkTrace>,
+    ink: &'a mut BTreeMap<String, InkExtras>,
+    deferred_keys: &'a mut std::collections::BTreeSet<String>,
+    promoted_keys: &'a std::collections::HashSet<String>,
+    deferred_output: &'a mut usize,
+    output_records: usize,
+}
+
+impl DeferredContext<'_> {
+    /// Gives a refused picture whose key collides with a live/promoted stroke a fresh deferred
+    /// record, charging it before copying the trace/extras.
+    fn defer_fresh(&mut self, key: &str, image: &mut Image, cost: usize) -> Result<(), IoError> {
+        let fresh =
+            fresh_shape_key(self.used, |k| self.traces.contains_key(k) || self.picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
+        add_deferred_record(self.deferred_keys, self.promoted_keys, self.deferred_output, self.output_records, &fresh, cost)?;
+        let trace_copy = self.traces.get(key).cloned();
+        if let Some(trace) = trace_copy {
+            self.traces.insert(fresh.clone(), trace);
+        }
+        let extras_copy = self.ink.get(key).cloned();
+        if let Some(extras) = extras_copy {
+            self.ink.insert(fresh.clone(), extras);
+        }
+        image.alt = fallback_descr(&fresh);
+        Ok(())
     }
-    let fresh = fresh_shape_key(used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
-    if let Some(trace) = traces.get(key) {
-        traces.insert(fresh.clone(), trace.clone());
-    }
-    if let Some(extras) = ink.get(key) {
-        ink.insert(fresh.clone(), extras.clone());
-    }
-    image.alt = fallback_descr(&fresh);
-    fresh
 }
 
 fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> usize {
@@ -894,6 +901,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     wb.ink_textures = textures;
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
+    let live_keys = used.clone();
     let (_, max_trace_rows) = crate::write::ink_record_limits();
     // Every promoted picture becomes an Ink shape, and the writer emits one trace row per shape
     // (minting a fresh key when the picture's key is already held). Reserve those output rows
@@ -978,7 +986,6 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
             let output_cost = recovered_output_cost(trace, extras, &key, final_anchor, already_deferred);
-            let deferred_cost = if already_deferred { 0 } else { deferred_record_bytes(trace, extras) };
             let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
             let too_many_output =
@@ -988,8 +995,27 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let too_long_trace = !already_deferred && trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                let deferred_key = deferred_key_for_refused(&key, &mut image, &mut used, &picture_keys, &mut traces, &mut ink);
-                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
+                let collides = live_keys.contains(&key) || promoted_keys.contains(&key);
+                if collides {
+                    // Charge before cloning so repeated pictures naming a live/promoted key cannot
+                    // grow memory past the budget.
+                    let cost = deferred_record_bytes(trace, extras);
+                    let mut deferred = DeferredContext {
+                        used: &mut used,
+                        picture_keys: &picture_keys,
+                        traces: &mut traces,
+                        ink: &mut ink,
+                        deferred_keys: &mut deferred_keys,
+                        promoted_keys: &promoted_keys,
+                        deferred_output: &mut deferred_output,
+                        output_records,
+                    };
+                    deferred.defer_fresh(&key, &mut image, cost)?;
+                } else if !already_deferred {
+                    used.insert(key.clone());
+                    let cost = deferred_record_bytes(trace, extras);
+                    add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, cost)?;
+                }
                 recovery_warning(&mut outcome, &mut over_serialized, too_many_output, || {
                     format!(
                         "the GridCraft ink sheet's traced fallback pictures would exceed the {MAX_INK_SHEET_BYTES}-byte record budget; the pictures past it were kept as pictures"
