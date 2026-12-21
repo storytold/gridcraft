@@ -83,23 +83,27 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     let cycles = {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(cycles) = guard.cycles.get(&columns) {
-            Arc::clone(cycles)
+            Some(Arc::clone(cycles))
+        } else if guard.cycles_dropped.contains(&columns) && guard.reconstruction_budget == 0 {
+            // The map is still cached and the classification allowance is spent: let the per-row
+            // chain walk below detect a cycle without reclassifying the whole hierarchy or
+            // allocating its cycle set.
+            None
         } else {
             if guard.cycles_dropped.contains(&columns) {
-                if guard.reconstruction_budget == 0 {
-                    return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
-                }
                 guard.reconstruction_budget -= 1;
                 guard.reconstructions = guard.reconstructions.saturating_add(1);
                 guard.cycles_dropped.remove(&columns);
             }
             let computed = Arc::new(hierarchy_cycles(&parents));
             guard.cycles.insert(columns, Arc::clone(&computed));
-            computed
+            Some(computed)
         }
     };
     let mut current = hierarchy_key(&id);
-    if cycles.contains(&current) {
+    if let Some(cycles) = &cycles
+        && cycles.contains(&current)
+    {
         let spelling = parents.get(&current).map(|(spelling, _)| spelling.clone()).unwrap_or_else(|| id.clone());
         return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
     }
