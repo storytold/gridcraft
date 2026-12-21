@@ -89,35 +89,6 @@ const RIBBON: [[f32; 2]; 14] = [
     [0.125, 5.0 / 12.0],
 ];
 
-/// Ellipse-ribbon outline (`ellipseRibbon`): the same banner with curved folds and a pill-like
-/// silhouette, normalised coordinates, y down.
-const ELLIPSE_RIBBON: [[f32; 2]; 24] = [
-    [0.0, 0.02],
-    [0.10, 0.0],
-    [0.34, 0.0],
-    [0.28, 0.10],
-    [0.38, 0.22],
-    [0.62, 0.22],
-    [0.72, 0.10],
-    [0.66, 0.0],
-    [0.90, 0.0],
-    [1.0, 0.02],
-    [0.90, 0.32],
-    [0.875, 0.42],
-    [1.0, 0.82],
-    [0.88, 0.86],
-    [0.75, 0.86],
-    [0.75, 0.95],
-    [0.62, 1.0],
-    [0.50, 1.0],
-    [0.38, 1.0],
-    [0.28, 0.98],
-    [0.25, 0.86],
-    [0.12, 0.86],
-    [0.0, 0.82],
-    [0.125, 0.42],
-];
-
 /// `leftRightRibbon` from the ECMA-376 default guides: a banner pinched by a centre knot,
 /// with two sampled fold arcs and the fold strokes.
 fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
@@ -233,9 +204,11 @@ fn normalised(points: &[[f32; 2]], w: f32, h: f32, flip_y: bool) -> Vec<[f32; 2]
 
 /// A banner outline: `curved` selects the ellipse-ribbon silhouette, `flip_y` the down variant.
 fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
-    let outline = if curved { &ELLIPSE_RIBBON[..] } else { &RIBBON[..] };
-    let mut paths = vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false }];
-    if !curved {
+    if curved {
+        return ellipse_ribbon(w, h, flip_y);
+    }
+    let mut paths = vec![Path { points: normalised(&RIBBON, w, h, flip_y), closed: true, hole: false }];
+    {
         // The preset's four interior fold strokes, mirrored with the down variant.
         for segment in [
             [[0.25, 0.125], [0.25, 0.833]],
@@ -247,6 +220,69 @@ fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
         }
     }
     paths
+}
+
+/// `ellipseRibbon` from the ECMA-376 default guides (adj1=25000, adj2=50000, adj3=12500),
+/// sampling each quadratic fold curve.
+fn ellipse_ribbon(w: f32, h: f32, flip_y: bool) -> Vec<Path> {
+    let (hc, r, b) = (w / 2.0, w, h);
+    let wd8 = w / 8.0;
+    let (a1, a2, a3) = (0.25f32, 0.5f32, 0.125f32);
+    let x2 = hc - w * a2 / 2.0;
+    let x3 = x2 + wd8;
+    let x4 = r - x3;
+    let x5 = r - x2;
+    let x6 = r - wd8;
+    let dy1 = h * a3;
+    let f1 = 4.0 * dy1 / w.max(f32::EPSILON);
+    let q1a = x3 * x3 / w.max(f32::EPSILON);
+    let y1 = f1 * (x3 - q1a);
+    let cx1 = x3 / 2.0;
+    let cy1 = f1 * cx1;
+    let cx2 = r - cx1;
+    let dy3 = h * a1 - dy1;
+    let q3 = x2 * x2 / w.max(f32::EPSILON);
+    let q5 = f1 * (x2 - q3);
+    let y3 = q5 + dy3;
+    let q6 = dy1 + dy3 - y3;
+    let cy3 = q6 - dy1 + dy3;
+    let rh = b - h * a1;
+    let y2 = (dy1 * 14.0 / 16.0 + rh) / 2.0;
+    let y5 = q5 + rh;
+    let y6 = y3 + rh;
+    let cx4 = x2 / 2.0;
+    let cy4 = f1 * cx4 + rh;
+    let cx5 = r - cx4;
+    let cy6 = cy3 + rh;
+    let mut pts = vec![[0.0, 0.0]];
+    quad_to(&mut pts, [cx1, cy1], [x3, y1], 12);
+    pts.push([x2, y3]);
+    quad_to(&mut pts, [hc, cy3], [x5, y3], 12);
+    pts.push([x4, y1]);
+    quad_to(&mut pts, [cx2, cy1], [r, 0.0], 12);
+    pts.extend([[x6, y2], [r, rh]]);
+    quad_to(&mut pts, [cx5, cy4], [x5, y5], 12);
+    pts.push([x5, y6]);
+    quad_to(&mut pts, [hc, cy6], [x2, y6], 12);
+    pts.push([x2, y5]);
+    quad_to(&mut pts, [cx4, cy4], [0.0, rh], 12);
+    pts.push([wd8, y2]);
+    if flip_y {
+        for p in &mut pts {
+            p[1] = h - p[1];
+        }
+    }
+    polygon(pts)
+}
+
+/// Append quadratic Bézier `from -> control -> to`, excluding the start point.
+fn quad_to(points: &mut Vec<[f32; 2]>, control: [f32; 2], to: [f32; 2], steps: usize) {
+    let from = *points.last().expect("curve has a start point");
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        points.push([u * u * from[0] + 2.0 * u * t * control[0] + t * t * to[0], u * u * from[1] + 2.0 * u * t * control[1] + t * t * to[1]]);
+    }
 }
 
 /// Sample an elliptical arc that starts at `from` with the given OOXML start angle/sweep.
