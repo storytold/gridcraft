@@ -62,6 +62,9 @@ pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
 
+/// How the open warning about Google Sheets formulas that kept their saved values begins.
+pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
+
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].
 pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
@@ -357,6 +360,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
+            let chart_sheets_unreadable = wb.preserved.as_ref().is_some_and(|p| p.chart_sheets_unreadable);
+            if chart_sheets_unreadable {
+                wb.preserved = None;
+            }
             if wb.sheets.is_empty() {
                 // The file's macros are read after this (`macros::load`), so they come along, and
                 // so do its text defaults: a save would otherwise lose them.
@@ -370,6 +377,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             // cells themselves, dropping what is outside the sheet grid (#1008).
             let dropped: usize = wb.sheets.iter_mut().map(|sh| std::sync::Arc::make_mut(sh).cells.rebuild()).sum();
             let mut warnings = Vec::new();
+            if chart_sheets_unreadable {
+                warnings.push(format!(
+                    "{name}: its chart sheets are damaged or from a newer version of GridCraft and were left out. Saving over this file removes them."
+                ));
+            }
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
@@ -399,7 +411,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                 sh.csv_min_columns = report.fields;
             }
             rename_first_sheet(&mut wb, name);
-            Ok((wb, report.warnings))
+            let mut warnings = report.warnings;
+            // Text under an Excel package name is a truncated, unsynced or misnamed file far more
+            // often than a CSV; it still opens as text, but says so (#3975).
+            if kind == Some(FileKind::Xlsx) {
+                warnings.insert(0, format!("'{name}' isn't a valid .xlsx package (it is not a ZIP file), so it was read as plain text."));
+            }
+            Ok((wb, warnings))
         }
     }
 }
@@ -471,12 +489,14 @@ fn read_html_table(name: &str, kind: Option<FileKind>, bytes: &[u8], csv_as_text
     } else {
         None
     };
-    let text = match encoding {
-        // The HTML prescan treats a UTF-16 declaration without a BOM as UTF-8.
-        Some(encoding) if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE => String::from_utf8_lossy(bytes).into_owned(),
-        Some(encoding) => encoding.decode_without_bom_handling(bytes).0.into_owned(),
-        None => gridcraft_xlsx::decode_text(bytes),
-    };
+    // A stale declaration must not replace recoverable text with U+FFFD.
+    let text = encoding
+        .and_then(|encoding| {
+            // The HTML prescan treats a UTF-16 declaration without a BOM as UTF-8.
+            let encoding = if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE { encoding_rs::UTF_8 } else { encoding };
+            encoding.decode_without_bom_handling_and_without_replacement(bytes)
+        })
+        .map_or_else(|| gridcraft_xlsx::decode_text(bytes), std::borrow::Cow::into_owned);
     let rows = crate::clip_html::table_cells(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize);
     if rows.iter().all(Vec::is_empty) {
         return None;
@@ -632,6 +652,8 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// Save As CSV/Text writes "the text and values as they are displayed in cells" with "all
 /// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
 /// transferred to other file formats*): number formats applied, never column-width `#####`.
+/// Always with en-US separators and names, whatever the workbook's region: CSV is read back with
+/// en-US rules (`gridcraft_xlsx::read_csv`), so a regional `1.000` would reopen as 1.
 /// One intentional difference: a number shown as General is not narrowed to the cell width and
 /// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
@@ -655,8 +677,8 @@ pub fn csv_values_bytes(wb: &Workbook) -> Result<Vec<u8>> {
     gridcraft_xlsx::write_csv(sh, wb.csv_delimiter.unwrap_or(b','), |c| match sh.value(c) {
         gridcraft_core::Value::Number(n) if n.is_finite() => {
             let shape = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str()).date_shape(n);
-            match shape.zip(gridcraft_core::date::datetime_from_serial(wb.date_system, n)) {
-                Some(((date, time), d)) => iso(&d, date, time),
+            match shape.zip(gridcraft_core::date::datetime_from_serial(wb.date_system, n)).and_then(|((date, time), d)| iso(&d, date, time)) {
+                Some(s) => s,
                 None => n.to_string(),
             }
         }
@@ -667,17 +689,23 @@ pub fn csv_values_bytes(wb: &Workbook) -> Result<Vec<u8>> {
 }
 
 /// `date` and `time` say which parts the cell's format shows; a format with neither is not a date.
-fn iso(d: &gridcraft_core::date::DateTime, date: bool, time: bool) -> String {
+/// Returns `None` when a calendar date is needed but is not a valid Gregorian date (such as
+/// Excel's fictitious 1900-02-29 at serial 60 or 1900-01-00 at serial 0), so the caller falls
+/// back to the raw serial number.
+fn iso(d: &gridcraft_core::date::DateTime, date: bool, time: bool) -> Option<String> {
+    if (date || !time) && !gridcraft_core::date::is_valid_gregorian_date(d.year, d.month, d.day) {
+        return None;
+    }
     let day = format!("{:04}-{:02}-{:02}", d.year, d.month, d.day);
     let mut clock = format!("{:02}:{:02}:{:02}", d.hour, d.minute, d.second);
     if d.milli != 0 {
         clock.push_str(&format!(".{:03}", d.milli));
     }
-    match (date, time) {
+    Some(match (date, time) {
         (true, true) => format!("{day}T{clock}"),
         (false, true) => clock,
         _ => day,
-    }
+    })
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -956,6 +984,13 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let _ = write!(out, "<col style=\"width:{}px\">", sh.col_width(col));
             }
             out.push_str("</colgroup>");
+        } else if cols_before.last().copied() != Some(r.width()) {
+            // Keep every logical column so hidden cells retain their values and merges keep their spans.
+            out.push_str("<colgroup>");
+            for col in r.start.col..=r.end.col {
+                out.push_str(if sh.is_col_hidden(col) { "<col style=\"visibility:collapse;width:0\">" } else { "<col>" });
+            }
+            out.push_str("</colgroup>");
         }
         for row in r.start.row..=r.end.row {
             if sh.is_row_hidden(row) {
@@ -977,14 +1012,12 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let css = html_cell_css(wb, sh, c, dir);
                 let span = merge
                     .map(|m| {
-                        if fixed {
-                            // Spans count the table's visible lines: the merge is clipped to the table.
-                            let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
-                            let cols = visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col));
-                            format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
-                        } else {
-                            format!(" rowspan=\"{}\" colspan=\"{}\"", m.height(), m.width())
-                        }
+                        // Spans count the table's visible lines: the merge is clipped to the table,
+                        // and a hidden row takes no line. The ordinary table keeps hidden columns,
+                        // so its colspan is the merge's width.
+                        let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
+                        let cols = if fixed { visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col)) } else { m.width() };
+                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
                     })
                     .unwrap_or_default();
                 // The text is escaped only as far as the page still has room for it.
