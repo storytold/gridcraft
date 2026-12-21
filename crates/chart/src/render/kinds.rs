@@ -435,16 +435,21 @@ fn wedge(
         effects::FillFilter::Unavailable
     };
     if a1 <= TAU {
+        if fx.is_none() {
+            ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
+            return;
+        }
         if let Some(prim) = filtered {
             ctx.out.push(prim);
-            if let Some((color, width)) = stroke {
-                ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
-            }
         } else {
-            ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
+            // The outline is a separate primitive so the effect overlay cannot paint over it.
+            ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke: None });
         }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, fill_filter));
+        }
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
         }
         return;
     }
