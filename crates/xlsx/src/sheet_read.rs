@@ -1042,17 +1042,14 @@ fn read_craft_formula_text(
     dynamic: bool,
     unwrapped: &mut bool,
 ) -> Option<Formula> {
-    let mut formula = crate::fmla::cell_from_file(f.text.trim());
-    if let Some(known) = cx.known_function
-        && mentions_dummy_function(&formula.text)
-    {
-        if let Some(u) = unwrap_google_sheets(&formula.text, known) {
-            formula = crate::fmla::cell_from_file(&u);
-            *unwrapped = true;
-        }
-        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&formula.text);
-    }
+    let file_text = f.text.trim();
+    let rewritten = cx.known_function.and_then(|known| unwrap_google_sheets(file_text, known));
+    *unwrapped = rewritten.is_some();
+    let formula = rewritten.unwrap_or_else(|| crate::fmla::cell_from_file(file_text));
     let text = formula.text.as_str();
+    if cx.known_function.is_some() && mentions_dummy_function(file_text) {
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(text);
+    }
     match f.kind {
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
