@@ -3243,6 +3243,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "unicode-segmentation",
  "url",
  "web-time",
