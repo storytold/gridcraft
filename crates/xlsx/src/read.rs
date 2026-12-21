@@ -459,6 +459,15 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
 /// the store's caps is refused: the later sheet is consumed, so skipping a texture would lose it
 /// on the next save.
 fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, record_bytes: &mut usize, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
+    // Two sheets carrying different traces under one key cannot be merged field by field without
+    // synthesizing a stroke neither sheet recorded; refuse the open so both sources stay on disk.
+    for (key, trace) in &from.traces {
+        if let Some(existing) = into.traces.get(key)
+            && existing != trace
+        {
+            return Err(IoError::Format(format!("the workbook's ink sheets hold conflicting traces for stroke {key}")));
+        }
+    }
     let mut bytes: usize = into.textures.iter().map(|t| t.data.len()).sum();
     for texture in from.textures {
         if into.textures.iter().any(|t| t.id == texture.id) {
@@ -897,9 +906,35 @@ pub fn parse_print_titles(text: &str) -> (TitleSpan, TitleSpan) {
 mod tests {
     use std::sync::Arc;
 
-    use gridcraft_model::InkTexture;
+    use gridcraft_model::{Anchor, Color, InkStyle, InkTexture};
 
     use super::*;
+
+    /// Two sheets with different traces under one key are refused instead of merging the later
+    /// extras onto the earlier trace and synthesizing a stroke neither sheet recorded.
+    #[test]
+    fn merging_conflicting_traces_is_refused() {
+        let key = "{11111111-2222-3333-4444-555555555555}";
+        let trace = |text: &str| crate::ink_sheet::InkTrace {
+            anchor: Anchor::default(),
+            fill: Color::Auto,
+            line: Color::rgb(0x1F, 0x5F, 0xC9),
+            rotation: 0.0,
+            text: text.into(),
+            style: InkStyle { key: Some(key.into()), ..Default::default() },
+        };
+        let mut into = crate::ink_sheet::InkSheetData { traces: [(key.to_string(), trace("0,0;1,0"))].into(), ..Default::default() };
+        let from = crate::ink_sheet::InkSheetData {
+            ink: [(key.to_string(), crate::ink_sheet::InkExtras { texture: Some("ab".repeat(16)), ..Default::default() })].into(),
+            traces: [(key.to_string(), trace("0,0;2,0"))].into(),
+            ..Default::default()
+        };
+        let mut records = crate::ink_sheet::records_bytes(&into);
+        let err = merge_ink_data(&mut into, &mut records, from).expect_err("the conflicting trace is refused");
+        assert!(matches!(err, IoError::Format(_)), "{err}");
+        assert!(into.ink.is_empty(), "the later extras are not applied to the earlier trace");
+        assert_eq!(into.traces[key].text, "0,0;1,0");
+    }
 
     /// Merging textures past the store's byte budget is refused rather than dropping the later
     /// sheet's textures on save.

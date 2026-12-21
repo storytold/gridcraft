@@ -1309,6 +1309,60 @@ fn a_second_save_after_reading_keeps_the_extension() {
     assert_eq!(again.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.texture.as_deref()), Some(id.as_str()));
 }
 
+/// An ordinary veryHidden sheet that merely uses our name and header cells is not consumed: the
+/// full writer header must be present and every data row must be one of our row kinds.
+#[test]
+fn an_ordinary_very_hidden_sheet_matching_the_marker_is_kept() {
+    let mut ordinary = Sheet::new(INK_SHEET_NAME);
+    ordinary.visibility = Visibility::VeryHidden;
+    ordinary.set_value(CellRef::new(0, 0), Value::text("GridCraft Ink"));
+    ordinary.set_value(CellRef::new(0, 1), Value::number(1.0));
+    ordinary.set_value(CellRef::new(2, 0), Value::text("not an ink row"));
+    let mut wb = Workbook::new();
+    wb.sheets.push(Arc::new(ordinary));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let (back, report) = read_xlsx(&bytes).expect("reads");
+    assert!(report.warnings.iter().any(|w| w.contains("unknown layout")), "the reader warns: {:?}", report.warnings);
+    let kept = back.sheets.iter().find(|s| s.name == INK_SHEET_NAME).expect("ordinary sheet is kept, not consumed");
+    assert_eq!(kept.visibility, Visibility::VeryHidden);
+    assert_eq!(kept.cells.get(CellRef::new(2, 0)).and_then(|c| c.value.to_text().ok()).as_deref(), Some("not an ink row"));
+}
+
+/// A same-key picture refused after an earlier picture was promoted gets its own deferred key,
+/// so the live stroke cannot suppress its record on the next save.
+#[test]
+fn a_refused_same_key_picture_is_rekeyed_after_a_promotion() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let image = |id| Image { id, anchor, data: Arc::new(Vec::new()), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.images.push(image(1));
+        sheet.images.push(image(2));
+    }
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(50)));
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("applies");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(outcome.refused_pictures, 1);
+    assert_eq!(wb.sheets[0].shapes.len(), 1, "the first picture is promoted");
+    assert_eq!(wb.sheets[0].images.len(), 1, "the second picture is refused");
+    let fresh = crate::ink_sheet::fallback_key(&wb.sheets[0].images[0].alt).expect("the refused picture has a key");
+    assert_ne!(fresh, key, "the refused picture is rekeyed against the promoted stroke");
+    let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("deferred records")).expect("JSON");
+    assert!(pending["traces"].get(&fresh).is_some(), "its deferred trace uses its fresh key");
+    assert!(pending["traces"].get(key).is_none(), "it does not share the promoted stroke's key");
+}
+
 /// A sheet from a newer version is kept as it is, so the next save cannot delete textures this version cannot read.
 #[test]
 fn an_unreadable_ink_sheet_is_kept_so_a_save_does_not_delete_it() {

@@ -340,7 +340,11 @@ pub struct ParsedInkSheet {
 /// Reads the hidden sheet back. Anything malformed is skipped rather than refused: a damaged
 /// extension must never stop a workbook from opening.
 pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
+    const HEADER: [&str; 7] = ["kind", "key", "name", "mime", "width", "height", "data"];
     if !is_ink_sheet(sheet) || sheet.cells.get(CellRef::new(0, 1)).and_then(|c| c.value.as_f64()) != Some(INK_SHEET_VERSION) {
+        return None;
+    }
+    if !HEADER.iter().enumerate().all(|(col, title)| sheet.cells.get(CellRef::new(1, col as u32)).and_then(|c| c.value.as_text()) == Some(*title)) {
         return None;
     }
     let mut rows: BTreeMap<u32, BTreeMap<u32, Value>> = BTreeMap::new();
@@ -364,7 +368,10 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let mut metadata_warned = false;
     let mut trace_rows_warned = false;
     let mut complete = true;
-    for row in rows.values() {
+    for (row_index, row) in &rows {
+        if *row_index <= 1 {
+            continue;
+        }
         let text = |col: u32| -> Cow<'_, str> { row.get(&col).map(value_text).unwrap_or(Cow::Borrowed("")) };
         let chunks = |start: u32| -> Vec<Cow<'_, str>> { row.range(start..).map(|(_, v)| value_text(v)).filter(|t| !t.is_empty()).collect() };
         match text(0).as_ref() {
@@ -531,7 +538,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                     ));
                 }
             }
-            _ => {}
+            _ => return None,
         }
     }
     Some(ParsedInkSheet { data, warnings, complete })
@@ -787,13 +794,13 @@ fn add_deferred_record(
 fn deferred_key_for_refused(
     key: &str,
     image: &mut Image,
-    live_keys: &std::collections::HashSet<String>,
     used: &mut std::collections::HashSet<String>,
     picture_keys: &std::collections::HashSet<String>,
     traces: &mut BTreeMap<String, InkTrace>,
     ink: &mut BTreeMap<String, InkExtras>,
 ) -> String {
-    if !live_keys.contains(key) {
+    if !used.contains(key) {
+        used.insert(key.to_string());
         return key.to_string();
     }
     let fresh = fresh_shape_key(used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
@@ -887,7 +894,6 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     wb.ink_textures = textures;
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
-    let live_keys = used.clone();
     let (_, max_trace_rows) = crate::write::ink_record_limits();
     // Every promoted picture becomes an Ink shape, and the writer emits one trace row per shape
     // (minting a fresh key when the picture's key is already held). Reserve those output rows
@@ -982,7 +988,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let too_long_trace = trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
+                let deferred_key = deferred_key_for_refused(&key, &mut image, &mut used, &picture_keys, &mut traces, &mut ink);
                 add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
                 recovery_warning(&mut outcome, &mut over_serialized, too_many_output, || {
                     format!(
