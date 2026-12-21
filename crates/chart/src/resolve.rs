@@ -479,6 +479,18 @@ fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {
     t.to_string()
 }
 
+/// The chart's series names without evaluating values, categories, X values or bubble sizes.
+/// Formula names are still evaluated; everything else keeps the resolver's fallbacks.
+pub fn series_names(wb: &Workbook, sheet: usize, chart: &Chart) -> Vec<String> {
+    chart
+        .series
+        .iter()
+        .take(MAX_SERIES)
+        .enumerate()
+        .map(|(i, s)| s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1)))
+        .collect()
+}
+
 /// Evaluates a chart's series formulas: names, values, categories (default "1", "2", …), X
 /// values (scatter/bubble), bubble sizes, number formats and colours (explicit, else the
 /// default palette derived from the workbook theme accents).
