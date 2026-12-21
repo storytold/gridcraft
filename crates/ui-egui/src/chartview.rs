@@ -1099,14 +1099,17 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             // Open preset paths use the same stroke width as the legacy Line/Arrow shapes.
             let stroke = PathStroke::new(if path.closed { 1.0 } else { 2.0 }, line);
             if path.closed {
-                // A hole contour takes no fill of its own: it is cut out of the outline before it
-                // and only stroked here, so a donut's centre stays the sheet's colour.
+                // The non-border callouts have a filled body with no outline; only their pointer
+                // and accent strokes show. A hole contour takes no fill of its own.
+                let body_unstroked = i == 0 && gridcraft_shapes::borderless_callout(preset);
                 if fill != Color32::TRANSPARENT && !path.hole {
                     let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
                     contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
                     fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), fill);
                 }
-                p.add(PathShape::closed_line(pts, stroke));
+                if !body_unstroked {
+                    p.add(PathShape::closed_line(pts, stroke));
+                }
             } else {
                 p.add(PathShape::line(pts, stroke));
             }

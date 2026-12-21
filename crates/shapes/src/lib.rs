@@ -328,6 +328,20 @@ presets! {
     (UpDownArrowCallout, "upDownArrowCallout", "Up-Down Arrow Callout", Callouts, false),
 }
 
+/// Whether the preset's filled body is borderless (the non-border callouts). The pointer and
+/// accent strokes remain.
+pub fn borderless_callout(preset: ShapePreset) -> bool {
+    matches!(
+        preset,
+        ShapePreset::Callout1
+            | ShapePreset::Callout2
+            | ShapePreset::Callout3
+            | ShapePreset::AccentCallout1
+            | ShapePreset::AccentCallout2
+            | ShapePreset::AccentCallout3
+    )
+}
+
 /// The geometry of `preset` laid out in a `width` x `height` box, in the caller's units.
 ///
 /// Coordinates are local to the shape's box: `(0, 0)` is its top-left, `(width, height)` its

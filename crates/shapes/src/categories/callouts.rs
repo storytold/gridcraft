@@ -436,6 +436,22 @@ mod tests {
     }
 
     #[test]
+    fn only_non_border_callouts_have_a_borderless_body() {
+        for preset in callouts() {
+            let name = preset.xml_name();
+            if !(name.starts_with("callout")
+                || name.starts_with("borderCallout")
+                || name.starts_with("accentCallout")
+                || name.starts_with("accentBorderCallout"))
+            {
+                continue;
+            }
+            let border = name.to_ascii_lowercase().contains("bordercallout");
+            assert_eq!(crate::borderless_callout(preset), !border, "{name}");
+        }
+    }
+
+    #[test]
     fn line_callouts_have_a_stroked_pointer() {
         for preset in callouts() {
             let name = preset.xml_name();
