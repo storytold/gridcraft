@@ -163,21 +163,45 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if r.is_none() && has_objects {
         r = Some(RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
     }
-    let mut grow = |a: &Anchor| {
+    fn grow_anchor(sh: &Sheet, r: &mut Option<RangeRef>, a: &Anchor) {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
         let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
         let ar = RangeRef::new(a.cell, end);
-        r = Some(r.map_or(ar, |u| u.union(&ar)));
-    };
+        *r = Some(r.map_or(ar, |u| u.union(&ar)));
+    }
     for c in &sh.charts {
-        grow(&c.anchor);
+        grow_anchor(sh, &mut r, &c.anchor);
     }
     for i in &sh.images {
-        grow(&i.anchor);
+        grow_anchor(sh, &mut r, &i.anchor);
     }
+    // A camera-rotated card paints outside its anchor: paginate over the projected extent too, or
+    // the automatic body would clip a part the physical page has room for.
+    let scale = f32::from(sh.print.scale.max(10)) / 100.0;
     for s in &sh.shapes {
-        grow(&s.anchor);
+        grow_anchor(sh, &mut r, &s.anchor);
+        let camera = s.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+        let Some(rot) = camera else { continue };
+        if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
+            continue;
+        }
+        let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
+        let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+        for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rot.x, rot.y, rot.z));
+            x0 = x0.min(f64::from(qx));
+            y0 = y0.min(f64::from(qy));
+            x1 = x1.max(f64::from(qx));
+            y1 = y1.max(f64::from(qy));
+        }
+        let depth = s.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale;
+        let reach = f64::from(depth.max(0.0)) * 1.1;
+        let (gx, gy, gw, gh) = (x0 - reach, y0 - reach, (x1 - x0) + reach * 2.0, (y1 - y0) + reach * 2.0);
+        let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.

@@ -360,14 +360,15 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
-    // This shape's own required text is drawn below, so only later shapes still need the reserve.
+    // This shape's own required text is drawn below: release its whole reserve now, then hold
+    // each later line's share back while an earlier line's decorative copies spend content room.
     *reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
     let mut card_front = None;
     if let Some(td) = card {
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
         // The card's face exists at every depth, an explicit 0 included.
         card_front = Some(base);
-        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
+        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).max(0.0);
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {
@@ -423,7 +424,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
         .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
-    for l in lines.iter().take(500) {
+    for (li, l) in lines.iter().take(500).enumerate() {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
             ShapeTextAlign::Left => x + 2.0 * b.k,
@@ -437,12 +438,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         };
         if let Some(ext) = &extrusion {
             // Leave room for the front run and the other decorative passes before spending the
-            // page's content budget on depth copies of this line.
+            // page's content budget on depth copies of this line. Later lines of this shape are
+            // still owed their runs, so their room stays held while this line extrudes.
             let per_copy = text_room(&l.text).max(1);
-            // Keep the current line's front, shadow and outline copies, and every later shape's
-            // required text, before spending the page's content budget on depth copies.
-            let line_room = per_copy.saturating_mul(12);
-            let affordable = pg.content_room().saturating_sub(*reserve).saturating_sub(line_room) / per_copy;
+            let copies = reserved_copies(shp);
+            let line_room = per_copy.saturating_mul(copies);
+            let kept_later: usize = lines.iter().skip(li + 1).map(|later| text_room(&later.text).max(1).saturating_mul(copies)).sum();
+            let affordable = pg.content_room().saturating_sub(*reserve).saturating_sub(kept_later).saturating_sub(line_room) / per_copy;
             let steps = ext.steps.min(affordable);
             // The extruder's depth offset is view-space: it travels with the shape's own
             // rotation but not with the camera, as the canvas's glyph sides extrude too.
@@ -535,8 +537,19 @@ pub(super) fn text_room(text: &str) -> usize {
     text.chars().count().saturating_mul(48).saturating_add(256)
 }
 
+/// Runs one wrapped line needs: the front text, its shadow and its outline copies. A classic 3-D
+/// WordArt draws the effective navy outline, and hollow 3-D letters take one stroked run instead
+/// of eight offset copies.
+fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
+    let fm = &shp.format;
+    let three_d_wordart = shp.kind == ShapeKind::WordArt && fm.three_d.is_some();
+    let outline = fm.text_outline.is_some() || three_d_wordart;
+    let outline_runs = if three_d_wordart { 1 } else { 8 };
+    1 + usize::from(fm.text_shadow.is_some()) + outline_runs * usize::from(outline)
+}
+
 /// The page bytes a 3-D text shape's required passes take: the front run, its drop shadow and its
-/// eight outline copies on every wrapped line.
+/// outline copies on every wrapped line.
 fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) -> usize {
     if !matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) || shp.text.is_empty() {
         return 0;
@@ -546,11 +559,7 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    // A classic 3-D WordArt stores no run outline and still draws the effective navy one; hollow
-    // letters take one stroked run, other outlines their eight offset copies.
-    let outline = fm.text_outline.is_some() || (shp.kind == ShapeKind::WordArt && fm.three_d.is_some());
-    let outline_runs = if shp.kind == ShapeKind::WordArt && fm.three_d.is_some() { 1 } else { 8 };
-    let copies = 1 + usize::from(fm.text_shadow.is_some()) + outline_runs * usize::from(outline);
+    let copies = reserved_copies(shp);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
 
@@ -589,7 +598,7 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
 /// camera turns away from (the shared extruder projects nothing itself).
-fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, f32)) -> [f32; 2] {
+pub(super) fn rotate_card([px, py]: [f32; 2], [cx, cy]: [f32; 2], (rx, ry, rz): (f32, f32, f32)) -> [f32; 2] {
     if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
         return [px, py];
     }
