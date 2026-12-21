@@ -1,5 +1,81 @@
 use super::*;
 
+#[test]
+fn imported_indirect_convention_applies_after_xlsx_reopen() {
+    use gridcraft_core::Value;
+    use gridcraft_model::IndirectReferenceSyntax;
+    use serde_json::json;
+
+    let mut book = Workbook::new();
+    book.calc.indirect_reference_syntax = Some(IndirectReferenceSyntax::ExcelR1C1);
+    let a1 = CellRef::parse("A1").unwrap();
+    let b1 = CellRef::parse("B1").unwrap();
+    book.sheet_mut(0).unwrap().set_value(a1, Value::Number(41.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&book).unwrap();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "refs.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    session.execute("cell.set", json!({"cell": "B1", "input": r#"=INDIRECT("R1C1")"#})).unwrap();
+    assert_eq!(session.doc().unwrap().wb.sheet(0).unwrap().value(b1), Value::Number(41.0));
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "refs.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A1", "input": "73"})).unwrap();
+    let book = &reopened.doc().unwrap().wb;
+    assert!(!book.calc.r1c1);
+    assert_eq!(book.calc.indirect_reference_syntax, Some(IndirectReferenceSyntax::ExcelR1C1));
+    assert_eq!(book.sheet(0).unwrap().value(b1), Value::Number(73.0));
+}
+
+#[test]
+fn bare_aggregate_rank_recalculates_after_xlsx_reopen() {
+    use gridcraft_core::{CellError, Value};
+    use gridcraft_model::{Cell, Formula};
+    use serde_json::json;
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (at, n) in [("A1", 10.0), ("A2", 20.0), ("A3", 30.0), ("A4", 40.0), ("B1", 1.0), ("B2", 2.0)] {
+        sh.set_value(CellRef::parse(at).unwrap(), Value::Number(n));
+    }
+    let text = "AGGREGATE(14,6,A1:A4,B1:B2)";
+    for (column, dynamic) in [(3, false), (5, true)] {
+        for row in 0..3 {
+            let mut formula = Formula::new(text);
+            formula.dynamic = dynamic;
+            sh.cells.set(CellRef::new(row, column), Cell::formula(formula));
+        }
+    }
+
+    let expected = [Value::Number(40.0), Value::Number(30.0), Value::Error(CellError::Value)];
+    let assert_values = |session: &crate::Session, middle: f64| {
+        let sh = session.doc().unwrap().wb.sheet(0).unwrap();
+        for (column, dynamic) in [(3, false), (5, true)] {
+            for (row, original) in expected.iter().enumerate() {
+                let at = CellRef::new(row as u32, column);
+                let cell = sh.cell(at).unwrap();
+                let formula = cell.formula.as_ref().unwrap();
+                assert_eq!(formula.text, text);
+                assert_eq!(formula.dynamic, dynamic);
+                let value = if row == 1 { Value::Number(middle) } else { original.clone() };
+                assert_eq!(sh.value(at), value, "row {row}, dynamic {dynamic}");
+            }
+        }
+    };
+
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "ranks.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    assert_values(&session, 30.0);
+    let saved = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", json!({"name": "ranks.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_values(&reopened, 30.0);
+    reopened.execute("cell.set", json!({"cell": "B2", "input": "3"})).unwrap();
+    assert_values(&reopened, 20.0);
+}
+
 fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlign)]) -> Workbook {
     let mut wb = Workbook::new();
     let ids: Vec<_> = cells.iter().map(|(_, _, h)| wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.align.h = *h)).collect();
@@ -16,6 +92,231 @@ fn book(rtl: bool, cells: &[(&str, gridcraft_core::Value, gridcraft_model::HAlig
 fn copied(wb: &Workbook, range: &str) -> String {
     let r = RangeRef::parse(range).unwrap();
     range_html(wb, 0, r, &crate::display::range_text(wb, 0, r)).unwrap()
+}
+
+#[test]
+fn native_save_warns_about_an_unsupported_imported_chart_and_keeps_the_rest() {
+    use gridcraft_core::Value;
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::io::{Cursor, Read, Write};
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let cell = CellRef::new(0, 0);
+    source.sheet_mut(0).unwrap().set_value(cell, Value::Number(23.0));
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        charts.parts.push(PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews></chartsheet>"#[..]),
+            ..Default::default()
+        });
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    // An XLSX reader can retain a chart sheet with this legacy tab name, but the
+    // stricter native model cannot write it again. The independent sibling is valid.
+    let unsupported_name = "A chart-sheet name longer than 31 characters";
+    let mut original = zip::ZipArchive::new(Cursor::new(xlsx)).unwrap();
+    let mut rebuilt = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..original.len() {
+        let mut part = original.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        rebuilt.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == "xl/workbook.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            assert!(xml.contains("name=\"Omitted\""));
+            rebuilt.write_all(xml.replace("name=\"Omitted\"", &format!("name=\"{unsupported_name}\"")).as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut part, &mut rebuilt).unwrap();
+        }
+    }
+    let imported = rebuilt.finish().unwrap().into_inner();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&imported)})).unwrap();
+
+    let doc = session.doc().unwrap();
+    let chart_names = |wb: &Workbook| wb.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(chart_names(&doc.wb), [unsupported_name, "Kept"]);
+    for format in ["json", "scjson"] {
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains(unsupported_name));
+        assert!(!warnings[0].as_str().unwrap().contains("Kept"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let wb = &reopened.doc().unwrap().wb;
+        assert_eq!(wb.sheet(0).unwrap().value(cell), Value::Number(23.0));
+        assert_eq!(chart_names(wb), ["Kept"]);
+    }
+    assert_eq!(chart_names(&session.doc().unwrap().wb), [unsupported_name, "Kept"]);
+}
+
+#[test]
+fn native_save_omits_unsupported_external_chart_graph_with_warning_and_keeps_sibling() {
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        let mut part = PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#[..]),
+            ..Default::default()
+        };
+        if i == 0 {
+            // The opaque owner XML references this unsupported external relationship. Dropping
+            // only the relationship would leave a dangling r:id, so native save omits this graph.
+            part.data = Arc::from(
+                &br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><extLst><ext uri="urn:example:inert"><future r:id="unsupportedExternal"/></ext></extLst></chartsheet>"#[..],
+            );
+            part.rels.push(PreservedRel {
+                id: "unsupportedExternal".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalData".into(),
+                target: "https://example.invalid/opaque".into(),
+                external: true,
+            });
+        }
+        charts.parts.push(part);
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    for format in ["json", "scjson"] {
+        let mut session = crate::Session::new();
+        session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+        let original_names: Vec<_> = session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(original_names, ["Omitted", "Kept"]);
+
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("unsupported external relationships"));
+        assert!(warnings[0].as_str().unwrap().contains("Omitted"));
+        assert!(warnings[0].as_str().unwrap().contains("Other valid chart sheets"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let names: Vec<_> = reopened.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(names, ["Kept"]);
+        assert_eq!(
+            session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect::<Vec<_>>(),
+            ["Omitted", "Kept"],
+            "the source workbook remains intact after the native copy"
+        );
+    }
+}
+
+#[test]
+fn native_save_omits_chart_sheets_that_plot_a_linked_workbook_or_a_missing_sheet() {
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rel = |id: &str, kind: &str, target: &str| PreservedRel {
+        id: id.into(),
+        rel_type: format!("{office}/{kind}"),
+        target: target.into(),
+        external: false,
+    };
+    let part = |name: &str, content_type: &str, data: String, rels: Vec<PreservedRel>| PreservedPart {
+        name: name.into(),
+        content_type: format!("application/vnd.openxmlformats-officedocument.{content_type}"),
+        data: Arc::from(data.as_bytes()),
+        rels,
+        ..Default::default()
+    };
+    let mut source = Workbook::new();
+    let mut charts = Preserved::default();
+    for (i, (name, formula)) in [("Linked", "[1]Sheet1!$A$1"), ("Stale", "Sheet1!$B$1"), ("Kept", "[0]!Series")].into_iter().enumerate() {
+        let n = i + 1;
+        let (sheet, drawing, chart) =
+            (format!("xl/chartsheets/sheet{n}.xml"), format!("xl/drawings/drawing{n}.xml"), format!("xl/charts/chart{n}.xml"));
+        let id = format!("chart{n}");
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: n as u32 + 1, ..Default::default() });
+        charts.rels.push(rel(&id, "chartsheet", &sheet));
+        charts.parts.push(part(
+            &sheet,
+            "spreadsheetml.chartsheet+xml",
+            format!(r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{office}"><drawing r:id="rId1"/></chartsheet>"#),
+            vec![rel("rId1", "drawing", &drawing)],
+        ));
+        charts.parts.push(part(
+            &drawing,
+            "drawing+xml",
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#.into(),
+            vec![rel("rId1", "chart", &chart)],
+        ));
+        charts.parts.push(part(
+            &chart,
+            "drawingml.chart+xml",
+            format!(r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:f>{formula}</c:f></c:chartSpace>"#),
+            vec![],
+        ));
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    let chart_names = |wb: &Workbook| wb.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "linked.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+    assert_eq!(chart_names(&session.doc().unwrap().wb), ["Linked", "Stale", "Kept"]);
+    for format in ["json", "scjson"] {
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("Linked"));
+        assert!(!warnings[0].as_str().unwrap().contains("Stale"));
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("linked.{format}"), "base64": saved["base64"]})).unwrap();
+        assert_eq!(chart_names(&reopened.doc().unwrap().wb), ["Stale", "Kept"]);
+    }
+
+    // Once the sheet a chart plots is gone, the chart and its cached values leave the file too.
+    let (mut wb, _) = open_bytes("linked.xlsx", &xlsx).unwrap();
+    wb.sheet_mut(0).unwrap().name = "Replaced".into();
+    let (back, _) = open_bytes("linked.json", &save_bytes(&wb, "linked.json").unwrap()).unwrap();
+    assert_eq!(chart_names(&back), ["Kept"]);
+    assert_eq!(back.preserved.as_ref().unwrap().parts.len(), 3, "only the kept chart's graph is in the file");
+}
+
+#[test]
+fn damaged_chart_sheets_leave_the_rest_of_a_native_workbook_openable() {
+    let mut wb = Workbook::new();
+    let cell = CellRef::new(0, 0);
+    wb.sheet_mut(0).unwrap().set_value(cell, gridcraft_core::Value::Number(23.0));
+    let mut file = serde_json::to_value(&wb).unwrap();
+    file["chart_sheets"] = serde_json::json!({"sheets": "not a list"});
+    let (back, warnings) = open_bytes("damaged.json", file.to_string().as_bytes()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().value(cell), gridcraft_core::Value::Number(23.0));
+    assert!(back.preserved.is_none());
+    assert!(warnings.iter().any(|w| w.contains("chart sheets")), "{warnings:?}");
 }
 
 /// Isolate each native save fixture and clean it on normal return or unwinding. Set
@@ -381,6 +682,39 @@ fn html_export_of_latin_ltr_sheet_is_unchanged() {
                  <tr><td style=\"{cell}text-align:left;\">Apples &amp; &lt;pears&gt;</td><td style=\"{cell}text-align:right;\">3</td></tr></table>"
         )
     );
+}
+
+#[test]
+fn html_export_collapses_hidden_columns_and_keeps_the_table_slots() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{HAlign, LineInfo};
+
+    let mut wb = book(
+        false,
+        &[
+            ("A1", Value::text("Left"), HAlign::General),
+            ("B1", Value::text("Hidden column value"), HAlign::General),
+            ("C1", Value::text("Right"), HAlign::General),
+            ("A2", Value::text("Omitted row"), HAlign::General),
+            ("A3", Value::text("Across A and B"), HAlign::General),
+            ("C3", Value::text("After merge"), HAlign::General),
+        ],
+    );
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.rows.insert(1, LineInfo { hidden: true, ..Default::default() });
+    sh.merges.push(RangeRef::parse("A3:B3").unwrap());
+    let visible = to_html(&wb, 0).unwrap();
+
+    wb.sheet_mut(0).unwrap().cols.insert(1, LineInfo { hidden: true, ..Default::default() });
+    let hidden = to_html(&wb, 0).unwrap();
+    let columns = "<colgroup><col><col style=\"visibility:collapse;width:0\"><col></colgroup>";
+    assert!(hidden.contains(&format!("<table>{columns}<tr>")), "{hidden}");
+    assert_eq!(hidden.replacen(columns, "", 1), visible);
+    assert_eq!(hidden.matches("<tr>").count(), 2);
+    let cells: Vec<_> = hidden.split("<td ").skip(1).map(|cell| cell.split_once("</td>").unwrap().0.split_once('>').unwrap()).collect();
+    let values: Vec<_> = cells.iter().map(|&(_, text)| text).collect();
+    assert_eq!(values, ["Left", "Hidden column value", "Right", "Across A and B", "After merge"]);
+    assert!(cells[3].0.contains("colspan=\"2\""), "{hidden}");
 }
 
 #[test]
@@ -941,6 +1275,7 @@ fn opening_google_sheets_export_unwraps_only_formulas_gridcraft_calculates() {
     let wrapped = [
         ("A1", "IFERROR(__xludf.DUMMYFUNCTION(\"SUM(ROW(B1:B3))\"),6)", Value::Number(6.0)),
         ("A2", "IFERROR(__xludf.DUMMYFUNCTION(\"GOOGLETRANSLATE(\"\"hi\"\",\"\"en\"\",\"\"fr\"\")\"),\"salut\")", Value::text("salut")),
+        ("A3", r#"IFERROR(__xludf.DUMMYFUNCTION("B1*2"),2)"#, Value::Number(2.0)),
     ];
     for (at, text, value) in &wrapped {
         let cell = gridcraft_model::Cell {
@@ -950,12 +1285,159 @@ fn opening_google_sheets_export_unwraps_only_formulas_gridcraft_calculates() {
         };
         sh.cells.set(CellRef::parse(at).unwrap(), cell);
     }
+    let mut other = gridcraft_model::Sheet::new("Second tab");
+    other.cells.set(
+        CellRef::new(0, 0),
+        gridcraft_model::Cell {
+            value: Value::Number(3.0),
+            formula: Some(std::sync::Arc::new(gridcraft_model::Formula::new(r#"IFERROR(__xludf.DUMMYFUNCTION("QUERY(B1)"),3)"#))),
+            ..Default::default()
+        },
+    );
+    wb.sheets.push(std::sync::Arc::new(other));
     let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
-    let (opened, _) = open_bytes("google.xlsx", &bytes).unwrap();
+    let (mut opened, warnings) = open_bytes("google.xlsx", &bytes).unwrap();
+    assert_eq!(warnings.iter().filter(|w| w.contains("Google Sheets")).count(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Affected cells (2 total): Sheet1!A2, 'Second tab'!A1."), "{warnings:?}");
     let text = |at: &str| opened.sheets[0].cells.get(CellRef::parse(at).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
     assert_eq!(text("A1").as_deref(), Some("SUM(ROW(B1:B3))"));
     assert_eq!(text("A2").as_deref(), Some("IFERROR(__XLUDF.DUMMYFUNCTION(\"GOOGLETRANSLATE(\"\"hi\"\",\"\"en\"\",\"\"fr\"\")\"),\"salut\")"));
     assert_eq!(opened.sheets[0].cells.get(CellRef::parse("A2").unwrap()).map(|c| c.value.clone()), Some(Value::text("salut")));
+    opened.sheet_mut(0).unwrap().set_value(CellRef::parse("B1").unwrap(), Value::Number(9.0));
+    gridcraft_calc::Calc::new().recalc_all(&mut opened);
+    assert_eq!(opened.sheets[0].value(CellRef::parse("A3").unwrap()), Value::Number(18.0));
+    assert_eq!(opened.sheets[0].value(CellRef::parse("A2").unwrap()), Value::text("salut"));
+}
+
+#[test]
+fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
+    use std::io::{Cursor, Read, Write};
+
+    const STYLES: &str = "xl/styles.xml";
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="0.000&quot; kg&quot;"/></numFmts>
+        <cellXfs count="7">
+            <xf numFmtId="0"/><xf numFmtId="58" applyNumberFormat="1"/>
+            <xf numFmtId="27" applyNumberFormat="1"/><xf numFmtId="36" applyNumberFormat="1"/>
+            <xf numFmtId="50" applyNumberFormat="1"/><xf numFmtId="14" applyNumberFormat="1"/>
+            <xf numFmtId="164" applyNumberFormat="1"/>
+        </cellXfs>
+    </styleSheet>"#;
+    let worksheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData><row r="1">
+            <c r="A1" s="1"><f>TODAY()</f><v>46360</v></c>
+            <c r="B1" s="2"><v>46361</v></c><c r="C1" s="3"><v>46362</v></c>
+            <c r="D1" s="4"><v>46363</v></c><c r="E1" s="5"><v>46364</v></c>
+            <c r="F1" s="6"><v>3.5</v></c>
+        </row><row r="2">
+            <c r="A2" s="1"><v>1</v></c><c r="B2" s="1"><v>1</v></c>
+            <c r="C2" s="1"><v>1</v></c><c r="D2" s="1"><v>1</v></c>
+            <c r="E2" s="1"><v>1</v></c>
+        </row></sheetData>
+    </worksheet>"#;
+    let seed = gridcraft_xlsx::write_xlsx(&Workbook::new()).unwrap();
+    let mut seed = zip::ZipArchive::new(Cursor::new(seed)).unwrap();
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..seed.len() {
+        let mut part = seed.by_index(index).unwrap();
+        let name = part.name().unwrap().into_owned();
+        package.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        match name.as_str() {
+            STYLES => package.write_all(styles.as_bytes()).unwrap(),
+            SHEET => package.write_all(worksheet.as_bytes()).unwrap(),
+            _ => {
+                std::io::copy(&mut part, &mut package).unwrap();
+            }
+        }
+    }
+    let input = package.finish().unwrap().into_inner();
+    let mut session = crate::Session::new();
+    session.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": crate::io::base64_encode(&input)})).unwrap();
+
+    // Follow the saved cell's style reference and check the corresponding XF, independently of model style IDs.
+    let assert_saved_formats = |session: &mut crate::Session, expected: [u32; 6]| {
+        let saved = session.execute("file.saveBytes", serde_json::json!({"format": "xlsx"})).unwrap();
+        let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut sheet_xml = String::new();
+        archive.by_name(SHEET).unwrap().read_to_string(&mut sheet_xml).unwrap();
+        let mut style_xml = String::new();
+        archive.by_name(STYLES).unwrap().read_to_string(&mut style_xml).unwrap();
+        let cell_formats = style_xml.split_once("<cellXfs ").unwrap().1.split_once("</cellXfs>").unwrap().0;
+        for (address, id) in ["A1", "B1", "C1", "D1", "E1", "F1"].into_iter().zip(expected) {
+            let tag = sheet_xml.split_once(&format!(r#"<c r="{address}""#)).unwrap().1.split_once('>').unwrap().0;
+            let style = tag.split_once(r#" s=""#).map_or(0, |(_, rest)| rest.split_once('"').unwrap().0.parse::<usize>().unwrap());
+            let xf = cell_formats.split("<xf ").nth(style + 1).unwrap();
+            assert!(xf.starts_with(&format!(r#"numFmtId="{id}" "#)), "{address}: {xf}");
+        }
+        assert_eq!(style_xml.matches("<numFmt ").count(), 1, "{style_xml}");
+        assert!(style_xml.contains(r#"<numFmt numFmtId="164" formatCode="0.000&quot; kg&quot;"/>"#), "{style_xml}");
+        assert!(sheet_xml.contains("<f>TODAY()</f>"), "{sheet_xml}");
+        saved
+    };
+    let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+
+    // Edits that do not infer a number format retain the imported ID.
+    session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
+    session.execute("cell.set", serde_json::json!({"cell": "B1", "input": "=1+2"})).unwrap();
+    let _ = assert_saved_formats(&mut session, [58, 27, 36, 50, 14, 164]);
+
+    // An unchanged number format carried in a whole style keeps its ID even when the
+    // active cell has another format. Edit the full style, as a caller of cell.get can.
+    session.execute("selection.set", serde_json::json!({"cell": "E1"})).unwrap();
+    let mut unchanged = session.execute("cell.get", serde_json::json!({"cell": "D1"})).unwrap()["style"].clone();
+    assert_eq!(unchanged["num_fmt"], "General");
+    assert_eq!(unchanged["xlsx_builtin_num_fmt"], 50);
+    unchanged["font"]["italic"] = serde_json::json!(true);
+    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": unchanged})).unwrap();
+
+    let mut changed = session.execute("cell.get", serde_json::json!({"cell": "A1"})).unwrap()["style"].clone();
+    assert_eq!(changed["xlsx_builtin_num_fmt"], 58);
+    changed["num_fmt"] = serde_json::json!("0.00");
+    session.execute("home.formatCells", serde_json::json!({"range": "A1", "style": changed})).unwrap();
+    let saved = assert_saved_formats(&mut session, [2, 27, 36, 50, 14, 164]);
+
+    let mut reopened = crate::Session::new();
+    reopened.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": saved["base64"]})).unwrap();
+    let edited = reopened.execute("cell.get", serde_json::json!({"cell": "A1"})).unwrap();
+    assert_eq!(edited["style"]["num_fmt"], "0.00");
+    assert!(edited["style"].get("xlsx_builtin_num_fmt").is_none());
+    let kept = reopened.execute("cell.get", serde_json::json!({"cell": "D1"})).unwrap();
+    assert_eq!(kept["style"]["xlsx_builtin_num_fmt"], 50);
+    assert_eq!(kept["style"]["font"]["italic"], true);
+
+    // Direct code edits can still choose General, and explicit null clears the metadata.
+    session.execute("home.numberFormat", serde_json::json!({"range": "B1", "code": "0.00"})).unwrap();
+    session.execute("home.formatCells", serde_json::json!({"range": "C1", "style": {"numFmt": "General"}})).unwrap();
+    session.execute("home.formatCells", serde_json::json!({"range": "D1", "style": {"xlsx_builtin_num_fmt": null}})).unwrap();
+    for style in [
+        serde_json::json!({"num_fmt": "0.00", "xlsx_builtin_num_fmt": "58"}),
+        serde_json::json!({"num_fmt": "General", "xlsx_builtin_num_fmt": 14}),
+        serde_json::json!({"xlsx_builtin_num_fmt": 58}),
+        serde_json::json!({"num_fmt": "0.00", "xlsx_builtin_num_fmt": 58}),
+    ] {
+        assert!(session.execute("home.formatCells", serde_json::json!({"range": "A1:E1", "style": style})).is_err(), "{style}");
+    }
+    let _ = assert_saved_formats(&mut session, [2, 2, 0, 0, 14, 164]);
+
+    // A format inferred on entry replaces the imported ID. An ordinary number still keeps it.
+    for (cell, input) in [("A2", "7/10/2026"), ("B2", "15%"), ("C2", "=DATE(2026,7,10)"), ("E2", "42")] {
+        session.execute("cell.set", serde_json::json!({"cell": cell, "input": input})).unwrap();
+    }
+    let html = r#"<table><tr><td x:num="10000">Rp10,000.00</td></tr></table>"#;
+    session.execute("edit.paste", serde_json::json!({"at": "D2", "text": "Rp10,000.00", "html": html})).unwrap();
+    let saved = session.execute("file.saveBytes", serde_json::json!({"format": "xlsx"})).unwrap();
+    reopened.execute("file.open", serde_json::json!({"name": "format-ids.xlsx", "base64": saved["base64"]})).unwrap();
+    for (cell, code) in [("A2", "m/d/yyyy"), ("B2", "0%"), ("C2", "m/d/yyyy"), ("D2", "\"Rp\"#,##0.00")] {
+        let result = reopened.execute("cell.get", serde_json::json!({"cell": cell})).unwrap();
+        assert_eq!(result["style"]["num_fmt"], code, "{cell}");
+        assert!(result["style"].get("xlsx_builtin_num_fmt").is_none(), "{cell}");
+    }
+    let html_paste = reopened.execute("cell.get", serde_json::json!({"cell": "D2"})).unwrap();
+    assert_eq!(html_paste["value"], 10000.0);
+    let ordinary = reopened.execute("cell.get", serde_json::json!({"cell": "E2"})).unwrap();
+    assert_eq!(ordinary["style"]["xlsx_builtin_num_fmt"], 58);
 }
 
 #[test]
@@ -1056,7 +1538,7 @@ fn sylk_files_open_with_values_formulas_formats_and_widths() {
     assert_eq!(formula("G4").as_deref(), Some("SUM($D:$D)"), "C4 alone is the whole column");
     assert_eq!(formula("C5").as_deref(), Some("\"R2C3\""), "text in quotes isn't a reference");
     // `F;P1;X3` formats the cell on the current row only.
-    let fmt = |a: &str| wb.styles.get(sh.style_id(at(a))).num_fmt.0.to_string();
+    let fmt = |a: &str| wb.styles.get(sh.style_id(at(a))).num_fmt.as_str().to_string();
     assert_eq!(fmt("C2"), "0.00");
     assert_eq!(fmt("C3"), "General");
     assert_eq!(fmt("B5"), "yyyy\\-mm\\-dd");
@@ -1098,6 +1580,43 @@ fn sylk_rejects_other_files_and_survives_damage() {
     assert_eq!(sh.cells.iter().count(), 2, "{:?}", sh.cells.iter().collect::<Vec<_>>());
     assert_eq!(sh.value(CellRef::parse("A3").unwrap()), gridcraft_core::Value::Text("1e999".into()));
     assert_eq!(warnings.len(), 1, "skipped records are reported: {warnings:?}");
+}
+
+/// #4360: Excel marks a SYLK file written with the 1904 date system in the options record's `V`
+/// field (`V4`; `V0` is the 1900 system). Reading that field keeps the dates the file shows, and
+/// saving as XLSX keeps the calendar, instead of moving every date back 1,462 days.
+#[test]
+fn sylk_options_record_keeps_the_1904_calendar() {
+    // A1 is 2020-02-29 12:00 in the 1904 system; B1 is a plain number beside it.
+    let text = b"ID;P\r\nO;L;D;V4;K47;G100 0.001\r\nB;Y1;X5\r\nP;Pyyyy\\-mm\\-dd hh:mm\r\nF;P0;Y1;X1\r\n\
+C;Y1;X1;K42428.5\r\nC;X2;K17.5\r\nC;X3;EYEAR(RC[-2])\r\nC;X4;EMONTH(RC[-3])\r\nC;X5;EDAY(RC[-4])\r\nE\r\n";
+    let (mut wb, warnings) = open_bytes("1904.slk", text).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1904);
+    gridcraft_calc::Calc::new().recalc_all(&mut wb);
+    let sh = wb.sheet(0).unwrap();
+    let at = |a: &str| CellRef::parse(a).unwrap();
+    assert_eq!(sh.value(at("A1")), gridcraft_core::Value::Number(42428.5), "the serial is kept");
+    let fmt = wb.styles.get(sh.style_id(at("A1"))).num_fmt.as_str().to_string();
+    assert_eq!(crate::display::format(&sh.value(at("A1")), &fmt, &wb).text, "2020-02-29 12:00");
+    assert_eq!(sh.value(at("C1")), gridcraft_core::Value::Number(2020.0));
+    assert_eq!(sh.value(at("D1")), gridcraft_core::Value::Number(2.0));
+    assert_eq!(sh.value(at("E1")), gridcraft_core::Value::Number(29.0));
+    // Saving as XLSX keeps the calendar, so Excel reopens the represented date.
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!(back.date_system, gridcraft_core::DateSystem::D1904);
+
+    // A UTF-8 BOM before the ID record doesn't hide the option.
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice(text);
+    let (wb, _) = open_bytes("bom.slk", &bom).unwrap();
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1904);
+
+    // The 1900 control record (`V0`) keeps the default calendar.
+    let text_1900 = String::from_utf8_lossy(text).replace("V4", "V0");
+    let (wb, _) = open_bytes("1900.slk", text_1900.as_bytes()).unwrap();
+    assert_eq!(wb.date_system, gridcraft_core::DateSystem::D1900);
 }
 
 #[test]
@@ -1264,6 +1783,49 @@ fn failed_destination_metadata_does_not_widen_a_saved_copy() {
 }
 
 #[test]
+fn json_import_normalizes_iteration_settings_and_warns_about_changes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    // A synthetic blank workbook exercises the import without evaluating any formulas.
+    let mut json = serde_json::to_value(Workbook::new())?;
+    let max = CalcSettings::MAX_ITERATIONS;
+    let cases = [(0, -0.5, 1, 0.5), (max + 1, 0.25, max, 0.25), (u32::MAX, 0.5, max, 0.5), (1, 0.0, 1, 0.0), (max, 0.25, max, 0.25)];
+    for name in ["book.json", "book.scjson"] {
+        for (iterations, change, expected_iterations, expected_change) in cases {
+            json["calc"]["max_iterations"] = serde_json::json!(iterations);
+            json["calc"]["max_change"] = serde_json::json!(change);
+            let (wb, warnings) = open_bytes(name, &serde_json::to_vec(&json)?)?;
+
+            assert_eq!(wb.calc.max_iterations, expected_iterations);
+            assert_eq!(wb.calc.max_change, expected_change);
+            assert_eq!(warnings.len(), usize::from(iterations != expected_iterations) + usize::from(change != expected_change));
+            if iterations != expected_iterations {
+                let detail = format!("Maximum Iterations changed from {iterations} to {expected_iterations}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+            if change != expected_change {
+                let detail = format!("Maximum Change changed from {change} to {expected_change}");
+                assert!(warnings.iter().any(|warning| warning.contains(&detail)), "{warnings:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn json_import_rejects_mistyped_iteration_settings() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    for name in ["book.json", "book.scjson"] {
+        for (field, wrong_value) in [("max_iterations", "100"), ("max_change", "0.001")] {
+            let mut json = serde_json::to_value(Workbook::new())?;
+            json["calc"][field] = serde_json::json!(wrong_value);
+            let Err(EngineError::Other(message)) = open_bytes(name, &serde_json::to_vec(&json)?) else {
+                panic!("{name} accepted or misreported a string for {field}");
+            };
+            assert!(message.contains("invalid type"), "{message}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Saved and opened as GridCraft JSON, with the sheet list emptied in between: the reset to a
     // new workbook carries the text defaults across with the macros.
@@ -1283,4 +1845,97 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     assert_eq!(wb.text_defaults, saved.text_defaults);
     assert_eq!(wb.macros, saved.macros);
     Ok(())
+}
+
+#[test]
+fn text_named_xlsx_opens_with_a_warning_but_real_csv_does_not() {
+    // #3975: a ".xlsx" that isn't a ZIP package was read as a one-cell text file without a word.
+    let (wb, warnings) = open_bytes("broken.xlsx", b"kein zip\n").unwrap();
+    assert_eq!(wb.sheets.len(), 1);
+    assert!(warnings.iter().any(|w| w.contains("broken.xlsx") && w.contains("isn't a valid .xlsx package")), "{warnings:?}");
+    // Text under an honest name opens as before, with no warning.
+    let (_, warnings) = open_bytes("book.csv", b"a,b\n1,2\n").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// Where a browser's table layout puts each cell: the table row and column it starts at and its
+/// text, with a merged cell's other slots marked as taken.
+fn table_slots(html: &str) -> Vec<(usize, usize, String)> {
+    let body = html.split("<table").nth(1).and_then(|t| t.split("</table>").next()).unwrap();
+    let mut taken: Vec<Vec<bool>> = Vec::new();
+    let mut slots = Vec::new();
+    for (row, tr) in body.split("<tr").skip(1).enumerate() {
+        while taken.len() <= row {
+            taken.push(Vec::new());
+        }
+        let mut col = 0;
+        for cell in tr.split("<td").skip(1) {
+            let attrs = cell.split('>').next().unwrap_or_default();
+            let span = |name: &str| -> usize {
+                attrs.split(&format!(" {name}=\"")).nth(1).and_then(|s| s.split('"').next()).and_then(|s| s.parse().ok()).unwrap_or(1)
+            };
+            let (rowspan, colspan) = (span("rowspan"), span("colspan"));
+            let text = cell.split_once('>').map_or("", |(_, rest)| rest.split("</td>").next().unwrap_or_default()).to_string();
+            while taken.get(row).and_then(|r| r.get(col)).copied().unwrap_or(false) {
+                col += 1;
+            }
+            slots.push((row, col, text));
+            for r in row..row + rowspan {
+                while taken.len() <= r {
+                    taken.push(Vec::new());
+                }
+                for c in col..col + colspan {
+                    if taken[r].len() <= c {
+                        taken[r].resize(c + 1, false);
+                    }
+                    taken[r][c] = true;
+                }
+            }
+            col += colspan;
+        }
+    }
+    slots
+}
+
+/// #4356: a merge spans the rows the table keeps, so the cells after it stay in their columns.
+#[test]
+fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
+    let book = |hidden_row: bool| {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), gridcraft_core::Value::text("label"));
+        for row in 0..3 {
+            sh.set_value(CellRef::new(row, 1), gridcraft_core::Value::Number(f64::from(row + 1)));
+        }
+        sh.set_value(CellRef::new(3, 0), gridcraft_core::Value::text("AFTER_A"));
+        sh.set_value(CellRef::new(3, 1), gridcraft_core::Value::text("AFTER_B"));
+        sh.merges.push(RangeRef::parse("A1:A3").unwrap());
+        if hidden_row {
+            sh.rows.insert(1, gridcraft_model::LineInfo { hidden: true, ..Default::default() });
+        }
+        wb
+    };
+    let after = |row: usize| [(row, 0, "AFTER_A".to_string()), (row, 1, "AFTER_B".to_string())];
+
+    // Row 2 hidden: the merge spans rows 1 and 3 of the sheet, the two rows the table keeps.
+    let mut hidden = table_slots(&to_html(&book(true), 0).unwrap());
+    assert_eq!(hidden.split_off(3), after(2), "{hidden:?}");
+    assert_eq!(hidden, [(0, 0, "label".to_string()), (0, 1, "1".to_string()), (1, 1, "3".to_string())]);
+
+    // A sheet with a picture takes the fixed-layout export, which already counted visible rows.
+    let mut wb = book(true);
+    wb.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: gridcraft_model::Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 10.0, height: 10.0, mode: Default::default() },
+        data: vec![1].into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    let mut fixed = table_slots(&to_html(&wb, 0).unwrap());
+    assert_eq!(fixed.split_off(3), after(2), "{fixed:?}");
+
+    // Shown rows keep their three-row merge and their sentinels on the fourth row.
+    let mut shown = table_slots(&to_html(&book(false), 0).unwrap());
+    assert_eq!(shown.split_off(4), after(3), "{shown:?}");
+    assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
