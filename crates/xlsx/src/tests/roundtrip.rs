@@ -426,6 +426,7 @@ fn sample() -> Workbook {
             // the fixture has to hold what the round trip produces.
             tx_box: Some(true),
             three_d: None,
+            ..Default::default()
         },
         rotation: 0.0,
     });

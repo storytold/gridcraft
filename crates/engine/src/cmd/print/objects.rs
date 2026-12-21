@@ -633,10 +633,18 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
         }
         let widest = f64::from(widest);
         let height = lines * f64::from(size) * 1.2;
+        // The renderer centres or right-aligns the line inside the anchor; start where it draws.
+        let text_box = shp.kind == ShapeKind::TextBox;
+        let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
+        let left = match align {
+            gridcraft_model::ShapeTextAlign::Left => flat.0,
+            gridcraft_model::ShapeTextAlign::Center => flat.0 + (flat.2 - widest) / 2.0,
+            gridcraft_model::ShapeTextAlign::Right => flat.0 + flat.2 - widest,
+        };
         let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
         let (cx, cy) = (flat.0 + flat.2 / 2.0, flat.1 + flat.3 / 2.0);
-        let mut corners = [[flat.0, flat.1], [flat.0 + widest, flat.1], [flat.0 + widest, flat.1 + height], [flat.0, flat.1 + height]];
+        let mut corners = [[left, flat.1], [left + widest, flat.1], [left + widest, flat.1 + height], [left, flat.1 + height]];
         for [px, py] in &mut corners {
             let (dx, dy) = (*px - cx, *py - cy);
             (*px, *py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);

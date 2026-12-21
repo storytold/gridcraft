@@ -455,7 +455,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
             let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
             // `outlines` caps glyphs per call; stroke every letter through chunks so none vanish.
             let mut paths = Vec::new();
-            for chunk in glyphs.chunks(256) {
+            for chunk in glyphs.chunks(64) {
                 paths.extend(crate::wordart_glyphs::outlines(&definitions, &text.font.family, chunk));
             }
             if let Some(rot) = rot {
@@ -624,7 +624,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                             pos2(p[0] as f32, p[1] as f32)
                         })
                         .to_vec();
-                    p.add(PathShape::closed_line(pts, PathStroke::new(stroke_w, line)));
+                    // The card faces are added first; keep the frame above them.
+                    rim.push(PathShape::closed_line(pts, PathStroke::new(stroke_w, line)).into());
                 }
                 // A text box's 3-D format offers the same controls and now shows on canvas,
                 // through the same extruder the print path uses (a fill-less one extrudes its
