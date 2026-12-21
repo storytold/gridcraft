@@ -741,8 +741,8 @@ impl Calc {
                 // self-reader), but the rest of the closure still runs, so a
                 // dependent is not left reading a spill child that has since been
                 // replaced. A frozen anchor is never evaluated again in this run,
-                // and every later round that changes a spill freezes its anchor
-                // too, so these rounds end.
+                // and every later round freezes the anchors whose own spill
+                // changes still reach back to themselves, so these rounds end.
                 dirty.retain(|k| !frozen.contains(k));
                 if dirty.is_empty() {
                     break;
@@ -814,7 +814,7 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let (mut spill_changes, changed_anchors) = self.write_back(wb, &dirty, results, &spills);
+            let (mut spill_changes, anchor_dependents) = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -833,7 +833,19 @@ impl Calc {
                 break;
             }
             if round >= 8 {
-                frozen.extend(changed_anchors);
+                // Freeze only the anchors driving the settling loop: one whose own
+                // spill change reaches back to itself through the dependency graph
+                // (a self-reader, alone or in a cycle of spills) keeps the value it
+                // last published — the accepted limit. A downstream anchor that
+                // changed only because a spill it reads changed is not frozen: it
+                // runs again against the final published spill, as a scalar
+                // dependent does, instead of displaying the previous round's input.
+                // Only cycle members can sustain these rounds, so they still end.
+                for (anchor, dependents) in &anchor_dependents {
+                    if self.dirty_closure(wb, dependents, &[]).contains(anchor) {
+                        frozen.insert(*anchor);
+                    }
+                }
             }
             dirty = self.dirty_closure(wb, &spill_changes, &[]);
         }
@@ -852,9 +864,12 @@ impl Calc {
         dirty: &[Key],
         results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
-    ) -> (Vec<Key>, Vec<Key>) {
+    ) -> (Vec<Key>, Vec<(Key, Vec<Key>)>) {
         let mut spill_changes = Vec::new();
-        let mut changed_anchors = Vec::new();
+        // For each anchor whose spill changed, the dependents that change dirtied —
+        // the settling freeze in `run` reads this to tell an anchor driving the
+        // settling loop from a downstream anchor that only followed one.
+        let mut anchor_dependents: Vec<(Key, Vec<Key>)> = Vec::new();
         let mut freed = Vec::new();
         for (key, value) in results {
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
@@ -882,7 +897,6 @@ impl Calc {
             {
                 continue;
             }
-            changed_anchors.push(*key);
             if let Some(range) = old {
                 for cell in range.iter() {
                     sheet.spill.remove(&cell);
@@ -939,6 +953,7 @@ impl Calc {
                     }
                     let mut blocked_dependents = Vec::new();
                     self.graph.dependents_of_range(key.0, range, &mut blocked_dependents);
+                    anchor_dependents.push((*key, blocked_dependents.clone()));
                     spill_changes.extend(blocked_dependents.into_iter().filter(|dependent| dependent != key));
                 } else {
                     fill_spill(sheet, key.1, range, array);
@@ -958,6 +973,10 @@ impl Calc {
             if let Some(range) = changed_range {
                 let mut dependents = Vec::new();
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
+                // Captured before the self-read retain below: the settling freeze
+                // asks whether the anchor's own change reaches back to itself
+                // through the graph, by whatever route the graph knows.
+                anchor_dependents.push((*key, dependents.clone()));
                 // The graph expands names. Only a reference written in the formula itself
                 // should make the anchor settle against its own output (#3401) — unless its
                 // old spill area was freed, in which case it must settle against the emptied
@@ -985,7 +1004,7 @@ impl Calc {
         for (sheet_index, range) in freed {
             spill_changes.extend(self.unblock_candidates(wb, sheet_index, range.end));
         }
-        (spill_changes, changed_anchors)
+        (spill_changes, anchor_dependents)
     }
 }
 

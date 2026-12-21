@@ -1203,6 +1203,27 @@ fn dependents_of_a_spill_that_changes_on_the_last_settling_round_stay_in_sync() 
 }
 
 #[test]
+fn an_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_stays_in_sync() {
+    // Toaster on #3417: the round-eight freeze names every anchor whose spill
+    // changed that round, including a downstream array that changed only because
+    // the spill it reads changed. Freezing it would leave its spill computed from
+    // the previous round's child, disagreeing with the anchor's published spill,
+    // while a scalar dependent is corrected by the extra rounds.
+    // A1 is an array reading the anchor's spill child C2, ahead of the anchor in
+    // evaluation order, so each round it reads the child the previous round
+    // committed; E1 is a scalar reading the array's own spill child.
+    let mut t = T::new();
+    t.set("A1", "=SEQUENCE(2)+C2");
+    t.set("E1", "=A2+1000");
+    // C2 grows by 2 a round (2, 4, ..., 14) and the eighth round makes it 16,
+    // which is the fixpoint: the IF branch then republishes the same array.
+    t.set("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)");
+    assert_eq!(t.num("C2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A2"), 18.0, "A2 is C2 + 2 against the published spill, not the previous one");
+    assert_eq!(t.num("E1"), 1018.0, "E1 reads the array's published spill child");
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
