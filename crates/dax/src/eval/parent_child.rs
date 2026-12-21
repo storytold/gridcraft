@@ -442,6 +442,9 @@ fn parent_map_for(
             guard.reconstruction_budget -= 1;
             guard.reconstructions = guard.reconstructions.saturating_add(1);
             guard.dropped.remove(&key);
+            // Rebuilding the map already charges this hierarchy; its cycle classification is
+            // rebuilt once as part of the same reconstruction and must not consume a second unit.
+            guard.cycles_dropped.remove(&key);
         }
         guard.builds = guard.builds.saturating_add(1);
     }
