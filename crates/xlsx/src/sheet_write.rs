@@ -551,7 +551,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     for sh in &sheet.shapes {
         if sh.kind == ShapeKind::Ink
             && sh.ink.is_some()
-            && let Some(parts) = crate::drawing::ink_parts(sh, &wb.theme, &mut out.ink_pixels)
+            && let Some(parts) = crate::drawing::ink_parts(sh, &sheet, &wb.theme, &mut out.ink_pixels)
         {
             out.inks += 1;
             let ink_name = format!("xl/ink/ink{}.xml", out.inks);
@@ -560,7 +560,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             out.default_type("png", "image/png");
             let file = out.image_part("png", &parts.png);
             let image = drels.add("image", &format!("../media/{file}"));
-            objs.push(Obj::Ink(sh, crate::drawing::InkRefs { content, image, creation_id: parts.creation_id, pad: parts.pad }));
+            objs.push(Obj::Ink(sh, crate::drawing::InkRefs { content, image, creation_id: parts.creation_id, pads: parts.pads }));
             continue;
         }
         objs.push(Obj::Shape(sh));

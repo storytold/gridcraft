@@ -657,7 +657,7 @@ fn an_older_gridcraft_save_that_resized_the_picture_keeps_the_trace_bounds() {
     let mut reader = decoder.read_info().expect("a PNG");
     let mut buf = vec![0; reader.output_buffer_size().expect("output buffer size")];
     let info = reader.next_frame(&mut buf).expect("frame");
-    assert_eq!((info.width, info.height), (122, 62), "the regenerated fallback canvas pads the trace bounds by the brush radius");
+    assert_eq!((info.width, info.height), (121, 61), "the regenerated fallback canvas pads the trace bounds by the brush radius");
     let painted_at_right = (0..info.height).any(|y| (100..info.width).any(|x| buf[((y * info.width + x) * 4 + 3) as usize] > 0));
     assert!(painted_at_right, "the whole trace stays in the fallback, not clipped to the resized picture");
 }

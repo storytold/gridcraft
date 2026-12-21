@@ -584,13 +584,14 @@ pub(crate) struct Parts {
     pub xml: String,
     pub png: Vec<u8>,
     pub creation_id: String,
-    pub pad: f32,
+    /// Left, top, right and bottom canvas padding in the anchor's point units.
+    pub pads: [f32; 4],
 }
 
 /// The InkML part, the fallback picture and the creation id for `shape`, or `None` when its
 /// geometry cannot be represented (the caller then writes the legacy polyline). `budget` is the
 /// save's remaining fallback-picture pixels, spent as pictures are rasterised.
-pub(crate) fn parts(shape: &Shape, theme: &Theme, budget: &mut u64) -> Option<Parts> {
+pub(crate) fn parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u64) -> Option<Parts> {
     if shape.kind != ShapeKind::Ink {
         return None;
     }
@@ -608,8 +609,12 @@ pub(crate) fn parts(shape: &Shape, theme: &Theme, budget: &mut u64) -> Option<Pa
     let color = shape.line.resolve(theme).unwrap_or([0, 0, 0]);
     let trace = encode_trace(&points, use_f.then_some(pressure.as_slice()));
     let xml = inkml_xml(ink, &color, use_f, &trace);
-    let (png, pad) = fallback_png(shape, ink, &points, color, budget)?;
-    Some(Parts { xml, png, creation_id: creation_id(shape), pad })
+    let radius = f64::from(ink.width_cm) * PX_PER_CM / 2.0;
+    let origin_x = (sheet.col_left(shape.anchor.cell.col) + f64::from(shape.anchor.dx)).max(0.0);
+    let origin_y = (sheet.row_top(shape.anchor.cell.row) + f64::from(shape.anchor.dy)).max(0.0);
+    let pads = [radius.min(origin_x), radius.min(origin_y), radius, radius];
+    let (png, pads) = fallback_png(shape, ink, &points, color, budget, pads)?;
+    Some(Parts { xml, png, creation_id: creation_id(shape), pads: pads.map(|p| p as f32) })
 }
 
 /// Points from `Shape::text` (`x,y;…`, sheet points relative to the anchor), bounded.
@@ -821,26 +826,26 @@ pub fn creation_id(shape: &Shape) -> String {
 /// the contentPart's `mc:Fallback`. `budget` is the save's remaining pixels: a picture that does
 /// not fit becomes a 1×1 transparent placeholder, so the InkML stroke still opens natively while
 /// the raster work stays bounded per save.
-fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 3], budget: &mut u64) -> Option<(Vec<u8>, f32)> {
+fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 3], budget: &mut u64, pads: [f64; 4]) -> Option<(Vec<u8>, [f64; 4])> {
     // Centreline bounds from the model do not include the brush: pad the canvas by the brush
-    // radius, and shift the points by the same amount so the stroke sits at its true place.
-    let pad = (f64::from(ink.width_cm) * PX_PER_CM / 2.0).clamp(0.5, 24.0);
-    let w = (f64::from(shape.anchor.width) + 2.0 * pad).clamp(1.0, MAX_SHEET);
-    let h = (f64::from(shape.anchor.height) + 2.0 * pad).clamp(1.0, MAX_SHEET);
+    // radius (cropping at the sheet's top/left edge), and shift the points by the same edge pads.
+    let brush = f64::from(ink.width_cm) * PX_PER_CM / 2.0;
+    let w = (f64::from(shape.anchor.width) + pads[0] + pads[2]).clamp(1.0, MAX_SHEET);
+    let h = (f64::from(shape.anchor.height) + pads[1] + pads[3]).clamp(1.0, MAX_SHEET);
     let scale = (MAX_PNG / w.max(h)).min(1.0);
     let pw = ((w * scale).round() as u32).clamp(1, MAX_PNG as u32);
     let ph = ((h * scale).round() as u32).clamp(1, MAX_PNG as u32);
     let pixels = u64::from(pw) * u64::from(ph);
     if pixels > *budget {
-        return Some((placeholder_png(), 0.0));
+        return Some((placeholder_png(), [0.0; 4]));
     }
     let mut rgba = vec![0u8; (pw as usize) * (ph as usize) * 4];
-    let radius = (pad * scale).clamp(0.5, 24.0);
+    let radius = (brush * scale).clamp(0.5, 24.0);
     // Every stamp is charged the square it may touch to the same budget, so the raster work one
     // save can ask for is bounded whether it comes from many strokes or from one long one.
     let stamp_pixels = ((2.0 * radius + 3.0).powi(2)).ceil() as u64;
     let pts: Vec<[f64; 2]> =
-        points.iter().map(|p| [(p[0] as f64 / THOUSANDTHS_PER_PX + pad) * scale, (p[1] as f64 / THOUSANDTHS_PER_PX + pad) * scale]).collect();
+        points.iter().map(|p| [(p[0] as f64 / THOUSANDTHS_PER_PX + pads[0]) * scale, (p[1] as f64 / THOUSANDTHS_PER_PX + pads[1]) * scale]).collect();
     // Charge the whole stroke before painting any of it: a picture the budget cannot cover becomes
     // the placeholder, never a partial dab a reader would take for the stroke's real shape.
     let steps_of = |pair: &[[f64; 2]]| {
@@ -856,10 +861,10 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
     // The canvas and every stamp are charged together, so a picture the budget cannot finish is
     // the placeholder and spends nothing — the same contract every other placeholder path has.
     let Some(stamps_cost) = stamps.checked_mul(stamp_pixels).and_then(|cost| cost.checked_add(pixels)) else {
-        return Some((placeholder_png(), 0.0));
+        return Some((placeholder_png(), [0.0; 4]));
     };
     if stamps_cost > *budget {
-        return Some((placeholder_png(), 0.0));
+        return Some((placeholder_png(), [0.0; 4]));
     }
     *budget -= stamps_cost;
     if let [point] = pts.as_slice() {
@@ -881,7 +886,7 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
         let mut writer = enc.write_header().ok()?;
         writer.write_image_data(&rgba).ok()?;
     }
-    Some((out, pad as f32))
+    Some((out, pads))
 }
 
 /// A 1×1 transparent PNG, the fallback a stroke past the save's pixel budget gets: deterministic

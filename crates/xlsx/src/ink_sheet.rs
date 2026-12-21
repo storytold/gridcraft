@@ -131,6 +131,22 @@ pub fn fallback_key(descr: &str) -> Option<String> {
     gridcraft_model::ink_guid(descr.trim().strip_prefix(INK_FALLBACK_PREFIX)?)
 }
 
+/// Pads a fallback picture added around the trace bounds, when its stored box is exactly the
+/// trace bounds plus the brush radius on the right/bottom and cropped left/top. An unpadded or
+/// arbitrarily resized legacy picture does not match and keeps the old origin behaviour.
+fn padded_picture_pads(trace: &InkTrace, image: &Anchor) -> Option<[f32; 4]> {
+    let radius = trace.style.width_cm * (96.0 / 2.54) / 2.0;
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let left = image.width - trace.anchor.width - radius;
+    let top = image.height - trace.anchor.height - radius;
+    let eps = 0.01f32;
+    ((0.0 - eps)..=(radius + eps)).contains(&left).then_some(())?;
+    ((0.0 - eps)..=(radius + eps)).contains(&top).then_some(())?;
+    Some([left.max(0.0), top.max(0.0), radius, radius])
+}
+
 /// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InkExtras {
@@ -922,6 +938,10 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 kept.push(image);
                 continue;
             };
+            let stroke_anchor = match padded_picture_pads(trace, &image.anchor) {
+                Some(pads) => unpad_anchor(sheet, &image.anchor, pads),
+                None => image.anchor,
+            };
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
@@ -994,12 +1014,12 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 // since the trace was written); the trace supplies the editable points and their
                 // bounds, since the points do not scale with the picture's box.
                 anchor: Anchor {
-                    cell: image.anchor.cell,
-                    dx: image.anchor.dx,
-                    dy: image.anchor.dy,
+                    cell: stroke_anchor.cell,
+                    dx: stroke_anchor.dx,
+                    dy: stroke_anchor.dy,
                     width: trace.anchor.width,
                     height: trace.anchor.height,
-                    mode: image.anchor.mode,
+                    mode: stroke_anchor.mode,
                 },
                 fill: trace.fill,
                 line: trace.line,
@@ -1103,6 +1123,21 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.
+/// Removes the raster padding a padded fallback picture added around the stroke origin.
+fn unpad_anchor(sheet: &Sheet, a: &Anchor, pads: [f32; 4]) -> Anchor {
+    let x1 = (sheet.col_left(a.cell.col) + f64::from(a.dx) + f64::from(pads[0])).max(0.0);
+    let y1 = (sheet.row_top(a.cell.row) + f64::from(a.dy) + f64::from(pads[1])).max(0.0);
+    let (col, row) = (sheet.col_at(x1), sheet.row_at(y1));
+    Anchor {
+        cell: CellRef::new(row, col),
+        dx: (x1 - sheet.col_left(col)) as f32,
+        dy: (y1 - sheet.row_top(row)) as f32,
+        width: a.width,
+        height: a.height,
+        mode: a.mode,
+    }
+}
+
 fn apply_extras(shape: &mut Shape, extras: &InkExtras) {
     let Some(ink) = shape.ink.as_mut() else { return };
     if let Some(id) = &extras.texture {

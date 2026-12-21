@@ -912,7 +912,8 @@ fn a_fallback_picture_past_the_save_budget_is_a_placeholder() {
         ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.1, height_cm: 0.1, key: Some(GUIDE.into()), ..InkStyle::default() }),
     };
     let mut budget = 0u64;
-    let parts = crate::drawing::ink_parts(&shape, &gridcraft_model::Theme::default(), &mut budget).expect("the stroke is still native ink");
+    let parts =
+        crate::drawing::ink_parts(&shape, &Sheet::new("x"), &gridcraft_model::Theme::default(), &mut budget).expect("the stroke is still native ink");
     assert!(parts.xml.contains("<inkml:trace"), "the InkML part is written");
     let reader = png::Decoder::new(std::io::Cursor::new(parts.png)).read_info().expect("a valid PNG");
     assert_eq!((reader.info().width, reader.info().height), (1, 1), "the placeholder is one transparent pixel");
@@ -935,8 +936,9 @@ fn a_horizontal_stroke_fallback_is_padded_by_the_brush_radius() {
         rotation: 0.0,
         ink: Some(InkStyle { tool: InkTool::Pen, width_cm: 0.4, height_cm: 0.4, key: Some(GUIDE.into()), ..InkStyle::default() }),
     };
+    let shape = Shape { text: "10,0.5;80,0.5".into(), ..shape };
     let mut budget = 1_000_000u64;
-    let parts = crate::drawing::ink_parts(&shape, &gridcraft_model::Theme::default(), &mut budget).expect("native ink");
+    let parts = crate::drawing::ink_parts(&shape, &Sheet::new("x"), &gridcraft_model::Theme::default(), &mut budget).expect("native ink");
     let decoder = png::Decoder::new(std::io::Cursor::new(parts.png));
     let mut reader = decoder.read_info().expect("a valid PNG");
     let info = reader.info();
@@ -945,7 +947,7 @@ fn a_horizontal_stroke_fallback_is_padded_by_the_brush_radius() {
     let mut buf = vec![0; reader.output_buffer_size().expect("output buffer size")];
     reader.next_frame(&mut buf).expect("frame");
     let row_has_ink = |y: u32| (0..width).any(|x| buf[((y * width + x) * 4 + 3) as usize] > 0);
-    assert!((0..height).filter(|&y| row_has_ink(y)).count() > 1, "the brush paints above and below the one-unit centreline");
+    assert!(row_has_ink(height / 4) && row_has_ink(3 * height / 4), "the brush paints on both sides of the centreline");
 }
 
 /// A fallback whose budget covers the canvas but only part of the stroke is the placeholder, never
@@ -966,7 +968,8 @@ fn a_partial_fallback_picture_is_the_placeholder() {
     };
     // The 300x200 canvas plus two stamps fits, but the whole line needs far more.
     let mut budget = 300 * 200 + 100;
-    let parts = crate::drawing::ink_parts(&shape, &gridcraft_model::Theme::default(), &mut budget).expect("the stroke is still native ink");
+    let parts =
+        crate::drawing::ink_parts(&shape, &Sheet::new("x"), &gridcraft_model::Theme::default(), &mut budget).expect("the stroke is still native ink");
     assert!(parts.xml.contains("<inkml:trace"), "the InkML part is written");
     let reader = png::Decoder::new(std::io::Cursor::new(parts.png)).read_info().expect("a valid PNG");
     assert_eq!((reader.info().width, reader.info().height), (1, 1), "a stroke the budget cannot paint whole is the placeholder");
