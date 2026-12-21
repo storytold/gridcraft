@@ -280,17 +280,39 @@ impl Ctx {
             {
                 *first = json!(new);
             }
-            let previous = self.cache.get(&key(&new_path)).cloned().unwrap_or_default();
+            let old_key = key(path);
+            let new_key = key(&new_path);
+            let previous = self.cache.get(&new_key).cloned().unwrap_or_default();
             let previous_gen: HashMap<String, u64> = previous
                 .keys()
                 .map(|prop_name| {
-                    let generation = self.cache_gen.get(&format!("{}::{prop_name}", key(&new_path))).copied().unwrap_or(0);
+                    let generation = self.cache_gen.get(&format!("{new_key}::{prop_name}")).copied().unwrap_or(0);
                     (prop_name.clone(), generation)
                 })
                 .collect();
-            let moved = self.cache.remove(&key(path)).unwrap_or_default();
-            self.cache.entry(key(&new_path)).or_default().extend(moved.clone());
+            // Move the table's cached properties and those of its descendants (`getRange()`,
+            // `getCell()`, `format`…): their keys share the table's JSON-path prefix.
+            let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
+            let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
+            let subtree: Vec<String> = self.cache.keys().filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},"))).cloned().collect();
+            let moved = self.cache.remove(&old_key).unwrap_or_default();
             let mut moved_gen = HashMap::new();
+            for k in subtree {
+                let to = if k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
+                let entry = self.cache.remove(&k).unwrap_or_default();
+                for prop in entry.keys() {
+                    let from_gen = format!("{k}::{prop}");
+                    if let Some(g) = self.cache_gen.remove(&from_gen) {
+                        self.cache_gen.insert(format!("{to}::{prop}"), g);
+                    }
+                    let from_write = format!("{k}::{prop}");
+                    if let Some(w) = self.latest_write.remove(&from_write) {
+                        self.latest_write.insert(format!("{to}::{prop}"), w);
+                    }
+                }
+                self.cache.entry(to).or_default().extend(entry);
+            }
+            self.cache.entry(new_key.clone()).or_default().extend(moved.clone());
             for moved_prop in moved.keys() {
                 let generation = self.touch_cache(&new_path, moved_prop);
                 moved_gen.insert(moved_prop.clone(), generation);
