@@ -402,6 +402,10 @@ impl Ctx {
         let cache_path = renamed_to.as_deref().unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);
         let generation = self.write_gen;
+        let value = match value {
+            Json::String(v) if prop == "name" => json!(v.trim()),
+            v => v,
+        };
         let mut action = json!({"op": "set", "path": path, "prop": prop, "value": value.clone(), "_path_raw": raw_path});
         if let Some(id) = worksheet_rename.or_else(|| renamed_to.as_ref().and_then(|_| self.rename_log.last()).map(|o| o.id)) {
             action["_rename"] = json!(id);

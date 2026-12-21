@@ -818,7 +818,15 @@ impl<'h> Evaluator<'h> {
                 Ev::R(areas) if areas.len() > 1 => {
                     let mut vals = Vec::new();
                     for ar in &areas {
-                        match self.area_value(ar) {
+                        let v = self.area_value(ar);
+                        let n = match &v {
+                            Value::Array(a) => a.data.len(),
+                            _ => 1,
+                        };
+                        if vals.len().saturating_add(n) > MAX_CELLS as usize {
+                            return err(CellError::Calc);
+                        }
+                        match v {
                             Value::Array(a) => vals.extend(a.data.iter().cloned()),
                             v => vals.push(v),
                         }

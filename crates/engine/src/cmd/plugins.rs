@@ -409,6 +409,7 @@ fn recalc_users_with(s: &mut Session, names: &[String], keep_saved: bool) {
             let doc = d.calling_document();
             let (calc, wb) = (&mut d.calc, Arc::make_mut(&mut d.wb));
             gridcraft_calc::external::with_document(Some(doc), || calc.recalc_all(wb));
+            d.revision = d.revision.wrapping_add(1);
             if clean {
                 d.saved = d.wb.clone();
             }
@@ -572,15 +573,17 @@ fn context(s: &Session) -> Json {
 
 /// What a plugin saw before it ran: the pre-host workbook, selection and history. Host writes and
 /// the returned command batch are one step; every failure path restores this exact baseline.
-type HostBaseline = (u64, Arc<crate::model::Workbook>, crate::Selection, usize, Vec<crate::HistoryEntry>);
+type HostBaseline = (u64, Arc<crate::model::Workbook>, Arc<crate::model::Workbook>, crate::Selection, usize, Vec<crate::HistoryEntry>, usize);
 
 fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>, settings: &super::office::SettingsBackup) {
-    if let Some((uid, wb, sel, undo_len, redo)) = baseline
+    if let Some((uid, wb, saved, sel, undo_len, redo, active)) = baseline
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
     {
         d.undo.truncate(*undo_len);
         d.redo = redo.clone();
+        wb.active_sheet.set(*active);
         d.wb = wb.clone();
+        d.saved = saved.clone();
         d.selection = sel.clone();
         d.calc.rebuild(&d.wb);
     }
@@ -621,7 +624,8 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
     // The plugin may read and write the workbook while it works (`host/sync`, protocol 1.1); that
     // and its answer's commands are one step (below).
-    let before_host = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
+    let before_host =
+        s.active().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.len(), d.redo.clone(), d.wb.active_sheet.get()));
     let settings_before = super::office::backup_settings(s, plugin);
     let tokens_before = super::office::token_store_snapshot();
     let journal_at = s.journal.len();
@@ -683,7 +687,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     s.journal.truncate(journal_len);
     if failure.is_none()
-        && let Some((uid, _, _, undo_len, _)) = &before_host
+        && let Some((uid, _, _, _, undo_len, _, _)) = &before_host
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
     {
         // The nested commands' entries are covered by this command's single step.

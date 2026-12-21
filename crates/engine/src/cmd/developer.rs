@@ -206,10 +206,13 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
     let r = call_macros(plugin, method, params, &mut |m, p| host_call(s, plugin, m, p));
     s.journal_paused = paused_before;
     s.truncate_journal(journal_len);
-    if let Some((uid, mut wb, saved, sel, selections, active, undo_len, redo)) = before
+    let query = matches!(method, "macros" | "modules" | "recordToCode");
+    if let Some((uid, wb, saved, sel, selections, active, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
-        d.undo.truncate(undo_len);
+        if !query {
+            d.undo.truncate(undo_len);
+        }
         if r.is_err() {
             wb.active_sheet.set(active);
             d.wb = wb;
@@ -443,6 +446,9 @@ fn edit_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => None,
     };
+    if current_ribbon(s).0.button(&id).is_none() {
+        return Err(bad(ID, format!("no ribbon button `{id}`")));
+    }
     let r = ribbon_mut(s, ID)?;
     let b = r
         .tabs
@@ -478,6 +484,9 @@ fn edit_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
 fn remove_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "developer.removeRibbonButton";
     let id = str_param(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?.to_string();
+    if current_ribbon(s).0.button(&id).is_none() {
+        return Err(bad(ID, format!("no ribbon button `{id}`")));
+    }
     let r = ribbon_mut(s, ID)?;
     if !r.remove_button(&id) {
         return Err(bad(ID, format!("no ribbon button `{id}`")));

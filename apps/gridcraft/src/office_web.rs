@@ -469,11 +469,19 @@ mod tests {
     fn pane_bounds_follow_scales_below_one() {
         let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(340.0, 200.0));
         let small = super::view_bounds(rect, 0.75);
-        assert_eq!((small.position.x, small.position.y), (75, 38));
-        assert_eq!((small.size.width, small.size.height), (255, 150));
+        let physical = |p: wry::dpi::Position| match p {
+            wry::dpi::Position::Physical(p) => (p.x, p.y),
+            wry::dpi::Position::Logical(_) => panic!("view bounds are physical"),
+        };
+        let size = |s: wry::dpi::Size| match s {
+            wry::dpi::Size::Physical(s) => (s.width, s.height),
+            wry::dpi::Size::Logical(_) => panic!("view bounds are physical"),
+        };
+        assert_eq!(physical(small.position), (75, 38));
+        assert_eq!(size(small.size), (255, 150));
         let large = super::view_bounds(rect, 1.5);
-        assert_eq!((large.position.x, large.position.y), (150, 75));
-        assert_eq!((large.size.width, large.size.height), (510, 300));
+        assert_eq!(physical(large.position), (150, 75));
+        assert_eq!(size(large.size), (510, 300));
     }
 
     #[test]
