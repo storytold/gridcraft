@@ -172,12 +172,18 @@ pub fn toggle_recording(app: &mut SheetApp) {
                         Some(Status::ok(format!("Recorded {steps} steps into `{saved}`; {skipped} skipped. The draft is unsaved.")));
                     return;
                 }
-                if let Some(id) = result.get("id").and_then(Json::as_str) {
+                let loaded = if let Some(id) = result.get("id").and_then(Json::as_str) {
                     select(app, id);
+                    app.office_scripts.selected.as_deref() == Some(id)
+                } else {
+                    false
+                };
+                // With the saved record in the refreshed list, `select` already set the body and
+                // its revision together. Only a failed refresh falls back to the returned body.
+                if !loaded {
+                    app.office_scripts.code = code.to_string();
+                    app.office_scripts.dirty = false;
                 }
-                let loaded = result.get("id").and_then(Json::as_str).is_some_and(|id| app.office_scripts.selected.as_deref() == Some(id));
-                app.office_scripts.code = code.to_string();
-                app.office_scripts.dirty = false;
                 if !loaded {
                     // The list did not have the recording (a failed refresh): drop the old
                     // selection, or a later Save would replace that script with the recording.

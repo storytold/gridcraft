@@ -313,7 +313,9 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         }
         return Ok(json!({"recording": true}));
     }
-    let Some(start) = s.script_recording.take() else {
+    // Keep the marker until the recording is published: a transient store failure must leave a
+    // capture the owner can Stop again, not lose the only supported way to finish it.
+    let Some(start) = s.script_recording else {
         return Ok(json!({"recording": false}));
     };
 
@@ -397,6 +399,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             Err(e) => return Err(store_error("script.record", e)),
         }
     };
+    s.script_recording = None;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
@@ -803,7 +806,16 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
         }));
     };
     if path.trim().is_empty() {
-        // Reset to the app's own folder.
+        // Reset to the app's own folder, checked like an explicit choice: a confined caller may
+        // not move the library outside its roots through the reset branch.
+        if let Some(default) = s.scripts_dir_default.clone() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::file_access::confined() {
+                crate::file_access::create_dir_all(&default).map_err(|e| bad("script.folder", format!("the folder cannot be made: {e}")))?;
+                crate::file_access::write_probe(std::path::Path::new(&default))
+                    .map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
+            }
+        }
         s.prefs.scripts_dir = None;
         s.scripts_dir = s.scripts_dir_default.clone();
         return Ok(json!({"folder": s.scripts_dir, "default": s.scripts_dir_default, "custom": false}));
@@ -1964,6 +1976,20 @@ mod tests {
         assert!(code.contains("getRange(\"A1\").setValue(1);"), "{code}");
         assert!(code.contains("getRange(\"A2\").setValue(2);"), "{code}");
         assert_eq!(stopped["steps"], 2);
+    }
+
+    #[test]
+    fn a_failed_recording_save_keeps_the_capture_for_a_retry() {
+        let mut s = session("record-retry");
+        s.execute("script.record", json!({"on": true})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
+        // A path that is a file, not a folder, makes the publication fail.
+        let broken = std::env::temp_dir().join(format!("gridcraft-record-broken-{}", std::process::id()));
+        std::fs::write(&broken, b"x").unwrap();
+        s.scripts_dir = Some(broken.display().to_string());
+        assert!(s.execute("script.record", json!({"on": false})).is_err());
+        assert!(s.script_recording.is_some(), "the capture survives a failed publication");
+        let _ = std::fs::remove_file(&broken);
     }
 
     #[test]
