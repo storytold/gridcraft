@@ -702,6 +702,10 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             })
         })
         .collect();
+    for sheet in &sheets {
+        let token = format!("chartsheet:{}", sheet.name.to_ascii_lowercase());
+        out.kept.record_name(&token, &token);
+    }
     let imported_rid = wb.active_sheet.imported_chart().and_then(|i| p.sheets.get(i)).and_then(|s| ids.get(&s.rel_id));
     let active_chart_tab = imported_rid.and_then(|rid| {
         sheets

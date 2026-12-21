@@ -842,6 +842,85 @@ fn supplied_model_attachment_allows_orphaned_pivot_cleanup_during_serialization(
 }
 
 #[test]
+fn attaching_without_model_bytes_allows_writer_chart_sheet_cleanup() {
+    let (mut wb, _) = read_xlsx(&super::passthrough_tests::chartsheet_package()).unwrap();
+    wb.sheet_mut(0).unwrap().name = "Renamed".into();
+    attach_model_pivot(&mut wb, "More", at("A3"), &spec(), &report(), None)
+        .expect("the writer intentionally drops the chart sheet whose source sheet was renamed");
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let sheets: Vec<String> = reopened.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect();
+    assert!(sheets.iter().any(|name| name == "Last"), "the usable chart sheet is kept: {sheets:?}");
+    assert!(!sheets.iter().any(|name| name == "Chart1"), "the intentionally cleaned chart sheet stays gone: {sheets:?}");
+}
+
+#[test]
+fn reusing_the_existing_model_refuses_attachment_that_would_drop_the_new_pivot() {
+    let mut wb = workbook();
+    let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    let model_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData";
+    let custom_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId7".into(),
+        rel_type: model_rel.into(),
+        target: crate::pivot_model::MODEL_DATA_PART.into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId8".into(),
+        rel_type: custom_rel.into(),
+        target: "customXml/item1.xml".into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: crate::pivot_model::MODEL_DATA_PART.into(),
+        content_type: crate::pivot_model::CT_MODEL_DATA.into(),
+        data: Arc::from(vec![b'o'; 100]),
+        ..Default::default()
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: "customXml/item1.xml".into(),
+        content_type: "application/xml".into(),
+        data: Arc::from(vec![b'x'; 200]),
+        ..Default::default()
+    });
+    let mut probe = wb.clone();
+    attach_model_pivot(&mut probe, "Pivot", at("A3"), &spec(), &report(), None).expect("probe attach");
+    let probe_bytes = write_xlsx(&probe).unwrap();
+    let probe_parts = entries(&probe_bytes);
+    let new_parts: Vec<String> = probe_parts
+        .keys()
+        .filter(|name| (name.starts_with("xl/pivotTables/") || name.starts_with("xl/pivotCache/")) && name.ends_with(".xml"))
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    assert!(!new_parts.is_empty(), "the probe writes a pivot definition and cache");
+    let total: usize = probe.preserved.as_deref().unwrap().parts.iter().map(|part| part.data.len()).fold(0usize, usize::saturating_add) + 8_192;
+    let mut budget = None;
+    for step in 0..=total / 8 {
+        let bytes = step * 8;
+        crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(bytes));
+        let (reopened, _) = read_xlsx(&probe_bytes).unwrap();
+        let kept_names = crate::preserved_names(&reopened);
+        let pre_kept = kept_names.contains("xl/model/item.data") && kept_names.contains("customxml/item1.xml");
+        let new_kept = new_parts.iter().all(|name| kept_names.contains(name));
+        if pre_kept && !new_kept && reopened.dropped_model.is_none() {
+            budget = Some(bytes);
+            break;
+        }
+    }
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let budget = budget.expect("a budget keeping pre-existing content but dropping a new pivot part exists");
+    let before = wb.preserved.clone();
+    let before_cell = wb.sheet(0).unwrap().value(at("A3"));
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(budget));
+    let result = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("a new pivot whose backing cache the reader drops must be refused");
+    assert!(error.to_string().contains("would no longer keep"), "{error}");
+    assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
+    assert_eq!(wb.sheet(0).unwrap().value(at("A3")), before_cell, "a refused attachment leaves the report cells unwritten");
+}
+
+#[test]
 fn reusing_the_existing_model_refuses_attachment_that_would_evict_retained_content() {
     let mut wb = workbook();
     let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));

@@ -2083,11 +2083,12 @@ fn attach_model_pivot_view(
     report: ReportView<'_>,
     model_data: Option<&[u8]>,
 ) -> Result<(), IoError> {
-    // Attaching a pivot adds kept parts, which can push retained content past the reader's whole
-    // keep budget on the next open, whether a replacement model is supplied or the workbook's own
-    // model is reused. Build on a copy and reopen the exact serialized output before making it the
-    // caller's workbook, so a package that would lose its model or other kept content is refused
-    // here instead of after attachment.
+    // Attaching a pivot adds kept parts, which can push retained content or the new PivotTable
+    // itself past the reader's whole keep budget on the next open, whether a replacement model is
+    // supplied or the workbook's own model is reused. Build on a copy and reopen the exact
+    // serialized output before making it the caller's workbook, so a package that would lose its
+    // model, other kept content, or the new live pivot is refused here instead of after attachment.
+    let reuses_existing_model = wb.preserved.as_deref().is_some_and(|preserved| !declared_model_parts(preserved).is_empty());
     let before = crate::preserved_names(wb);
     let mut candidate = wb.clone();
     attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, model_data)?;
@@ -2102,10 +2103,11 @@ fn attach_model_pivot_view(
         return Err(IoError::DroppedPart { part: model.name, reason: model.reason.to_string() });
     }
     let kept = crate::preserved_names(&reopened);
-    // With replacement model bytes, verify everything the candidate claims to retain (the new
-    // pivot parts included). Without them, adding a pivot to a workbook that reuses its existing
-    // model must still not evict any non-pivot content retained before the attachment.
-    let missing = if model_data.is_some() {
+    // When the new pivot is model-backed (replacement bytes or the workbook's existing model),
+    // verify everything the candidate claims to retain, including the new definition and cache.
+    // Without any model, existing attachment callers rely on the structural write, so only
+    // pre-existing non-pivot content is checked.
+    let missing = if model_data.is_some() || reuses_existing_model {
         missing_retained_content(&expected, &written_names, &kept)
     } else {
         let pre_existing: std::collections::BTreeSet<String> =
@@ -2129,9 +2131,12 @@ fn missing_retained_content(
     kept: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
     for token in expected {
-        if let Some(sheet) = token.strip_prefix("chartsheet:") {
-            if !kept.contains(&format!("chartsheet:{sheet}")) {
-                return Some(token.clone());
+        if token.starts_with("chartsheet:") {
+            // The writer records only chart sheets it kept; an unusable chart sheet is
+            // intentionally omitted, while a live one dropped by the reader is still refused.
+            let Some(mapped) = written.get(token) else { continue };
+            if !kept.contains(mapped) {
+                return Some(mapped.clone());
             }
         } else if let Some(part) = token.strip_prefix("chart:") {
             let Some(mapped) = written.get(part) else { continue };

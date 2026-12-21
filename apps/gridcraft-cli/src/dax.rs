@@ -431,21 +431,63 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
     Ok(())
 }
 
-/// Creates a private 0700 directory beside the output for the temporary file, so another user
-/// with write access to the output directory cannot replace the temporary file's name.
+/// Opens the output directory and creates and opens a private 0700 staging directory inside it,
+/// returning `(parent, staging, staging_name)`. Both descriptors stay pinned to the directories
+/// they name, so a concurrent rename or symlink swap cannot redirect file creation,
+/// verification, publication or cleanup.
 #[cfg(target_os = "linux")]
-fn private_temp_directory(directory: &std::path::Path, file_name: &std::ffi::OsStr) -> std::io::Result<std::path::PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
+fn open_private_staging(
+    directory: &std::path::Path,
+    file_name: &std::ffi::OsStr,
+) -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd, String)> {
+    use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat};
+    use rustix::process::getuid;
+    let parent = open(directory, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
     for attempt in 0..32u64 {
-        let candidate =
-            directory.join(format!(".{}.{}.{}.{:x}.tmpdir", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits()));
-        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+        let name = format!(".{}.{}.{}.{:x}.tmpdir", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits());
+        match mkdirat(&parent, &name, Mode::from_bits_truncate(0o700)) {
+            Ok(()) => {
+                let staging = match openat(&parent, &name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+                    Ok(staging) => staging,
+                    Err(error) => {
+                        let _ = rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR);
+                        return Err(error.into());
+                    }
+                };
+                let stat = rustix::fs::fstat(&staging)?;
+                if stat.st_mode & 0o170777 != 0o040700 || stat.st_uid != getuid().as_raw() {
+                    let _ = rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "the private staging directory was replaced before it could be used",
+                    ));
+                }
+                return Ok((parent, staging, name));
+            }
+            Err(error) if error == rustix::io::Errno::EXIST => continue,
+            Err(error) => return Err(error.into()),
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not create a private temporary directory"))
+}
+
+/// Removes the staging directory entry through the pinned parent descriptor when it still names
+/// the pinned directory; a replaced or symlinked name is left untouched.
+#[cfg(target_os = "linux")]
+fn remove_private_staging(parent: &std::os::fd::OwnedFd, name: &str, staging: &std::os::fd::OwnedFd) {
+    use rustix::fs::{AtFlags, fstat, statat, unlinkat};
+    let (Ok(opened), Ok(named)) = (fstat(staging), statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)) else { return };
+    if named.st_dev == opened.st_dev && named.st_ino == opened.st_ino && named.st_mode & 0o170000 == 0o040000 {
+        let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+    }
+}
+
+/// Removes the temporary workbook through the pinned staging descriptor, then removes the staging
+/// directory when its name still resolves to it.
+#[cfg(target_os = "linux")]
+fn discard_private_temporary(staging: &std::os::fd::OwnedFd, parent: &std::os::fd::OwnedFd, name: &str) {
+    let _ = rustix::fs::unlinkat(staging, "out.tmp", rustix::fs::AtFlags::empty());
+    remove_private_staging(parent, name, staging);
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
@@ -455,71 +497,65 @@ fn private_temp_directory(directory: &std::path::Path, file_name: &std::ffi::OsS
 /// never publishes bytes the filesystem has not stored.
 #[cfg(target_os = "linux")]
 fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, statat};
+    use std::os::unix::fs::MetadataExt;
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
     let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
     let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
-    let private_dir = private_temp_directory(directory, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
-    let temporary = private_dir.join("out.tmp");
-    let mut file = match create_temporary(&temporary) {
-        Ok(Some(file)) => file,
-        Ok(None) => {
-            let _ = std::fs::remove_dir(&private_dir);
-            return Err(format!("can't write {path}: temporary file already exists"));
-        }
+    let (parent, staging, staging_name) = open_private_staging(directory, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    let discard = || discard_private_temporary(&staging, &parent, &staging_name);
+    let temp_fd = match openat(
+        &staging,
+        "out.tmp",
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    ) {
+        Ok(file) => file,
         Err(error) => {
-            let _ = std::fs::remove_dir(&private_dir);
+            discard();
             return Err(format!("can't write {path}: {error}"));
         }
     };
+    let mut file = std::fs::File::from(temp_fd);
     let written = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         apply_existing_access(&file, existing.as_ref())?;
         file.sync_all()
     })();
     if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
-        let _ = std::fs::remove_dir(&private_dir);
+        discard();
         return Err(format!("can't write {path}: {error}"));
     }
-    if let Err(error) = ensure_still_ours(&temporary, &file) {
-        let _ = std::fs::remove_file(&temporary);
-        let _ = std::fs::remove_dir(&private_dir);
-        return Err(format!("can't write {path}: {error}"));
-    }
-    // The open directory pins our private temporary directory: this source path resolves to our
-    // verified file even if another user renames or replaces the directory's name in the output
-    // directory before the rename.
-    let dir_file = match std::fs::File::open(&private_dir) {
-        Ok(file) => file,
+    let ours = file.metadata().map_err(|e| {
+        discard();
+        format!("can't write {path}: {e}")
+    })?;
+    let named = match statat(&staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
         Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
-            let _ = std::fs::remove_dir(&private_dir);
+            discard();
             return Err(format!("can't write {path}: {error}"));
         }
     };
-    let source = format!("/proc/self/fd/{}/out.tmp", dir_file.as_raw_fd());
+    if named.st_mode & 0o170000 != 0o100000 || named.st_dev != ours.dev() || named.st_ino != ours.ino() {
+        discard();
+        return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
+    }
     if let Err(error) = verify_destination_policy(target, existing.as_ref()) {
-        let _ = std::fs::remove_file(&temporary);
-        let _ = std::fs::remove_dir(&private_dir);
+        discard();
         return Err(format!("can't write {path}: {error}"));
     }
-    let renamed = std::fs::rename(&source, target);
-    if renamed.is_err() {
-        discard_private_temporary(&temporary, &private_dir);
-    } else {
-        let _ = std::fs::remove_dir(&private_dir);
+    match renameat(&staging, "out.tmp", &parent, file_name) {
+        Ok(()) => {
+            remove_private_staging(&parent, &staging_name, &staging);
+            Ok(())
+        }
+        Err(error) => {
+            discard();
+            Err(format!("can't write {path}: {error}"))
+        }
     }
-    renamed.map_err(|e| format!("can't write {path}: {e}"))
-}
-
-/// Removes the temporary workbook left inside the private directory after a failed publication
-/// attempt, then the directory itself.
-#[cfg(target_os = "linux")]
-fn discard_private_temporary(temporary: &std::path::Path, private_dir: &std::path::Path) {
-    let _ = std::fs::remove_file(temporary);
-    let _ = std::fs::remove_dir(private_dir);
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
@@ -586,7 +622,7 @@ fn unpredictable_bits() -> u64 {
 
 /// Fails when the name `temporary` no longer holds the file this process created, so a link
 /// planted in its place is never renamed over the workbook.
-#[cfg(unix)]
+#[cfg(any(not(target_os = "linux"), test))]
 fn ensure_still_ours(temporary: &std::path::Path, file: &std::fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
@@ -609,7 +645,7 @@ fn ensure_still_ours(_temporary: &std::path::Path, _file: &std::fs::File) -> std
 /// therefore start at `0600` and only ever inherit the target's own permissions. Creation is
 /// exclusive (`create_new`): `Ok(None)` means this attempt's unpredictable name is already taken,
 /// so the caller retries with another one instead of truncating it.
-#[cfg(unix)]
+#[cfg(any(not(target_os = "linux"), test))]
 fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -996,12 +1032,35 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("gridcraft-dax-cleanup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)?;
-        let private_dir = private_temp_directory(&directory, std::ffi::OsStr::new("out.xlsx"))?;
-        let temporary = private_dir.join("out.tmp");
+        let (parent, staging, name) = open_private_staging(&directory, std::ffi::OsStr::new("out.xlsx"))?;
+        let temporary = directory.join(&name).join("out.tmp");
         std::fs::write(&temporary, b"data")?;
-        discard_private_temporary(&temporary, &private_dir);
+        discard_private_temporary(&staging, &parent, &name);
         assert!(!temporary.exists(), "the temporary workbook is removed");
-        assert!(!private_dir.exists(), "the private directory is removed once empty");
+        assert!(!directory.join(&name).exists(), "the private directory is removed once empty");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staging_cleanup_does_not_follow_a_replaced_staging_name() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-cleanup-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let (parent, staging, name) = open_private_staging(&directory, std::ffi::OsStr::new("out.xlsx"))?;
+        let original = directory.join(&name);
+        std::fs::write(original.join("out.tmp"), b"ours")?;
+        let moved = directory.join("moved");
+        std::fs::rename(&original, &moved)?;
+        let victim = directory.join("victim");
+        std::fs::create_dir_all(&victim)?;
+        std::fs::write(victim.join("out.tmp"), b"victim")?;
+        std::os::unix::fs::symlink(&victim, &original)?;
+        discard_private_temporary(&staging, &parent, &name);
+        assert!(!moved.join("out.tmp").exists(), "our pinned temporary file is removed");
+        assert_eq!(std::fs::read(victim.join("out.tmp"))?, b"victim", "the symlink's target is untouched");
+        assert!(std::fs::symlink_metadata(&original)?.file_type().is_symlink(), "the replaced directory entry is not followed");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
