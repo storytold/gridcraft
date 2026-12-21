@@ -62,6 +62,10 @@ struct Open {
     for_assign: bool,
     /// The `in`/`of` separator has already been seen in this `for` header.
     for_separator: bool,
+    /// The header is still reading its binding, and how deep a destructuring pattern is open.
+    binding_start: bool,
+    binding_depth: u16,
+    binding_done: bool,
 }
 
 struct Scan {
@@ -92,8 +96,6 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
-    /// The identifier that ended before `word`.
-    prev_word: String,
     /// `word` follows a `.`, so it is a property name and never an expression keyword.
     word_property: bool,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -156,7 +158,6 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         word_ends_expression: false,
         for_headers: 0,
         for_open: Vec::new(),
-        prev_word: String::new(),
         statement_start: true,
         saw_code: false,
     };
@@ -187,20 +188,33 @@ impl Scan {
         if word == "function" && !self.word_property {
             self.pending_function = Some(self.statement_start || (self.word_newline && self.word_ends_expression));
         }
-        let binding_of = word == "of" && matches!(self.prev_word.as_str(), "const" | "let" | "var");
-        if !self.word_property
-            && !binding_of
-            && matches!(word.as_str(), "in" | "of")
-            && let Some(open) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
-            && !open.for_assign
-            && !open.for_separator
-        {
-            open.for_separator = true;
+        if let Some(open) = self.for_open.last().and_then(|i| self.open.get_mut(*i)) {
+            if std::env::var_os("SYNTAX_DEBUG").is_some() && matches!(word.as_str(), "of" | "const" | "in") {
+                eprintln!(
+                    "word={word} prop={} start={} done={} depth={} assign={} sep={}",
+                    self.word_property, open.binding_start, open.binding_done, open.binding_depth, open.for_assign, open.for_separator
+                );
+            }
+            let declaration_keyword = !self.word_property && matches!(word.as_str(), "const" | "let" | "var");
+            if !(matches!(word.as_str(), "for" | "const" | "let" | "var") && !self.word_property && open.binding_start && open.binding_depth == 0) {
+                if open.binding_start && open.binding_depth == 0 {
+                    // The first binding identifier (which may itself be named `of`).
+                    open.binding_start = false;
+                    open.binding_done = true;
+                } else if !self.word_property
+                    && matches!(word.as_str(), "in" | "of")
+                    && open.binding_done
+                    && open.binding_depth == 0
+                    && !open.for_assign
+                    && !open.for_separator
+                {
+                    open.for_separator = true;
+                }
+            }
         }
         if !matches!(word.as_str(), "export" | "default" | "async") {
             self.statement_start = false;
         }
-        self.prev_word = word;
     }
 
     fn note(&mut self, c: char) {
@@ -332,6 +346,9 @@ impl Scan {
                             function_decl: None,
                             for_assign: false,
                             for_separator: false,
+                            binding_start: false,
+                            binding_depth: 0,
+                            binding_done: false,
                         });
                         self.mode = Mode::Normal;
                         self.note('{');
@@ -438,6 +455,15 @@ impl Scan {
                 if for_header {
                     self.for_headers += 1;
                     self.for_open.push(self.open.len());
+                } else if matches!(c, '[' | '{')
+                    && let Some(header) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
+                {
+                    if header.binding_start && header.binding_depth == 0 {
+                        header.binding_start = false;
+                        header.binding_depth = 1;
+                    } else if header.binding_depth > 0 {
+                        header.binding_depth += 1;
+                    }
                 }
                 self.open.push(Open {
                     ch: c,
@@ -451,6 +477,9 @@ impl Scan {
                     function_decl,
                     for_assign: false,
                     for_separator: false,
+                    binding_start: for_header,
+                    binding_depth: 0,
+                    binding_done: false,
                 });
                 self.saw_code = true;
                 self.note(c);
@@ -500,6 +529,14 @@ impl Scan {
         if top.for_header {
             self.for_headers = self.for_headers.saturating_sub(1);
             self.for_open.pop();
+        } else if matches!(c, ']' | '}')
+            && let Some(header) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
+            && header.binding_depth > 0
+        {
+            header.binding_depth -= 1;
+            if header.binding_depth == 0 {
+                header.binding_done = true;
+            }
         }
         self.after_function = if c == ')' { top.function_decl } else { None };
         if c == '}' {
@@ -623,6 +660,9 @@ mod tests {
         assert!(check("function main(){ const f =\nfunction g() {} / 2; }").is_ok());
         // A binding named `of` is not the separator; the second `of` is.
         assert!(check("function main(){ for (const of of /\"/.exec(\"x\") || []) {} }").is_ok());
+        // A property named `const`, an empty binding pattern, and a destructured `of`.
+        assert!(check("function main(){ for (obj.const of [of / 2]) {} }").is_ok());
+        assert!(check("function main(){ for (const [] of [[of / 2]]) {} }").is_ok());
         // An object initializer closes an expression, so the next line's function is a declaration.
         assert!(check("const x = {}\nfunction main() {}\n/\"/.test(\"x\");").is_ok());
     }
