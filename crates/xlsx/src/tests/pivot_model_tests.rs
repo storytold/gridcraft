@@ -924,6 +924,33 @@ fn a_column_measure_suffix_is_not_part_of_the_member_label() {
 }
 
 #[test]
+fn overlapping_measure_suffixes_strip_only_the_physical_columns_measure() {
+    let mut spec = spec();
+    spec.measures.push(ModelPivotMeasure {
+        table: "Sales".into(),
+        name: "Hardware | Amount".into(),
+        formula: "SUM(Sales[Amount])".into(),
+        number_format: None,
+    });
+    spec.values.push(ModelPivotValue { measure: "Hardware | Amount".into(), caption: "Hardware | Amount".into(), number_format: None });
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.column_fields = vec![field("Products", "Category"), field("Customers", "Segment")];
+    spec.column_members = vec![vec![ModelPivotScalar::Text("US".into())], vec![ModelPivotScalar::Text("Hardware".into())]];
+    spec.filters.clear();
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("US | Hardware | Amount"), Value::text("US | Hardware | Hardware | Amount")],
+        vec![Value::text("East"), Value::number(10.0), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<colItems count=\"2\">").nth(1).expect("two physical columns").split("</colItems>").next().expect("col items end");
+    assert!(body.contains("<i i=\"0\"><x/><x v=\"0\"/></i>"), "both column fields resolve US and Hardware: {body}");
+    assert!(body.contains("<i i=\"1\"><x v=\"0\"/><x v=\"0\"/></i>"), "both column fields resolve US and Hardware: {body}");
+}
+
+#[test]
 fn an_empty_column_header_keeps_its_physical_position() {
     let mut spec = spec();
     spec.measures.push(ModelPivotMeasure {

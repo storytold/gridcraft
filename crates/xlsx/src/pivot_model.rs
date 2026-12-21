@@ -1157,15 +1157,12 @@ fn report_label(value: Option<&Value>) -> Option<String> {
     value.to_text().ok().map(|text| text.trim().to_string())
 }
 
-/// Removes the renderer's ` | <measure>` suffix from a column header when several measures make it
-/// part of the physical header rather than a literal member name.
-fn strip_measure_suffix(label: &str, values: &[ModelPivotValue]) -> String {
-    if values.len() <= 1 {
-        return label.to_string();
-    }
-    let best = values
-        .iter()
-        .flat_map(|value| [value.caption.trim(), value.measure.trim()])
+/// Removes the physical column's ` | <measure>` suffix from a column header when several measures
+/// make it part of the physical header rather than a literal member name.
+fn strip_measure_suffix(label: &str, value: Option<&ModelPivotValue>) -> String {
+    let Some(value) = value else { return label.to_string() };
+    let best = [value.caption.trim(), value.measure.trim()]
+        .into_iter()
         .filter(|suffix| !suffix.is_empty())
         .filter_map(|suffix| {
             let suffix = format!(" | {suffix}");
@@ -1430,8 +1427,10 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
                 header
                     .iter()
                     .skip(offsets.data_col)
-                    .map(|value| {
-                        let label = report_label(Some(value)).map(|label| strip_measure_suffix(&label, &spec.values));
+                    .enumerate()
+                    .map(|(column, cell)| {
+                        let value = (spec.values.len() > 1).then(|| &spec.values[column % spec.values.len()]);
+                        let label = report_label(Some(cell)).map(|label| strip_measure_suffix(&label, value));
                         vec![label; col_x.len()]
                     })
                     .collect()
