@@ -1047,10 +1047,13 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize, taper: Op
                         continue;
                     }
                     if let Some((pressure, width)) = taper {
-                        let w0 = ink_pressure(pressure, out[pos - 1], total) * width;
-                        let w1 = ink_pressure(pressure, idx, total) * width;
-                        let w2 = ink_pressure(pressure, out[pos + 1], total) * width;
-                        let t = (idx.saturating_sub(out[pos - 1])) as f32 / (out[pos + 1].saturating_sub(out[pos - 1])) as f32;
+                        let w0 = (ink_pressure(pressure, out[pos - 1], total) * width).max(1.0);
+                        let w1 = (ink_pressure(pressure, idx, total) * width).max(1.0);
+                        let w2 = (ink_pressure(pressure, out[pos + 1], total) * width).max(1.0);
+                        let (p0, p1, p2) = (pts[out[pos - 1]], pts[idx], pts[out[pos + 1]]);
+                        let ab = p2 - p0;
+                        let ab2 = ab.length_sq();
+                        let t = if ab2 > 0.0 { ((p1 - p0).dot(ab) / ab2).clamp(0.0, 1.0) } else { 0.0 };
                         if (w1 - (w0 + (w2 - w0) * t)).abs() > PAINT_TOLERANCE {
                             continue;
                         }
