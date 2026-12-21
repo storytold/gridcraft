@@ -33,6 +33,16 @@ impl SheetApp {
         {
             return Err("Save or discard the module edits in the Visual Basic editor before closing this workbook.".into());
         }
+        if id == "file.open"
+            && !self.chat_composer.draft.trim().is_empty()
+            && self.session.documents().len() == 1
+            && self
+                .session
+                .active()
+                .is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
+        {
+            return Err("The chat draft in the blank workbook would be lost. Send or discard it before opening a file.".into());
+        }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
