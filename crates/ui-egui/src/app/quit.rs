@@ -87,13 +87,10 @@ impl SheetApp {
         match answer {
             SaveAnswer::Cancel => {}
             SaveAnswer::DontSave => {
-                // A script draft is not a workbook change: a forced document close would discard
-                // it without this (or a later) question.
-                if self.has_script_draft() {
-                    if let Some(window) = self.parked_window_with_script_draft() {
-                        self.show_script_draft_window(window);
-                    }
-                    self.alert("Save or discard the Office Scripts draft before closing.".into());
+                // A script draft is not a workbook change: the forced close must refuse only a
+                // draft in the workbook being closed, not an unrelated parked window's.
+                if let Some(message) = crate::window_ui::draft_blocks_close(self, "file.close", &json!({"document": true})) {
+                    self.alert(message);
                     return false;
                 }
                 self.run_or_alert("file.close", json!({"force": true, "document": true}));
