@@ -906,12 +906,13 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
         // user unhid while a retained filter excluded them stay visible.
         let mut visible: Vec<u32> =
             cx.wb.sheet(sheet).map(|sh| sh.rows.iter().filter(|(_, i)| !i.hidden).map(|(&r, _)| r).collect()).unwrap_or_default();
+        let mut seen: std::collections::HashSet<u32> = visible.iter().copied().collect();
         // A row with no `LineInfo` entry is implicitly visible; include the cleared filter's rows
         // so a retained table cannot re-hide a row the user can see.
         if let Some(range) = range {
             let sh = cx.wb.sheet(sheet);
             for row in range.start.row.saturating_add(1)..=range.end.row {
-                if sh.is_some_and(|sh| sh.rows.get(&row).is_none_or(|i| !i.hidden)) && !visible.contains(&row) {
+                if sh.is_some_and(|sh| sh.rows.get(&row).is_none_or(|i| !i.hidden)) && seen.insert(row) {
                     visible.push(row);
                 }
             }
