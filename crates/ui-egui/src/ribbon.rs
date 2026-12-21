@@ -64,12 +64,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     if CONTEXTUAL_TABS.contains(&app.ui.ribbon_tab.as_str()) && !contextual_tabs(app).contains(&app.ui.ribbon_tab.as_str()) {
         app.ui.ribbon_tab = "Home".to_string();
     }
-    let card_h = if app.ui.ribbon_tab == "Format" { FORMAT_CARD_H } else { CARD_H };
-    let h = if collapsed { 34.0 } else { 34.0 + card_h + 4.0 };
-    egui::Panel::top("ribbon")
-        .exact_size(h)
-        .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }))
-        .show(ui, |ui| {
+    egui::Panel::top("ribbon").frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 })).show(
+        ui,
+        |ui| {
             // Tabs row.
             let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
@@ -129,6 +126,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             // Ribbon card. The row above it can be wider than a narrow window, so the card is kept
             // within the window (with the margin it has on the left), or its right scroll arrow
             // would be drawn off screen.
+            // The tab click above may have changed the card height in this same frame.
+            let card_h = if app.ui.ribbon_tab == "Format" { FORMAT_CARD_H } else { CARD_H };
             let left = ui.cursor().min.x;
             let screen = ui.ctx().content_rect();
             let fits = (screen.right() - left - (left - screen.left()).max(0.0)).max(0.0);
@@ -177,7 +176,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 });
                 scroll_arrows(ui, &t, tab.as_str(), scroll);
             });
-        });
+        },
+    );
 }
 
 /// How much of the active tab's groups the ribbon card shows, recorded each frame for the scroll

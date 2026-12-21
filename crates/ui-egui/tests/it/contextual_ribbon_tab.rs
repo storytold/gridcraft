@@ -485,10 +485,7 @@ fn select_current_selection(h: &mut Harness, label: &str) {
         .expect("the Current Selection combo starts on the chart area")
         .click();
     h.run_steps(3);
-    h.get_all_by_role_and_label(Role::Button, label)
-        .find(|node| node.rect().top() < 200.0)
-        .unwrap_or_else(|| panic!("Current Selection offers {label}"))
-        .click_accesskit();
+    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("Current Selection offers {label}")).click_accesskit();
     h.run_steps(3);
 }
 
@@ -529,7 +526,7 @@ fn resetting_data_labels_clears_styles_but_keeps_content_settings() {
     session
         .execute(
             "chart.set",
-            json!({"chart": id, "format": {
+            json!({"chart": id, "dataLabels": true, "format": {
                 "data_label_options": {
                     "show_category_name": true,
                     "position": "above",
@@ -622,8 +619,8 @@ fn format_style_groups_use_excel_tile_and_row_geometry() {
     assert!((launcher.top() - fill.top() - 98.0).abs() < 0.5, "the launcher sits in the fourth row");
 
     // WordArt Styles: the inline A tiles are 70 px; the rows are 60/60/50 px wide and 30 px tall.
-    let a = button_rect(&h, "Fill: Black, Text 1; Shadow");
-    let a2 = button_rect(&h, "Fill: Blue, Accent 1; Shadow");
+    let a = button_rect(&h, "Text Fill: Black, Text 1");
+    let a2 = button_rect(&h, "Text Fill: Blue, Accent 1");
     assert!((a.width() - 70.0).abs() < 0.5 && (a.height() - 70.0).abs() < 0.5, "a 70x70 A tile: {a:?}");
     assert!((a2.left() - a.right()).abs() < 0.5, "A tiles sit side by side: {a:?} {a2:?}");
     let text_fill = split_rect(&h, "Text Fill");
