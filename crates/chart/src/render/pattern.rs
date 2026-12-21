@@ -27,14 +27,8 @@ const EPS: f32 = 1e-4;
 /// A foreground motif in tile coordinates.
 #[derive(Clone)]
 enum Motif {
-    Line {
-        a: [f32; 2],
-        b: [f32; 2],
-        width: f32,
-    },
+    Line { a: [f32; 2], b: [f32; 2], width: f32 },
     Fill(Vec<[f32; 2]>),
-    /// A hole punched in a `Fill`: painted in the pattern's background colour afterwards.
-    BackFill(Vec<[f32; 2]>),
 }
 
 /// One generator: tile size, tile overshoot of the motifs, and the motifs inside a tile.
@@ -59,7 +53,6 @@ impl Spec {
             .map(|m| match m {
                 Motif::Line { a, b, width } => Motif::Line { a: at(*a), b: at(*b), width: width * s },
                 Motif::Fill(pts) => Motif::Fill(pts.iter().copied().map(at).collect()),
-                Motif::BackFill(pts) => Motif::BackFill(pts.iter().copied().map(at).collect()),
             })
             .collect();
         Spec { tw: self.tw * s, th: self.th * s, margin: self.margin * s, motifs }
@@ -229,10 +222,6 @@ fn dot_motif(cx: f32, cy: f32, r: f32) -> Motif {
     Motif::Fill(octagon(cx, cy, r))
 }
 
-fn hole_motif(cx: f32, cy: f32, r: f32) -> Motif {
-    Motif::BackFill(octagon(cx, cy, r))
-}
-
 /// A dot lattice whose foreground covers about `percent` of the surface, as DrawingML defines the
 /// `pct*` presets. Up to 50% a single dot per tile reaches the target; denser presets paint the
 /// tile and punch a background hole, because dots that large would merge into a solid field.
@@ -243,8 +232,18 @@ fn dots(tile: f32, percent: f32) -> Spec {
         Spec { tw: tile, th: tile, margin: r + 1.0, motifs: vec![dot_motif(tile / 2.0, tile / 2.0, r)] }
     } else {
         let hole = (((100.0 - percent) / 100.0 * tile * tile) / OCTAGON).sqrt();
-        let square = vec![[0.0, 0.0], [tile, 0.0], [tile, tile], [0.0, tile]];
-        Spec { tw: tile, th: tile, margin: 1.0, motifs: vec![Motif::Fill(square), hole_motif(tile / 2.0, tile / 2.0, hole)] }
+        // The hole must be absent geometry, not a transparent repaint over an opaque tile: a
+        // transparent background source-over leaves the foreground color intact. Four bands
+        // leave an inscribed square hole, close to the octagonal native hole.
+        let half = (hole * (std::f32::consts::PI / 8.0).cos()).min(tile * 0.5);
+        let c = tile / 2.0;
+        let bands = vec![
+            vec![[0.0, 0.0], [tile, 0.0], [tile, c - half], [0.0, c - half]],
+            vec![[0.0, c + half], [tile, c + half], [tile, tile], [0.0, tile]],
+            vec![[0.0, c - half], [c - half, c - half], [c - half, c + half], [0.0, c + half]],
+            vec![[c + half, c - half], [tile, c - half], [tile, c + half], [c + half, c + half]],
+        ];
+        Spec { tw: tile, th: tile, margin: 1.0, motifs: bands.into_iter().map(Motif::Fill).collect() }
     }
 }
 
@@ -597,26 +596,6 @@ fn tile_motifs(
                             let clipped = clip_to(piece, &pts);
                             if clipped.len() >= 3 {
                                 out.push(Prim::Polygon { pts: clipped, fill: pattern.foreground, stroke: None });
-                                if out.len() - base >= MAX_PATTERN_PRIMS {
-                                    return false;
-                                }
-                            }
-                        }
-                    }
-                    Motif::BackFill(tile) => {
-                        let pts: Vec<[f32; 2]> = tile.iter().map(|p| translate(*p, tx, ty)).collect();
-                        let Some(mb) = bounds(&pts) else { continue };
-                        for (piece, pb) in pieces.iter().zip(piece_bounds) {
-                            *tests += 1;
-                            if *tests > MAX_PATTERN_TESTS {
-                                return false;
-                            }
-                            if !mb.overlaps(*pb) {
-                                continue;
-                            }
-                            let clipped = clip_to(piece, &pts);
-                            if clipped.len() >= 3 {
-                                out.push(Prim::Polygon { pts: clipped, fill: pattern.background, stroke: None });
                                 if out.len() - base >= MAX_PATTERN_PRIMS {
                                     return false;
                                 }
