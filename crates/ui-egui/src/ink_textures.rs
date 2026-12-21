@@ -490,9 +490,21 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
             mesh.indices.extend_from_slice(&[a, b, c]);
         }
     };
+    let segments = pts.len().saturating_sub(1);
+    let mut next_dir = vec![egui::Vec2::X; segments];
+    let mut carry = egui::Vec2::X;
+    for i in (0..segments).rev() {
+        let seg = pts[i + 1] - pts[i];
+        let l = seg.length();
+        if l.is_finite() && l > 1e-6 {
+            carry = seg / l;
+        }
+        next_dir[i] = carry;
+    }
+    let mut last_dir: Option<egui::Vec2> = None;
     let mut along = 0.0f32;
-    let mut prev_end: Option<(Pos2, u32, u32, egui::Vec2, f32, egui::Vec2)> = None;
-    for i in 0..pts.len() - 1 {
+    let mut prev_end: Option<(Pos2, u32, u32, egui::Vec2, f32, f32, egui::Vec2)> = None;
+    for i in 0..segments {
         let (p0, p1) = (pts[i], pts[i + 1]);
         let seg = p1 - p0;
         let len = seg.length();
@@ -504,10 +516,13 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         let u0 = start / tile;
         let u1 = end / tile;
         along += len;
-        if len <= 1e-6 {
-            continue;
-        }
-        let dir = seg / len;
+        let dir = if len > 1e-6 {
+            let d = seg / len;
+            last_dir = Some(d);
+            d
+        } else {
+            last_dir.unwrap_or(next_dir[i])
+        };
         let normal = egui::vec2(-dir.y, dir.x);
         let (half0, half1) = (half(width_at(i)), half(width_at(i + 1)));
         let (l0, r0) = (p0 + normal * half0, p0 - normal * half0);
@@ -517,19 +532,22 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         mesh.vertices.push(egui::epaint::Vertex { pos: r0, uv: egui::pos2(u0, across_repeats), color: tint });
         mesh.vertices.push(egui::epaint::Vertex { pos: l1, uv: egui::pos2(u1, 0.0), color: tint });
         mesh.vertices.push(egui::epaint::Vertex { pos: r1, uv: egui::pos2(u1, across_repeats), color: tint });
-        if let Some((prev_pos, prev_l, prev_r, prev_n, prev_h, prev_dir)) = prev_end
+        if len <= 1e-6 {
+            continue;
+        }
+        if let Some((prev_pos, prev_l, prev_r, prev_n, prev_h, prev_len, prev_dir)) = prev_end
             && (prev_pos - p0).length() <= 1e-4
         {
             let dot = prev_dir.dot(dir);
             let cross = prev_dir.x * dir.y - prev_dir.y * dir.x;
-            if dot < -0.2 {
-                // Near reversal: pinch the join to the path, preserving both terminal widths.
-                for idx in [prev_l, prev_r, base, base + 1] {
-                    mesh.vertices[idx as usize].pos = p0;
-                }
-            } else if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
+            if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
                 let h = (prev_h + half0) * 0.5;
-                let m = (prev_n + normal) / (1.0 + dot) * h;
+                let mut m = (prev_n + normal) / (1.0 + dot) * h;
+                let max_len = 0.5 * prev_len.min(len);
+                let m_len = m.length();
+                if m_len.is_finite() && m_len > max_len && max_len > 0.0 {
+                    m = m / m_len * max_len;
+                }
                 let inner = if cross > 0.0 { p0 + m } else { p0 - m };
                 let (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next) =
                     if cross > 0.0 { (prev_l, prev_r, base, base + 1) } else { (prev_r, prev_l, base + 1, base) };
@@ -540,7 +558,7 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         }
         push_tri(&mut mesh, base, base + 1, base + 2);
         push_tri(&mut mesh, base + 2, base + 1, base + 3);
-        prev_end = Some((p1, base + 2, base + 3, normal, half1, dir));
+        prev_end = Some((p1, base + 2, base + 3, normal, half1, len, dir));
     }
     // Shared join vertices may move after a triangle was appended; settle every winding now.
     let mut t = 0;
