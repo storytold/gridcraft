@@ -1708,6 +1708,48 @@ fn paste_unmerged_cells_removes_fully_covered_destination_merge() {
     assert_eq!(v(&special, "E1"), Value::number(20.0));
 }
 
+/// A merge is not a border: All except Borders carries a source merge over as All does, over a
+/// destination merge the source covers.
+#[test]
+fn all_except_borders_carries_a_source_merge_like_all() {
+    for what in ["all", "allExceptBorders"] {
+        let mut special = s();
+        special.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+        special.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+        special.execute("cell.set", json!({"cell": "D1", "input": "777"})).unwrap();
+        special.execute("home.mergeCells", json!({"range": "D1:E1"})).unwrap();
+        special.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+        special.execute("edit.pasteSpecial", json!({"at": "D1", "what": what})).unwrap();
+
+        let sh = special.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.merges, vec![gridcraft_core::RangeRef::parse("D1:E1").unwrap()], "{what}: the source merge lands on the destination");
+        assert_eq!(v(&special, "D1"), Value::number(10.0), "{what}");
+    }
+}
+
+/// Pasting a row down a filtered selection writes only the visible rows, so a merge on a row the
+/// filter hides stays, and a merge on a visible row the paste covers goes.
+#[test]
+fn filtered_paste_keeps_merges_on_hidden_rows() {
+    let mut s = s();
+    let rows = [["Name", "Status"], ["John", "Active"], ["Mary", "Inactive"], ["David", "Active"], ["Sarah", "Inactive"], ["Michael", "Active"]];
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A3:B3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A4:B4"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Active"]})).unwrap();
+
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.merges, vec![gridcraft_core::RangeRef::parse("A3:B3").unwrap()], "the hidden row keeps its merge");
+    assert_eq!(v(&s, "A3"), Value::from("Mary"), "the hidden row is not written");
+    assert_eq!(v(&s, "A4"), Value::from("Name"), "the visible row is written");
+}
+
 #[test]
 fn copy_paste_shifts_formulas() {
     let mut s = s();

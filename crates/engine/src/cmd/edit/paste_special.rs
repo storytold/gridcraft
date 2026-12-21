@@ -414,8 +414,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }
+        // A merge is not a border, so All except Borders moves covered destination merges like All.
+        // Only the rows the paste writes count: merges on rows a filter hides are left alone.
         if matches!(what, What::All | What::AllExceptBorders | What::Formats) {
-            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !pasted.contains_range(m));
+            let written = without_rows(pasted, &skip_rows);
+            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !written.iter().any(|r| r.contains_range(m)));
         }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
@@ -433,7 +436,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         // Merged areas inside the copied block travel with it.
-        if matches!(what, What::All | What::Formats) && !transpose {
+        if matches!(what, What::All | What::AllExceptBorders | What::Formats) && !transpose {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
             for m in merges {
                 let dr = at.row as i64 - src.start.row as i64;
