@@ -337,7 +337,7 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
     fields
 }
 
-fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
+fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem, calculated_fields: &[PivotCalcField]) {
     let find = find_db_field;
     let groupable = |f: &CField| {
         let s = &f.stats;
@@ -388,7 +388,8 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
             let caption = group_caption(*by);
             let mut n = caption.to_string();
             let mut i = 2;
-            while fields.iter().any(|f| same(&f.name, &n)) {
+            // Calculation names are fixed by their formulas and selected values.
+            while fields.iter().any(|f| same(&f.name, &n)) || calculated_fields.iter().any(|f| same(&f.name, &n)) {
                 n = format!("{caption}{i}");
                 i += 1;
             }
@@ -440,7 +441,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
     // takes the finest grouping and coarser ones become extra (non-database) fields chained
     // through `par`, as Excel lays them out.
     let axis: Vec<&PivotField> = pt.rows.iter().chain(pt.columns.iter()).collect();
-    group_cache_fields(&mut fields, &axis, wb.date_system);
+    group_cache_fields(&mut fields, &axis, wb.date_system, &pt.calculated_fields);
     let mut axis_map: Vec<Option<usize>> = Vec::with_capacity(axis.len());
     for pf in &axis {
         let Some(b) = find(&fields, &pf.source_col) else {

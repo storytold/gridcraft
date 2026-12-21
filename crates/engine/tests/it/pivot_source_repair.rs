@@ -263,6 +263,52 @@ fn repair_preserves_calculated_values_and_their_dependencies() {
     assert_eq!(value(&s, "I6"), Value::Number(42.0));
 }
 
+/// Preserve calculated fields whose names overlap generated date grouping names in XLSX.
+#[test]
+fn repaired_calculated_value_survives_xlsx_date_group_name_collision() {
+    use gridcraft_engine::model::{PivotDateGroup, PivotValueOrigin};
+
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Date", "Amount"], [45000, 17], [45366, 23]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "I1", "values": [["Date", "Amount"], [45000, 19], [45366, 25]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!$A$1:$B$3", "destination": "Sheet1!D6", "name": "DateRepair",
+            "rows": [{"field": "Date", "group": "months"}], "values": ["Amount"]
+        }),
+    )
+    .unwrap();
+    // Seed a two-level date hierarchy, then import it from XLSX before repairing it.
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let pt = &mut wb.sheet_mut(0).unwrap().pivots[0];
+    let mut years = pt.rows[0].clone();
+    years.date_group = PivotDateGroup::Years;
+    pt.rows.insert(0, years);
+    let mut s = reopen(&mut s);
+    s.execute("pivot.calculatedField", json!({"pivot": "DateRepair", "name": "Years", "formula": "=Amount*2"})).unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot": "DateRepair", "name": "yEaRs2", "formula": "=Years*2", "values": false})).unwrap();
+
+    let replacement = "Sheet1!$I$1:$J$3";
+    let repair = s.execute("pivot.changeSource", json!({"pivot": "DateRepair", "source": replacement})).unwrap();
+    assert_eq!(repair["dropped"], json!([]));
+    let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    let definitions = pt.calculated_fields.clone();
+    let total = pt.last_range.unwrap().end.a1();
+    assert_eq!(value(&s, &total), Value::Number(88.0));
+
+    let mut s = reopen(&mut s);
+    let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(pt.calculated_fields, definitions, "the export must keep both formulas, including the suffixed name");
+    assert!(pt.values.iter().any(|field| field.source_col == "Years" && field.origin == PivotValueOrigin::Calculated));
+    assert_eq!(pt.rows.iter().map(|field| field.date_group).collect::<Vec<_>>(), [PivotDateGroup::Years, PivotDateGroup::Months]);
+    assert_eq!(pivot_source(&s, "DateRepair"), replacement);
+    s.execute("cell.set", json!({"cell": "J2", "input": "23"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "DateRepair"})).unwrap();
+    assert_eq!(value(&s, &total), Value::Number(96.0));
+}
+
 /// Reject replacement headers that shadow calculated fields, or break their dependencies.
 #[test]
 fn repair_rejects_calculated_field_collisions_and_invalid_dependencies_atomically() {
