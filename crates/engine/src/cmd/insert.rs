@@ -271,14 +271,21 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     if [f.legend_position, f.trendline_label_position].into_iter().flatten().flatten().any(|n| !n.is_finite() || !(0.0..=1.0).contains(&n)) {
         return Err(bad(cmd, "Chart annotation positions must be between 0 and 1"));
     }
+    let text_ok = |t: &gridcraft_model::ChartTextFormat| {
+        !t.size.is_some_and(|n| !n.is_finite() || !(1.0..=144.0).contains(&n)) && !t.name.as_ref().is_some_and(|n| n.len() > 256)
+    };
+    let labels_ok =
+        f.data_label_options.as_ref().is_none_or(|options| text_ok(&options.text) && options.points.values().all(|point| text_ok(&point.text)));
+    let series_labels_ok = f.series.values().all(|series| series.label_points.values().all(|point| text_ok(&point.text)));
     if f.text.len() > 16
         || f.text.iter().any(|(role, t)| {
             !matches!(
                 role.as_str(),
                 "chart" | "title" | "legend" | "x_axis" | "y_axis" | "x_axis_title" | "y_axis_title" | "data_labels" | "trendline"
-            ) || t.size.is_some_and(|n| !n.is_finite() || !(1.0..=144.0).contains(&n))
-                || t.name.as_ref().is_some_and(|n| n.len() > 256)
+            ) || !text_ok(t)
         })
+        || !labels_ok
+        || !series_labels_ok
     {
         return Err(bad(cmd, "Invalid chart text format"));
     }
