@@ -320,6 +320,20 @@ impl SheetApp {
                 Ok(json!({"on": self.ui.edit_directly_in_cells}))
             }
             "options.agents" => self.agents_option(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "options.showStartScreen" => {
+                if gridcraft_engine::file_access::current().is_some() {
+                    return Some(Err("agents can't change the start screen preference".into()));
+                }
+                self.ui.show_start_screen = match p.get("on") {
+                    Some(v) => match v.as_bool() {
+                        Some(on) => on,
+                        None => return Some(Err("`on` must be a boolean".into())),
+                    },
+                    None => !self.ui.show_start_screen,
+                };
+                Ok(json!({"on": self.ui.show_start_screen}))
+            }
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);
                 Ok(json!({"on": self.ui.highlight_active_row}))
