@@ -28,7 +28,7 @@ pub(super) struct PicCache {
     bytes: u64,
     /// Laid-out charts (with their [`chart_cost`](super::chart_cost)) keyed by (sheet, chart),
     /// rendered once however many pages they touch. Only charts that can still be drawn are kept.
-    pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize)>,
+    pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize, u64)>,
     /// Charts too big for what was left of the budget: never drawn, so not rendered again.
     pub(super) rejected_charts: std::collections::HashSet<(usize, usize)>,
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
@@ -38,12 +38,16 @@ pub(super) struct PicCache {
     fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
     /// Bytes of pixels in `fallbacks`.
     fallback_bytes: u64,
+    /// Encoded image payloads retained by `charts`, charged when a drawing is cached.
+    chart_image_bytes: u64,
 }
 
 /// Document-level bounds for the raster chart fallback: at most sixteen bitmaps and 64 MiB, so a
 /// rejected chart cannot be re-rendered and re-rasterised without bound across pages.
 const MAX_CHART_FALLBACKS: usize = 16;
 const MAX_FALLBACK_BYTES: u64 = 64 * 1024 * 1024;
+/// Encoded effect pictures (glow/shadow/soft-edge rasters) the regular chart cache may retain.
+const MAX_CHART_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 impl PicCache {
     /// The decoded picture for `key`, running `decode` the first time. A failed decode is
@@ -90,20 +94,30 @@ impl PicCache {
         if self.rejected_charts.contains(&key) {
             return None;
         }
-        let (prims, cost) = match self.charts.remove(&key) {
+        let (prims, cost, image_bytes) = match self.charts.remove(&key) {
             Some(cached) => cached,
             None => {
                 let prims = render();
                 let cost = super::chart_cost(&prims);
-                (prims, cost)
+                let image_bytes: u64 = prims
+                    .iter()
+                    .filter_map(|p| match p {
+                        gridcraft_chart::Prim::Image { data, .. } => Some(data.len() as u64),
+                        _ => None,
+                    })
+                    .sum();
+                (prims, cost, image_bytes)
             }
         };
-        if self.chart_prims.saturating_add(cost) > super::MAX_CHART_PRIMS {
+        if self.chart_prims.saturating_add(cost) > super::MAX_CHART_PRIMS
+            || self.chart_image_bytes.saturating_add(image_bytes) > MAX_CHART_IMAGE_BYTES
+        {
             self.rejected_charts.insert(key);
             return None;
         }
         self.chart_prims += cost;
-        Some(&self.charts.entry(key).or_insert((prims, cost)).0)
+        self.chart_image_bytes += image_bytes;
+        Some(&self.charts.entry(key).or_insert((prims, cost, image_bytes)).0)
     }
 }
 
