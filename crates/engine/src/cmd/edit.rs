@@ -192,6 +192,9 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 // ---------------------------------------------------------------- history
 
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
+    if crate::collab::room_undo(s, false).is_some() {
+        return Err(EngineError::Disabled("edit.undo".into(), "undo in a live session goes through the room history".into()));
+    }
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
     let d = s.doc_mut()?;
     let mut label = String::new();
@@ -218,6 +221,9 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
+    if crate::collab::room_undo(s, true).is_some() {
+        return Err(EngineError::Disabled("edit.redo".into(), "redo in a live session goes through the room history".into()));
+    }
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
     let d = s.doc_mut()?;
     let mut label = String::new();
