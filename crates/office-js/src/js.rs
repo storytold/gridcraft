@@ -64,11 +64,19 @@ pub(crate) fn to_js(v: &Json) -> JsValue {
     }
 }
 
-pub(crate) fn from_js(v: &JsValue) -> Json {
+pub(crate) fn try_from_js(v: &JsValue) -> Result<Json, JsValue> {
     if v.is_undefined() || v.is_null() {
-        return Json::Null;
+        return Ok(Json::Null);
     }
-    js_sys::JSON::stringify(v).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Json::Null)
+    let text = js_sys::JSON::stringify(v)
+        .ok()
+        .and_then(|s| s.as_string())
+        .ok_or_else(|| js_error(&OfficeError::new("InvalidArgument", "the value can't be converted to JSON")))?;
+    serde_json::from_str(&text).map_err(|e| js_error(&OfficeError::new("InvalidArgument", format!("the value can't be converted to JSON: {e}"))))
+}
+
+pub(crate) fn from_js(v: &JsValue) -> Json {
+    try_from_js(v).unwrap_or(Json::Null)
 }
 
 /// An `OfficeExtension.Error`: an `Error` named `RichApi.Error` with `code` and `debugInfo`.
@@ -188,8 +196,9 @@ impl P {
         let path = self.ctx.borrow().with_current_names(&self.path);
         self.ctx.borrow().get(&path, name).map(to_js).ok_or_else(|| js_error(&OfficeError::not_loaded(name)))
     }
-    fn set(&self, name: &str, v: &JsValue) {
-        self.set_json(name, from_js(v));
+    fn set(&self, name: &str, v: &JsValue) -> Result<(), JsValue> {
+        self.set_json(name, try_from_js(v)?);
+        Ok(())
     }
     fn set_json(&self, name: &str, value: Json) {
         // Keep the proxy path (with its table-lookup epoch): `Ctx::set` normalizes it once,
@@ -258,7 +267,7 @@ fn plan_fields(props: &JsValue, fields: &[Field], steps: &mut Vec<Json>, writes:
             Field::Scalar(name) | Field::Nested(name, _) => *name == k,
         });
         match field {
-            Some(Field::Scalar(_)) => writes.push((steps.clone(), k, from_js(&v))),
+            Some(Field::Scalar(_)) => writes.push((steps.clone(), k, try_from_js(&v)?)),
             Some(Field::Nested(name, children)) => {
                 steps.push(prop(name));
                 plan_fields(&v, children, steps, writes)?;
@@ -448,8 +457,8 @@ impl Worksheet {
         self.p.get("name")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_name(&self, v: JsValue) {
-        self.p.set("name", &v);
+    pub fn set_name(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("name", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn position(&self) -> Result<JsValue, JsValue> {
@@ -549,8 +558,8 @@ impl NamedItem {
         self.p.get("formula")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_formula(&self, v: JsValue) {
-        self.p.set("formula", &v);
+    pub fn set_formula(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("formula", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn scope(&self) -> Result<JsValue, JsValue> {
@@ -626,8 +635,8 @@ impl Table {
         self.p.get("name")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_name(&self, v: JsValue) {
-        self.p.set("name", &v);
+    pub fn set_name(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("name", &v)
     }
     #[wasm_bindgen(getter = rangeAddress)]
     pub fn range_address(&self) -> Result<JsValue, JsValue> {
@@ -729,24 +738,24 @@ impl Range {
         self.p.get("values")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_values(&self, v: JsValue) {
-        self.p.set("values", &v);
+    pub fn set_values(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("values", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn formulas(&self) -> Result<JsValue, JsValue> {
         self.p.get("formulas")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_formulas(&self, v: JsValue) {
-        self.p.set("formulas", &v);
+    pub fn set_formulas(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("formulas", &v)
     }
     #[wasm_bindgen(getter = numberFormat)]
     pub fn number_format(&self) -> Result<JsValue, JsValue> {
         self.p.get("numberFormat")
     }
     #[wasm_bindgen(setter = numberFormat)]
-    pub fn set_number_format(&self, v: JsValue) {
-        self.p.set("numberFormat", &v);
+    pub fn set_number_format(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("numberFormat", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn text(&self) -> Result<JsValue, JsValue> {
@@ -856,24 +865,24 @@ impl RangeFormat {
         self.p.get("horizontalAlignment")
     }
     #[wasm_bindgen(setter = horizontalAlignment)]
-    pub fn set_horizontal_alignment(&self, v: JsValue) {
-        self.p.set("horizontalAlignment", &v);
+    pub fn set_horizontal_alignment(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("horizontalAlignment", &v)
     }
     #[wasm_bindgen(getter = verticalAlignment)]
     pub fn vertical_alignment(&self) -> Result<JsValue, JsValue> {
         self.p.get("verticalAlignment")
     }
     #[wasm_bindgen(setter = verticalAlignment)]
-    pub fn set_vertical_alignment(&self, v: JsValue) {
-        self.p.set("verticalAlignment", &v);
+    pub fn set_vertical_alignment(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("verticalAlignment", &v)
     }
     #[wasm_bindgen(getter = wrapText)]
     pub fn wrap_text(&self) -> Result<JsValue, JsValue> {
         self.p.get("wrapText")
     }
     #[wasm_bindgen(setter = wrapText)]
-    pub fn set_wrap_text(&self, v: JsValue) {
-        self.p.set("wrapText", &v);
+    pub fn set_wrap_text(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("wrapText", &v)
     }
     pub fn load(&self, props: JsValue) -> RangeFormat {
         self.p.load(&props);
@@ -897,56 +906,56 @@ impl RangeFont {
         self.p.get("bold")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_bold(&self, v: JsValue) {
-        self.p.set("bold", &v);
+    pub fn set_bold(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("bold", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn italic(&self) -> Result<JsValue, JsValue> {
         self.p.get("italic")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_italic(&self, v: JsValue) {
-        self.p.set("italic", &v);
+    pub fn set_italic(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("italic", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn color(&self) -> Result<JsValue, JsValue> {
         self.p.get("color")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_color(&self, v: JsValue) {
-        self.p.set("color", &v);
+    pub fn set_color(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("color", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn size(&self) -> Result<JsValue, JsValue> {
         self.p.get("size")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_size(&self, v: JsValue) {
-        self.p.set("size", &v);
+    pub fn set_size(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("size", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn name(&self) -> Result<JsValue, JsValue> {
         self.p.get("name")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_name(&self, v: JsValue) {
-        self.p.set("name", &v);
+    pub fn set_name(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("name", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn underline(&self) -> Result<JsValue, JsValue> {
         self.p.get("underline")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_underline(&self, v: JsValue) {
-        self.p.set("underline", &v);
+    pub fn set_underline(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("underline", &v)
     }
     #[wasm_bindgen(getter)]
     pub fn strikethrough(&self) -> Result<JsValue, JsValue> {
         self.p.get("strikethrough")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_strikethrough(&self, v: JsValue) {
-        self.p.set("strikethrough", &v);
+    pub fn set_strikethrough(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("strikethrough", &v)
     }
     pub fn load(&self, props: JsValue) -> RangeFont {
         self.p.load(&props);
@@ -970,8 +979,8 @@ impl RangeFill {
         self.p.get("color")
     }
     #[wasm_bindgen(setter)]
-    pub fn set_color(&self, v: JsValue) {
-        self.p.set("color", &v);
+    pub fn set_color(&self, v: JsValue) -> Result<(), JsValue> {
+        self.p.set("color", &v)
     }
     /// No fill.
     pub fn clear(&self) {
@@ -1074,7 +1083,13 @@ fn document() -> Object {
     });
     let set_selected = Closure::<dyn Fn(JsValue, JsValue, JsValue)>::new(|data: JsValue, a: JsValue, b: JsValue| {
         let (options, cb) = options_and_callback(a, b);
-        let data = from_js(&data);
+        let data = match try_from_js(&data) {
+            Ok(data) => data,
+            Err(e) => {
+                finish(cb, options, Err(OfficeError::new("InvalidArgument", format!("{e:?}"))));
+                return;
+            }
+        };
         spawn_local(async move {
             let r = document_call("setSelectedData", vec![data]).await.map(|_| JsValue::UNDEFINED);
             finish(cb, options, r);

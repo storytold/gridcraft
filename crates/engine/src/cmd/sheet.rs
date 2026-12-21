@@ -315,26 +315,28 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         cx.structural = true;
         Ok(name)
     })?;
-    log_lines(s, out, axis, &[(at, count)], true);
+    let uid = s.doc()?.wb.sheet(sheet).map(|s| s.uid.get()).unwrap_or(0);
+    log_lines(s, out, uid, axis, &[(at, count)], true);
     cancel_copy_mode(s);
     Ok(Json::Null)
 }
 
 /// Records a row or column insert or delete for a live session (the line ids move with them).
-fn log_lines(s: &mut Session, sheet: String, axis: Axis, spans: &[(u32, u32)], insert: bool) {
+fn log_lines(s: &mut Session, sheet: String, sheet_uid: u64, axis: Axis, spans: &[(u32, u32)], insert: bool) {
     if let Ok(d) = s.doc_mut() {
         let axis = if axis == Axis::Rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols };
         for &(at, count) in spans {
-            d.struct_log.push(gridcraft_collab::StructOp { sheet: sheet.clone(), axis, at, count, insert, move_to: None });
+            d.struct_log.push(gridcraft_collab::StructOp { sheet: sheet.clone(), sheet_uid, axis, at, count, insert, move_to: None });
         }
     }
 }
 
 /// Records a row or column move: the ids at `at` end up at `to`.
-fn log_move(s: &mut Session, sheet: String, axis: Axis, at: u32, count: u32, to: u32) {
+fn log_move(s: &mut Session, sheet: String, sheet_uid: u64, axis: Axis, at: u32, count: u32, to: u32) {
     if let Ok(d) = s.doc_mut() {
         d.struct_log.push(gridcraft_collab::StructOp {
             sheet,
+            sheet_uid,
             axis: if axis == Axis::Rows { gridcraft_collab::Axis::Rows } else { gridcraft_collab::Axis::Cols },
             at,
             count,
@@ -404,7 +406,8 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         cx.structural = true;
         Ok(name)
     })?;
-    log_lines(s, out, axis, &areas, false);
+    let uid = s.doc()?.wb.sheet(sheet).map(|s| s.uid.get()).unwrap_or(0);
+    log_lines(s, out, uid, axis, &areas, false);
     cancel_copy_mode(s);
     Ok(Json::Null)
 }
@@ -531,7 +534,8 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     if let Some(name) = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()) {
         // The columns keep their ids: one move, not a fresh insertion and a deletion.
-        log_move(s, name, Axis::Cols, from, count, final_start);
+        let uid = s.doc()?.wb.sheet(sheet).map(|s| s.uid.get()).unwrap_or(0);
+        log_move(s, name, uid, Axis::Cols, from, count, final_start);
     }
     cancel_copy_mode(s);
     Ok(out)

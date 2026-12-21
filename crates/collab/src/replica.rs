@@ -51,6 +51,8 @@ pub enum Axis {
 pub struct StructOp {
     /// The sheet's name when the command ran.
     pub sheet: String,
+    /// The sheet's runtime identity; 0 for a caller that only knows the name.
+    pub sheet_uid: u64,
     pub axis: Axis,
     pub at: u32,
     pub count: u32,
@@ -1079,7 +1081,10 @@ impl Replica {
                 if Arc::ptr_eq(before, after) && !normal_changed {
                     continue;
                 }
-                let sheet_ops: Vec<&StructOp> = ops.iter().filter(|o| o.sheet == after.name || o.sheet == before.name).collect();
+                let sheet_ops: Vec<&StructOp> = ops
+                    .iter()
+                    .filter(|o| o.sheet_uid == 0 || o.sheet_uid == after.uid.get() || o.sheet == after.name || o.sheet == before.name)
+                    .collect();
                 let Some(ids) = new_proj.get_mut(i) else { continue };
                 self.diff_sheet(&mut txn, &base, cur, before, after, ids, &sheet_ops);
             }
