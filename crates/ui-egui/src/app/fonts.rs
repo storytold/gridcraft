@@ -123,6 +123,7 @@ impl SheetApp {
             return;
         }
         craft_ui::fonts::load(ctx, theme::font_definitions_with(self.ui.language, &used));
+        crate::chart_text_fx::invalidate_cache(ctx);
         self.fonts_bound = used;
         self.fonts_rebind = true;
         ctx.request_repaint();

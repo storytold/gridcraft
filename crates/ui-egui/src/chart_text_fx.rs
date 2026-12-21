@@ -396,6 +396,13 @@ fn cache_id(p: &Painter) -> egui::Id {
     egui::Id::unique(("chart_text_fx_cache", p.ctx().viewport_id()))
 }
 
+/// Drops cached effect layers after the font set changes; galley keys alone cannot see a rebind
+/// that keeps the same text/font ids but changes the atlas.
+pub(crate) fn invalidate_cache(ctx: &egui::Context) {
+    let id = egui::Id::unique(("chart_text_fx_cache", ctx.viewport_id()));
+    ctx.data_mut(|data| data.remove::<Cache>(id));
+}
+
 fn cached_layers(p: &Painter, key: u64, frame: u64) -> Option<Vec<CachedLayer>> {
     let id = cache_id(p);
     p.ctx().data_mut(|data| {
