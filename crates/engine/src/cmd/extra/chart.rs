@@ -165,6 +165,17 @@ pub(super) fn change_colors(s: &mut Session, p: &Json) -> Result<Json> {
                 },
             };
         }
+        // A new series colour replaces any competing fill-family override; line, effects and
+        // marker formatting stay untouched.
+        for (i, _) in c.series.iter().enumerate() {
+            if let Some(style) = c.format.series.get_mut(&i) {
+                style.fill_color = None;
+                style.gradient = None;
+                style.pattern = None;
+                style.picture = None;
+                style.base_fill_color = None;
+            }
+        }
         Ok(())
     })
 }
@@ -309,6 +320,13 @@ pub(super) fn format_series(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(se) = c.series.get_mut(idx) {
             se.color = color;
+        }
+        if let Some(style) = c.format.series.get_mut(&idx) {
+            style.fill_color = None;
+            style.gradient = None;
+            style.pattern = None;
+            style.picture = None;
+            style.base_fill_color = None;
         }
         Ok(())
     })

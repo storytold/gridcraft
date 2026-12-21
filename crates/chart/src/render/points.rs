@@ -37,7 +37,8 @@ fn compose(spec: Option<&ChartSeriesFormat>, p: Option<&ChartPointFormat>, fill:
     };
     let stroke = match p {
         Some(p) => {
-            let width = p.line_width.or(series_stroke.map(|(_, w)| w)).or_else(|| p.line_color.map(|_| 1.0));
+            let width =
+                p.line_width.or(series_stroke.map(|(_, w)| w)).or_else(|| p.line_color.map(|_| spec.and_then(|s| s.border_width).unwrap_or(1.0)));
             match width {
                 Some(w) if w > 0.0 => {
                     let color = p.line_color.or(series_stroke.map(|(c, _)| c)).or_else(|| spec.and_then(|s| s.line_color)).unwrap_or(DARK_TEXT);
