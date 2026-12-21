@@ -466,7 +466,11 @@ impl Sheet {
             // the table's Filter Button state (the sheet still owns ordinary filters elsewhere).
             !self.tables.iter().any(|t| t.header_row && !t.filter_button && t.range.start.row == af.range.start.row && t.range.contains(c))
         });
-        sheet_button || self.tables.iter().any(|t| t.filter_button && t.header_row && t.range.start.row == c.row && t.range.contains(c))
+        sheet_button
+            || self
+                .tables
+                .iter()
+                .any(|t| t.filter_button && t.header_row && t.filter_range().is_some() && t.range.start.row == c.row && t.range.contains(c))
     }
 
     /// Horizontal header space in unzoomed grid units (96 units per inch).

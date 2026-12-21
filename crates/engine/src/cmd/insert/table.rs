@@ -221,7 +221,7 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
             // The Filter Button arrows are the table's filter too: turning the header off removes
             // them even when no criteria are active. Turning it on restores them, which also
             // changes what Filtering allows on a protected sheet.
-            (!want && t.header_row && (t.filter_button || table_has_filter(sh, ti)), want && !t.header_row)
+            (!want && t.header_row, want && !t.header_row)
         })
     }) else {
         return Ok(Json::Null);
@@ -404,17 +404,6 @@ pub(crate) fn set_table_filter_button(cx: &mut Ctx, si: usize, ti: usize, want: 
     Ok(())
 }
 
-/// Whether `clear_table_filter` has a filter to remove: the table's own criteria or a sheet
-/// AutoFilter hosted on its header row (which clearing removes with it).
-fn table_has_filter(sh: &Sheet, ti: usize) -> bool {
-    let Some(t) = sh.tables.get(ti) else { return false };
-    !t.filter.is_empty()
-        || sh
-            .autofilter
-            .as_ref()
-            .is_some_and(|a| a.range.start.row == t.range.start.row && t.range.contains(a.range.start) && t.range.contains(a.range.end))
-}
-
 /// Clears a table's filter (its own `Table::filter` and a sheet AutoFilter covering it) and
 /// reveals the rows those criteria hid. Evaluation is shared with `apply_filter`, so manually
 /// hidden rows that pass the criteria are left hidden; rows the filters that stay in place (the
@@ -494,9 +483,15 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     // removed filter covered: a retained filter elsewhere on the sheet is not this table's
     // business, and its criteria need not have been reapplied since.
     for row in covered.iter().filter(|row| excluded.contains(row)) {
-        let e = sh.rows.entry(*row).or_default();
-        e.hidden = true;
-        e.filtered = true;
+        // A retained filter keeps an already-hidden row hidden; it does not newly hide a visible
+        // row whose value changed since the filter was applied.
+        if let Some(e) = sh.rows.get_mut(row)
+            && e.hidden
+            && !e.manual
+            && !e.advanced
+        {
+            e.filtered = true;
+        }
     }
 }
 
