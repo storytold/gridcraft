@@ -506,17 +506,17 @@ fn calculate_allows_a_full_table_filter() {
 }
 
 #[test]
-fn a_later_filter_argument_cannot_reintroduce_a_widened_tuple() {
-    // TREATAS replaces its targets and the later Sales[Amount] = 20 replaces the earlier
-    // Amount restriction; final validation must catch the unprojected (1, 20) row.
+fn a_later_same_column_filter_is_intersected() {
+    // Two sibling predicates on Sales[Amount] intersect; the result is an empty selection,
+    // not a widened one and not a tuple error.
     let mut model = relationship_model();
     model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
-    let error = eval_scalar_in(
+    let count = eval_scalar_in(
         &model,
         r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[Amount] = 20)"#,
     )
-    .expect_err("a later argument must not widen a tuple filter");
-    assert!(error.contains("tuple membership"), "{error}");
+    .expect("same-column siblings intersect");
+    assert!(count.is_blank(), "expected an empty selection, got {count:?}");
 }
 
 #[test]
@@ -534,17 +534,17 @@ fn keepfilters_allows_a_correlated_tuple_filter_the_context_narrows() {
 }
 
 #[test]
-fn plain_treatas_validates_the_post_replacement_context() {
-    // The target has (1, 20); the projection omits it, and plain TREATAS replaces the
-    // Sales[Amount] filter, so the inherited restriction must not hide the widening.
+fn plain_treatas_intersects_an_earlier_sibling_column_filter() {
+    // Sales[Amount] = 10 is a sibling on a TREATAS target column, so the keys intersect and
+    // the unprojected (1, 20) target row is not admitted.
     let mut model = relationship_model();
     model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
-    let error = eval_scalar_in(
+    let count = eval_scalar_in(
         &model,
         r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
     )
-    .expect_err("plain TREATAS replaces the inherited filter");
-    assert!(error.contains("tuple membership"), "{error}");
+    .expect("sibling columns intersect");
+    assert_eq!(count.to_number(), Some(1.0));
 }
 
 #[test]

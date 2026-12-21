@@ -234,10 +234,20 @@ impl FilterContext {
                 .collect();
             if projected.is_empty() {
                 // An empty replacement (no value matches anywhere) or an empty KEEPFILTERS
-                // intersection is a valid empty selection, not a widening; drop the proof.
+                // intersection is a valid empty selection; keep the untouched coordinates.
                 if intersection || keys.is_empty() {
-                    tuple_filter.columns.clear();
-                    tuple_filter.tuples.clear();
+                    tuple_filter.columns.remove(position);
+                    tuple_filter.tuples = tuple_filter
+                        .tuples
+                        .iter()
+                        .map(|tuple| {
+                            let mut coordinates = tuple.clone();
+                            if position < coordinates.len() {
+                                coordinates.remove(position);
+                            }
+                            coordinates
+                        })
+                        .collect();
                     continue;
                 }
                 return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
@@ -2037,14 +2047,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                let keys = if filters.sibling_columns.contains(&(table, column)) {
-                    match filters.filters.get(&(table, column)) {
-                        Some(existing) => fold_intersect(existing, &keys),
-                        None => keys,
-                    }
-                } else {
-                    keys
-                };
+                let keys = sibling_keys(filters, table, column, keys);
                 filters.sibling_columns.insert((table, column));
                 filters.set(table, column, keys.clone());
                 filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
@@ -2069,14 +2072,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                let keys = if filters.sibling_columns.contains(&(*table, *column)) {
-                    match filters.filters.get(&(*table, *column)) {
-                        Some(existing) => fold_intersect(existing, &keys),
-                        None => keys,
-                    }
-                } else {
-                    keys
-                };
+                let keys = sibling_keys(filters, *table, *column, keys);
                 filters.sibling_columns.insert((*table, *column));
                 filters.set(*table, *column, keys.clone());
                 filters.restrict_tuple_proofs(*table, *column, &keys, intersection)?;
@@ -2172,6 +2168,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = kept.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    let keys = sibling_keys(filters, target_table, target_column, keys);
                     filters.set(target_table, target_column, keys);
                     filters.sibling_columns.insert((target_table, target_column));
                 }
@@ -2328,14 +2325,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let Some(model_column) = model_column else { continue };
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                    let keys = if filters.sibling_columns.contains(&(table_index, model_column)) {
-                        match filters.filters.get(&(table_index, model_column)) {
-                            Some(existing) => fold_intersect(existing, &keys),
-                            None => keys,
-                        }
-                    } else {
-                        keys
-                    };
+                    let keys = sibling_keys(filters, table_index, model_column, keys);
                     filters.sibling_columns.insert((table_index, model_column));
                     filters.set(table_index, model_column, keys);
                     filters.sibling_columns.insert((table_index, model_column));
@@ -2788,6 +2778,17 @@ fn is_nan_key(value: &Scalar) -> bool {
     match value {
         Scalar::Decimal(number) | Scalar::DateTime(number) => number.is_nan(),
         _ => false,
+    }
+}
+
+/// Intersects a filter's keys with an earlier sibling filter on the same column.
+fn sibling_keys(filters: &FilterContext, table: usize, column: usize, keys: BTreeSet<ScalarKey>) -> BTreeSet<ScalarKey> {
+    if !filters.sibling_columns.contains(&(table, column)) {
+        return keys;
+    }
+    match filters.filters.get(&(table, column)) {
+        Some(existing) => fold_intersect(existing, &keys),
+        None => keys,
     }
 }
 

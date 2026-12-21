@@ -391,7 +391,7 @@ fn apply_filter_arg_with(
                 keys = existing.intersection(&keys).cloned().collect();
             }
             filters.set(table, column, keys.clone());
-            filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
+            filters.restrict_tuple_proofs(table, column, &keys, true)?;
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -463,7 +463,7 @@ fn apply_filter_arg_with(
                     keys = existing.intersection(&keys).cloned().collect();
                 }
                 filters.set(index, model_column, keys.clone());
-                filters.restrict_tuple_proofs(index, model_column, &keys, intersection)?;
+                filters.restrict_tuple_proofs(index, model_column, &keys, true)?;
             }
             ev.record_tuple_filter(&targets, &table.rows, filters);
             Ok(())
