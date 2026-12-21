@@ -310,19 +310,19 @@ impl ScriptStore {
                     continue;
                 }
             };
-            // The timestamp comes from the opened handle, not a second pathname lookup that a
-            // swapped symlink could redirect after the no-follow open.
-            let stamp = opened
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
             let read = std::io::Read::read_to_end(&mut opened.take(limit), &mut bytes);
             if read.is_err() || bytes.len() > crate::osts::MAX_OSTS_BYTES {
                 log::warn!("ignoring oversized or unreadable .osts file: {}", self.root.join(path).display());
                 continue;
             }
+            // The revision is a hash of the bytes that were read, so it always describes the body
+            // the editor holds; a file changed after this read gets a different revision.
+            let stamp = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                bytes.hash(&mut hasher);
+                hasher.finish()
+            };
             let Ok(text) = String::from_utf8(bytes) else { continue };
             let Ok(file) = crate::osts::OstsFile::parse(&text) else { continue };
             let name = if file.description.trim().is_empty() { stem.to_string() } else { file.description.clone() };
@@ -779,7 +779,13 @@ pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: read the entry itself, never a link placed at its name.
+        std::fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(path)?
+    };
+    #[cfg(all(not(unix), not(windows)))]
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
