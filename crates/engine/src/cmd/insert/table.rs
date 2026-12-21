@@ -274,7 +274,8 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     let sh = cx.wb.sheet(si).ok_or(EngineError::NoDocument)?;
                     check_table_shift(sh, &e)?;
                     let bottom = RangeRef::new(CellRef::new(MAX_ROWS - 1, c0), CellRef::new(MAX_ROWS - 1, c1));
-                    if sh.cells.iter_range(bottom).any(|(_, x)| x.formula.is_some() || x.py.is_some() || !x.value.is_empty()) {
+                    let last_row_has_note = sh.comments.keys().any(|c| c.row == MAX_ROWS - 1 && (c0..=c1).contains(&c.col));
+                    if last_row_has_note || sh.cells.iter_range(bottom).any(|(_, x)| x.formula.is_some() || x.py.is_some() || !x.value.is_empty()) {
                         return Err(EngineError::Other(
                             "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into(),
                         ));

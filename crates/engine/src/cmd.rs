@@ -478,8 +478,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     } else if !changed.is_empty() {
         d.calc.cells_changed(&mut wb, &changed);
     }
+    let reapplied = !reapply_filters.is_empty();
     for (si, c0, c1, start) in reapply_filters {
         crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
+    }
+    if reapplied {
+        // Formulas such as SUBTOTAL read row visibility while they evaluate.
+        d.calc.recalc_all(&mut wb);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
