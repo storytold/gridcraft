@@ -182,8 +182,9 @@ impl Scan {
         if word == "function" && !self.word_property {
             self.pending_function = Some(self.statement_start || (self.word_newline && self.word_ends_expression));
         }
-        if word == "in"
-            && let Some(open) = self.open.last_mut().filter(|o| o.for_header && !o.for_assign)
+        if !self.word_property
+            && matches!(word.as_str(), "in" | "of")
+            && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header && !o.for_assign && !o.for_separator)
         {
             open.for_separator = true;
         }
@@ -208,6 +209,7 @@ impl Scan {
         let here = self.at.saturating_sub(1);
         let adjacent = self.previous_at.is_some_and(|at| at.saturating_add(1) == here);
         let doubled = adjacent && matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
+        let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
         self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '`' | '\'' | '"' | '/') || doubled;
@@ -225,7 +227,7 @@ impl Scan {
                 self.word_gap = false;
                 self.word_property = property;
                 self.word_newline = newline;
-                self.word_ends_expression = self.ends_expression;
+                self.word_ends_expression = ends_before;
             }
             self.word.push(c);
         } else {
@@ -388,6 +390,11 @@ impl Scan {
                 self.word == "of" && self.for_headers > 0 && self.open.iter().any(|o| o.for_header && !o.for_assign && !o.for_separator),
             ) =>
             {
+                if self.word == "of"
+                    && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header && !o.for_assign)
+                {
+                    open.for_separator = true;
+                }
                 self.bump();
                 self.mode = Mode::Regex;
                 self.opened_at = (line, column);
@@ -595,6 +602,12 @@ mod tests {
         assert!(check("function main(){ for (x in of / 2) {} }").is_ok());
         // Automatic semicolon insertion keeps a following `function` a declaration.
         assert!(check("const x = 1\nfunction main() {}\n/\"/.test(\"x\");").is_ok());
+        // A property named `in` is not the separator, and the real `of` starts a regex.
+        assert!(check("function main(){ const obj = {}; for (obj.in of /\"/.exec(\"x\") || []) {} }").is_ok());
+        // An `of` inside the iterable is an identifier after the separator was consumed.
+        assert!(check("function main(){ for (const x of [of / 2]) {} }").is_ok());
+        // A newline between `=` and a named function keeps it an expression.
+        assert!(check("function main(){ const f =\nfunction g() {} / 2; }").is_ok());
     }
 
     #[test]
