@@ -550,6 +550,7 @@ fn override_requirements_supported(vo: &Node) -> bool {
             "ExcelApi" => supported(1, 4),
             "AddinCommands" => supported(1, 1),
             "DocumentEvents" => supported(1, 1),
+            "Settings" | "Selection" | "TextCoercion" | "MatrixCoercion" => supported(1, 1),
             _ => false,
         }
     })

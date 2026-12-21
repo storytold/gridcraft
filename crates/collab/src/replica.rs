@@ -1628,9 +1628,18 @@ impl Replica {
             // property-only change still needs a rebuild/recalculation and is a shared change.
             structural = true;
             match txn.get_map("book") {
-                Some(book) => read_book(&txn, &book, &mut wb, &proj),
-                None => read_names(&txn, &mut wb, &self.proj),
+                Some(book) => {
+                    let sheet_ids: Vec<String> = proj.iter().map(|p| p.id.clone()).collect();
+                    read_book(&txn, &book, &mut wb, &sheet_ids);
+                }
+                None => read_names(&txn, &mut wb, &list),
             }
+        }
+        if ch.list && !ch.book {
+            // Sheet positions changed: scoped names stored by stable id must be resolved to the
+            // new indexes even when the names themselves did not change.
+            read_names(&txn, &mut wb, &list);
+            structural = true;
         }
         if ch.chat {
             wb.chat = Arc::new(crate::chat::read(&txn));
@@ -1691,13 +1700,13 @@ impl Replica {
         let normal: Style = txn.get_map("book").and_then(|b| get_json(&b, &txn, "normal")).unwrap_or_default();
         wb.styles = StyleTable::with_default(normal);
         self.styles_read.clear();
+        let list = self.sheet_list(&txn);
         match txn.get_map("book") {
-            Some(book) => read_book(&txn, &book, &mut wb, &self.proj),
-            None => read_names(&txn, &mut wb, &self.proj),
+            Some(book) => read_book(&txn, &book, &mut wb, &list),
+            None => read_names(&txn, &mut wb, &list),
         }
         // The room's chat replaces the workbook's.
         wb.chat = Arc::new(crate::chat::read(&txn));
-        let list = self.sheet_list(&txn);
         // Sheets of `cur` keep their unshared parts when they're in the room (same id), or, on
         // joining with a file, by position.
         let old_index: HashMap<String, usize> = self.proj.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
@@ -2079,7 +2088,7 @@ fn name_key(n: &gridcraft_model::DefinedName, proj: &[SheetIds]) -> String {
     }
 }
 
-fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, proj: &[SheetIds]) {
+fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, sheet_ids: &[String]) {
     let mut names: Vec<(String, gridcraft_model::DefinedName)> = match txn.get_map("names") {
         Some(m) => m
             .iter(txn)
@@ -2088,7 +2097,7 @@ fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, proj: &[SheetIds]) {
                 let mut n: gridcraft_model::DefinedName = serde_json::from_str(&out_str(Some(v))?).ok()?;
                 if !n.name.is_empty() && n.scope.is_some() {
                     let scope = key.rsplit_once('@')?.1;
-                    n.scope = scope.parse::<usize>().ok().or_else(|| proj.iter().position(|p| p.id == scope));
+                    n.scope = sheet_ids.iter().position(|id| id.as_str() == scope).or_else(|| scope.parse::<usize>().ok());
                 }
                 Some((key, n))
             })
@@ -2099,8 +2108,8 @@ fn read_names<R: ReadTxn>(txn: &R, wb: &mut Workbook, proj: &[SheetIds]) {
     wb.names = names.into_iter().map(|(_, n)| n).collect();
 }
 
-fn read_book<R: ReadTxn>(txn: &R, book: &MapRef, wb: &mut Workbook, proj: &[SheetIds]) {
-    read_names(txn, wb, proj);
+fn read_book<R: ReadTxn>(txn: &R, book: &MapRef, wb: &mut Workbook, sheet_ids: &[String]) {
+    read_names(txn, wb, sheet_ids);
     let fresh = Workbook::new();
     macro_rules! r {
         ($k:literal, $f:ident) => {

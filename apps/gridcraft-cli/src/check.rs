@@ -381,10 +381,11 @@ fn check_inner(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     report.warnings = warnings;
     let mut fresh = cached.clone();
     let mut calc = Calc::new();
+    let absolute = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
     let doc = gridcraft_engine::calc::external::CallingDocument {
-        path: Some(path.to_string()),
+        path: Some(absolute.clone()),
         name: std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string(),
-        id: path.to_string(),
+        id: absolute,
     };
     gridcraft_engine::calc::external::with_document(Some(doc), || calc.recalc_all(&mut fresh));
     let trust_cache = !full_calc_on_load(bytes);
