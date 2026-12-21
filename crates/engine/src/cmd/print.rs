@@ -128,10 +128,11 @@ pub struct RenderedPdf {
     pub missing_indic_font: bool,
 }
 
-const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
-const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text could not be drawn in this PDF because no font for its script was found.";
+// No usable face was found, or the face found lacks a character or a readable outline.
+const MISSING_ARABIC_FONT: &str = "Some Arabic text in this PDF shows as missing characters because no available font could draw it.";
+const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
 const MISSING_SCRIPT_FONTS: &str =
-    "Some Arabic, Devanagari or Gujarati text could not be drawn in this PDF because no font for its script was found.";
+    "Some Arabic, Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
 
 /// The warning for text a PDF could not draw, if any. One message, because the window shows one.
 fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {

@@ -183,27 +183,45 @@ pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
     if font == Font::Symbol {
         return shaping;
     }
+    let mut faces: [Option<&'static Face>; 3] = [None, None, None];
     for script in scripts(text) {
         match face(script, bold(font)) {
             Ok(None) => shaping.missing |= script.bit(),
             Ok(Some(face)) => {
                 shaping.shaped = true;
-                // A character the face lacks is drawn by the standard fonts as a missing glyph.
-                if !covers(face, script, text) {
-                    shaping.missing |= script.bit();
-                }
+                faces[script as usize] = Some(face);
             }
             Err(_) => shaping.shaped = true,
         }
     }
+    let charmaps: [Option<FontRef<'static>>; 3] = faces.map(|face| face.and_then(|face| face.font().ok()));
+    let has_face = faces.map(|face| face.is_some());
+    shaping.missing |= uncovered(has_face, text, |script, ch| charmaps[script as usize].as_ref().is_some_and(|raw| raw.charmap().map(ch).is_some()));
     shaping
 }
 
-/// Whether `face` draws every character of `script` in `text`.
-fn covers(face: &Face, script: Script, text: &str) -> bool {
-    let Ok(raw) = face.font() else { return false };
-    let charmap = raw.charmap();
-    text.chars().filter(|&ch| Script::of(ch) == Some(script)).all(|ch| charmap.map(ch).is_some())
+/// The scripts (a [`Script::bit`] mask) with a visible character in `text` that the face chosen
+/// for it can't draw, so the standard fonts draw it as a missing glyph. Faces are chosen as
+/// [`layout`] chooses them: a danda counts against the Indian-script face of the text it follows,
+/// and controls the shaper removes are left out.
+fn uncovered(has_face: [bool; 3], text: &str, maps: impl Fn(Script, char) -> bool + Copy) -> u8 {
+    let indic = [Script::Devanagari, Script::Gujarati].into_iter().find(|&script| has_face[script as usize]);
+    let (mut missing, mut current) = (0, None);
+    for ch in text.chars() {
+        let chosen = face_for(ch, current, maps);
+        let lacking = match Script::of(ch) {
+            _ if is_control(ch) => false,
+            Some(script) => has_face[script as usize] && chosen != Some(script),
+            None if matches!(ch, '\u{0964}' | '\u{0965}') => chosen.is_none_or(|script| script == Script::Arabic),
+            None => false,
+        };
+        if lacking {
+            let script = Script::of(ch).or(current.filter(|&script| script != Script::Arabic)).or(indic);
+            missing |= script.map_or(0, Script::bit);
+        }
+        current = chosen;
+    }
+    missing
 }
 
 pub(crate) fn shaped(font: Font, text: &str) -> bool {
@@ -1008,6 +1026,24 @@ mod tests {
         assert_eq!(face_for('।', None, indic), Some(Script::Devanagari), "a danda after a space still draws");
         assert_eq!(face_for(' ', Some(Script::Gujarati), indic), None, "spaces and Latin stay in the standard font");
         assert_eq!(face_for('1', Some(Script::Devanagari), indic), None);
+    }
+
+    #[test]
+    fn coverage_counts_dandas_and_leaves_out_removed_controls() {
+        use super::{Script, uncovered};
+        let gujarati = [false, false, true];
+        let arabic = [true, false, false];
+        // A Gujarati face that draws its letters but no danda, and an Arabic face without U+061C.
+        let letters_only = |script: Script, ch: char| Script::of(ch) == Some(script) && ch != '\u{061c}';
+        let with_dandas = |script: Script, ch: char| letters_only(script, ch) || script != Script::Arabic && matches!(ch, '।' | '॥');
+        assert_eq!(uncovered(gujarati, "ગુજરાતી", letters_only), 0);
+        assert_eq!(uncovered(gujarati, "ગુજરાતી।", with_dandas), 0, "the face draws the danda");
+        assert_eq!(uncovered(gujarati, "ગુજરાતી।", letters_only), Script::Gujarati.bit(), "the danda falls back to a missing glyph");
+        let no_ja = |script: Script, ch: char| letters_only(script, ch) && ch != 'જ';
+        assert_eq!(uncovered(gujarati, "ગુજરાતી", no_ja), Script::Gujarati.bit(), "a letter the face lacks");
+        assert_eq!(uncovered(gujarati, "ગુ\u{200d}જ", letters_only), 0, "a joiner is no missing glyph");
+        assert_eq!(uncovered(arabic, "مرحبا\u{061c}", letters_only), 0, "the shaper removes U+061C");
+        assert_eq!(uncovered(arabic, "مرحبا।", letters_only), 0, "a danda in Arabic text is not an Indian-script gap");
     }
 
     #[test]
