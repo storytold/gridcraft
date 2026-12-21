@@ -368,9 +368,8 @@ fn wedge(
         let mut clip = wedge_outline(cx, cy, outer, inner, start, a1);
         clip.pop();
         let rect = fill::polygon_rect(&clip)?;
-        // A crop that produces no pixels is not a picture fill: fall through to the other fills
-        // instead of letting an empty result suppress them.
-        fill::picture_prims(rect, p, Some(&clip)).filter(|prims| !prims.is_empty())
+        // A valid crop at a zero tile scale yields an empty picture layer, not a fallback fill.
+        fill::picture_prims(rect, p, Some(&clip))
     });
     let pattern = pattern.filter(|p| pattern::renderable(p));
     let pattern_prims =

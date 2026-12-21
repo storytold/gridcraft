@@ -402,6 +402,8 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
     let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
     let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    let flip = tile.mirror.as_deref().unwrap_or("none");
+    let (flip_x, flip_y) = (flip.contains('x'), flip.contains('y'));
     let mut out = Vec::new();
     for j in l0..l1 {
         let ty = oy + j as f32 * th;
@@ -424,6 +426,8 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
             }
             let u0 = ((x0 - tx) / tw).clamp(0.0, 1.0);
             let u1 = ((x1 - tx) / tw).clamp(0.0, 1.0);
+            let (u0, u1) = if flip_x { (1.0 - u1, 1.0 - u0) } else { (u0, u1) };
+            let (v0, v1) = if flip_y { (1.0 - v1, 1.0 - v0) } else { (v0, v1) };
             let source = [
                 crop[0] + (crop[2] - crop[0]) * u0,
                 crop[1] + (crop[3] - crop[1]) * v0,
