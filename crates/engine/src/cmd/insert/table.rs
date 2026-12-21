@@ -344,7 +344,8 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                 // owner did not allow, so it is left as the merge base had it.
                 let may_filter = cx.wb.sheet(si).and_then(|sh| sh.protection.as_ref()).is_none_or(|p| p.autofilter);
                 if may_filter {
-                    crate::cmd::data::reapply_moved_sheet_filters(&mut cx.wb, si, c0, c1, start);
+                    // After the commit recalculates: a moved formula may now have a new value.
+                    cx.reapply_filters.push((si, c0, c1, start));
                 }
                 inserted = true;
             }

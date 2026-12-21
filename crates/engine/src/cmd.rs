@@ -392,6 +392,9 @@ pub struct Ctx<'a> {
     /// table grow it. Other commands that rewrite or move cells (sort, Format Painter, checkboxes)
     /// leave tables as they are.
     pub entry: bool,
+    /// Filters to reapply after recalculation, when moved cells' formulas changed their values
+    /// (sheet, first column, last column, first moved row).
+    pub reapply_filters: Vec<(usize, u32, u32, u32)>,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
@@ -429,9 +432,10 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        reapply_filters: Vec::new(),
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, reapply_filters, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -473,6 +477,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
     } else if !changed.is_empty() {
         d.calc.cells_changed(&mut wb, &changed);
+    }
+    for (si, c0, c1, start) in reapply_filters {
+        crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
