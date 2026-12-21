@@ -1886,6 +1886,9 @@ fn stage_model_pivot(
         .ok_or_else(|| IoError::Format("xl/connections.xml holds no </connections> tag for the data model connection".into()))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let table_xml = build_table_xml(built, location, if cols == 0 { 1 } else { rows }, cols.max(1));
+    if cache_xml.len() as u64 > crate::package::MAX_PART || table_xml.len() as u64 > crate::package::MAX_PART {
+        return Err(IoError::TooLarge("a generated PivotTable part is larger than 512 MB".into()));
+    }
     write_report(wb, sheet_index, location, report)?;
 
     match kept_part_mut(wb, &cache_part) {
