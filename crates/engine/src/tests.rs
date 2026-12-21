@@ -1250,6 +1250,26 @@ fn sorting_filtered_table_reapplies_filter_to_sorted_rows() {
     assert_eq!(v(&s, "F2"), Value::Number(55.0));
 }
 
+/// A sort outside the filter range leaves rows hidden by hand inside it hidden: reapplying the
+/// filter would unhide every matching row, so only a sort over the filter's rows may reapply it.
+#[test]
+fn sorting_elsewhere_keeps_rows_hidden_by_hand_in_filter() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "Keep", 30], ["R02", "Hide", 10], ["R03", "Keep", 20], ["R04", "Hide", 40], ["R05", "Keep", 5]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "E1", "values": [["z"], ["x"], ["y"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "4:4"})).unwrap();
+
+    s.execute("data.sort", json!({"range": "E1:E3", "header": false, "keys": [{"column": "E", "order": "asc"}]})).unwrap();
+
+    assert_eq!(v(&s, "E1"), Value::from("x"));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let hidden: Vec<u32> = sh.rows.iter().filter(|(_, row)| row.hidden).map(|(row, _)| *row).collect();
+    assert_eq!(hidden, vec![3, 4, 5]);
+}
+
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
 /// Excel (#1419); rows hidden by hand are cleared with the rest.
 #[test]

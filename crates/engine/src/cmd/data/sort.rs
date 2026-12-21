@@ -258,7 +258,14 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         for (a, n) in shm.object_anchors_mut().zip(new_anchors) {
             *a = n;
         }
-        if cx.wb.sheet(sheet).is_some_and(|sh| sh.autofilter.as_ref().is_some_and(|af| !af.criteria.is_empty())) {
+        // Only a sort over rows of the filter range can change which rows match it. Elsewhere,
+        // reapplying would clear `hidden` on matching rows and reveal rows hidden by hand.
+        let filter_affected = cx
+            .wb
+            .sheet(sheet)
+            .and_then(|sh| sh.autofilter.as_ref())
+            .is_some_and(|af| !af.criteria.is_empty() && body.intersection(&af.range).is_some());
+        if filter_affected {
             super::apply_filter(&mut cx.wb, sheet);
         }
         for (c, _) in moved {
