@@ -339,6 +339,7 @@ pub struct GridState {
     pub filter_menu: Option<(u32, u32, Pos2)>,
     /// Pending popup edits travel with this window and are dropped when its menu or window closes.
     pub filter_checks: Option<Vec<gridcraft_engine::cmd::data::FilterChoice>>,
+    pub(crate) filter_list: menus::FilterList,
     pub filter_search: String,
     pub filter_buttons: Vec<egui::Id>,
     pub context_menu: Option<Pos2>,

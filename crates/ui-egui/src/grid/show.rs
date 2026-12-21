@@ -398,6 +398,7 @@ fn show_grid_interactions(
     }
     if previous_popups.0 != app.grid.filter_menu && previous_popups.0.is_some() {
         app.grid.filter_checks = None;
+        app.grid.filter_list = Default::default();
         app.grid.filter_search.clear();
         app.grid.filter_buttons.clear();
     }
