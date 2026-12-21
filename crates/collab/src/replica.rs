@@ -1414,7 +1414,11 @@ impl Replica {
         }
         let txn = scratch.transact();
         let before = self.doc.transact();
-        let had_meta = before.get_map("meta").is_some();
+        let had_meta = before.get_map("meta").is_some_and(|m| {
+            out_str(m.get(&before, "app")).is_some()
+                || schema_number(m.get(&before, "schema")).is_some()
+                || out_str(m.get(&before, "title")).is_some()
+        });
         let Some(meta) = txn.get_map("meta") else {
             if had_meta {
                 return Err(CollabError::Mismatch { app: "a document without meta".into(), schema: 0 });
