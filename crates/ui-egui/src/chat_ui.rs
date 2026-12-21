@@ -109,7 +109,7 @@ pub fn unread(app: &SheetApp) -> usize {
 
 /// Whether the chat pane is open.
 pub fn open(app: &SheetApp) -> bool {
-    app.grid.pane.as_deref() == Some("chat")
+    app.grid.pane.as_deref() == Some("chat") && app.backstage.is_none()
 }
 
 /// Keeps the unread count and the mention flash up to date (every frame).

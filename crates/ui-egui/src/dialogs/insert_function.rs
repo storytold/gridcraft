@@ -71,6 +71,9 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
         // Rebuild the catalog so an add-in loaded since the last paint is listed too.
         lib::all().into_iter().filter(|f| id.is_none_or(|id| f.category == id) && matches(f)).collect()
     };
+    if let Some(selected) = d.values.get("function").and_then(Json::as_str) {
+        d.list_index = hits.iter().position(|f| f.name == selected).unwrap_or(0);
+    }
     let t = crate::theme::Tokens::get(ui.ctx());
     let font = egui::TextStyle::Body.resolve(ui.style());
     let rows: Vec<(&str, &str)> = hits.iter().map(|f| (locale.function_name(&f.name), language.tr(lib::category_label(&f.category)))).collect();
@@ -95,6 +98,12 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == d.list_index, format!("{name} ({category})")));
             if r.clicked() {
                 d.list_index = i;
+                if let Some(f) = hits.get(i) {
+                    d.values.insert("function".into(), json!(f.name));
+                }
+                if let Some(f) = hits.get(i) {
+                    d.values.insert("function".into(), json!(f.name));
+                }
             }
             if r.double_clicked() {
                 d.list_index = i;

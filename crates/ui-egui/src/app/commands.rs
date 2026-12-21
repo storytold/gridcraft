@@ -56,7 +56,7 @@ impl SheetApp {
             return Err("The module edits in the blank workbook would be lost. Save or discard them before opening a file.".into());
         }
         if id == "file.open"
-            && !self.chat_composer.draft.trim().is_empty()
+            && (!self.chat_composer.draft.trim().is_empty() || self.session.active().is_some_and(|d| self.parked_chat_draft(d.uid)))
             && self.session.documents().len() == 1
             && self
                 .session

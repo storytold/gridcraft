@@ -104,6 +104,13 @@ impl SheetApp {
     /// Brings the per-window fields in line with the engine's active window, after a command (or
     /// a script) switched windows: the previous window's state is parked, the active one's swapped
     /// in (a window never seen before starts fresh). A closed window's state is dropped.
+    /// Whether any window of `doc_uid` other than the current one has a parked chat draft.
+    pub fn parked_chat_draft(&self, doc_uid: u64) -> bool {
+        self.parked
+            .iter()
+            .any(|(w, ui)| self.session.window(*w).is_some_and(|state| state.doc_uid == doc_uid) && !ui.chat_composer.draft.trim().is_empty())
+    }
+
     pub fn follow_active_window(&mut self) {
         let active = self.session.active_window();
         // A window hidden while parked (from another window's View › Hide) isn't drawn either:
