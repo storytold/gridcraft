@@ -434,7 +434,9 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
     assert_eq!(edits.len(), 1, "a stepper edit is one undoable chart.set");
     let width = edits[0].1["width"].as_f64().expect("Width is a number");
     assert!((width - 300.72).abs() < 1e-3, "the up stepper advances Width by 0.01 inches: {width}");
-    assert_eq!(edits[0].1["height"], json!(200.0), "the untouched Height travels with it");
+    assert!(edits[0].1.get("height").is_none(), "a Width-only edit omits Height");
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert_eq!(anchor.height, 200.0, "the stored Height is unchanged");
 }
 
 /// Typing the displayed hundredths of an inch keeps the chart's exact point width; a new inch
@@ -471,7 +473,9 @@ fn size_fields_read_and_write_inches() {
     let edit = edits.last().expect("typing the Width sends chart.set");
     let width = edit.1["width"].as_f64().expect("Width is a number");
     assert!((width - 5.91 * 72.0).abs() < 1e-3, "5.91 inches converts to points at 72 per inch: {width}");
-    assert_eq!(edit.1["height"], json!(200.0), "the untouched Height travels with it");
+    assert!(edit.1.get("height").is_none(), "a Width-only edit omits Height");
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert_eq!(anchor.height, 200.0, "the stored Height is unchanged");
 }
 
 /// Selects a chart element in the ribbon's Current Selection combo.

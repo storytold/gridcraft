@@ -282,8 +282,8 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::FlowChartCollate => {
             // Two closed lobes sharing the centre; a single self-touching contour makes the
             // triangulator fan across the notch.
-            let mut paths = polygon(&[[0.0, 0.0], [w / 2.0, h / 2.0], [0.0, h]]);
-            paths.extend(polygon(&[[w, 0.0], [w, h], [w / 2.0, h / 2.0]]));
+            let mut paths = polygon(&[[0.0, 0.0], [w, 0.0], [w / 2.0, h / 2.0]]);
+            paths.extend(polygon(&[[0.0, h], [w / 2.0, h / 2.0], [w, h]]));
             paths
         }
         ShapePreset::FlowChartSort => {

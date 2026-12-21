@@ -4320,11 +4320,11 @@ fn legend_key_swatch_is_drawn_before_the_label_text() {
 
 #[test]
 fn line_point_colour_override_keeps_the_inherited_marker() {
-    let mut c = chart(ChartKind::Line);
+    let mut c = chart(ChartKind::LineMarkers);
     c.title = None;
     c.legend = LegendPos::None;
     c.data_labels = false;
-    let mut data = sample(ChartKind::Line);
+    let mut data = sample(ChartKind::LineMarkers);
     data.series.truncate(1);
     let red = [255, 0, 0, 255];
     c.format.series.insert(

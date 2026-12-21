@@ -889,7 +889,14 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                 }
             }
             if pass == 0 {
-                style_series(ctx, style_start, chart.format.series.get(&i), s.color);
+                // Area primitives already carry the effective fill override; match that colour
+                // so `style_series` still applies the configured border.
+                let style_color = if matches!(fam, Fam::Area | Fam::AreaStack | Fam::Area100) {
+                    chart.format.series.get(&i).and_then(|style| style.fill_color).unwrap_or(s.color)
+                } else {
+                    s.color
+                };
+                style_series(ctx, style_start, chart.format.series.get(&i), style_color);
             }
             ctx.mark_series(style_start, i);
         }
