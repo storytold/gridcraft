@@ -553,7 +553,7 @@ fn sp3d_xml(f: &Sp3d) -> String {
         let _ = write!(attrs, " contourW=\"{}\"", emu(v));
     }
     if let Some(m) = f.material.as_deref().filter(|m| !m.is_empty()) {
-        let _ = write!(attrs, " prstMaterial=\"{}\"", esc(m));
+        let _ = write!(attrs, " prstMaterial=\"{}\"", esc_attr(m));
     }
     let mut s = format!("<a:sp3d{attrs}>");
     if let Some(b) = &f.bevel_top {

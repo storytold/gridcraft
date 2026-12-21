@@ -615,9 +615,9 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     // aligned box, projected like the card.
     if shp.format.no_wrap && !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
         let fm = &shp.format;
-        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0) * scale;
+        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
         let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0, TextDirection::Auto);
+        let wrapped: Vec<_> = wrap_lines(&shp.text, font, size, 1_000_000.0, TextDirection::Auto).into_iter().take(500).collect();
         let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let height = wrapped.len() as f32 * size * 1.2;
         let pad = 2.0;

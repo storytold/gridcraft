@@ -1,8 +1,16 @@
 use super::{Json, SheetApp, json, now_ms, printing};
 
 impl SheetApp {
+    /// The shared page budget cut the document short: say so, whatever the destination.
+    fn truncated_notice(&mut self, result: &Json, what: &str) {
+        if result.get("truncated").and_then(Json::as_bool) == Some(true) {
+            self.message = Some(("GridCraft".into(), format!("The {what} was cut short by the page limit; later pages were left out.")));
+        }
+    }
+
     /// Web: `file.exportPdf` without a path returns the PDF as base64; hand it to the browser as a download.
-    pub(super) fn deliver_pdf(&self, result: &Json) {
+    pub(super) fn deliver_pdf(&mut self, result: &Json) {
+        self.truncated_notice(result, "export");
         if result.get("path").is_some() {
             return;
         }
@@ -32,8 +40,9 @@ impl SheetApp {
             }
             other => *other = json!({"path": path}),
         }
-        if let Err(e) = self.run("file.exportPdf", params) {
-            self.alert(e);
+        match self.run("file.exportPdf", params) {
+            Ok(result) => self.truncated_notice(&result, "export"),
+            Err(e) => self.alert(e),
         }
     }
 
@@ -51,6 +60,7 @@ impl SheetApp {
             return Err("Select an available printer in File > Print before submitting.".into());
         }
         let pdf = self.run("file.print", params)?;
+        self.truncated_notice(&pdf, "print");
         let encoded = pdf.get("base64").and_then(Json::as_str).ok_or("The print command did not produce a PDF.")?;
         let bytes = gridcraft_engine::io::base64_decode(encoded).ok_or("Couldn't decode the generated PDF.")?;
         let len = bytes.len();
