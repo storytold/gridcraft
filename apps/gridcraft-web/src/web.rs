@@ -94,10 +94,11 @@ pub fn start() {
                     let mut prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
                     if let Some(bridge) = &app_bridge {
-                        prefs.keep_user_name(app.session.prefs.user_name.clone());
+                        let own = app.session.prefs.user_name.clone();
                         if let Some(author) = query_param("author") {
                             crate::host::Bridge::set_author(&mut app, &author);
                         }
+                        prefs.keep_user_name(own, &app.session.prefs.user_name);
                         bridge.post_ready();
                     }
                     crate::api::install(&mut app, cc.egui_ctx.clone());

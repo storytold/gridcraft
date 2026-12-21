@@ -95,8 +95,10 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 
 In host mode the app starts with an empty workbook instead of a sample, so the framing page
 should guard leaving the page while changes are unsaved. `&author=` names the user for the
-notes and comments the app creates. Opening `?host=parent` outside an iframe gives the normal
-app with downloads.
+notes and comments the app creates. That name is for the visit only: it isn't stored over the user's own
+name, and neither is a name set in File › Options during that visit. Without `&author=`, a
+name set in File › Options is stored. Opening `?host=parent` outside an iframe gives the
+normal app with downloads.
 
 ### Embedding without an iframe (page host mode)
 

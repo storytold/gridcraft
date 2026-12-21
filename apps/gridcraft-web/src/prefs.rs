@@ -47,10 +47,13 @@ impl PrefsSync {
         Self { ui, prefs, user_name: None }
     }
 
-    /// Stores `name` as the user name whatever the session's becomes: under `?host=parent` the
-    /// framing page names the author for this visit only, and must not replace the user's own.
-    pub fn keep_user_name(&mut self, name: String) {
-        self.user_name = Some(name);
+    /// Under a host (`?host=parent` or `data-host="page"`), `?author=` names the author for this
+    /// visit only and must not replace the user's own name. `own` is the name restored before
+    /// `?author=` and `host` the session's name after it. When they differ, `own` is stored
+    /// whatever the session's becomes. When they don't (no `?author=`, or a blank one), nothing is
+    /// kept, and a name set in File › Options (`options.userName`) is stored as on any visit.
+    pub fn keep_user_name(&mut self, own: String, host: &str) {
+        self.user_name = (own != host).then_some(own);
     }
 
     /// The `(key, JSON)` pairs to store because they differ from what was last written.
@@ -125,8 +128,9 @@ mod tests {
         let mut hosted = app();
         restore(&mut hosted, None, stored_prefs.as_deref());
         let mut sync = PrefsSync::new(None, stored_prefs);
-        sync.keep_user_name(hosted.session.prefs.user_name.clone());
+        let own = hosted.session.prefs.user_name.clone();
         hosted.session.prefs.user_name = "Host Author".into();
+        sync.keep_user_name(own, &hosted.session.prefs.user_name);
         hosted.session.prefs.r1c1 = true;
         let writes = sync.changed(&hosted);
         let prefs = stored(&writes, PREFS_KEY).expect("other preferences are still stored");
@@ -135,6 +139,27 @@ mod tests {
         restore(&mut reloaded, None, Some(&prefs));
         assert_eq!(reloaded.session.prefs.user_name, "Ada");
         assert!(reloaded.session.prefs.r1c1);
+    }
+
+    /// A hosted visit whose host names no author (no `?author=`, or a blank one) keeps nothing in
+    /// place of the session's name: a name set in File › Options is stored.
+    #[test]
+    fn a_name_set_in_options_is_stored_when_the_host_names_no_author() {
+        let mut first = app();
+        first.session.prefs.user_name = "Ada".into();
+        let stored_prefs = stored(&PrefsSync::new(None, None).changed(&first), PREFS_KEY);
+
+        let mut hosted = app();
+        restore(&mut hosted, None, stored_prefs.as_deref());
+        let mut sync = PrefsSync::new(None, stored_prefs);
+        let own = hosted.session.prefs.user_name.clone();
+        sync.keep_user_name(own, &hosted.session.prefs.user_name);
+        hosted.run("options.userName", json!({"name": "Bob"})).unwrap();
+        let prefs = stored(&sync.changed(&hosted), PREFS_KEY).expect("the name set in Options is stored");
+
+        let mut reloaded = app();
+        restore(&mut reloaded, None, Some(&prefs));
+        assert_eq!(reloaded.session.prefs.user_name, "Bob");
     }
 
     /// A stored `ui` without a language keeps the browser's, as the desktop keeps the system's.
