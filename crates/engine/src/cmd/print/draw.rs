@@ -136,6 +136,18 @@ impl PictureCache {
                 }
                 Some(image) => {
                     let bytes = image.as_raw().len();
+                    // A picture too large for the per-picture share is retained once at a
+                    // bounded resolution, so every tile of one payload reuses it instead of
+                    // decoding the full image again on every tile and page.
+                    let image = if bytes > self.max_bytes {
+                        let scale = (self.max_bytes as f64 / bytes as f64).sqrt();
+                        let w = ((image.width() as f64 * scale).round() as u32).max(1);
+                        let h = ((image.height() as f64 * scale).round() as u32).max(1);
+                        image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle)
+                    } else {
+                        image
+                    };
+                    let bytes = image.as_raw().len();
                     if self.bytes.saturating_add(bytes) <= self.max_bytes {
                         self.bytes += bytes;
                         self.decoded.insert(key, Some(image));
