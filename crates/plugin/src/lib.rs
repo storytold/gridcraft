@@ -1654,6 +1654,10 @@ pub fn autoload(extra: &[PathBuf]) -> Vec<(PathBuf, Result<String, String>)> {
 fn manifest_id(dir: &Path) -> Option<String> {
     let office = dir.join(office::MANIFEST_FILE);
     let (file, is_office) = if !dir.join(MANIFEST).is_file() && office.is_file() { (office, true) } else { (dir.join(MANIFEST), false) };
+    let meta = std::fs::metadata(&file).ok()?;
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
     let text = std::fs::read_to_string(file).ok()?;
     if is_office { office::parse_manifest(&text, HOST_ID).ok().map(|m| m.id) } else { Manifest::parse(&text).ok().map(|m| m.id) }
 }

@@ -582,6 +582,9 @@ impl Ctx {
                         args[0] = json!(current);
                     }
                 }
+                if let Some(obj) = p[i].as_object_mut() {
+                    obj.remove("epoch");
+                }
                 continue;
             }
             if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
@@ -676,6 +679,15 @@ impl Ctx {
                 // rename that chained from them without restoring an intermediate name.
                 // Rebase renames queued while this batch was in flight: a later rename of the
                 // same proxy must keep the name the host still has after the rejection.
+                for id in &pending.sheet_renames {
+                    if let Some((from, to, _)) = self.sheet_renames.iter().find(|(_, _, rid)| rid == id).cloned() {
+                        for (f, _, rid) in &mut self.sheet_renames {
+                            if rid != id && f.eq_ignore_ascii_case(&to) {
+                                *f = from.clone();
+                            }
+                        }
+                    }
+                }
                 self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {

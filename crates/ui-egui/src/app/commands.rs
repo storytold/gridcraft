@@ -39,6 +39,7 @@ impl SheetApp {
         if id == "file.open"
             && let Some(uid) = self.session.active().map(|d| d.uid)
             && developer_ui::workbook_has_drafts(self, uid)
+            && self.session.documents().len() == 1
             && self
                 .session
                 .active()
