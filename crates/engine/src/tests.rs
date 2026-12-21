@@ -1722,7 +1722,8 @@ fn all_except_borders_carries_a_source_merge_like_all() {
         special.execute("edit.pasteSpecial", json!({"at": "D1", "what": what})).unwrap();
 
         let sh = special.doc().unwrap().wb.active().unwrap();
-        assert_eq!(sh.merges, vec![gridcraft_core::RangeRef::parse("D1:E1").unwrap()], "{what}: the source merge lands on the destination");
+        // The source keeps its merge and the copy lands on the destination.
+        assert_eq!(sh.merges, vec![gridcraft_core::RangeRef::parse("A1:B1").unwrap(), gridcraft_core::RangeRef::parse("D1:E1").unwrap()], "{what}");
         assert_eq!(v(&special, "D1"), Value::number(10.0), "{what}");
     }
 }
@@ -1734,11 +1735,12 @@ fn filtered_paste_keeps_merges_on_hidden_rows() {
     let mut s = s();
     let rows = [["Name", "Status"], ["John", "Active"], ["Mary", "Inactive"], ["David", "Active"], ["Sarah", "Inactive"], ["Michael", "Active"]];
     s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
-    s.execute("home.mergeCells", json!({"range": "A3:B3"})).unwrap();
-    s.execute("home.mergeCells", json!({"range": "A4:B4"})).unwrap();
     s.execute("selection.set", json!({"cell": "A1"})).unwrap();
     s.execute("data.filter", json!({})).unwrap();
     s.execute("data.filterBy", json!({"column": "B", "values": ["Active"]})).unwrap();
+    // Merged after filtering: a merge clears the cell it covers, which would change what the filter shows.
+    s.execute("home.mergeCells", json!({"range": "A3:B3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A4:B4"})).unwrap();
 
     s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
     s.execute("selection.set", json!({"range": "A2:B6"})).unwrap();
