@@ -302,8 +302,17 @@ fn gridline_color(s: &mut Session, p: &Json) -> Result<Json> {
             None => return Err(bad(ID, format!("`colorIndex` must be 1 to 56, 0 or \"automatic\", not {v}"))),
         },
         (None, Some(v)) => {
-            let color =
-                super::format::color_param(Some(v)).ok_or_else(|| bad(ID, format!("`color` must be \"#RRGGBB\" or \"automatic\", not {v}")))?;
+            // Only "#RRGGBB" (the `#` may be left out) and "automatic": the shared colour reader
+            // also takes ARGB and theme colours, which this setting has no use for.
+            let rgb = |t: &str| {
+                let hex = t.strip_prefix('#').unwrap_or(t);
+                hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            };
+            let color = v
+                .as_str()
+                .filter(|t| t.eq_ignore_ascii_case("automatic") || rgb(t))
+                .and_then(|_| super::format::color_param(Some(v)))
+                .ok_or_else(|| bad(ID, format!("`color` must be \"#RRGGBB\" or \"automatic\", not {v}")))?;
             Some(color.resolve(&s.doc()?.wb.theme).map(gridcraft_core::color::nearest_indexed))
         }
         (None, None) => None,
