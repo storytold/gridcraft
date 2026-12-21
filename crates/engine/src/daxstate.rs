@@ -544,7 +544,7 @@ impl Writes {
     fn formula_wait_blocker(&self, change: &Change) -> Blocker {
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
-            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..)) {
+            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..) | Key::Model) {
                 continue;
             }
             if self.is_live(*id) {

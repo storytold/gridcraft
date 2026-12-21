@@ -1304,17 +1304,26 @@ fn without_comments(text: &str) -> String {
 fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     crate::xml::parse(text.as_bytes()).ok()?;
     let blind = without_comments(&text);
-    let open = blind.find('<')?;
+    let open = blind
+        .match_indices('<')
+        .find(|(at, _)| {
+            let rest = blind.get(*at..).unwrap_or_default();
+            !rest.starts_with("<?") && !rest.starts_with("<!")
+        })?
+        .0;
     let name_end = blind.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
     let name = blind.get(open + 1..open + 1 + name_end)?.to_string();
-    if let Some(start) = blind.find(&format!("</{name}")) {
-        let after = start + 2 + name.len();
+    let close = format!("</{name}");
+    let mut search = 0;
+    while let Some(relative) = blind.get(search..).and_then(|rest| rest.find(&close)) {
+        let start = search + relative;
+        let after = start + close.len();
         if blind.get(after..).is_some_and(|rest| rest.trim_start().starts_with('>')) {
             text.insert_str(start, addition);
             return Some(text);
         }
+        search = after;
     }
-    let blind = without_comments(&text);
     let at = blind.rfind("/>")?;
     let open = blind.get(..at)?.rfind('<')?;
     let name = blind.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();
