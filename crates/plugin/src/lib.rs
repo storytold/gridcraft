@@ -453,6 +453,8 @@ pub struct Plugin {
     state: Mutex<(State, u32)>,
     /// Serializes process starts, so two callers can't launch two processes.
     starting: Mutex<()>,
+    /// Cancellation of the initialize wait in flight, so `stop()` can end it before publication.
+    starting_cancel: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     /// Results of non-volatile functions by name, arguments and calling workbook: the value, and
     /// whether it holds explicit blanks.
     cache: Mutex<HashMap<String, (Value, bool)>>,
@@ -539,12 +541,27 @@ fn lock_starting_until<'a>(m: &'a Mutex<()>, deadline: Option<std::time::Instant
     }
 }
 
+struct StartingCancel<'a> {
+    plugin: &'a Plugin,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for StartingCancel<'_> {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.plugin.starting_cancel);
+        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.cancel)) {
+            *slot = None;
+        }
+    }
+}
+
 impl Plugin {
     fn new(manifest: Manifest, dir: PathBuf) -> Plugin {
         Plugin {
             manifest,
             state: Mutex::new((State::Idle, 0)),
             starting: Mutex::new(()),
+            starting_cancel: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
             invalidated: std::sync::atomic::AtomicU64::new(0),
             latest_generation: std::sync::atomic::AtomicU64::new(0),
@@ -779,6 +796,8 @@ impl Plugin {
             self.latest_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *lock(&self.starting_cancel) = Some(cancel.clone());
+        let _starting = StartingCancel { plugin: self, cancel: cancel.clone() };
         let mut conn = match Connection::start(&self.manifest, &self.dir, generation, cancel.clone()) {
             Ok(conn) => conn,
             Err(e) => {
@@ -1091,6 +1110,9 @@ impl Plugin {
     }
 
     fn stop(&self) {
+        if let Some(cancel) = lock(&self.starting_cancel).as_ref() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let old = {
             let mut guard = lock(&self.state);
             *lock(&self.notifier) = None;
