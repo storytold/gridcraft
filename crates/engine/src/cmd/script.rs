@@ -334,6 +334,15 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         .map(|(offset, (id, params))| {
             let name = s.sheet_names.get(start + offset).cloned().flatten();
             let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
+            if id == "home.insertSheet"
+                && let Json::Object(map) = &mut params
+                && let Some(name) = map.get("name").and_then(Json::as_str)
+                && let Ok(d) = s.doc()
+                && let Some(index) = d.wb.sheet_index(name)
+            {
+                // The final position is what a replay must reproduce; an unnamed insert appends.
+                map.insert("position".into(), json!(index));
+            }
             if id == "cell.set"
                 && let Json::Object(map) = &mut params
                 && let Some(stored) = cell_values.get(offset).cloned().flatten()
@@ -1380,6 +1389,15 @@ mod tests {
             .map(|(offset, (id, params))| {
                 let name = s.sheet_names.get(start + offset).cloned().flatten();
                 let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
+                if id == "home.insertSheet"
+                    && let Json::Object(map) = &mut params
+                    && let Some(name) = map.get("name").and_then(Json::as_str)
+                    && let Ok(d) = s.doc()
+                    && let Some(index) = d.wb.sheet_index(name)
+                {
+                    // The final position is what a replay must reproduce; an unnamed insert appends.
+                    map.insert("position".into(), json!(index));
+                }
                 if id == "cell.set"
                     && let Json::Object(map) = &mut params
                     && let Some(stored) = stored_values.get(offset).cloned().flatten()

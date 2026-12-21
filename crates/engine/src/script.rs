@@ -65,23 +65,22 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if let Some(name) = params.get("name").and_then(Json::as_str) {
                 p.insert("name".into(), Json::String(name.to_string()));
             }
-            if params.get("position").is_some_and(|v| !v.is_null()) {
-                return Err(BridgeError::not_supported("Workbook.addWorksheet(position)"));
-            }
-            // ExcelScript appends the sheet and leaves the active sheet alone; the engine's
-            // insert-after-active command activates the new sheet, so move it to the end and
-            // reactivate the original.
+            // ExcelScript appends (or inserts at `position`) without activating; the engine's
+            // command inserts before an index and activates the new sheet, so pass the resolved
+            // index and reactivate the original.
             let before = command(s, "script.sheets", json!({}))?;
             let active = before["active"].as_str().map(str::to_string);
-            let count = before["sheets"].as_array().map_or(0, Vec::len);
+            let count = before["sheets"].as_array().map_or(0, Vec::len) as u64;
+            let position = match params.get("position") {
+                None | Some(Json::Null) => count,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|p| *p <= count)
+                    .ok_or_else(|| BridgeError::invalid_argument("addWorksheet position is outside the sheet list"))?,
+            };
+            p.insert("before".into(), json!(position));
             let result = command(s, "home.insertSheet", Json::Object(p))?;
             let name = result.get("name").cloned().unwrap_or(Json::Null);
-            if let Some(index) = result["index"].as_u64()
-                && count > 0
-                && index + 1 != count as u64
-            {
-                command(s, "sheet.move", json!({"sheet": index, "to": count}))?;
-            }
             if let Some(active) = active {
                 command(s, "sheet.activate", json!({"sheet": active}))?;
             }

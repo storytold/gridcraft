@@ -91,9 +91,7 @@ fn skip_reason(step: &JournalStep) -> String {
         "home.bold" => "it toggled the selection, which a recording cannot replay".into(),
         "home.numberFormat" if step.params.get("range").and_then(Json::as_str).is_none() => "it used the selection without a range".into(),
         "home.numberFormat" => "its format is neither a code nor a known format name".into(),
-        "home.insertSheet" if step.params.get("before").is_some() || step.params.get("position").is_some() => {
-            "it inserted the sheet at a position, which the bridge cannot replay".into()
-        }
+        "home.insertSheet" if step.params.get("before").is_some() => "it inserted the sheet at a raw position".into(),
         "home.deleteSheet" => "it did not name the sheet".into(),
         _ if step.params.get("sheet").is_some_and(Json::is_number) => "its sheet index could not be resolved".into(),
         _ => "it could not be recorded".into(),
@@ -155,17 +153,22 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
             let call = range_call("Range.setNumberFormat", step, range, "format", Json::String(code.clone()));
             Some((call, format!("{}.setNumberFormat({});", target(step, range), js_string(&code))))
         }
-        "home.insertSheet" if p.get("before").is_some() || p.get("position").is_some() => None,
+        "home.insertSheet" if p.get("before").is_some() => None,
         "home.insertSheet" => {
             let name = p.get("name").and_then(Json::as_str);
-            let params = match name {
-                Some(n) => serde_json::json!({ "name": n }),
-                None => serde_json::json!({}),
+            let position = p.get("position").and_then(Json::as_u64);
+            let params = match (name, position) {
+                (Some(n), Some(pos)) => serde_json::json!({ "name": n, "position": pos }),
+                (Some(n), None) => serde_json::json!({ "name": n }),
+                (None, Some(pos)) => serde_json::json!({ "position": pos }),
+                (None, None) => serde_json::json!({}),
             };
             let call = BridgeCall::new("Workbook.addWorksheet", params);
-            let line = match name {
-                Some(n) => format!("workbook.addWorksheet({});", js_string(n)),
-                None => "workbook.addWorksheet();".to_string(),
+            let line = match (name, position) {
+                (Some(n), Some(pos)) => format!("workbook.addWorksheet({}, {pos});", js_string(n)),
+                (Some(n), None) => format!("workbook.addWorksheet({});", js_string(n)),
+                (None, Some(pos)) => format!("workbook.addWorksheet(undefined, {pos});"),
+                (None, None) => "workbook.addWorksheet();".to_string(),
             };
             Some((call, line))
         }
@@ -470,14 +473,13 @@ mod tests {
     }
 
     #[test]
-    fn a_positioned_sheet_insert_is_skipped_and_reported() {
-        let r = record(&[step("home.insertSheet", json!({"name": "Data", "before": 0}))]);
-        assert!(r.calls.is_empty(), "{:?}", r.calls);
-        assert!(r.code.contains("it inserted the sheet at a position, which the bridge cannot replay"), "{}", r.code);
-        // An insert without a position still records.
-        let plain = record(&[step("home.insertSheet", json!({"name": "Data"}))]);
-        assert!(plain.code.contains("workbook.addWorksheet(\"Data\");"), "{}", plain.code);
-        assert!(plain.skipped.is_empty());
+    fn a_positioned_sheet_insert_replays_its_position() {
+        let r = record(&[step("home.insertSheet", json!({"name": "Data", "position": 1}))]);
+        assert!(r.code.contains("workbook.addWorksheet(\"Data\", 1);"), "{}", r.code);
+        assert!(r.skipped.is_empty());
+        // A raw `before` index is still not a replayed position.
+        let raw = record(&[step("home.insertSheet", json!({"name": "Data", "before": 0}))]);
+        assert!(raw.skipped.iter().any(|s| s.reason.contains("raw position")), "{:?}", raw.skipped);
     }
 
     #[test]
