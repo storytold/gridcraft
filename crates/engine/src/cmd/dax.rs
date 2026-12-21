@@ -878,10 +878,8 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
         {
             // A native path load is a file read like any other: it must pass the engine's
             // automation roots and the macro file-read policy (CodeRabbit, #3412).
-            let mut file = crate::file_access::open_read(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut file, &mut text).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
-            text
+            let bytes = crate::io::read_file(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
+            String::from_utf8(bytes).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?
         }
         #[cfg(target_arch = "wasm32")]
         {

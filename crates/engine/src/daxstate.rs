@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_dax::model::ModelMetadata;
-use gridcraft_dax::{DataModel, Expr, Measure, ModelTable, Relationship, Scalar};
+use gridcraft_dax::{Binder, DataModel, Expr, Measure, ModelTable, Relationship, Scalar};
 
 use crate::cmd::dax::{ColumnFilter, ModelView, TableSort, TableView};
 
@@ -202,6 +202,16 @@ fn is_child_key(key: &Key) -> bool {
     )
 }
 
+/// Entity equality for snapshots: derived equality reports two identical NaN payloads as unequal,
+/// which would retire an unchanged load inverse (CodeRabbit, #3412).
+fn entities_equal(left: &Entity, right: &Entity) -> bool {
+    left == right || format!("{left:?}") == format!("{right:?}")
+}
+
+fn entity_is(value: &Option<Entity>, expected: &Entity) -> bool {
+    value.as_ref().is_some_and(|value| entities_equal(value, expected))
+}
+
 /// Whether a model/metadata entity's formula references the measure `target`.
 fn entity_references_measure(model: &DataModel, entity: &Entity, target: &str) -> bool {
     match entity {
@@ -323,12 +333,21 @@ impl Writes {
 
     /// Marks writes that no open group can take back, so blocked rollbacks do not keep them alive.
     pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
+        let mut released = Vec::new();
         for change in writes {
             self.permanent.insert(change.write);
             // Permanent writes can never be rolled back, so their payloads are no longer needed.
             self.history.remove(&change.write);
-            self.deferred.remove(&change.write);
+            if let Some(waiting) = self.deferred.remove(&change.write) {
+                released.extend(waiting);
+            }
             self.blocked.remove(&change.previous);
+        }
+        // Waiters cannot follow a permanent write; retire them instead of dropping the entries.
+        let mut done = HashSet::new();
+        let mut queue = released;
+        while let Some(change) = queue.pop() {
+            self.supersede(&change, &mut done, &mut queue);
         }
         self.prune_permanent();
     }
@@ -520,7 +539,11 @@ impl Writes {
                 continue;
             }
             let Some(expr) = measure.expr.as_ref() else { continue };
-            if !crate::cmd::dax::measure_references_target(model, expr, name) {
+            let references = Binder::new(model).bind_measure(&measure.name).map_or_else(
+                |_| crate::cmd::dax::measure_references_target(model, expr, name),
+                |bound| bound.dependencies.iter().any(|dependency| dependency.eq_ignore_ascii_case(name)),
+            );
+            if !references {
                 continue;
             }
             for key in [Key::Measure(measure.name.to_ascii_lowercase()), Key::MeasureFormula(measure.name.to_ascii_lowercase())] {
@@ -762,13 +785,13 @@ impl Writes {
                 self.finish_reverted(&change, &mut done, &mut queue);
                 continue;
             }
-            if read(model, metadata, view, &change.key).as_ref() == Some(&change.before) {
+            if entity_is(&read(model, metadata, view, &change.key), &change.before) {
                 // Entity inverses already restored this write's before-state, so the load marker
                 // becomes its predecessor without deferring (CodeRabbit, #3412).
                 self.finish_reverted(&change, &mut done, &mut queue);
                 continue;
             }
-            if read(model, metadata, view, &change.key).as_ref() != Some(&change.after) {
+            if !entity_is(&read(model, metadata, view, &change.key), &change.after) {
                 // A whole-model write whose value a child edit since replaced, or a target a
                 // later write removed, stays pending: retry it when that write is taken back
                 // (CodeRabbit, #3412).
@@ -776,7 +799,7 @@ impl Writes {
                 continue;
             }
             write(model, metadata, view, &change.key, change.before.clone(), change.at);
-            if read(model, metadata, view, &change.key).as_ref() != Some(&change.before) {
+            if !entity_is(&read(model, metadata, view, &change.key), &change.before) {
                 // The restoration did not reach its target (the table or column it needs is
                 // gone): keep the write pending until the write that holds the target goes.
                 self.defer(&change, &mut done, &mut queue);
