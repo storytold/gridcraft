@@ -908,6 +908,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut output_records = from_workbook(wb).map_or(0, |data| records_bytes(&data));
     let mut deferred_output = 0usize;
     let mut over_serialized = false;
+    let mut over_trace_bytes = false;
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         if traces.is_empty() || sheet.images.is_empty() {
@@ -930,7 +931,30 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let too_many_traces = trace_keys.len() >= max_trace_rows;
             let too_many_output =
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
-            if too_many_bytes || too_many_traces || too_many_output {
+            // Recovered extras (a texture id in particular) can make the final trace JSON larger
+            // than the row the reader accepted. Refuse it before promotion so the save stays valid.
+            let mut final_style = InkStyle { key: Some(key.clone()), ..trace.style.clone() };
+            if let Some(extras) = extras {
+                if let Some(id) = &extras.texture {
+                    final_style.texture = Some(id.clone());
+                }
+                if let Some(scale) = extras.scale {
+                    final_style.texture_scale = scale;
+                }
+                if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
+                    final_style.tool = tool;
+                }
+                if let Some(order) = extras.order {
+                    final_style.order = order;
+                }
+                if let Some(pressure) = &extras.pressure {
+                    final_style.pressure = pressure.clone();
+                }
+            }
+            let mut final_trace = trace.clone();
+            final_trace.style = final_style;
+            let too_long_trace = trace_record_bytes(&final_trace) > MAX_INK_TRACE_BYTES;
+            if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
                 add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
@@ -950,6 +974,12 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                     over_trace_rows = true;
                     outcome.warnings.push(format!(
                         "the GridCraft ink sheet's traced fallback pictures would add more trace rows than the {max_trace_rows} the reader restores; the pictures past it were kept as pictures"
+                    ));
+                }
+                if too_long_trace && !over_trace_bytes {
+                    over_trace_bytes = true;
+                    outcome.warnings.push(format!(
+                        "a recovered fallback picture's trace would exceed the {MAX_INK_TRACE_BYTES}-byte per-record limit; the picture was kept"
                     ));
                 }
                 kept.push(image);

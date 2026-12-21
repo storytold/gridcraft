@@ -504,6 +504,9 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
     let mut last_dir: Option<egui::Vec2> = None;
     let mut along = 0.0f32;
     let mut prev_end: Option<(Pos2, u32, u32, egui::Vec2, f32, f32, egui::Vec2)> = None;
+    // Extension already consumed at the start of the segment that becomes `prev` at the next
+    // join: the two joins sharing a short segment must fit in its length together.
+    let mut prev_used_start = 0.0f32;
     for i in 0..segments {
         let (p0, p1) = (pts[i], pts[i + 1]);
         let seg = p1 - p0;
@@ -543,11 +546,11 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
             if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
                 let h = (prev_h + half0) * 0.5;
                 let m = (prev_n + normal) / (1.0 + dot) * h;
-                // A miter may extend at most a quarter of either adjacent segment from the join,
-                // so the two joins on a shared short segment can never meet or reverse it.
-                let budget_prev = prev_len * 0.25;
-                let budget_next = len * 0.25;
-                let miter_fits = m.dot(prev_dir).abs() <= budget_prev && m.dot(dir).abs() <= budget_next;
+                // A miter may extend at most the unused length of either adjacent segment, so
+                // two joins on a shared short segment cannot meet or reverse its inner corners.
+                let along_prev = m.dot(prev_dir).abs();
+                let along_next = m.dot(dir).abs();
+                let miter_fits = along_prev <= (prev_len - prev_used_start).max(0.0) && along_next <= len;
                 let (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next) =
                     if cross > 0.0 { (prev_l, prev_r, base, base + 1) } else { (prev_r, prev_l, base + 1, base) };
                 if miter_fits {
@@ -555,13 +558,19 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
                     mesh.vertices[idx_inner_prev as usize].pos = inner;
                     mesh.vertices[idx_inner_next as usize].pos = inner;
                     push_tri(&mut mesh, idx_inner_prev, idx_outer_prev, idx_outer_next);
+                    prev_used_start = along_next;
                 } else {
                     // A true bevel keeps each segment's own perpendicular corners instead of
                     // moving an inner corner across the next segment or reversing a shared
-                    // short segment; the two cross-sections meet at the path point.
+                    // short segment; no extension is charged to either segment.
                     let _ = (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next);
+                    prev_used_start = 0.0;
                 }
+            } else {
+                prev_used_start = 0.0;
             }
+        } else {
+            prev_used_start = 0.0;
         }
         push_tri(&mut mesh, base, base + 1, base + 2);
         push_tri(&mut mesh, base + 2, base + 1, base + 3);
