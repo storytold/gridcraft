@@ -99,10 +99,12 @@ impl PicCache {
             None => {
                 let prims = render();
                 let cost = super::chart_cost(&prims);
+                // Tiles clone one shared allocation; count each payload once.
+                let mut payloads = std::collections::HashSet::new();
                 let image_bytes: u64 = prims
                     .iter()
                     .filter_map(|p| match p {
-                        gridcraft_chart::Prim::Image { data, .. } => Some(data.len() as u64),
+                        gridcraft_chart::Prim::Image { data, .. } => payloads.insert(data.as_ptr() as usize).then_some(data.len() as u64),
                         _ => None,
                     })
                     .sum();
