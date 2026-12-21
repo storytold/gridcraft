@@ -207,6 +207,7 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
     match element {
         ChartElement::ChartArea => {
             format.chart_area = Default::default();
+            format.border_width = None;
             format.text.remove("chart");
         }
         ChartElement::PlotArea => format.plot_area = Default::default(),
@@ -463,7 +464,9 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
         (ChartElement::ChartArea, translate(ChartElement::ChartArea.label())),
         (ChartElement::PlotArea, translate(ChartElement::PlotArea.label())),
     ];
-    if chart.title.as_deref().is_some_and(|title| !title.is_empty()) {
+    let explicit_title = chart.title.as_deref().is_some_and(|title| !title.is_empty());
+    let derived_title = chart.title.is_none() && chart.series.len() == 1 && names.first().is_some_and(|name| !name.is_empty());
+    if explicit_title || derived_title {
         choices.push((ChartElement::Title, translate(ChartElement::Title.label())));
     }
     let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
