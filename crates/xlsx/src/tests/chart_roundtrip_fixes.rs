@@ -235,3 +235,13 @@ fn a_stored_smooth_base_survives_an_overriding_native_smooth() {
     assert_eq!(chart.series[0].smooth, true, "the stored base is restored");
     assert_eq!(chart.format.series.get(&0).and_then(|style| style.smooth), Some(false), "the override stays an override");
 }
+
+#[test]
+fn an_explicit_native_cap_none_clears_stored_capitals() {
+    let title =
+        r#"<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr cap="none"/><a:t>Title</a:t></a:r></a:p></c:rich></c:tx></c:title>"#;
+    let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>"#;
+    let xml = chart_xml(title, series, Some(r#"{"text":{"title":{"caps":true}}}"#));
+    let chart = read(&xml);
+    assert!(!chart.format.text_style("title").caps, "cap=\"none\" is an explicit clear, not an absent value");
+}

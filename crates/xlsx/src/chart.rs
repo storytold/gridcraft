@@ -1853,6 +1853,7 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
         bold: flag("b"),
         italic: flag("i"),
         caps: rpr.attr("cap") == Some("all"),
+        caps_explicit: rpr.attr("cap").is_some(),
         color,
         gradient,
         pattern,
@@ -1883,7 +1884,12 @@ pub(crate) fn text_props_from_part_with(part: &El, pictures: PictureLookup<'_>) 
         text.size = text.size.or(native.size);
         text.bold = text.bold.or(native.bold);
         text.italic = text.italic.or(native.italic);
-        text.caps |= native.caps;
+        if native.caps_explicit {
+            text.caps = native.caps;
+            text.caps_explicit = true;
+        } else {
+            text.caps |= native.caps;
+        }
         // A picture, a solid fill, a gradient, and a pattern are one choice: the nearest layer
         // that states any of them wins.
         if !fill_seen
@@ -1941,7 +1947,12 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.gradient = None;
         target.pattern = None;
     }
-    target.caps |= native.caps;
+    if native.caps_explicit {
+        target.caps = native.caps;
+        target.caps_explicit = true;
+    } else {
+        target.caps |= native.caps;
+    }
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
     }
@@ -3832,6 +3843,8 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     }
     if style.caps {
         attrs.push_str(" cap=\"all\"");
+    } else if style.caps_explicit {
+        attrs.push_str(" cap=\"none\"");
     }
     let mut inner = String::new();
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())

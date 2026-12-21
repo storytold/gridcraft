@@ -1080,6 +1080,10 @@ pub struct ChartTextFormat {
     /// Drawn in capitals (`cap="all"` in a file's text properties).
     #[serde(default)]
     pub caps: bool,
+    /// The native text properties stated capitals explicitly (`cap="all"` or `cap="none"`), so
+    /// an explicit clear can override a stored true instead of being read as absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub caps_explicit: bool,
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
@@ -1102,7 +1106,12 @@ impl ChartTextFormat {
         }
         self.bold = over.bold.or(self.bold);
         self.italic = over.italic.or(self.italic);
-        self.caps = over.caps || self.caps;
+        if over.caps_explicit {
+            self.caps = over.caps;
+            self.caps_explicit = true;
+        } else {
+            self.caps |= over.caps;
+        }
         if !over.effects.is_default() {
             self.effects = over.effects.clone();
         }
@@ -1394,7 +1403,8 @@ impl ChartFormat {
             picture,
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
-            caps: local.caps || base.caps,
+            caps: if local.caps_explicit { local.caps } else { local.caps || base.caps },
+            caps_explicit: local.caps_explicit || base.caps_explicit,
             effects: if local.effects.is_default() { base.effects } else { local.effects },
         }
     }
