@@ -700,6 +700,90 @@ fn multi_select_filters_are_read_from_the_field_items() {
 }
 
 #[test]
+fn hidden_multi_select_page_items_are_excluded_by_both_readers() {
+    let mut spec = spec();
+    spec.row_fields.clear();
+    spec.row_members.clear();
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters = vec![ModelPivotFilter {
+        field: field("Customers", "Segment"),
+        allowed: vec![ModelPivotScalar::Text("Consumer".into()), ModelPivotScalar::Text("SMB".into())],
+        include_blank: false,
+        all: false,
+    }];
+    let report = vec![vec![Value::text("Segment"), Value::text("Consumer")], vec![Value::text("Total Amount"), Value::number(10.0)]];
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report, None).unwrap();
+    let baseline_bytes = write_xlsx(&wb).unwrap();
+    let (baseline, _) = read_model_pivots(&baseline_bytes).unwrap();
+    assert_eq!(baseline[0].spec.filters[0].allowed.len(), 2);
+    let expected = vec![baseline[0].spec.filters[0].allowed[0].clone()];
+    let preserved = Arc::make_mut(wb.preserved.as_mut().unwrap());
+    let part = preserved.parts.iter_mut().find(|part| part.name.starts_with("xl/pivotTables/")).expect("pivot table part");
+    let xml = String::from_utf8(part.data.to_vec()).unwrap();
+    assert!(xml.contains("multipleItemSelectionAllowed=\"1\""), "{xml}");
+    let hidden = xml.replacen("<item x=\"1\"/>", "<item x=\"1\" h=\"1\"/>", 1);
+    assert_ne!(hidden, xml, "the generated page field has a second item");
+    part.data = Arc::from(hidden.into_bytes());
+    let bytes = write_xlsx(&wb).unwrap();
+    let (written, _) = read_model_pivots(&bytes).unwrap();
+    let (kept, _) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(written[0].spec.filters[0].allowed, expected, "package reader excludes the hidden item");
+    assert_eq!(kept[0].spec.filters[0].allowed, expected, "kept-parts reader excludes the hidden item");
+}
+
+#[test]
+fn supplied_measure_and_value_number_formats_are_written_and_applied() {
+    for (label, structured, override_format, expected_format) in [
+        ("cells default", false, None, "0.00%"),
+        ("report default", true, None, "0.00%"),
+        ("cells override", false, Some("0.000%"), "0.000%"),
+        ("report override", true, Some("0.000%"), "0.000%"),
+    ] {
+        let mut spec = spec();
+        spec.measures[0].number_format = Some("0.00%".into());
+        spec.values[0].number_format = override_format.map(str::to_string);
+        let cells = report();
+        let mut wb = workbook();
+        let bytes = if structured {
+            let report = ModelPivotReport { cells: cells.clone(), ..Default::default() };
+            write_model_pivot_report(&mut wb, "Pivot", at("A3"), &spec, &report, None).unwrap()
+        } else {
+            write_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &cells, None).unwrap()
+        };
+        let parts = entries(&bytes);
+        let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+        let data_field = table.split("<dataField ").nth(1).expect("data field").split("/>").next().expect("data field end");
+        assert!(data_field.contains("numFmtId=\""), "{label}: {data_field}");
+        if override_format.is_some() {
+            assert!(text(&parts, "xl/styles.xml").contains("0.000%"), "{label}: custom format registered");
+        }
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        let style = reopened.styles.get(reopened.sheet(1).unwrap().style_id(at("B5")));
+        assert_eq!(style.num_fmt.as_str(), expected_format, "{label}");
+    }
+}
+
+#[test]
+fn location_uses_inferred_header_and_data_offsets() {
+    let mut spec = spec();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Hardware"), Value::text("Software")],
+        vec![Value::text("East"), Value::number(10.0), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let location = table.split("<location ").nth(1).expect("location").split("/>").next().expect("location end");
+    assert!(location.contains("firstHeaderRow=\"0\""), "header row is the report's first row: {location}");
+    assert!(location.contains("firstDataRow=\"1\""), "body starts at the report's second row: {location}");
+    assert!(location.contains("firstDataCol=\"1\""), "first data column follows the row field: {location}");
+}
+
+#[test]
 fn a_written_multi_value_filter_round_trips_through_the_items() {
     let bytes = written();
     let cache = text(&entries(&bytes), "xl/pivotCache/pivotCacheDefinition1.xml");

@@ -55,7 +55,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text};
-use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Workbook};
+use gridcraft_model::{NumFmt, Preserved, PreservedPart, PreservedRel, PreservedXml, StyleId, Workbook};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
@@ -438,9 +438,31 @@ pub fn write_model_pivot_report(
     Ok(bytes)
 }
 
-fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, report: &[Vec<Value>]) -> Result<(), IoError> {
-    let sheet = wb.sheet_mut(sheet_index).ok_or_else(|| IoError::Format("missing worksheet".into()))?;
-    for (r, cells) in report.iter().enumerate() {
+/// The selected number format of each value: the value override wins over the measure default.
+fn value_number_formats(spec: &ModelPivotSpec) -> Vec<Option<String>> {
+    spec.values
+        .iter()
+        .map(|value| {
+            value
+                .number_format
+                .clone()
+                .or_else(|| spec.measures.iter().find(|measure| measure.name == value.measure).and_then(|measure| measure.number_format.clone()))
+                .filter(|code| !code.trim().is_empty())
+        })
+        .collect()
+}
+
+fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, spec: &ModelPivotSpec, report: ReportView<'_>) -> Result<(), IoError> {
+    let (_, fields, _) = plan_fields(spec);
+    let field_index = |table: &str, column: &str| -> Option<usize> {
+        fields
+            .iter()
+            .position(|f| if f.measure { f.name == format!("[Measures].[{column}]") } else { f.name == format!("[{table}].[{column}].[{column}]") })
+    };
+    let row_x: Vec<usize> = spec.row_fields.iter().filter_map(|f| field_index(&f.table, &f.column)).collect();
+    let offsets = report_offsets(spec, report, &fields, &row_x);
+    let formats = value_number_formats(spec);
+    for (r, cells) in report.cells.iter().enumerate() {
         let row = u32::try_from(r)
             .ok()
             .and_then(|r| location.row.checked_add(r))
@@ -452,7 +474,22 @@ fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, report
                 .and_then(|c| location.col.checked_add(c))
                 .filter(|col| *col < MAX_COLS)
                 .ok_or_else(|| IoError::Format("the PivotTable report does not fit on the sheet".into()))?;
-            sheet.set_value(CellRef::new(row, col), value.clone());
+            let cell = CellRef::new(row, col);
+            let format = if r >= offsets.data_start && c >= offsets.data_col && !formats.is_empty() {
+                let value_index = if spec.values.len() > 1 { (c - offsets.data_col) % spec.values.len() } else { 0 };
+                formats.get(value_index).cloned().flatten()
+            } else {
+                None
+            };
+            let style = format.map(|code| {
+                let existing = wb.sheet(sheet_index).map(|sheet| sheet.style_id(cell)).unwrap_or(StyleId::DEFAULT);
+                wb.styles.derive(existing, |style| style.num_fmt = NumFmt::new(&code))
+            });
+            let sheet = wb.sheet_mut(sheet_index).ok_or_else(|| IoError::Format("missing worksheet".into()))?;
+            sheet.set_value(cell, value.clone());
+            if let Some(style) = style {
+                sheet.set_style(cell, style);
+            }
         }
     }
     Ok(())
@@ -1060,6 +1097,71 @@ struct ReportView<'a> {
     data_col: Option<usize>,
 }
 
+fn metadata_labels(meta: &ModelPivotRow, count: usize) -> Vec<Option<String>> {
+    let mut labels: Vec<Option<String>> = meta.members.iter().map(|member| member.as_ref().map(ModelPivotScalar::label)).collect();
+    labels.resize(count, None);
+    labels.truncate(count);
+    labels
+}
+
+#[derive(Clone, Copy)]
+struct ReportOffsets {
+    header_row: usize,
+    data_start: usize,
+    data_col: usize,
+}
+
+fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[CacheField], row_x: &[usize]) -> ReportOffsets {
+    let default_header_row = report.header_row.unwrap_or(usize::from(!spec.column_fields.is_empty()));
+    let default_data_row = default_header_row + 1;
+    let compact = spec.layout == ModelPivotLayout::Compact;
+    let field_labels = |index: usize, cells: &[Value]| -> Vec<Option<String>> {
+        if let Some(meta) = report.rows.get(index) {
+            return metadata_labels(meta, row_x.len());
+        }
+        if !compact {
+            return (0..row_x.len()).map(|field| report_label(cells.get(field))).collect();
+        }
+        let Some(combined) = report_label(cells.first()) else { return vec![None; row_x.len()] };
+        if row_x.len() <= 1 {
+            return vec![Some(combined); row_x.len()];
+        }
+        let parts: Vec<&str> = combined.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
+        (0..row_x.len()).map(|field| parts.get(field).map(|part| (*part).to_string())).collect()
+    };
+    let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
+    let data_start = report.data_start.unwrap_or_else(|| {
+        if !report.rows.is_empty() {
+            return report
+                .rows
+                .iter()
+                .position(|row| !matches!(row.kind, ModelPivotRowKind::Header | ModelPivotRowKind::Page))
+                .unwrap_or(default_data_row.min(report.cells.len()));
+        }
+        report
+            .cells
+            .iter()
+            .enumerate()
+            .position(|(index, cells)| {
+                let Some(label) = field_labels(index, cells).into_iter().next().flatten() else { return false };
+                if label.eq_ignore_ascii_case("Grand Total") {
+                    return true;
+                }
+                if fields.iter().any(|field| field.caption == label) {
+                    return false;
+                }
+                first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
+            })
+            .unwrap_or(default_data_row.min(report.cells.len()))
+    });
+    let header_row = report.header_row.unwrap_or(data_start.saturating_sub(1));
+    let data_col = report.data_col.unwrap_or(match spec.layout {
+        ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
+        _ => spec.row_fields.len(),
+    });
+    ReportOffsets { header_row, data_start, data_col }
+}
+
 impl<'a> ReportView<'a> {
     fn cells_only(cells: &'a [Vec<Value>]) -> Self {
         ReportView { cells, rows: &[], columns: &[], header_row: None, data_start: None, data_col: None }
@@ -1078,7 +1180,7 @@ impl<'a> ReportView<'a> {
 }
 
 #[allow(clippy::cognitive_complexity)] // One flat XML builder: splitting it hides the output order.
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_>) -> Result<String, IoError> {
+fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_>, value_formats: &[Option<u32>]) -> Result<String, IoError> {
     let (hierarchies, fields, _) = plan_fields(spec);
     let rows = report.cells.len();
     let cols = report.cells.iter().map(Vec::len).max().unwrap_or(0);
@@ -1102,22 +1204,6 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
     }
     s.push_str(" multipleFieldFilters=\"0\">");
 
-    let first_header_row = report.header_row.unwrap_or(usize::from(!spec.column_fields.is_empty()));
-    let first_data_row = report.data_start.unwrap_or(first_header_row + 1);
-    let first_data_col = report.data_col.unwrap_or(match spec.layout {
-        ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
-        _ => spec.row_fields.len(),
-    });
-    let _ = write!(
-        s,
-        "<location ref=\"{}\" firstHeaderRow=\"{first_header_row}\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"",
-        location.a1()
-    );
-    if !spec.filters.is_empty() {
-        let _ = write!(s, " rowPageCount=\"{}\" colPageCount=\"1\"", spec.filters.len());
-    }
-    s.push_str("/>");
-
     // Field index → its position among the written fields (== cacheFields order).
     let field_index = |table: &str, column: &str| -> Option<usize> {
         fields
@@ -1131,6 +1217,19 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
     let row_axis: HashSet<usize> = row_x.iter().copied().collect();
     let col_axis: HashSet<usize> = col_x.iter().copied().collect();
     let page_axis: HashSet<usize> = spec.filters.iter().filter_map(|f| field_index(&f.field.table, &f.field.column)).collect();
+    let offsets = report_offsets(spec, report, &fields, &row_x);
+    let _ = write!(
+        s,
+        "<location ref=\"{}\" firstHeaderRow=\"{}\" firstDataRow=\"{}\" firstDataCol=\"{}\"",
+        location.a1(),
+        offsets.header_row,
+        offsets.data_start,
+        offsets.data_col
+    );
+    if !spec.filters.is_empty() {
+        let _ = write!(s, " rowPageCount=\"{}\" colPageCount=\"1\"", spec.filters.len());
+    }
+    s.push_str("/>");
     let _ = write!(s, "<pivotFields count=\"{}\">", fields.len());
     for (i, f) in fields.iter().enumerate() {
         let row = row_axis.contains(&i);
@@ -1193,17 +1292,8 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
     }
     s.push_str("</pivotFields>");
 
-    let metadata_labels = |meta: &ModelPivotRow, count: usize| -> Vec<Option<String>> {
-        let mut labels: Vec<Option<String>> = meta.members.iter().map(|member| member.as_ref().map(ModelPivotScalar::label)).collect();
-        labels.resize(count, None);
-        labels.truncate(count);
-        labels
-    };
-    // A compact report shows every row field in one combined label (`East | Widget`); outline and
-    // tabular reports give each field its own column. Reading `cells.get(field)` in compact layout
-    // read the first data value as the second field's label. Structured metadata (when the
-    // renderer supplies it) is exact: a compact report can omit ancestors entirely, and a member
-    // may be named `Grand Total`.
+    // A compact report shows every row field in one combined label; structured report metadata is
+    // exact even when a compact report omits ancestors.
     let compact = spec.layout == ModelPivotLayout::Compact;
     let field_labels = |index: usize, cells: &[Value]| -> Vec<Option<String>> {
         if let Some(meta) = report.rows.get(index) {
@@ -1219,40 +1309,14 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         let parts: Vec<&str> = combined.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
         (0..row_x.len()).map(|field| parts.get(field).map(|part| (*part).to_string())).collect()
     };
-    // Page and column-header rows precede the body. A body row names a member of the first row
-    // field (or the grand total), while a caption names a field, not a member.
-    let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
-    let data_start = report.data_start.unwrap_or_else(|| {
-        if !report.rows.is_empty() {
-            return report
-                .rows
-                .iter()
-                .position(|row| !matches!(row.kind, ModelPivotRowKind::Header | ModelPivotRowKind::Page))
-                .unwrap_or(first_data_row.min(report.cells.len()));
-        }
-        report
-            .cells
-            .iter()
-            .enumerate()
-            .position(|(index, cells)| {
-                let Some(label) = field_labels(index, cells).into_iter().next().flatten() else { return false };
-                if label.eq_ignore_ascii_case("Grand Total") {
-                    return true;
-                }
-                if fields.iter().any(|field| field.caption == label) {
-                    return false;
-                }
-                first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
-            })
-            .unwrap_or(first_data_row.min(report.cells.len()))
-    });
+    let data_start = offsets.data_start;
+    let header_row = offsets.header_row;
     let row_labels: Vec<Vec<Option<String>>> =
         (data_start..report.cells.len()).filter_map(|index| report.cells.get(index).map(|cells| field_labels(index, cells))).collect();
     let row_kinds: Option<Vec<ModelPivotRowKind>> =
         (!report.rows.is_empty()).then(|| report.rows.iter().skip(data_start).map(|row| row.kind).collect());
     let row_typed: Option<Vec<Vec<Option<ModelPivotScalar>>>> =
         (!report.rows.is_empty()).then(|| report.rows.iter().skip(data_start).map(|row| row.members.clone()).collect());
-    let header_row = report.header_row.unwrap_or(data_start.saturating_sub(1));
     let col_labels: Vec<Vec<Option<String>>> = if !report.columns.is_empty() {
         report.columns.iter().map(|meta| metadata_labels(meta, col_x.len())).collect()
     } else {
@@ -1260,7 +1324,12 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
             .cells
             .get(header_row)
             .map(|header| {
-                header.iter().skip(first_data_col).filter_map(|value| report_label(Some(value))).map(|label| vec![Some(label); col_x.len()]).collect()
+                header
+                    .iter()
+                    .skip(offsets.data_col)
+                    .filter_map(|value| report_label(Some(value)))
+                    .map(|label| vec![Some(label); col_x.len()])
+                    .collect()
             })
             .unwrap_or_default()
     };
@@ -1340,9 +1409,13 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
 
     if !spec.values.is_empty() {
         let _ = write!(s, "<dataFields count=\"{}\">", spec.values.len());
-        for value in &spec.values {
+        for (value_index, value) in spec.values.iter().enumerate() {
             if let Some(idx) = field_index("", &value.measure) {
-                let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>");
+                if let Some(format_id) = value_formats.get(value_index).and_then(|id| *id) {
+                    let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\" numFmtId=\"{format_id}\"/>");
+                } else {
+                    let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>");
+                }
             }
         }
         s.push_str("</dataFields>");
@@ -2257,7 +2330,24 @@ fn attach_model_pivot_inner(
         built.cache_id = allocate_cache_id(wb.preserved.as_deref(), spec.cache_id)?;
     }
     let built = &built;
-    let table_xml = build_table_xml(built, location, report)?;
+    let formats = value_number_formats(built);
+    let mut table_num_fmts: Vec<(u32, String)> = Vec::new();
+    let mut value_format_ids: Vec<Option<u32>> = Vec::with_capacity(formats.len());
+    for format in &formats {
+        if let Some(code) = format {
+            let id = if let Some((id, _)) = table_num_fmts.iter().find(|(_, existing)| existing == code) {
+                *id
+            } else {
+                let id = 164 + table_num_fmts.len() as u32;
+                table_num_fmts.push((id, code.clone()));
+                id
+            };
+            value_format_ids.push(Some(id));
+        } else {
+            value_format_ids.push(None);
+        }
+    }
+    let table_xml = build_table_xml(built, location, report, &value_format_ids)?;
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
     let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
@@ -2274,7 +2364,7 @@ fn attach_model_pivot_inner(
     };
     let staged_rid = ensure_rel(&mut staged, REL_PIVOT_CACHE, &cache_part);
     add_pivot_cache(&mut staged, built.cache_id, &staged_rid)?;
-    write_report(wb, sheet_index, location, report.cells)?;
+    write_report(wb, sheet_index, location, built, report)?;
     wb.preserved = Some(Arc::new(staged));
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         drop_stale_pivot(wb, table_part);
@@ -2308,6 +2398,7 @@ fn attach_model_pivot_inner(
         Some(part) => {
             part.content_type = CT_PIVOT_TABLE.to_string();
             part.data = Arc::from(table_xml.into_bytes());
+            part.num_fmts = table_num_fmts.clone();
             // The part's own relationship ids are kept: its bytes never name them.
             match part.rels.iter_mut().find(|r| !r.external && r.rel_type == cache_rel.rel_type) {
                 Some(rel) => rel.target = cache_part.clone(),
@@ -2319,6 +2410,7 @@ fn attach_model_pivot_inner(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            num_fmts: table_num_fmts.clone(),
             ..Default::default()
         }),
     }
@@ -2844,6 +2936,7 @@ fn read_table(
                     .map(|items| {
                         items
                             .kids("item")
+                            .filter(|it| !it.flag("h", false))
                             .filter_map(|it| it.attr_u32("x").map(|x| x as usize))
                             .filter_map(|x| field_def_items.get(x).cloned())
                             .collect()
