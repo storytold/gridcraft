@@ -124,6 +124,22 @@ fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), String>> {
 /// Most tokens kept (they are only needed while the add-in's proxy lives).
 const MAX_ADDED: usize = 10_000;
 
+/// The token store, for a macro call that must undo token renames when its whole call fails.
+pub(crate) fn token_store_snapshot() -> HashMap<(u64, String), String> {
+    match added_store().lock() {
+        Ok(g) => g.clone(),
+        Err(p) => p.into_inner().clone(),
+    }
+}
+
+/// Puts the token store back after a failed macro call.
+pub(crate) fn restore_token_store(snapshot: HashMap<(u64, String), String>) {
+    match added_store().lock() {
+        Ok(mut g) => *g = snapshot,
+        Err(p) => *p.into_inner() = snapshot,
+    }
+}
+
 thread_local! {
     /// The tokens the batch in progress added; [`run_actions`] drops them when the batch is
     /// rolled back, so the store keeps what the workbook actually shows.

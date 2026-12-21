@@ -191,6 +191,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
 fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) -> Result<Json> {
     let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let settings_before = super::office::backup_settings(s, plugin);
+    let tokens_before = super::office::token_store_snapshot();
     let journal_len = s.journal.len();
     let paused_before = s.journal_paused;
     s.journal_paused = s.journal_paused.saturating_add(1);
@@ -209,6 +210,9 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
         }
     }
     if r.is_err() {
+        // A successful `host/sync` inside the macro may have renamed sheets in the token
+        // store; the restored workbook must not be paired with those newer names.
+        super::office::restore_token_store(tokens_before);
         super::office::restore_settings(&settings_before);
     }
     // The add-in's own words (a macro's `Run-time error '9': Subscript out of range`).
