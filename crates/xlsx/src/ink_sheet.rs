@@ -81,6 +81,9 @@ const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
 /// The most decoded trace/extras bytes one ink sheet may retain, so many valid rows cannot make
 /// the reader keep an unbounded set of records.
 pub(crate) const MAX_INK_SHEET_BYTES: usize = 64 * 1024 * 1024;
+/// The encoded attempt budget for trace rows: enough for the base64 form (plus per-row padding)
+/// of every decoded record the writer accepts, while still bounding rejected-row decode work.
+const MAX_INK_TRACE_ATTEMPTS: usize = MAX_INK_SHEET_BYTES / 3 * 4 + 4 * MAX_INK_ENTRIES;
 /// The most bytes of stroke text, brush and pressure the fallback-picture recovery may clone
 /// across one workbook. Many pictures can name the same trace in their `descr`, so charging each
 /// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
@@ -432,11 +435,11 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let Some(key) = gridcraft_model::ink_guid(&text(1)) else { continue };
                 let parts = chunks(2);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TRACE_BYTES) else { continue };
-                if trace_attempts.saturating_add(encoded.len()) > MAX_INK_SHEET_BYTES {
+                if trace_attempts.saturating_add(encoded.len()) > MAX_INK_TRACE_ATTEMPTS {
                     if !trace_attempts_warned {
                         trace_attempts_warned = true;
                         warnings.push(format!(
-                            "the GridCraft ink sheet's trace rows exceed the {MAX_INK_SHEET_BYTES}-byte attempt budget; the later traces were skipped"
+                            "the GridCraft ink sheet's trace rows exceed the {MAX_INK_TRACE_ATTEMPTS}-byte attempt budget; the later traces were skipped"
                         ));
                     }
                     continue;
@@ -739,11 +742,11 @@ fn deferred_key_for_refused(
         return key.to_string();
     }
     let fresh = fresh_shape_key(used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
-    if let Some(trace) = traces.remove(key) {
-        traces.insert(fresh.clone(), trace);
+    if let Some(trace) = traces.get(key) {
+        traces.insert(fresh.clone(), trace.clone());
     }
-    if let Some(extras) = ink.remove(key) {
-        ink.insert(fresh.clone(), extras);
+    if let Some(extras) = ink.get(key) {
+        ink.insert(fresh.clone(), extras.clone());
     }
     image.alt = fallback_descr(&fresh);
     fresh

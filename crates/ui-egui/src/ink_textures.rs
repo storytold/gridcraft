@@ -477,26 +477,42 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
     let across_repeats = width / (tile * aspect);
     // A normal per point: across the average of its neighbouring segments, so joins have no gap.
     // (The average direction is the tangent at the join; the ribbon is built perpendicular to it.)
+    let unit = |v: egui::Vec2| -> Option<egui::Vec2> {
+        let len = v.length();
+        (len.is_finite() && len > 1e-6).then(|| v / len)
+    };
+    // Nearest distinct-point directions for duplicate runs, computed in two linear passes.
+    let n = pts.len();
+    let mut backward = vec![None; n];
+    let mut carry = None;
+    for i in 1..n {
+        if let Some(d) = unit(pts[i] - pts[i - 1]) {
+            carry = Some(d);
+        }
+        backward[i] = carry;
+    }
+    let mut forward = vec![None; n];
+    let mut carry = None;
+    for i in (0..n.saturating_sub(1)).rev() {
+        if let Some(d) = unit(pts[i + 1] - pts[i]) {
+            carry = Some(d);
+        }
+        forward[i] = carry;
+    }
     let mut normals: Vec<egui::Vec2> = Vec::with_capacity(pts.len());
     for i in 0..pts.len() {
         let prev = if i > 0 { pts[i] - pts[i - 1] } else { pts[i + 1] - pts[i] };
         let next = if i + 1 < pts.len() { pts[i + 1] - pts[i] } else { pts[i] - pts[i - 1] };
-        let unit = |v: egui::Vec2| -> Option<egui::Vec2> {
-            let len = v.length();
-            (len.is_finite() && len > 1e-6).then(|| v / len)
-        };
         let mut a = unit(prev);
         let mut b = unit(next);
         if a.is_none() || b.is_none() {
             // A stationary drag can repeat a point; use the nearest distinct neighbour instead of
             // substituting a fixed direction that would cancel the real tangent.
-            let backward = (0..i).rev().find_map(|j| unit(pts[i] - pts[j]));
-            let forward = (i + 1..pts.len()).find_map(|j| unit(pts[j] - pts[i]));
             if a.is_none() {
-                a = backward.or(forward);
+                a = backward[i].or(forward[i]);
             }
             if b.is_none() {
-                b = forward.or(backward);
+                b = forward[i].or(backward[i]);
             }
         }
         let (Some(a), Some(b)) = (a, b) else {
