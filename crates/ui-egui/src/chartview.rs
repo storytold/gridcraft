@@ -251,9 +251,11 @@ fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::S
 fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, fill: Color32) -> Vec<egui::Shape> {
     use craft_drawingml::chart3d::render;
     let Some(td) = &sp.format.three_d else { return Vec::new() };
+    // The extruder works in the outline's units (screen pixels here), so model-point bevel
+    // dimensions scale with the zoom like the outline and depth do.
     let bevel = |b: &gridcraft_engine::model::Bevel3d| craft_drawingml::chart3d::Bevel {
-        width: f64::from(b.width),
-        height: f64::from(b.height),
+        width: f64::from(b.width) * f64::from(z),
+        height: f64::from(b.height) * f64::from(z),
         preset: b.preset.xml().to_string(),
     };
     let shape = craft_drawingml::chart3d::Shape3D {

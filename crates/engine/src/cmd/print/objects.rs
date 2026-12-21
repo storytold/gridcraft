@@ -366,7 +366,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
         }
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
-        draw_card_3d(pg, td, base, depth, rotated, &outline);
+        draw_card_3d(pg, td, base, depth, rotated, &outline, b.k);
     }
     if shp.text.is_empty() {
         return;
@@ -475,7 +475,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]]) {
+fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]], k: f32) {
     // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
     // zero depth, so only a plain zero-depth card skips it.
     let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
@@ -485,7 +485,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
         }
         return;
     }
-    let (shape, scene) = drawing_3d(td);
+    let (shape, scene) = drawing_3d(td, k);
     let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
     let mesh = craft_drawingml::chart3d::render::extrude_outline(
         &outline64,
@@ -582,7 +582,7 @@ fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> O
     if depth <= 0.0 {
         return None;
     }
-    let (shape, scene) = drawing_3d(td);
+    let (shape, scene) = drawing_3d(td, scale);
     let shading = render::Shading::new(Some(&shape), scene.as_ref());
     let rgba = [base[0], base[1], base[2], 255];
     let side = shading.color(rgba, render::FaceKind::Side);
@@ -593,10 +593,12 @@ fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> O
 }
 
 /// The shape's `a:sp3d`/`a:scene3d` as the shared chart 3-D renderer's types.
-fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>) {
+fn drawing_3d(td: &gridcraft_model::Shape3d, units_per_pt: f32) -> (craft_drawingml::chart3d::Shape3D, Option<craft_drawingml::chart3d::Scene3D>) {
+    // The extruder takes the outline's units, so bevel dimensions convert from points with the
+    // same factor as the outline and depth do.
     let bevel = |b: &gridcraft_model::Bevel3d| craft_drawingml::chart3d::Bevel {
-        width: f64::from(b.width),
-        height: f64::from(b.height),
+        width: f64::from(b.width) * f64::from(units_per_pt),
+        height: f64::from(b.height) * f64::from(units_per_pt),
         preset: b.preset.xml().to_string(),
     };
     let rotation = |r: &gridcraft_model::Rotation3d| craft_drawingml::chart3d::Rotation3D { x: f64::from(r.x), y: f64::from(r.y), z: f64::from(r.z) };
