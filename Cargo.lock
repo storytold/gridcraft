@@ -1485,6 +1485,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pages"
+version = "0.1.0"
+source = "git+https://github.com/alosslessdev/craft-libs?rev=55c127ba790beb161659d9a84a2b47c86668d65f#55c127ba790beb161659d9a84a2b47c86668d65f"
+dependencies = [
+ "craft-text",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-pathops"
 version = "0.1.0"
 source = "git+https://github.com/alosslessdev/craft-libs?rev=55c127ba790beb161659d9a84a2b47c86668d65f#55c127ba790beb161659d9a84a2b47c86668d65f"
@@ -1648,6 +1658,14 @@ dependencies = [
  "roxmltree",
  "thiserror 2.0.21",
  "usvg",
+]
+
+[[package]]
+name = "craft-text"
+version = "0.1.0"
+source = "git+https://github.com/alosslessdev/craft-libs?rev=55c127ba790beb161659d9a84a2b47c86668d65f#55c127ba790beb161659d9a84a2b47c86668d65f"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -3226,6 +3244,7 @@ dependencies = [
  "craft-csv",
  "craft-drawingml",
  "craft-gridcraft-format",
+ "craft-pages",
  "getrandom 0.4.3",
  "gridcraft-calc",
  "gridcraft-chart",

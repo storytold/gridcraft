@@ -1,6 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
-use super::{Affine, Anchor, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use super::{Anchor, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use gridcraft_pdf::Affine;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 

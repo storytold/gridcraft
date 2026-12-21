@@ -10830,3 +10830,13 @@ fn convert_to_comments_respects_sheet_protection() {
     s.execute("review.unprotectSheet", json!({})).unwrap();
     assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 1);
 }
+
+#[test]
+fn get_data_without_a_file_asks_for_one_with_the_import_options() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.fromTextCsv", json!({"delimiter": ";", "sheet": "Sales"})).unwrap();
+    let requests = s.take_ui_requests();
+    let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
+    assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
+}
