@@ -132,6 +132,9 @@ fn allowed_navigation(origin: &str, url: &str) -> bool {
 struct Inner {
     views: HashMap<String, View>,
     inbox: Arc<Mutex<Vec<(String, String)>>>,
+    /// The egui context of the window these views belong to, so an IPC message can request a
+    /// repaint even while the window is hidden.
+    wake: Option<egui::Context>,
     library: Option<Rc<Library>>,
     missing_library_logged: bool,
     /// `office.eval` calls waiting for their page's answer (it comes through the IPC channel).
@@ -151,8 +154,9 @@ impl Host {
     }
 
     /// Creates, moves, shows and hides the web views, and delivers the waiting scripts.
-    pub fn flush(&self, window: &impl HasWindowHandle) {
+    pub fn flush(&self, window: &impl HasWindowHandle, ctx: &egui::Context) {
         let mut inner = self.0.borrow_mut();
+        inner.wake = Some(ctx.clone());
         let inbox = inner.inbox.clone();
         let library = inner.library.clone();
         if library.is_none() && !inner.missing_library_logged && !inner.views.is_empty() {
@@ -170,6 +174,7 @@ impl Host {
             if view.webview.is_none() {
                 let k = key.clone();
                 let inbox = inbox.clone();
+                let wake = inner.wake.clone();
                 let nav_k = k.clone();
                 let nav_inbox = inbox.clone();
                 let origin = view.origin.clone();
@@ -216,6 +221,9 @@ impl Host {
                         };
                         if q.len() < 10_000 {
                             q.push((k.clone(), req.into_body()));
+                        }
+                        if let Some(ctx) = &wake {
+                            ctx.request_repaint();
                         }
                     });
                 if let Some(lib) = &library {

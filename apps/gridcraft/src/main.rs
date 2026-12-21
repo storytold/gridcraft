@@ -94,7 +94,7 @@ impl eframe::App for App {
         self.app.with_agent_input(|app| windows.show(app, ui));
         // Office add-ins' task panes: their web views follow the panes drawn this frame.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        office_web::flush(frame);
+        office_web::flush(frame, ui.ctx());
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = frame;
     }
