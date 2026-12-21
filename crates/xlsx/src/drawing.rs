@@ -971,8 +971,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
     } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        let width = sh.format.line_width_pt.map_or(9525.0, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
-        let _ = write!(s, "<a:ln w=\"{width:.0}\">");
+        // Absent width means the schema default 9525; only an authored width is written, so a
+        // save/reopen of a default shape keeps `None`.
+        let width = sh.format.line_width_pt.map_or_else(String::new, |w| format!(" w=\"{:.0}\"", (w.clamp(0.0, 1584.0) * 12700.0).round()));
+        let _ = write!(s, "<a:ln{width}>");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
