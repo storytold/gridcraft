@@ -985,7 +985,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             // Recovered extras (a texture id in particular) can make the final trace JSON larger
             // than the row the reader accepted. Refuse it before promotion so the save stays valid.
-            let too_long_trace = trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
+            let too_long_trace = !already_deferred && trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let deferred_key = deferred_key_for_refused(&key, &mut image, &mut used, &picture_keys, &mut traces, &mut ink);

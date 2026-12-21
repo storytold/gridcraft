@@ -459,11 +459,13 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
 /// the store's caps is refused: the later sheet is consumed, so skipping a texture would lose it
 /// on the next save.
 fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, record_bytes: &mut usize, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
-    // Two sheets carrying different traces under one key cannot be merged field by field without
-    // synthesizing a stroke neither sheet recorded; refuse the open so both sources stay on disk.
+    // When two sheets both record a trace under one key, their trace and dependent metadata must
+    // agree; otherwise merging field by field would synthesize a stroke neither sheet recorded.
+    // Refuse the open so both sources stay on disk, while an earlier metadata sheet and a later
+    // trace sheet (or identical copied sheets) still merge.
     for (key, trace) in &from.traces {
         if let Some(existing) = into.traces.get(key)
-            && existing != trace
+            && (existing != trace || into.ink.get(key) != from.ink.get(key))
         {
             return Err(IoError::Format(format!("the workbook's ink sheets hold conflicting traces for stroke {key}")));
         }
