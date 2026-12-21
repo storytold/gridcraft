@@ -696,8 +696,11 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
     if resp.secondary_clicked()
         && let Some(p) = pos
     {
-        if in_cells && !sel.contains(geo.cell_at(sh, p)) {
-            let _ = app.session.run("selection.set", json!({"cell": geo.cell_at(sh, p).a1()}));
+        let clicked = if in_cells { Some(geo.cell_at(sh, p)) } else { None };
+        if let Some(cell) = clicked
+            && !sel.contains(cell)
+        {
+            let _ = app.session.run("selection.set", json!({"cell": cell.a1()}));
         }
         if in_col_header || in_row_header {
             let (rows, idx) = if in_row_header { (true, geo.row_at(sh, p.y)) } else { (false, geo.col_at(sh, p.x)) };
@@ -713,8 +716,12 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
                 let _ = app.session.run("selection.set", json!({"range": range.a1()}));
             }
             app.grid.header_menu = Some((geo.mirror_pos(p), rows));
+            app.grid.context_menu_pivot = None;
+            app.grid.context_menu_sheet = None;
         } else {
             app.grid.context_menu = Some(geo.mirror_pos(p));
+            app.grid.context_menu_pivot = clicked.and_then(|cell| crate::pivot_pane::pivot_at(app, cell));
+            app.grid.context_menu_sheet = app.session.active().and_then(|d| d.wb.active()).map(|sh| sh.uid);
             app.grid.context_menu_frame = input.ui.ctx().cumulative_frame_nr();
         }
     }
