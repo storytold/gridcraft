@@ -1752,6 +1752,71 @@ fn filtered_paste_keeps_merges_on_hidden_rows() {
     assert_eq!(v(&s, "A4"), Value::from("Name"), "the visible row is written");
 }
 
+/// Skip Blanks writes nothing under a blank source cell, so a destination merge that only those
+/// cells cover stays. Undo leaves it as it was.
+#[test]
+fn skip_blanks_keeps_a_destination_merge_the_paste_writes_nothing_into() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "keep"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D2:E2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "skipBlanks": true})).unwrap();
+
+    let want = vec![gridcraft_core::RangeRef::parse("D2:E2").unwrap()];
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, want, "the untouched merge stays");
+    assert_eq!(v(&s, "D1"), Value::number(10.0), "the non-blank source cell is pasted");
+    assert_eq!(v(&s, "D2"), Value::from("keep"), "the merge's value is not written");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, want, "undo keeps the merge");
+}
+
+/// Skip Blanks still clears a destination merge the paste writes into, and Undo restores it.
+#[test]
+fn skip_blanks_clears_a_destination_merge_the_paste_writes_into_and_undo_restores_it() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "old"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:E1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "skipBlanks": true})).unwrap();
+
+    assert!(s.doc().unwrap().wb.active().unwrap().merges.is_empty(), "the written merge is cleared");
+    assert_eq!(v(&s, "D1"), Value::number(10.0));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, vec![gridcraft_core::RangeRef::parse("D1:E1").unwrap()], "undo restores the merge");
+    assert_eq!(v(&s, "D1"), Value::from("old"), "undo restores the value");
+}
+
+/// A source merge is not added on a row the filter hides: the paste skips that row's cells, so a
+/// merge there would cover nothing written. Undo leaves the rows as they were.
+#[test]
+fn filtered_target_does_not_add_a_source_merge_on_a_hidden_row() {
+    let mut s = s();
+    let rows = [["Name", "Status"], ["John", "Active"], ["Mary", "Inactive"], ["David", "Active"], ["Sarah", "Inactive"], ["Michael", "Active"]];
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Active"]})).unwrap();
+    // The source sits below the filtered data, with a merge that the paste would copy to row 3.
+    s.execute("range.setValues", json!({"range": "A8", "values": [["Src", ""]]})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A8:B8"})).unwrap();
+    let before = s.doc().unwrap().wb.active().unwrap().merges.clone();
+
+    s.execute("edit.copy", json!({"range": "A8:B8"})).unwrap();
+    s.execute("selection.set", json!({"range": "A3:B6"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, before, "no merge is added on the hidden row 3");
+    assert_eq!(v(&s, "A3"), Value::from("Mary"), "the hidden row is not written");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, before, "undo keeps the merges");
+    assert_eq!(v(&s, "A4"), Value::from("David"), "undo restores the visible row");
+}
+
 #[test]
 fn copy_paste_shifts_formulas() {
     let mut s = s();

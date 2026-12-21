@@ -184,6 +184,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 dest_held.entry((dr / h, dc / w)).or_default().push(if transpose { (local.1, local.0) } else { local });
             }
         }
+        let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
+        // Under Skip Blanks the paste writes fewer cells than it covers, so a destination merge the
+        // rectangle covers is cleared only when one of its cells is written. The written cells are
+        // recorded only when such a merge is there to check.
+        let check_merge_writes = skip_blanks && cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.merges.iter().any(|m| pasted.intersects(m)));
+        let mut wrote_cells: std::collections::BTreeSet<CellRef> = Default::default();
         let no_cells = std::collections::BTreeSet::new();
         for tr in 0..tiles_r {
             for tc in 0..tiles_c {
@@ -405,11 +411,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     if let Some(picture) = new_picture {
                         sh.cell_pictures.insert(dest, picture);
                     }
+                    if check_merge_writes {
+                        wrote_cells.insert(dest);
+                    }
                     cx.touch(dest_sheet, dest);
                 }
             }
         }
-        let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
         // A cut takes its rules along itself (`move_cut_rules`, below).
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
@@ -418,7 +426,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // Only the rows the paste writes count: merges on rows a filter hides are left alone.
         if matches!(what, What::All | What::AllExceptBorders | What::Formats) {
             let written = without_rows(pasted, &skip_rows);
-            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !written.iter().any(|r| r.contains_range(m)));
+            // A merge with no written cell (all of them under blank source cells Skip Blanks left
+            // alone) is not covered by the paste, and stays.
+            let touched = |m: &RangeRef| {
+                (m.start.row..=m.end.row).any(|r| wrote_cells.range(CellRef::new(r, m.start.col)..=CellRef::new(r, m.end.col)).next().is_some())
+            };
+            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !(written.iter().any(|r| r.contains_range(m)) && (!check_merge_writes || touched(m))));
         }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
@@ -447,6 +460,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // A table can't hold merged cells (Excel removes the table on open): the
                     // cells are pasted there unmerged.
                     if sh.tables.iter().any(|t| t.range.intersects(&nm)) {
+                        continue;
+                    }
+                    // A merge on a row the paste skips (a hidden row of a filtered target) would
+                    // put a merge where no cell is written: it is left out.
+                    if skip_rows.range(nm.start.row..=nm.end.row).next().is_some() {
                         continue;
                     }
                     sh.merges.retain(|x| !x.intersects(&nm));
