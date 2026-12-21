@@ -178,6 +178,12 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     let filtered = filter_applies
         .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(fill_color), &style.effects, &mut ctx.raster, &mut soft_edge_applied))
         .flatten();
+    let replacement = filter_applies
+        .then(|| filtered.is_none().then(|| effects::fallback_fill(&shape, style.solid_fill().unwrap_or(fill_color), &style.effects)).flatten())
+        .flatten();
+    if replacement.is_some() {
+        soft_edge_applied = true;
+    }
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
     } else if soft_edge_applied {
@@ -187,7 +193,12 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     } else {
         effects::FillFilter::Unavailable
     };
-    if let Some(prim) = filtered {
+    if let Some(prims) = replacement {
+        ctx.out.extend(prims);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+        }
+    } else if let Some(prim) = filtered {
         ctx.out.push(prim);
         if let Some((color, width)) = stroke {
             ctx.out.push(Prim::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h, fill: None, stroke: Some((color, width)), radius: 0.0 });

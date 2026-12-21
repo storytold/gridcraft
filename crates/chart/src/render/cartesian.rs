@@ -718,6 +718,11 @@ fn draw_bar_series(
             let mut soft_edge_applied = false;
             let filtered =
                 fx.filter(|_| filter_applies).and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster, &mut soft_edge_applied));
+            let replacement =
+                filtered.is_none().then(|| fx.filter(|_| filter_applies).and_then(|fx| effects::fallback_fill(&shape, fill, fx))).flatten();
+            if replacement.is_some() {
+                soft_edge_applied = true;
+            }
             let fill_filter = if !filter_applies {
                 effects::FillFilter::Skipped
             } else if soft_edge_applied {
@@ -727,7 +732,12 @@ fn draw_bar_series(
             } else {
                 effects::FillFilter::Unavailable
             };
-            if let Some(prim) = filtered {
+            if let Some(prims) = replacement {
+                ctx.out.extend(prims);
+                if let Some((color, width)) = edge(stroke, rect.w, rect.h) {
+                    ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+                }
+            } else if let Some(prim) = filtered {
                 ctx.out.push(prim);
                 if let Some((color, width)) = edge(stroke, rect.w, rect.h) {
                     ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });

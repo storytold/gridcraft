@@ -179,6 +179,12 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
             effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster, &mut soft_edge_applied)
         })
         .flatten();
+    let replacement = filter_applies
+        .then(|| filtered.is_none().then(|| effects::fallback_fill(&shape, fill_color.unwrap_or([0, 0, 0, 0]), &surface.effects)).flatten())
+        .flatten();
+    if replacement.is_some() {
+        soft_edge_applied = true;
+    }
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
     } else if soft_edge_applied {
@@ -188,7 +194,12 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     } else {
         effects::FillFilter::Unavailable
     };
-    if let Some(prim) = filtered {
+    if let Some(prims) = replacement {
+        ctx.out.extend(prims);
+        if let Some((color, width)) = stroke {
+            ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });
+        }
+    } else if let Some(prim) = filtered {
         ctx.out.push(prim);
         if let Some((color, width)) = stroke {
             ctx.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some((color, width)), radius: 0.0 });

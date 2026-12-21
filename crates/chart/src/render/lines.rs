@@ -503,6 +503,10 @@ pub(super) fn draw_area_run(
     }
     let mut soft_edge_applied = false;
     let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx, &mut ctx.raster, &mut soft_edge_applied));
+    let replacement = filtered.is_none().then(|| fx.and_then(|fx| effects::fallback_fill(&shape, color, fx))).flatten();
+    if replacement.is_some() {
+        soft_edge_applied = true;
+    }
     let fill_filter = if soft_edge_applied {
         effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {
@@ -510,7 +514,9 @@ pub(super) fn draw_area_run(
     } else {
         effects::FillFilter::Unavailable
     };
-    if let Some(prim) = filtered {
+    if let Some(prims) = replacement {
+        ctx.out.extend(prims);
+    } else if let Some(prim) = filtered {
         ctx.out.push(prim);
     } else {
         let poly = decimate_area(top, base, MAX_LINE_PTS * 2);

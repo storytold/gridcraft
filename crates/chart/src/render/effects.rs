@@ -485,6 +485,36 @@ fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<
     }
 }
 
+/// A fill that replaces the crisp solid one when the soft-edge raster is unavailable: the
+/// interior inside `radius` is opaque and the feathered ring outside it is painted with quads whose
+/// alpha falls towards the boundary, so the edge can be translucent instead of being painted over.
+pub(super) fn fallback_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Option<Vec<Prim>> {
+    let soft = effects.soft_edge.as_ref()?;
+    let radius = length(Some(soft.radius));
+    let inner = inset_outline(shape, radius)?;
+    let mut out = Vec::new();
+    match *shape {
+        Shape::Rect { .. } => {
+            let [x, y] = inner[0];
+            let [x2, y2] = inner[2];
+            out.push(Prim::Rect { x, y, w: x2 - x, h: y2 - y, fill: Some(fill), stroke: None, radius: 0.0 });
+        }
+        Shape::Polygon(_) => out.push(Prim::Polygon { pts: inner, fill, stroke: None }),
+        Shape::Wedge { .. } => return None,
+    }
+    let band = radius / SOFT_EDGE_LAYERS as f32;
+    for layer in 0..SOFT_EDGE_LAYERS {
+        let (outer, inner) = (band * layer as f32, band * (layer + 1) as f32);
+        let (Some(outer_pts), Some(inner_pts)) = (inset_outline(shape, outer), inset_outline(shape, inner)) else {
+            continue;
+        };
+        let level = (layer + 1) as f32 / (SOFT_EDGE_LAYERS + 1) as f32;
+        let Some(color) = tint(fill, level) else { continue };
+        edge_quads(&outer_pts, &inner_pts, color, &mut out);
+    }
+    Some(out)
+}
+
 /// The shape's boundary shrunk by `inset` points, as polygon points. Wedges have no inset ring.
 fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
     match *shape {
@@ -1157,6 +1187,27 @@ mod tests {
         // around the mirrored half-height shape (16 px) starts 21 points earlier.
         assert!((ny - 34.0).abs() <= 1.0, "the reflected shape starts 4 pt below the rectangle: {ny}");
         assert!((nh - 58.0).abs() <= 2.0, "half the shape's height plus the blur padding: {nh}");
+    }
+
+    #[test]
+    fn fallback_soft_edge_fill_is_feathered_not_painted_over_solid() {
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
+        let out = fallback_fill(&rect(), FILL, &soft).expect("a rectangle has an inset interior");
+        match &out[0] {
+            Prim::Rect { x, y, fill: Some(fill), .. } => {
+                assert_eq!(*fill, FILL);
+                assert!((*x - 14.0).abs() < 0.01 && (*y - 24.0).abs() < 0.01, "interior is inset by the radius");
+            }
+            other => panic!("interior fill is not a rectangle: {other:?}"),
+        }
+        let bands = &out[1..];
+        assert!(!bands.is_empty(), "the ring has feathered bands");
+        for band in bands {
+            match band {
+                Prim::Polygon { fill, .. } => assert!(fill[3] < FILL[3], "a ring band is translucent: {fill:?}"),
+                other => panic!("a band is not a polygon: {other:?}"),
+            }
+        }
     }
 
     #[test]
