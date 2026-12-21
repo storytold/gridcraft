@@ -834,13 +834,23 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         }
     }
     let (inverse, dropped) = inverse_symmetric(&xtx);
-    let scaled_slopes: Vec<f64> = (0..k)
+    let slopes: Vec<f64> = (0..k)
         .map(|i| {
             let row = inverse.get(i);
-            (0..k).map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0)).sum()
+            let scale = scales[i];
+            (0..k)
+                .map(|j| {
+                    let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
+                    let product = factor * xty.get(j).copied().unwrap_or(0.0);
+                    let unscaled = xty.get(j).copied().unwrap_or(0.0) / scale;
+                    // A subnormal cross-product can round a fraction to zero before unscaling;
+                    // divide by the predictor scale first when that keeps the term representable.
+                    if factor != 0.0 && product.abs() < f64::MIN_POSITIVE && unscaled.is_finite() { unscaled * factor } else { product / scale }
+                })
+                .sum()
         })
         .collect();
-    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
+    let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
     let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
     // Accumulate a scaled residual norm: squaring residuals around 1e-200 underflows to zero even

@@ -80,6 +80,18 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "SubnormalY".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(1e-100), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(2e-100), Scalar::Decimal(5e-324)],
+                    ],
+                },
+                ModelTable {
                     name: "SubnormalX".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -336,6 +348,13 @@ mod inner {
         let table = eval_table("LINEST(Tiny[Y], Tiny[X])").expect("LINEST evaluates");
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && slope > 1.0e150, "a small-unit predictor must not be dropped, got {slope}");
+    }
+
+    #[test]
+    fn linest_preserves_subnormal_response_slope() {
+        let table = eval_table("LINEST(SubnormalY[Y], SubnormalY[X])").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope.is_finite() && (slope / 2.470_328_229_206_233e-224 - 1.0).abs() < 1e-9, "subnormal-response slope = {slope}");
     }
 
     #[test]

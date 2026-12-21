@@ -2193,7 +2193,7 @@ struct MissingItemsTrailing<'a> {
     /// Each `ROLLUPISSUBTOTAL` group-by column with its `IsSubtotal` column name.
     subtotal: Vec<(ColumnRef, String)>,
     subtotal_groups: Vec<Vec<usize>>,
-    grand_filters: Vec<&'a BoundExpr>,
+    grand_filters: Vec<(Option<usize>, &'a BoundExpr)>,
     /// A group-level filter attached after a subtotal pair, with that pair's index.
     group_filters: Vec<(usize, &'a BoundExpr)>,
     always_filters: Vec<&'a BoundExpr>,
@@ -2204,13 +2204,16 @@ struct MissingItemsTrailing<'a> {
 /// and an optional filter, plus filters standing on their own.
 fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], parsed: &mut MissingItemsTrailing<'a>) -> Result<(), EvalError> {
     let group_start = parsed.subtotal.len();
+    let group_index = parsed.subtotal_groups.len();
+    let mut seen_column = false;
+    let mut leading_filters = Vec::new();
     let mut index = 0usize;
     while index < inner.len() {
         let column = match &inner[index] {
             BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => resolve_column(ev, &inner[index])?,
             other => {
-                if parsed.subtotal.is_empty() {
-                    parsed.grand_filters.push(other);
+                if !seen_column {
+                    leading_filters.push(other);
                 } else {
                     parsed.group_filters.push((parsed.subtotal.len() - 1, other));
                 }
@@ -2218,6 +2221,7 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
                 continue;
             }
         };
+        seen_column = true;
         index += 1;
         let Some(name) = inner.get(index).and_then(|arg| reference_name(ev, arg)) else {
             return Err(EvalError::new("ROLLUPISSUBTOTAL needs an IsSubtotal column name after each group-by column"));
@@ -2233,7 +2237,14 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
         }
     }
     if parsed.subtotal.len() > group_start {
+        for filter in leading_filters {
+            parsed.grand_filters.push((Some(group_index), filter));
+        }
         parsed.subtotal_groups.push((group_start..parsed.subtotal.len()).collect());
+    } else {
+        for filter in leading_filters {
+            parsed.grand_filters.push((None, filter));
+        }
     }
     Ok(())
 }
@@ -2359,7 +2370,9 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         existing.insert(key);
     }
     let subtotal_count = subtotal.len();
-    let levels = rollup_level_states(subtotal_count, subtotal_groups);
+    let groups: Vec<Vec<usize>> =
+        if subtotal_groups.is_empty() { if subtotal_count == 0 { Vec::new() } else { vec![(0..subtotal_count).collect()] } } else { subtotal_groups };
+    let levels = rollup_level_states(subtotal_count, &groups)?;
     let mut missing = Vec::new();
     for flags in levels {
         let rolled = flags.iter().filter(|flag| **flag).count();
@@ -2369,8 +2382,14 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 filters.push(expr);
             }
         }
-        if subtotal_count > 0 && rolled == subtotal_count {
-            filters.extend(grand_filters.iter().copied());
+        for (group, filter) in &grand_filters {
+            let applies = match group {
+                Some(index) => groups.get(*index).is_some_and(|entries| entries.iter().all(|entry| flags[*entry])),
+                None => subtotal_count > 0 && rolled == subtotal_count,
+            };
+            if applies {
+                filters.push(*filter);
+            }
         }
         let mut domain_filters = ctx.filters.clone();
         let mut inherited = domain_filters.clone();
@@ -2393,8 +2412,8 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         }
         for values in cross_domains(&domains) {
             let mut key: Vec<ScalarKey> = group_key(&values);
-            for flag in &flags {
-                key.push(folded_key(&ScalarKey::from(&Scalar::Boolean(*flag))));
+            for (entry, _) in &flag_positions {
+                key.push(folded_key(&ScalarKey::from(&Scalar::Boolean(flags[*entry]))));
             }
             if existing.contains(&key) {
                 continue;
@@ -2759,13 +2778,16 @@ fn within_boundaries(value: Option<&Scalar>, first: &Option<Scalar>, last: &Opti
 
 /// Subtotal flag combinations for restoration: each independent `ROLLUPISSUBTOTAL` group rolls
 /// its own hierarchy while other groups keep their visible levels.
-fn rollup_level_states(subtotal_count: usize, subtotal_groups: Vec<Vec<usize>>) -> Vec<Vec<bool>> {
+fn rollup_level_states(subtotal_count: usize, subtotal_groups: &[Vec<usize>]) -> Result<Vec<Vec<bool>>, EvalError> {
     if subtotal_count == 0 {
-        return vec![Vec::new()];
+        return Ok(vec![Vec::new()]);
     }
-    let groups: Vec<Vec<usize>> = if subtotal_groups.is_empty() { vec![(0..subtotal_count).collect()] } else { subtotal_groups };
+    let groups: Vec<Vec<usize>> = if subtotal_groups.is_empty() { vec![(0..subtotal_count).collect()] } else { subtotal_groups.to_vec() };
     let mut states: Vec<Vec<bool>> = vec![vec![false; subtotal_count]];
     for group in &groups {
+        if states.len().saturating_mul(group.len() + 1) > MAX_GROUP_ROWS {
+            return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
+        }
         let mut next = Vec::new();
         for state in &states {
             for rolled in 0..=group.len() {
@@ -2778,7 +2800,7 @@ fn rollup_level_states(subtotal_count: usize, subtotal_groups: Vec<Vec<usize>>) 
         }
         states = next;
     }
-    states
+    Ok(states)
 }
 
 #[cfg(test)]
