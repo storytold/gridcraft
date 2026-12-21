@@ -221,8 +221,15 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
     edit(s, |cx| {
+        let pre_hidden: Vec<u32> = cx
+            .wb
+            .sheet(si)
+            .map(|sh| keep.iter().filter(|(row, _)| sh.rows.get(row).is_some_and(|i| i.hidden)).map(|(row, _)| *row).collect())
+            .unwrap_or_default();
+        // Only rows a retained filter already excluded before this run need the later re-check;
+        // a row hidden only by Advanced Filter is this run's to release.
+        let pre_excluded = crate::cmd::data::filter_excluded_rows(&cx.wb, si, &pre_hidden);
         let shm = cx.sheet_mut(si)?;
-        let pre_hidden: Vec<u32> = keep.iter().filter(|(row, _)| shm.rows.get(row).is_some_and(|i| i.hidden)).map(|(row, _)| *row).collect();
         for (row, k) in &keep {
             if *k {
                 if let Some(e) = shm.rows.get_mut(row) {
@@ -250,7 +257,7 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // A row that was already hidden may still be excluded by an active sheet or table filter;
         // a row that was visible before this run is not re-evaluated (no pending edit replay).
-        let rows: Vec<u32> = pre_hidden;
+        let rows: Vec<u32> = pre_excluded.into_iter().collect();
         crate::cmd::data::reapply_filter_rows(&mut cx.wb, si, &rows);
         cx.structural = true;
         Ok(())
