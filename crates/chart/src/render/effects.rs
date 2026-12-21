@@ -158,10 +158,15 @@ pub(super) fn filtered_fill(
         let points = shape_outline(shape);
         let pad = soft.radius * 2.0 + 1.0;
         if rasterfx::try_spend(&points, pad, soft.radius, budget)
-            && let Some(prim) = rasterfx::coverage(&points, pad)
+            && let Some(mut prim) = rasterfx::coverage(&points, pad)
                 .map(|mask| mask.multiply(&mask.blurred(soft.radius)))
                 .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
         {
+            // Carry the original outline: the PDF fallback fills exactly this shape when the
+            // image budget refuses the raster, instead of the padded image rectangle.
+            if let Prim::Image { clip, .. } = &mut prim {
+                *clip = Some(points.clone());
+            }
             *soft_edge_applied = true;
             return Some(prim);
         }
