@@ -156,13 +156,14 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
             let sum = alpha + beta;
             let p = alpha / sum;
-            let q = beta / sum;
-            let displacement = (z - p) / p;
-            // Near the mean, expand both log ratios around the shared displacement so their
-            // leading terms cancel exactly. Away from the mean, form each ratio from ln z and
-            // ln1p(-z) plus the shape ratio so a rounded complement cannot leave the domain.
-            let log_center = if p > 1.0e-3 && q > 1.0e-3 && displacement.abs() < 0.25 {
-                alpha * displacement.ln_1p() + beta * (-displacement * p / q).ln_1p()
+            let displacement = z - p;
+            let ratio_a = displacement * sum / alpha;
+            let ratio_b = -displacement * sum / beta;
+            // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
+            // analytically so only the stable quadratic (and higher) terms are multiplied by the
+            // large shapes. Away from the mean use ln z/ln1p(-z) plus the shape ratio.
+            let log_center = if ratio_a.abs() < 0.25 && ratio_b.abs() < 0.25 {
+                alpha * ln1p_minus_x(ratio_a) + beta * ln1p_minus_x(ratio_b)
             } else {
                 alpha * (z.ln() + (sum / alpha).ln()) + beta * ((-z).ln_1p() + (sum / beta).ln())
             };
@@ -1459,6 +1460,26 @@ fn norm_inv(p: f64) -> f64 {
         x = next;
     }
     x
+}
+
+/// `ln(1+x) - x`, evaluated by its alternating series when `|x|` is small so the quadratic term
+/// survives even when it is multiplied by a huge shape.
+fn ln1p_minus_x(x: f64) -> f64 {
+    if x.abs() >= 0.25 {
+        return x.ln_1p() - x;
+    }
+    let mut power = x * x;
+    let mut sum = -0.5 * power;
+    for k in 3..=80 {
+        power *= x;
+        let term = if k % 2 == 0 { power / k as f64 } else { -power / k as f64 };
+        let next = sum + term;
+        if next == sum {
+            break;
+        }
+        sum = next;
+    }
+    sum
 }
 
 /// A central observation origin: the column median, falling back to zero when subtracting it
