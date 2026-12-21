@@ -1177,7 +1177,10 @@ impl Session {
         // The whole-model marker is recorded first: entity inverses then carry higher write ids,
         // so their parent check does not mistake their own load's marker for a later replacement.
         let same_layout = Self::same_model_layout(&before, self.dax_model.as_ref());
-        let child_stamps = if same_layout { Vec::new() } else { self.dax_writes.take_child_stamps() };
+        // A load replaces the whole model, even when the layout matches: park every child stamp
+        // so an older inverse cannot stay current over the replacement, and restore them only if
+        // the load itself is rolled back.
+        let child_stamps = self.dax_writes.take_child_stamps();
         let mut changes = vec![daxstate::load_model_change(&before, self.dax_model.as_ref())];
         if same_layout {
             changes.extend(daxstate::model_changes(&before, self.dax_model.as_ref()));
