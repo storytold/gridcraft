@@ -28,7 +28,7 @@ fn plain(kind: ChartKind) -> Chart {
 }
 
 fn data(series: Vec<SeriesData>) -> ChartData {
-    ChartData { category_levels: vec![], palette: vec![], categories: vec![], series }
+    ChartData { category_levels: vec![], palette: vec![], categories: vec![], series, gridline_color: None }
 }
 
 fn draw(c: &Chart, d: &ChartData) -> Vec<Prim> {

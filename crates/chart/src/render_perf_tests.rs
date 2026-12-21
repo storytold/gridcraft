@@ -194,7 +194,7 @@ fn legend_capacity_is_never_below_the_entries_drawn() {
     for pos in [LegendPos::Top, LegendPos::Bottom, LegendPos::Left, LegendPos::Right] {
         for (w, h) in [(40.0, 30.0), (200.0, 120.0), (640.0, 400.0), (1500.0, 900.0), (7_888.777, 40.0)] {
             let area = Bx { x: 0.0, y: 0.0, w, h };
-            let mut ctx = Ctx { out: vec![], m: &ApproxMeasure };
+            let mut ctx = Ctx { out: vec![], m: &ApproxMeasure, grid: (GRID, 0.75) };
             let _ = draw_legend(&mut ctx, &boxes, pos, area);
             let drawn = ctx.out.iter().filter(|p| matches!(p, Prim::Rect { .. })).count();
             let cap = legend_capacity(pos, area, boxes.len());
