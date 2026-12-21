@@ -88,7 +88,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 .collect();
             ui.separator();
             ui.horizontal(|ui| {
-                let clear = ui.button("Clear Filter");
+                let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
                 if clear.clicked() {
                     let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
                     close = true;
@@ -132,6 +132,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             let mut items: Vec<(&str, &str)> = vec![
                 ("Cut", "edit.cut"),
                 ("Copy", "edit.copy"),
+                ("Copy as Markdown Table", "edit.copyMarkdown"),
                 ("Paste", "edit.paste"),
                 ("Paste Special…", "ui:pasteSpecial"),
                 ("Paste Data…", "ui:pasteData"),
@@ -215,7 +216,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                                 app.run_or_alert("data.filterBy", params);
                             }
                         }
-                        "edit.copy" | "edit.cut" => {
+                        "edit.copy" | "edit.cut" | "edit.copyMarkdown" => {
                             app.copy_to_clipboard(ui.ctx(), id);
                         }
                         "edit.paste" => app.paste_from_clipboard(),
@@ -433,17 +434,6 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             items.push(("Delete", "object.delete"));
             if kind == "chart" {
                 items.extend([("-", ""), ("Select Data…", "ui:selectData"), ("Format Chart Area…", "ui:formatChart")]);
-            } else if kind == "shape" {
-                // Format Shape exists for the shapes it can format (WordArt and text boxes);
-                // a rectangle's menu does not offer a pane that would dead-end.
-                let formattable = app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| {
-                    sh.shapes.iter().any(|s| {
-                        s.id == id && matches!(s.kind, gridcraft_engine::model::ShapeKind::WordArt | gridcraft_engine::model::ShapeKind::TextBox)
-                    })
-                });
-                if formattable {
-                    items.extend([("-", ""), ("Format Shape…", "ui:formatShape")]);
-                }
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, action) in items {
@@ -455,7 +445,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     close = true;
                     match action {
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
-                        "ui:formatChart" | "ui:formatShape" => app.grid.pane = Some("formatChart".into()),
+                        "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
                         "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
                         "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
                         "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),
@@ -536,6 +526,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ("Cut", "edit.cut"),
                     ("Copy", "edit.copy"),
                     ("Paste", "edit.paste"),
+                    ("Paste Special…", "ui:pasteSpecial"),
                     ("-", ""),
                     ("Header Menu|Insert", "home.insertRows"),
                     ("Delete", "home.deleteRows"),
@@ -553,6 +544,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ("Cut", "edit.cut"),
                     ("Copy", "edit.copy"),
                     ("Paste", "edit.paste"),
+                    ("Paste Special…", "ui:pasteSpecial"),
                     ("-", ""),
                     ("Header Menu|Insert", "home.insertColumns"),
                     ("Delete", "home.deleteColumns"),
@@ -568,7 +560,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                 ]
             };
             if let Some(item) = insert_copied {
-                items.insert(5, item);
+                items.insert(6, item);
             }
             let lang = crate::i18n::current(ui.ctx());
             for (label, id) in items {
@@ -579,6 +571,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                 if ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(180.0, 20.0))).clicked() {
                     close = true;
                     match id {
+                        "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
                         "ui:insertPaste" => app.open_dialog("insertPaste", json!({})),
                         "ui:rowHeight" => app.open_dialog("rowHeight", json!({})),
                         "ui:formatCells" => app.open_dialog("formatCells", json!({})),

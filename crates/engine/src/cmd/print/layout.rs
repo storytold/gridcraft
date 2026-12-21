@@ -1,6 +1,6 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
     Visibility, Workbook, bad, bool_param, split_sheet, str_param,
@@ -114,168 +114,40 @@ fn split_areas(r: &str) -> Vec<&str> {
 }
 
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects. `None` when there is nothing to print.
+/// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
+    let mut r = sh.used_range();
+    if sh.print.draft {
+        return r;
+    }
     // A sheet with only floating objects still prints from A1, as Excel does: starting the page
     // at the object's own cell would print it at the page origin instead of at its column/row.
     let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
-    let mut r = sh.used_range().or_else(|| has_objects.then(|| RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0))));
-    {
-        let mut grow = |a: &Anchor| {
-            let x = sh.col_left(a.cell.col) + a.dx as f64;
-            let y = sh.row_top(a.cell.row) + a.dy as f64;
-            let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
-            let ar = RangeRef::new(a.cell, end);
-            r = Some(r.map_or(ar, |u| u.union(&ar)));
-        };
-        for c in &sh.charts {
-            grow(&c.anchor);
-        }
-        for i in &sh.images {
-            grow(&i.anchor);
-        }
+    if r.is_none() && has_objects {
+        r = Some(RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
+    }
+    let mut grow = |a: &Anchor| {
+        let x = sh.col_left(a.cell.col) + a.dx as f64;
+        let y = sh.row_top(a.cell.row) + a.dy as f64;
+        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
+        let ar = RangeRef::new(a.cell, end);
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
+    };
+    for c in &sh.charts {
+        grow(&c.anchor);
+    }
+    for i in &sh.images {
+        grow(&i.anchor);
     }
     for s in &sh.shapes {
-        // A 3-D shape paints its camera-projected card and its extrusion, which can leave the
-        // anchor on any side; the automatic range has to reach the painted AABB, or the body
-        // clip cuts it off. An explicit print area still wins above.
-        let (start, end) = shape_extent(sh, s);
-        let ar = RangeRef::new(start, end);
-        r = Some(r.map_or(ar, |u| u.union(&ar)));
+        grow(&s.anchor);
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r
-}
-
-/// The cells a shape can paint into: its anchor, the camera-projected card corners and the
-/// extrusion offset (rotated with the shape), as an AABB.
-fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
-    let a = &s.anchor;
-    let x = sh.col_left(a.cell.col) + a.dx as f64;
-    let y = sh.row_top(a.cell.row) + a.dy as f64;
-    let (w, h) = (a.width.max(0.0) as f64, a.height.max(0.0) as f64);
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
-    let (sn, cs) = angle.sin_cos();
-    let spin = |[px, py]: [f64; 2]| {
-        let (dx, dy) = (px - cx, py - cy);
-        [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
-    };
-    let camera = s.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
-    let project = |p: [f64; 2]| match camera {
-        Some(r) => spin(camera_rotate(p, [cx, cy], (f64::from(r.x), f64::from(r.y), f64::from(r.z)))),
-        None => spin(p),
-    };
-    let flat = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-    // The renderer replaces the flat face only for a card-bearing text shape with a camera
-    // rotation; every other shape paints `turn(flat)` as well, so include that spin-only outline.
-    let frame = s.format.tx_box.unwrap_or(matches!(
-        s.kind,
-        gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox | gridcraft_model::ShapeKind::Equation
-    ));
-    let card = s.format.three_d.is_some() && (!matches!(s.fill, gridcraft_model::Color::Auto) || !frame);
-    let text_shape = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
-    // Only a card-bearing text shape with a camera rotation paints the projected card; every
-    // other shape paints its shape-rotated flat rectangle.
-    let replaced = camera.is_some() && card && text_shape;
-    // An equation prints in its unrotated anchor rectangle (`draw_shape` is bypassed).
-    let equation = s.kind == gridcraft_model::ShapeKind::Equation;
-    let mut pts: Vec<[f64; 2]> = Vec::new();
-    if equation {
-        pts.extend(flat);
-    } else {
-        // Text on any shape is camera-projected; a card is projected before the empty-text
-        // return. A flat face that is not replaced still paints the shape-rotated rectangle.
-        if camera.is_some() && (replaced || !s.text.is_empty()) {
-            pts.extend(flat.into_iter().map(&project));
-        }
-        if !replaced {
-            pts.extend(flat.into_iter().map(&spin));
-        }
-    }
-    // Only text shapes extrude; a rectangle with `three_d` paints nothing beyond its face.
-    if let Some(td) = &s.format.three_d
-        && text_shape
-        && !equation
-        && (card || !s.text.is_empty())
-    {
-        let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
-        if depth > 0.0 {
-            // View-space offset (0.35, 1) x depth, rotated with the shape's own rotation.
-            let (ox, oy) = (0.35 * depth * cs - depth * sn, 0.35 * depth * sn + depth * cs);
-            let base = pts.clone();
-            pts.extend(base.into_iter().map(|p| [p[0] + ox, p[1] + oy]));
-            // The glyph rim copy sits up-left of the text origin by (-rim, -1.2 rim), rotated with
-            // the shape; it exists only for a card-less text extrusion.
-            if let Some(bevel) = td.format.bevel_top.as_ref()
-                && !card
-            {
-                let rim = (f64::from(bevel.width.min(bevel.height)) * 96.0 / 72.0 / 3.0).clamp(0.25, 4.0);
-                let (rx, ry) = (-rim, -1.2 * rim);
-                let (ox, oy) = (rx * cs - ry * sn, rx * sn + ry * cs);
-                let base = pts.clone();
-                pts.extend(base.into_iter().map(|p| [p[0] + ox, p[1] + oy]));
-            }
-        }
-    }
-    // Unwrapped text paints past the anchor: measure it so pagination and the visibility cull
-    // cover every line. Wrapped text stays inside the frame.
-    let fm = &s.format;
-    if fm.no_wrap && !s.text.is_empty() && !equation {
-        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * 96.0 / 72.0;
-        let font = gridcraft_pdf::Font::styled(gridcraft_pdf::Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        let mut widest: f64 = 0.0;
-        let mut lines = 0.0;
-        for line in s.text.split('\n') {
-            let w = gridcraft_pdf::text_width_with_direction(font, size, line, gridcraft_pdf::TextDirection::Auto);
-            widest = widest.max(f64::from(w));
-            lines += 1.0;
-        }
-        // The renderer starts left-aligned text at the padded origin; centred and right-aligned
-        // text can start left of it. The measured box is rotated with the shape (and projected
-        // with the camera), so a 90/180-degree shape's far end is covered.
-        use gridcraft_model::ShapeTextAlign;
-        let align = fm.align.unwrap_or(if s.kind == gridcraft_model::ShapeKind::TextBox { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
-        let pad = f64::from(PAD_PX);
-        let left = match align {
-            ShapeTextAlign::Left => x + pad,
-            ShapeTextAlign::Center => x + (w - widest) / 2.0,
-            ShapeTextAlign::Right => x + w - pad - widest,
-        };
-        let height = lines * f64::from(size) * 1.2;
-        let corners = [[left, y], [left + widest, y], [left + widest, y + height], [left, y + height]];
-        for c in corners {
-            pts.push(project(c));
-            if camera.is_some() {
-                pts.push(spin(c));
-            }
-        }
-    }
-    let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
-    let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
-    let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
-    let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
-    (CellRef::new(sh.row_at(min_y), sh.col_at(min_x)), CellRef::new(sh.row_at(max_y), sh.col_at(max_x)))
-}
-
-/// Rotates a point around `center` by the 3-D camera rotation (same projection as the renderers).
-fn camera_rotate([px, py]: [f64; 2], [cx, cy]: [f64; 2], (rx, ry, rz): (f64, f64, f64)) -> [f64; 2] {
-    // The renderer returns the unrotated point for a nonfinite rotation; match it so the range
-    // and the painted shape cannot disagree (NaN would collapse the AABB folds).
-    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
-        return [px, py];
-    }
-    let (_, cxr) = rx.to_radians().sin_cos();
-    let (_, cyr) = ry.to_radians().sin_cos();
-    let (sz, cz) = rz.to_radians().sin_cos();
-    let (sx, sy) = (px - cx, py - cy);
-    let (sx, sy) = (sx * cz - sy * sz, sx * sz + sy * cz);
-    let (sinx, siny) = (rx.to_radians().sin(), ry.to_radians().sin());
-    [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
 }
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
@@ -306,7 +178,11 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         {
             continue;
         }
-        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let text = cell_print_text_override(wb, sh, c, &v).unwrap_or_else(|| crate::display::value_text_as(wb, &v, st.num_fmt.as_str()));
+        if text.is_empty() {
+            continue;
+        }
+        let text = text.replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
         let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));

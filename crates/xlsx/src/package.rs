@@ -19,6 +19,8 @@ const LIMITS: craft_opc::Limits = craft_opc::Limits::new(MAX_ENTRIES, MAX_PART, 
 pub struct Package<'a> {
     opc: craft_opc::LazyPackage<'a>,
     craft: craft_xlsx::Package<'a>,
+    /// The archive bytes, for questions only the zip directory can answer (a part's size).
+    bytes: &'a [u8],
 }
 
 /// A relationship.
@@ -61,7 +63,7 @@ impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
         let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;
-        Ok(Package { opc, craft })
+        Ok(Package { opc, craft, bytes })
     }
 
     pub(crate) fn craft_mut(&mut self) -> &mut craft_xlsx::Package<'a> {
@@ -76,6 +78,20 @@ impl<'a> Package<'a> {
 
     pub fn has(&self, part: &str) -> bool {
         self.opc.has(part)
+    }
+
+    /// A part's unpacked size, read from the zip directory without decompressing it; `None` when
+    /// the package has no such part.
+    pub fn part_size(&self, part: &str) -> Option<u64> {
+        let wanted = self.opc.canonical(part)?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)).ok()?;
+        (0..zip.len()).find_map(|i| {
+            let file = zip.by_index(i).ok()?;
+            // An archive may store the name with a leading slash or backslashes: compare through
+            // the same canonical lookup the reader resolves the part with, not the raw entry name.
+            let name = file.name().ok()?;
+            (self.opc.canonical(&name).as_deref() == Some(wanted.as_str())).then(|| file.size())
+        })
     }
 
     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.
@@ -95,10 +111,13 @@ impl<'a> Package<'a> {
     }
 
     pub fn read_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
-        match self.read(part)? {
-            Some(b) => xml::parse(&b).map(Some).map_err(|e| prefix(part, e)),
-            None => Ok(None),
-        }
+        Ok(self.read_xml_with_source(part)?.map(|(xml, _)| xml))
+    }
+
+    /// Reads and parses a part, returning the bytes it was parsed from (the caller that must not
+    /// read the part again keeps them, e.g. for the data model's declaration).
+    pub fn read_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
+        self.read(part)?.map(|bytes| xml::parse(&bytes).map(|xml| (xml, bytes)).map_err(|e| prefix(part, e))).transpose()
     }
 
     /// Relationships of a part (`xl/workbook.xml` → `xl/_rels/workbook.xml.rels`). Missing or
@@ -121,7 +140,7 @@ pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {
     craft_opc::declared_oversized(bytes, &LIMITS)
 }
 
-fn prefix(part: &str, e: IoError) -> IoError {
+pub(crate) fn prefix(part: &str, e: IoError) -> IoError {
     match e {
         IoError::Xml(m) => IoError::Xml(format!("{part}: {m}")),
         o => o,
@@ -160,5 +179,22 @@ mod tests {
         assert_eq!(resolve("a", "../../../x"), "x");
         assert_eq!(split_dir("xl/workbook.xml"), ("xl", "workbook.xml"));
         assert_eq!(split_dir("x.xml"), ("", "x.xml"));
+    }
+
+    #[test]
+    fn part_size_finds_an_entry_stored_with_a_leading_slash() {
+        // A writer that stores the model as `/xl/model/item.data` still declares its size in the
+        // zip directory: the reader resolves the part (leading slash ignored), so the size lookup
+        // must answer through the same canonical names or `DroppedPart::size` comes back empty.
+        let model = b"model bytes";
+        let bytes = crate::tests::make_zip(&[
+            ("[Content_Types].xml", crate::tests::CT.as_bytes()),
+            ("_rels/.rels", crate::tests::ROOT_RELS.as_bytes()),
+            ("/xl/model/item.data", model.as_slice()),
+        ]);
+        let pkg = Package::open(&bytes).expect("the package opens");
+        assert_eq!(pkg.part_size("xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("/xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("xl/absent.xml"), None);
     }
 }

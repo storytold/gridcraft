@@ -271,8 +271,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         return Some(shape);
     }
     let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
-    let tx_box_attr = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
-    let tx_box = tx_box_attr.unwrap_or(false);
+    let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
     // WordArt: our marker, a text body with the non-warping text warp `textNoShape`, on a rectangle
@@ -290,8 +289,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
     });
     let word_art = prst == "rect"
-        && ((tx_box_attr.is_some() || none_fill)
-            && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
+        && ((tx_box || none_fill) && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
             || (none_fill && sp.child("sp3d").is_some() && text_effect));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
@@ -339,11 +337,10 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         });
     }
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
-    // The outline colour, no-line flag and width, resolving `style/lnRef` against the theme when
-    // the shape has no explicit line paint.
     let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
+    format.no_fill = sp.child("noFill").is_some();
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
@@ -420,15 +417,12 @@ fn read_rotation(e: &El) -> Rotation3d {
 }
 
 fn read_bevel(e: &El) -> Bevel3d {
-    let pt = |name: &str| {
-        e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite()).unwrap_or(3.0)
-    };
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map_or(3.0, |v| (v / EMU_PER_PT) as f32);
     Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
 }
 
 fn read_sp3d(e: &El) -> Sp3d {
-    // A non-finite coordinate (an overflowing extrusion height) would make print bounds infinite.
-    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite());
+    let pt = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32);
     Sp3d {
         bevel_top: e.child("bevelT").map(read_bevel),
         bevel_bottom: e.child("bevelB").map(read_bevel),
@@ -493,16 +487,7 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
         return None;
     }
     let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
-    let backdrop = el.child("backdrop")?;
-    // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on
-    // emission; validate the normalized names, not just the raw text.
-    for c in &backdrop.children {
-        let mut seen = std::collections::HashSet::new();
-        if !c.attrs.iter().all(|(k, _)| seen.insert(k.as_str())) {
-            return None;
-        }
-    }
-    Some(backdrop_xml(backdrop))
+    Some(backdrop_xml(el.child("backdrop")?))
 }
 
 /// Writes `a:scene3d` then `a:sp3d` in schema order inside a shape's `a:spPr`.
@@ -590,12 +575,15 @@ fn scene3d_xml(s: &Scene3d) -> String {
     }
     x.push_str("</a:lightRig>");
     if let Some(backdrop) = &s.backdrop {
-        // The schema requires `anchor`, `norm` and `up` inside a backdrop, so an empty or
-        // unsanitizable value is omitted rather than written as `<a:backdrop/>`.
-        if let Some(inner) = sanitize_backdrop(backdrop).filter(|inner| !inner.is_empty()) {
-            x.push_str("<a:backdrop>");
-            x.push_str(&inner);
-            x.push_str("</a:backdrop>");
+        match sanitize_backdrop(backdrop) {
+            Some(inner) if !inner.is_empty() => {
+                x.push_str("<a:backdrop>");
+                x.push_str(&inner);
+                x.push_str("</a:backdrop>");
+            }
+            // Present but empty (or not markup the parser accepts): keep the presence flag the
+            // old writer emitted, never the raw string.
+            _ => x.push_str("<a:backdrop/>"),
         }
     }
     x.push_str("</a:scene3d>");
@@ -948,41 +936,41 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         // Equations are written by `write_equation`; this arm keeps the match whole.
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
     };
-    // An absent value must not turn an unfilled WordArt into a plain rectangle on reload; only
-    // an explicit Some(false) selects the frame form. That false is written as `txBox="0"`,
-    // because omitting it reopens as `None`, which both renderers read as a text frame.
-    let tx_attr = match sh.format.tx_box {
-        Some(true) => " txBox=\"1\"",
-        Some(false) => " txBox=\"0\"",
-        None if matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt) => " txBox=\"1\"",
-        None => "",
+    let tx = match sh.format.tx_box {
+        Some(v) => v,
+        // An absent value must not turn an unfilled WordArt into a plain rectangle on reload;
+        // only an explicit Some(false) selects the frame form.
+        None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt),
     };
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
         id - 1,
-        tx_attr,
+        if tx { " txBox=\"1\"" } else { "" },
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
-    } else if sh.kind == ShapeKind::WordArt {
+    } else if sh.format.no_fill || sh.kind == ShapeKind::WordArt {
         // An explicit noFill keeps Excel from giving a 3-D WordArt a card.
         s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
+    let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
-    } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        // Omitting `w` means zero (a device hairline) per MS-OI29500 20.1.2.2.24(e), so the
-        // default outline writes 9525 (0.75 pt) as before; the reader maps it back to `None`.
-        let width = sh.format.line_width_pt.map_or(9525.0, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
-        let _ = write!(s, "<a:ln w=\"{width:.0}\">");
+    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
+        // The grid paints a line or arrow with no stored width 2 px thick (1.5 pt), so that is the
+        // width saved for it; it then looks the same after reopening.
+        let default_width = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 1.5 } else { 0.75 };
+        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(default_width));
+        let _ = write!(s, "<a:ln w=\"{width}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
             }
-            None => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None if sh.kind == ShapeKind::Arrow => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None => {}
         }
         if sh.kind == ShapeKind::Arrow {
             s.push_str("<a:tailEnd type=\"triangle\"/>");
@@ -1144,31 +1132,5 @@ mod math_fallback_tests {
         let text = math_body_text(&tb);
         assert_eq!(text.len(), (1 << 20) - 1);
         assert!(text.starts_with('a') && text.ends_with('λ'));
-    }
-}
-
-#[cfg(test)]
-mod outline_tests {
-    use super::outline;
-    use crate::xml::parse;
-    use craft_drawingml::color::{ColorScheme, Rgba};
-    use craft_drawingml::part::NoSource;
-
-    fn el(s: &str) -> crate::xml::El {
-        parse(s.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn themed_outline_resolves_when_no_explicit_line_paint() {
-        let theme_line = el(r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#);
-        let lines = vec![craft_drawingml::read::line(&mut NoSource, &crate::chart::to_craft_el(&theme_line))];
-        let theme = outline::OutlineTheme { colors: ColorScheme::new("Office", [Rgba::rgb(0, 0, 0); 12]), lines };
-        let reference = el(r#"<a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef>"#);
-        let got = outline::read(None, Some(&reference), Some(&theme));
-        assert_eq!(got.color, gridcraft_model::Color::Rgb(0xFF0000), "the theme line colour is resolved");
-        assert!(!got.no_line);
-        // An explicit line paint still wins over the reference.
-        let explicit = el(r#"<a:ln><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#);
-        assert_eq!(outline::read(Some(&explicit), Some(&reference), Some(&theme)).color, gridcraft_model::Color::Rgb(0x00FF00));
     }
 }

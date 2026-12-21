@@ -59,8 +59,24 @@ pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{layouts_limited, seg_size, segments};
 use objects::{PicCache, draw_objects};
+pub use text::cell_print_text_override;
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
+
+pub(super) struct PaperCommandParams {
+    pub(super) size: String,
+    setup: String,
+}
+
+pub(super) static PAPER_COMMAND_PARAMS: std::sync::LazyLock<PaperCommandParams> = std::sync::LazyLock::new(|| {
+    let papers = gridcraft_model::paper::PAPERS.map(|(name, _, _)| name).join("|");
+    PaperCommandParams {
+        size: format!("{{paper: {papers} (B4/B5/B6 are the JIS sizes)}}"),
+        setup: format!(
+            "{{sheet?, orientation?: portrait|landscape, paper?: {papers} (B4/B5/B6 are the JIS sizes), margins?: {{left,right,top,bottom,header,footer}} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, draft?: bool (omit worksheet graphics and gridlines), header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)}} → the sheet's print settings"
+        ),
+    }
+});
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -91,15 +107,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             print_preview
         ),
-        cmd!(
-            "pageLayout.pageSetup",
-            "Page Setup…",
-            ["Page Layout", "Page Setup"],
-            None,
-            "{sheet?, orientation?: portrait|landscape, paper?: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes), margins?: {left,right,top,bottom,header,footer} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)} → the sheet's print settings",
-            has_doc,
-            page_setup
-        ),
+        CommandSpec {
+            params: PAPER_COMMAND_PARAMS.setup.as_str(),
+            ..cmd!("pageLayout.pageSetup", "Page Setup…", ["Page Layout", "Page Setup"], None, "", has_doc, page_setup)
+        },
     ]
 }
 
@@ -143,6 +154,8 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
+        // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
+        let gridlines = lay.settings.gridlines && !lay.settings.draft;
         let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
@@ -161,7 +174,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
                     let b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
-                    draw_block(pg, &b, lay.settings.gridlines, &mut cf, &mut pics);
+                    draw_block(pg, &b, gridlines, &mut cf, &mut pics);
                     draw_block_links(pg, &b, page_index, &mut pending_links);
                     printed_blocks.push(PrintedBlock {
                         page: page_index,
@@ -183,7 +196,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 }
                 y += seg_size(sh, *rs, true) * k;
             }
-            if let Some(b) = &body {
+            if !lay.settings.draft
+                && let Some(b) = &body
+            {
                 draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
             }
             if lay.settings.headings {
@@ -226,17 +241,11 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bo
     let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
-    // One message: the UI keeps a single `message` slot, so two requests would overwrite each
-    // other and the first warning would never be seen.
-    let mut warnings = Vec::new();
     if pdf.missing_arabic_font {
-        warnings.push(MISSING_ARABIC_FONT);
+        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
     if truncated {
-        warnings.push(TRUNCATED);
-    }
-    if !warnings.is_empty() {
-        s.ui_requests.push(crate::UiRequest::Message(warnings.join(" ")));
+        s.ui_requests.push(crate::UiRequest::Message(TRUNCATED.into()));
     }
     Ok((pdf.bytes, pdf.pages, truncated))
 }
@@ -438,9 +447,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
             pr.fit_to = Some((fit_w.unwrap_or(cw), fit_h.unwrap_or(ch)));
         }
         match fit_page {
-            Some(true) => pr.fit_to = Some((1, 1)),
+            Some(true) if fit_w.is_none() && fit_h.is_none() => pr.fit_to = Some((1, 1)),
             Some(false) => pr.fit_to = None,
-            None => {}
+            Some(true) | None => {}
         }
         for (i, v) in flags {
             if let Some(v) = v {
@@ -452,6 +461,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
                     _ => pr.excluded = v,
                 }
             }
+        }
+        if let Some(draft) = bool_param(p, "draft") {
+            pr.draft = draft;
         }
         if let Some(h) = &header {
             pr.header = h.clone();

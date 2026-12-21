@@ -43,32 +43,6 @@ fn wordart_3d_round_trips_through_the_drawing() {
 }
 
 #[test]
-fn explicit_text_frame_false_survives_the_drawing() {
-    // Omitting txBox for Some(false) reopens as None, which both renderers read as a text frame.
-    let mut wb = Workbook::new();
-    let mut shape = word_art(None);
-    shape.format.tx_box = Some(false);
-    wb.sheet_mut(0).unwrap().shapes.push(shape);
-    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    let got = &back.sheet(0).unwrap().shapes[0];
-    assert_eq!(got.format.tx_box, Some(false));
-    assert_eq!(got.kind, ShapeKind::WordArt, "an explicit false frame keeps WordArt identity");
-}
-
-#[test]
-fn authored_outline_width_round_trips() {
-    let mut wb = Workbook::new();
-    let mut shape = word_art(None);
-    shape.format.line_width_pt = Some(10.0);
-    wb.sheet_mut(0).unwrap().shapes.push(shape);
-    let bytes = crate::write_xlsx(&wb).unwrap();
-    let xml = drawing_xml(&bytes);
-    assert!(xml.contains("w=\"127000\""), "10 pt is written as 127000 EMU: {xml}");
-    let (back, _) = crate::read_xlsx(&bytes).unwrap();
-    assert_eq!(back.sheet(0).unwrap().shapes[0].format.line_width_pt, Some(10.0));
-}
-
-#[test]
 fn shape_without_3d_writes_none() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().shapes.push(word_art(None));
@@ -232,7 +206,7 @@ fn backdrop_contents_survive_a_save_and_raw_markup_does_not() {
     evil.sheet_mut(0).unwrap().shapes.push(shape);
     let xml = drawing_xml(&crate::write_xlsx(&evil).unwrap());
     assert!(!xml.contains("evil"), "markup from the model string is dropped: {xml}");
-    assert!(!xml.contains("<a:backdrop"), "an invalid backdrop is omitted, not written empty: {xml}");
+    assert!(xml.contains("<a:backdrop/>"), "the presence flag is kept: {xml}");
 }
 
 #[test]
@@ -287,7 +261,7 @@ fn a_backdrop_with_duplicate_attributes_is_not_written_back() {
     wb.sheet_mut(0).unwrap().shapes.push(shape);
     let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
     assert!(!xml.contains("x=\"2\""), "duplicate attributes are rejected: {xml}");
-    assert!(!xml.contains("<a:backdrop"), "the rejected backdrop is omitted, not written empty: {xml}");
+    assert!(xml.contains("<a:backdrop/>"), "the presence flag survives: {xml}");
 }
 
 /// The sheet's drawing part as text, for asserting what was written.

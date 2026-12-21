@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, Color, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -25,6 +25,10 @@ impl gridcraft_chart::Measure for EguiMeasure<'_> {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
+    }
+
+    fn pixels_per_unit(&self) -> f32 {
+        self.z * self.painter.ctx().pixels_per_point()
     }
 }
 
@@ -289,8 +293,7 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
     let text_box_frame = sp.format.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     if fill != Color32::TRANSPARENT || !text_box_frame {
-        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
-        let base = if fill == Color32::TRANSPARENT { Tokens::light().wordart_card } else { fill };
+        let base = if fill == Color32::TRANSPARENT { Tokens::get(p.ctx()).wordart_card } else { fill };
         let rgba = [base.r(), base.g(), base.b(), base.a()];
         let mut outline = vec![
             [f64::from(r.left()), f64::from(r.top())],
@@ -342,8 +345,7 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
         crate::wordart_glyphs::rotate(&mut shapes, r.center(), (rot.x, rot.y, rot.z));
     }
     let rgba = {
-        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
-        let c = Tokens::light().wordart_extrusion;
+        let c = Tokens::get(p.ctx()).wordart_extrusion;
         [c.r(), c.g(), c.b(), 255]
     };
     let rim_width = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * z / 3.0).clamp(0.5, 6.0));
@@ -424,106 +426,31 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     }
     // The configured outline colour, when it resolves: the copies below and the hollow front
     // styling both depend on those copies actually drawing.
-    // A 3-D WordArt always saves with a text outline (Excel needs it to extrude the letters), so
-    // the renderers use the same effective outline instead of showing solid text until a save.
-    let outline = f
-        .text_outline
-        .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some()).then_some((Color::Rgb(0x1F3864), 1.5)))
-        .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
-    // A 3-D WordArt's letters are hollow only while the outline draws them. With a card the
-    // outline is eight filled copies under a card-coloured front; with no card the interior must
-    // stay transparent, so the glyph contours themselves are stroked instead.
-    let hollow = (sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some()).then(|| {
+    let outline = f.text_outline.and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
+    if let Some((oc, w)) = outline {
+        let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
+        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+            draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
+        }
+    }
+    // A 3-D WordArt's letters are hollow only while the outline copies draw them: outline
+    // colour around a card-coloured (white when no card is behind) inside, as Excel paints
+    // a:noFill run text. Without an outline — and for every other shape — the configured
+    // colour keeps the text visible instead of disappearing into the card.
+    let fill = if sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some() {
         // The same effective-frame rule as the extrusion above: an absent txBox is Excel's text
         // frame, so only Some(false) or a fill makes a card behind the hollow letters.
         let text_box_frame = f.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
-        !text_box_frame || sp.fill.resolve(&wb.theme).is_some()
-    });
-    if let Some((oc, w)) = outline {
-        if hollow == Some(false) {
-            let glyphs: Vec<crate::wordart_glyphs::Glyph> = g
-                .rows
-                .iter()
-                .flat_map(|row| {
-                    row.glyphs.iter().map(move |glyph| crate::wordart_glyphs::Glyph {
-                        ch: glyph.chr,
-                        origin: pos2(text.pos.x + row.pos.x + glyph.pos.x, text.pos.y + row.pos.y + glyph.pos.y),
-                        size,
-                    })
-                })
-                .collect();
-            let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
-            // `outlines` caps glyphs per call; stroke every letter through chunks so none vanish.
-            let mut paths = Vec::new();
-            for chunk in glyphs.chunks(64) {
-                paths.extend(crate::wordart_glyphs::outlines(&definitions, &text.font.family, chunk));
-            }
-            if let Some(rot) = rot {
-                crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
-            }
-            let width = (w * 96.0 / 72.0 * z).clamp(0.5, 20.0);
-            // Unprojected contours stay inside the frame, as the outline copies did.
-            let target = if rot.is_some() { &sheet_clip } else { &local_clip };
-            for glyph in &paths {
-                for contour in &glyph.contours {
-                    let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
-                    target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
-                }
-            }
+        let card = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
+        if card {
+            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::get(p.ctx()).wordart_card)
         } else {
-            let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
-            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
-            }
+            Tokens::get(p.ctx()).wordart_front
         }
-    }
-    // With no card the interior stays unpainted (the stroked outline above is the whole mark);
-    // otherwise the card colour fills the hollow letters, as Excel paints a:noFill run text.
-    let fill = match hollow {
-        Some(true) => {
-            // Artwork drawn on the sheet keeps its light values whatever the UI theme.
-            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card)
-        }
-        Some(false) => Color32::TRANSPARENT,
-        None => color,
+    } else {
+        color
     };
-    if fill != Color32::TRANSPARENT {
-        draw(text.pos, g, fill);
-    }
-}
-
-/// A text box's 3-D form: the extruded card/letters plus, for a camera rotation, the projected
-/// frame (the card faces themselves have no stroke).
-fn paint_textbox_3d(
-    p: &Painter,
-    wb: &Workbook,
-    sp: &gridcraft_engine::model::Shape,
-    r: Rect,
-    z: f32,
-    fill: Color32,
-    stroke: Stroke,
-) -> Vec<egui::Shape> {
-    let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, fill);
-    // The card covers the flat border: queue the frame after it, projected when the camera turns
-    // (an unrotated frame keeps the border on the card's edge).
-    let rot = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
-    let rot = rot.map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
-    rim.push(projected_frame(r, rot, stroke));
-    rim
-}
-
-/// A frame stroke for a camera-projected shape: the anchor corners through the same projection
-/// as the card, drawn above the card faces.
-fn projected_frame(r: Rect, rot: (f32, f32, f32), stroke: Stroke) -> egui::Shape {
-    let centre = [f64::from(r.center().x), f64::from(r.center().y)];
-    let corners = [[r.left(), r.top()], [r.right(), r.top()], [r.right(), r.bottom()], [r.left(), r.bottom()]];
-    let pts: Vec<Pos2> = corners
-        .map(|q| {
-            let p = crate::wordart_glyphs::project([f64::from(q[0]), f64::from(q[1])], centre, rot);
-            pos2(p[0] as f32, p[1] as f32)
-        })
-        .to_vec();
-    PathShape::closed_line(pts, PathStroke::new(stroke.width, stroke.color)).into()
+    draw(text.pos, g, fill);
 }
 
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.
@@ -545,7 +472,8 @@ fn chart_prims(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usiz
     };
     // A series that calls NOW or RAND, directly or through a defined name, must be evaluated
     // again on every paint.
-    if gridcraft_chart::has_volatile_series(wb, si, ch) {
+    let mut names = || app.name_volatility.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(wb);
+    if gridcraft_chart::has_volatile_series_with(wb, si, ch, &mut names) {
         return render_chart(p, z, wb, si, ch).into();
     }
     let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -601,16 +529,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     let doc = app.session.active().map_or(0, |d| d.uid);
     for sp in &sh.shapes {
         let r = anchor_rect(geo, sh, &sp.anchor);
-        // A rotated camera projects the card and letters outside the anchor, so the anchor alone
-        // cannot cull it: a shape just outside the band can still paint into it.
-        let rotated_3d = sp
-            .format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-        if !rotated_3d && !r.intersects(p.clip_rect()) {
+        if !r.intersects(p.clip_rect()) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -620,13 +539,13 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
-        // The authored width, with DrawingML zero as a device hairline. Absent renders as the
-        // exported default (9525 EMU, 0.75 pt), so saving and reopening a shape keeps its outline.
-        let stroke_w = match sp.format.stroke_width_pt() {
-            Some(0.0) => p.pixels_per_point().recip(),
-            Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
-            None => 0.75 * (4.0 / 3.0) * geo.z,
+        // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
+        let line_width = if sp.format.stroke_width_pt() == Some(0.0) {
+            Some(p.pixels_per_point().recip())
+        } else {
+            sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)
         };
+        let outline = Stroke::new(line_width.unwrap_or(1.0), line);
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own); a 3-D format
             // extrudes the letters behind it through the shared craft-libs helper.
@@ -648,18 +567,20 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
                 if !projected_card {
                     p.rect_filled(r, 0.0, fill);
-                    p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+                    p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
                 }
                 // A text box's 3-D format offers the same controls and now shows on canvas,
                 // through the same extruder the print path uses (a fill-less one extrudes its
                 // letters; a filled one keeps its card).
                 if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
-                    rim = paint_textbox_3d(p, wb, sp, r, geo.z, fill, Stroke::new(stroke_w, line));
+                    rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill);
                 }
+                p.rect_filled(r, 0.0, fill);
+                p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(stroke_w, line), StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, outline, StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
@@ -668,14 +589,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
                     })
                     .collect();
-                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(stroke_w, line)));
+                p.add(PathShape::convex_polygon(pts, fill, outline));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(
-                    vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()],
-                    fill,
-                    Stroke::new(stroke_w, line),
-                ));
+                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, outline));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -700,7 +617,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(2.0, line));
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();
                     let n = vec2(-d.y, d.x);
