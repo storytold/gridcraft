@@ -87,13 +87,12 @@ fn display_name<'a>(app: &SheetApp, name: &'a str) -> &'a str {
 }
 
 /// One menu row per function, with its description on hover; a click starts the formula.
-fn function_items<'a>(app: &mut SheetApp, ui: &mut Ui, names: impl Iterator<Item = &'a str>) {
+fn function_items(app: &mut SheetApp, ui: &mut Ui, entries: impl Iterator<Item = FnEntry>) {
     let language = app.ui.language;
     let locale = language.formula_locale();
     ui.set_max_height(420.0);
     egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-        for n in names {
-            let Some(entry) = find(n) else { continue };
+        for entry in entries {
             let name = display_name(app, &entry.name);
             let r = ui.add(egui::Button::new(name).frame(false).min_size(vec2(180.0, 20.0)));
             // The description is looked up only while the row is hovered.
@@ -120,8 +119,8 @@ fn insert_function_item(app: &mut SheetApp, ui: &mut Ui, category: &str) {
 
 /// The menu of one category: its functions, then Insert Function….
 pub fn category_menu(app: &mut SheetApp, ui: &mut Ui, id: &str) {
-    let names: Vec<String> = in_category(id).map(|f| f.name).collect();
-    function_items(app, ui, names.iter().map(String::as_str));
+    let entries: Vec<FnEntry> = in_category(id).collect();
+    function_items(app, ui, entries.into_iter());
     insert_function_item(app, ui, category_label(id));
 }
 
@@ -134,7 +133,8 @@ pub fn recent(app: &mut SheetApp) -> Vec<String> {
 /// Recently Used: the most recent functions, newest first, then Insert Function….
 pub fn recent_menu(app: &mut SheetApp, ui: &mut Ui) {
     let recent = recent(app);
-    function_items(app, ui, recent.iter().map(String::as_str));
+    let entries: Vec<FnEntry> = recent.iter().filter_map(|n| find(n)).collect();
+    function_items(app, ui, entries.into_iter());
     insert_function_item(app, ui, MOST_RECENTLY_USED);
 }
 
