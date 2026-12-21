@@ -562,6 +562,10 @@ pub struct Session {
     pub script_recording_confined: bool,
     /// The last journal position a Stop attempt covers: a retry publishes no later edits.
     pub(crate) script_recording_end: Option<usize>,
+    /// The document the capture started in.
+    pub(crate) script_recording_doc: Option<u64>,
+    /// The document each journal entry ran in, aligned with the journal.
+    pub(crate) journal_docs: Vec<u64>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a
     /// recording uses it so a later insert or delete cannot move the sheet a step means.
     pub(crate) sheet_names: Vec<Option<String>>,
@@ -734,6 +738,9 @@ impl Session {
         if self.insert_positions.len() != self.journal.len() {
             self.insert_positions = vec![None; self.journal.len()];
         }
+        if self.journal_docs.len() != self.journal.len() {
+            self.journal_docs = vec![0; self.journal.len()];
+        }
         // A recorded range write replays the values the command stored, not the text it was given:
         // the destination format and typed input decide the value. A recorded `cell.set` replays
         // what its own command stored, read now: reading at stop time would let a later edit to
@@ -746,6 +753,7 @@ impl Session {
         self.write_values.push(written);
         self.cell_inputs.push(stored);
         self.insert_positions.push(None);
+        self.journal_docs.push(self.doc().map(|d| d.uid).unwrap_or(0));
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
         let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
@@ -867,6 +875,7 @@ impl Session {
         self.sheet_names.truncate(keep);
         self.write_values.truncate(keep);
         self.cell_inputs.truncate(keep);
+        self.journal_docs.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
         self.script_recording = self.script_recording.map(|r| r.min(self.journal.len()));
         self.script_recording_end = self.script_recording_end.map(|r| r.min(self.journal.len()));

@@ -74,6 +74,9 @@ pub fn record(steps: &[JournalStep]) -> Recording {
 
 /// Why a step cannot be recorded; also used as the reason for an unsupported command.
 fn skip_reason(step: &JournalStep) -> String {
+    if step.id == "other.document" {
+        return "it changed another workbook, not the capture's starting workbook".into();
+    }
     if !SUPPORTED.contains(&step.id.as_str()) {
         return "not supported by the Office Scripts bridge".into();
     }
@@ -93,6 +96,7 @@ fn skip_reason(step: &JournalStep) -> String {
         "home.numberFormat" => "its format is neither a code nor a known format name".into(),
         "home.insertSheet" if step.params.get("before").is_some() => "it inserted the sheet at a raw position".into(),
         "home.deleteSheet" => "it did not name the sheet".into(),
+        "other.document" => "it changed another workbook, not the capture\'s starting workbook".into(),
         _ if step.params.get("sheet").is_some_and(Json::is_number) => "its sheet index could not be resolved".into(),
         _ => "it could not be recorded".into(),
     }

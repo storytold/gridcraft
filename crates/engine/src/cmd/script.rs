@@ -311,6 +311,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         s.script_recording = None;
         s.script_recording_confined = false;
         s.script_recording_end = None;
+        s.script_recording_doc = None;
+        s.script_recording_doc = None;
         return Ok(json!({"recording": false, "discarded": true}));
     }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
@@ -327,6 +329,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             s.script_recording = Some(s.journal.len());
             s.script_recording_confined = is_confined();
             s.script_recording_end = None;
+            s.script_recording_doc = None;
+            s.script_recording_doc = s.doc().ok().map(|d| d.uid);
         }
         return Ok(json!({"recording": true}));
     }
@@ -337,6 +341,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let end = s.script_recording_end.unwrap_or(s.journal.len()).min(s.journal.len());
     s.script_recording_end = Some(end);
+    let start_doc = s.script_recording_doc;
     if is_confined() && !s.script_recording_confined {
         return Err(bad("script.record", "this capture was started by another session; only its owner can finish it"));
     }
@@ -356,6 +361,9 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         .enumerate()
         .filter(|(_, (id, _))| id != "script.record")
         .map(|(offset, (id, params))| {
+            if start_doc.is_some() && s.journal_docs.get(start + offset).copied() != start_doc {
+                return JournalStep::new("other.document", json!({}));
+            }
             let name = s.sheet_names.get(start + offset).cloned().flatten();
             let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
             if id == "home.insertSheet"
@@ -422,6 +430,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     s.script_recording = None;
     s.script_recording_confined = false;
     s.script_recording_end = None;
+    s.script_recording_doc = None;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
@@ -2032,6 +2041,19 @@ mod tests {
         let stopped = s.execute("script.record", json!({"on": false})).unwrap();
         let code = stopped["code"].as_str().unwrap_or_default();
         assert!(code.contains("workbook.addWorksheet(\"Data\", 1);"), "{code}");
+        let _ = std::fs::remove_dir_all(s.scripts_dir.clone().unwrap_or_default());
+    }
+
+    #[test]
+    fn a_recording_reports_another_workbooks_commands_as_skipped() {
+        let mut s = session("record-docs");
+        s.execute("script.record", json!({"on": true})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": 2})).unwrap();
+        let stopped = s.execute("script.record", json!({"on": false})).unwrap();
+        let code = stopped["code"].as_str().unwrap_or_default();
+        assert!(code.contains("another workbook"), "{code}");
         let _ = std::fs::remove_dir_all(s.scripts_dir.clone().unwrap_or_default());
     }
 

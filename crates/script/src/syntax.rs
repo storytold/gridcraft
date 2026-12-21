@@ -98,6 +98,8 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
+    /// Whether the previous slash was a division operator (not a regex terminator).
+    slash_operator: bool,
     /// The identifier that ended before `word` (for `for await`), and whether it was a property.
     prev_word: String,
     prev_word_property: bool,
@@ -153,6 +155,7 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         postfix: false,
         previous_at: None,
         word: String::new(),
+        slash_operator: false,
         prev_word: String::new(),
         prev_word_property: false,
         word_property: false,
@@ -376,6 +379,7 @@ impl Scan {
                         self.regex_class()?;
                     } else if c == '/' {
                         self.mode = Mode::Normal;
+                        self.slash_operator = false;
                         self.note('/');
                     } else if c == '\n' {
                         return Err(SyntaxError::new("unterminated regular expression", self.opened_at.0, self.opened_at.1));
@@ -426,6 +430,7 @@ impl Scan {
                 self.postfix || (self.previous == Some('!') && self.ends_expression),
                 self.after_control || self.after_statement,
                 self.word_property,
+                self.slash_operator,
                 self.word == "of" && self.for_open.last().and_then(|i| self.open.get(*i)).is_some_and(|o| !o.for_assign && !o.for_separator),
             ) =>
             {
@@ -516,6 +521,9 @@ impl Scan {
                     self.word_gap = true;
                 } else {
                     self.saw_code = true;
+                    if c == '/' {
+                        self.slash_operator = true;
+                    }
                     self.note(c);
                 }
             }
@@ -590,9 +598,20 @@ impl Scan {
 /// character list is the set of places JavaScript's grammar allows an expression; `postfix` says
 /// the `+`/`-` before the slash closed `a++`/`a--`, which ends an expression rather than starting
 /// one.
-fn regex_starts(previous: Option<char>, word: &str, postfix: bool, after_control: bool, word_property: bool, of_in_for: bool) -> bool {
+fn regex_starts(
+    previous: Option<char>,
+    word: &str,
+    postfix: bool,
+    after_control: bool,
+    word_property: bool,
+    slash_operator: bool,
+    of_in_for: bool,
+) -> bool {
     if postfix || word_property {
         return false;
+    }
+    if previous == Some('/') && slash_operator {
+        return true;
     }
     if after_control || of_in_for {
         return true;
@@ -657,6 +676,9 @@ mod tests {
         assert!(check("function main(){// x\rreturn 1;\r}").is_ok());
         // A property's non-null assertion is postfix too.
         assert!(check("function main(){ const obj={value:4}; const n=obj.value! / 2; }").is_ok());
+        // A division operator followed by a regex operand; a completed regex divides too.
+        assert!(check("function main(){ const n = 1 / /\"/.test(\"x\"); }").is_ok());
+        assert!(check("function main(){ const n = /x/ / 2; }").is_ok());
         // A postfix non-null assertion is followed by a division, not a regex.
         assert!(check("function main(){ const n = value! / 2; }").is_ok());
         // A return type does not end the declaration context.

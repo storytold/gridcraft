@@ -368,6 +368,10 @@ fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &st
     if word_property || (matches!(previous, Some('+' | '-')) && before_previous == previous) {
         return false;
     }
+    // A postfix non-null assertion ends an expression: `value! / 2` divides.
+    if previous == Some('!') && before_previous.is_some_and(|c| c.is_alphanumeric() || ")]}`\"'".contains(c)) {
+        return false;
+    }
     match previous {
         None => true,
         Some(c) => {
@@ -469,6 +473,11 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn a_postfix_non_null_assertion_does_not_hide_main() {
+        assert!(has_main("const value = 4; const n = value! / 2; function main() {}"));
     }
 
     #[test]
