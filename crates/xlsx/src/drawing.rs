@@ -158,26 +158,18 @@ pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> R
     let Some(mut scan) = crate::package::Package::open_optional_scan(cx.source) else { return Ok(()) };
     let mut parts = Vec::new();
     for rel in wb_rels.iter().filter(|r| r.kind == "worksheet" && !r.external) {
-        let Ok(sheet_rels) = scan.rels(&rel.target) else {
-            let Some(fresh) = crate::package::Package::open_optional_scan(cx.source) else { return Ok(()) };
-            scan = fresh;
-            continue;
-        };
+        let Ok(sheet_rels) = scan.rels(&rel.target) else { continue };
         for drawing in sheet_rels.list.into_iter().filter(|r| r.kind() == "drawing" && !r.external) {
             parts.push(drawing.target);
         }
     }
+    // A smaller per-part allowance keeps the reusable scan index while leaving room in its
+    // aggregate budget for later readable drawings after a few damaged parts.
+    const MAX_SCAN_PART: u64 = 64 * 1024 * 1024;
     for part in parts {
-        // The optional scan has its own decompression budget, and a failed read resets it, so a
-        // damaged drawing or relationship cannot poison later reservations or required reads.
-        let bytes = match scan.read_optional_limited(&part, crate::package::MAX_PART) {
+        let bytes = match scan.read_optional_limited(&part, MAX_SCAN_PART) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => continue,
-            Err(_) => {
-                let Some(fresh) = crate::package::Package::open_optional_scan(cx.source) else { return Ok(()) };
-                scan = fresh;
-                continue;
-            }
+            Ok(None) | Err(_) => continue,
         };
         let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
             max_input: crate::package::MAX_PART as usize,

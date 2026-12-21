@@ -348,7 +348,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let Some(height) = text(5).trim().parse::<u32>().ok() else { continue };
                 let id = text(1);
                 let mime = text(3);
-                if id.len() != 32 || mime.len() > 1024 {
+                if id.len() != 32 || mime.len() > 1024 || data.textures.iter().any(|t| t.id.as_str() == id.as_ref()) {
                     continue;
                 }
                 // Collect the base64 chunks while counting, so an over-long payload is refused

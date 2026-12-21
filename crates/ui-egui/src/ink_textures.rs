@@ -543,10 +543,15 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
                 continue;
             }
             let mut fixed = false;
-            for idx in [(i > 0).then_some(i), (i + 1 < n - 1).then_some(i + 1)].into_iter().flatten() {
+            let order = [(i > 0 && i < n - 1).then_some(i), (i + 1 > 0 && i + 1 < n - 1).then_some(i + 1), Some(i), Some(i + 1)];
+            for idx in order.into_iter().flatten() {
+                if normals[idx] == egui::Vec2::ZERO {
+                    continue;
+                }
                 let old = normals[idx];
                 normals[idx] = egui::Vec2::ZERO;
-                if !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
+                let collapses = (idx > 0 && normals[idx - 1] == egui::Vec2::ZERO) || (idx + 1 < n && normals[idx + 1] == egui::Vec2::ZERO);
+                if !collapses && !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
                     changed = true;
                     fixed = true;
                     break;
@@ -1210,6 +1215,25 @@ mod tests {
         let tail = m.vertices.len();
         let width = (m.vertices[tail - 2].pos - m.vertices[tail - 1].pos).length();
         assert!((width - 4.0).abs() < 1e-3, "the terminal cross-section keeps its width: {width}");
+        let m = stroke_mesh(
+            &[egui::pos2(100.0, 100.0), egui::pos2(104.0, 100.0), egui::pos2(104.0, 140.0), egui::pos2(108.0, 140.0)],
+            16.0,
+            Color32::WHITE,
+            TextureId::Managed(1),
+            1.0,
+            5.0,
+        );
+        let mut middle_visible = false;
+        for (k, tri) in m.indices.chunks(3).enumerate() {
+            let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
+            let (a, b) = (p[1] - p[0], p[2] - p[0]);
+            let area = a.x * b.y - a.y * b.x;
+            assert!(area >= -1e-3, "a bevel triangle folds: {area}");
+            if (k == 2 || k == 3) && area > 0.5 {
+                middle_visible = true;
+            }
+        }
+        assert!(middle_visible, "the middle segment keeps a visible triangle");
     }
 
     /// The upload admission check measures the decoded size it will retain.

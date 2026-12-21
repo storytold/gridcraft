@@ -922,8 +922,9 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     // A present but empty `texture` is an explicit "none" (as in draw.pen/draw.updatePen), so it
     // must not fall back to the pen's texture.
     let explicit = named.map(str::trim).filter(|id| !id.is_empty()).map(str::to_string);
-    let from_session = explicit.is_none() && !no_texture;
-    let mut texture = explicit.or_else(|| (!no_texture && !s.draw_texture.is_empty()).then(|| s.draw_texture.clone()));
+    let effect_requested = explicit_effect.is_some() && effect.is_some();
+    let from_session = explicit.is_none() && !no_texture && !effect_requested;
+    let mut texture = explicit.or_else(|| (!no_texture && !effect_requested && !s.draw_texture.is_empty()).then(|| s.draw_texture.clone()));
     let texture_scale = match number(p, "textureScale", "draw.stroke")? {
         Some(v) => texture_scale_param(v),
         None => texture_scale(f64::from(s.draw_texture_scale)),

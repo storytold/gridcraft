@@ -407,6 +407,17 @@ pub(crate) fn chart_referenced_sheet_names(wb: &Workbook) -> Vec<String> {
             out.extend(sheet_names_in(formula));
         }
     }
+    for sheet in &wb.sheets {
+        if let Some(kept) = sheet.preserved.as_deref() {
+            for chart in &kept.charts {
+                for part in &chart.parts {
+                    if let Some(names) = plotted_sheets(part) {
+                        out.extend(names);
+                    }
+                }
+            }
+        }
+    }
     out
 }
 

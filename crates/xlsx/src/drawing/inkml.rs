@@ -151,6 +151,9 @@ fn read_traces(
     if rel.kind != REL_CUSTOM_XML || !declared.contains(&normalize(&rel.target)) {
         return None;
     }
+    if !transform_supported(content_part) {
+        return None;
+    }
     // The part is optional: read it through the isolated scan budget so a damaged InkML part
     // cannot consume the primary package allowance needed for the fallback picture and later parts.
     let bytes = cx.read_optional_isolated(&rel.target, MAX_PART)?;
@@ -217,6 +220,14 @@ fn read_traces(
         });
     }
     Some(shapes)
+}
+
+/// Whether the contentPart transform is a plain translate/scale the InkML reader can represent.
+fn transform_supported(content_part: &El) -> bool {
+    let Some(xf) = content_part.child("xfrm") else { return true };
+    let rotated = xf.attr("rot").and_then(|v| v.trim().parse::<i64>().ok()).is_some_and(|v| v != 0);
+    let flipped = |name: &str| xf.attr(name).is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
+    !rotated && !flipped("flipH") && !flipped("flipV")
 }
 
 /// The ink's box from `xdr14:xfrm` (`a:off`/`a:ext`, EMU). Excel writes the same box in the

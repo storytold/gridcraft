@@ -365,6 +365,8 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
         .filter_map(|s| s.ink.as_ref().and_then(|i| i.key.as_deref()))
         .filter_map(gridcraft_model::ink_guid)
         .collect();
+    let picture_keys: std::collections::HashSet<String> =
+        wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| crate::ink_sheet::fallback_key(&img.alt)).collect();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
@@ -373,12 +375,14 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
                 continue;
             }
             let candidate = crate::drawing::creation_id(shape);
-            let key = if used.insert(candidate.clone()) {
+            let key = if !used.contains(&candidate) && !picture_keys.contains(&candidate) {
+                used.insert(candidate.clone());
                 candidate
             } else {
                 loop {
                     let fresh = gridcraft_model::ink_creation_id(None);
-                    if used.insert(fresh.clone()) {
+                    if !used.contains(&fresh) && !picture_keys.contains(&fresh) {
+                        used.insert(fresh.clone());
                         break fresh;
                     }
                 }
