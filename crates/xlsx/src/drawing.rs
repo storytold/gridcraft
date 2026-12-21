@@ -289,11 +289,14 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let text_effect = obj.path(&["txBody"]).is_some_and(|tb| {
         tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
     });
-    // The `textNoShape` warp is this writer's WordArt marker; a filled WordArt whose `txBox`
-    // attribute the writer omitted on purpose stays WordArt when it reopens.
+    // Our WordArt marker is the `textNoShape` warp on a rectangle; a filled WordArt whose
+    // `txBox` the writer omitted stays WordArt only with text-effect evidence (`a:rPr` outline or
+    // no fill), which Excel writes for text effects and never for a plain box. A plain rectangle
+    // with a no-warp warp and 3-D format stays a rectangle.
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
-    let word_art = (no_warp && (tx_box_attr.is_some() || none_fill || obj.child("txBody").is_some() && sp.child("sp3d").is_some()))
-        || (none_fill && sp.child("sp3d").is_some() && text_effect);
+    let word_art = prst == "rect"
+        && ((no_warp && (tx_box_attr.is_some() || none_fill || (sp.child("sp3d").is_some() && text_effect)))
+            || (none_fill && sp.child("sp3d").is_some() && text_effect));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
