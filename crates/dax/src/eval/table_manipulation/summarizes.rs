@@ -2370,9 +2370,13 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         existing.insert(key);
     }
     let subtotal_count = subtotal.len();
+    let mut has_flag = vec![false; subtotal_count];
+    for (entry, _) in &flag_positions {
+        has_flag[*entry] = true;
+    }
     let groups: Vec<Vec<usize>> =
         if subtotal_groups.is_empty() { if subtotal_count == 0 { Vec::new() } else { vec![(0..subtotal_count).collect()] } } else { subtotal_groups };
-    let levels = rollup_level_states(subtotal_count, &groups)?;
+    let levels = rollup_level_states(subtotal_count, &groups, &has_flag)?;
     let mut missing = Vec::new();
     for flags in levels {
         let rolled = flags.iter().filter(|flag| **flag).count();
@@ -2418,6 +2422,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             if existing.contains(&key) {
                 continue;
             }
+            existing.insert(key);
             let mut row = vec![Scalar::Blank; table.columns.len()];
             for (position, value) in positions.iter().zip(&values) {
                 if let Some(position) = position
@@ -2778,22 +2783,23 @@ fn within_boundaries(value: Option<&Scalar>, first: &Option<Scalar>, last: &Opti
 
 /// Subtotal flag combinations for restoration: each independent `ROLLUPISSUBTOTAL` group rolls
 /// its own hierarchy while other groups keep their visible levels.
-fn rollup_level_states(subtotal_count: usize, subtotal_groups: &[Vec<usize>]) -> Result<Vec<Vec<bool>>, EvalError> {
+fn rollup_level_states(subtotal_count: usize, subtotal_groups: &[Vec<usize>], has_flag: &[bool]) -> Result<Vec<Vec<bool>>, EvalError> {
     if subtotal_count == 0 {
         return Ok(vec![Vec::new()]);
     }
     let groups: Vec<Vec<usize>> = if subtotal_groups.is_empty() { vec![(0..subtotal_count).collect()] } else { subtotal_groups.to_vec() };
     let mut states: Vec<Vec<bool>> = vec![vec![false; subtotal_count]];
     for group in &groups {
-        if states.len().saturating_mul(group.len() + 1) > MAX_GROUP_ROWS {
+        let present: Vec<usize> = group.iter().copied().filter(|entry| has_flag.get(*entry).copied().unwrap_or(false)).collect();
+        if states.len().saturating_mul(present.len() + 1) > MAX_GROUP_ROWS {
             return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
         }
         let mut next = Vec::new();
         for state in &states {
-            for rolled in 0..=group.len() {
+            for rolled in 0..=present.len() {
                 let mut flags = state.clone();
-                for (position, entry) in group.iter().enumerate() {
-                    flags[*entry] = position >= group.len() - rolled;
+                for (position, entry) in present.iter().enumerate() {
+                    flags[*entry] = position >= present.len() - rolled;
                 }
                 next.push(flags);
             }
@@ -3114,5 +3120,11 @@ mod tests {
         }];
         let matched = base.matching(&sets, Some(&tuple));
         assert_eq!(matched, vec![vec![Scalar::Integer(2), Scalar::Integer(2)], vec![Scalar::Integer(3), Scalar::Integer(3)]]);
+    }
+
+    #[test]
+    fn rollup_levels_never_roll_an_entry_without_a_subtotal_flag_column() {
+        let states = rollup_level_states(1, &[vec![0]], &[false]).expect("levels");
+        assert_eq!(states, vec![vec![false]]);
     }
 }
