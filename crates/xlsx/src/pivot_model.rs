@@ -1296,6 +1296,22 @@ fn without_comments(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
 }
 
+/// The byte offset of the `>` that closes the tag starting at `start`, ignoring quoted attributes.
+fn tag_end(text: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, c) in text.get(start..)?.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"') => quote = Some('"'),
+            (None, '\'') => quote = Some('\''),
+            (None, '>') => return Some(start + offset),
+            (None, _) => {}
+        }
+    }
+    None
+}
+
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it), or `None` when the kept part gives the connection nowhere to
 /// go: without a `</connections>` tag the part cannot be patched, and answering with an id it
@@ -1324,14 +1340,16 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         }
         search = after;
     }
-    let tag_end = open + blind.get(open..)?.find('>')?;
-    if !blind.get(..tag_end)?.trim_end().ends_with('/') {
+    let tag_end = tag_end(&blind, open)?;
+    if !blind.get(..=tag_end)?.trim_end().ends_with("/>") {
         return None;
     }
-    let at = blind.rfind("/>")?;
-    let open = blind.get(..at)?.rfind('<')?;
-    let name = blind.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();
-    text.replace_range(at..at + 2, &format!(">{addition}</{name}>"));
+    let at = blind.get(..tag_end)?.rfind('/')?;
+    if !blind.get(at + 1..tag_end)?.trim().is_empty() {
+        return None;
+    }
+    let name = blind.get(open + 1..tag_end)?.split_whitespace().next()?.trim_end_matches('/').to_string();
+    text.replace_range(at..=tag_end, &format!(">{addition}</{name}>"));
     Some(text)
 }
 
