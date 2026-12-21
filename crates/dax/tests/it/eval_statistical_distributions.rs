@@ -80,6 +80,18 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "SubnormalYPrecision".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(1e-100), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(2e-100), Scalar::Decimal(1.5e-323)],
+                    ],
+                },
+                ModelTable {
                     name: "SubnormalY".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -355,6 +367,13 @@ mod inner {
         let table = eval_table("LINEST(SubnormalY[Y], SubnormalY[X])").expect("LINEST evaluates");
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && (slope / 2.470_328_229_206_233e-224 - 1.0).abs() < 1e-9, "subnormal-response slope = {slope}");
+    }
+
+    #[test]
+    fn linest_preserves_nonzero_subnormal_product_precision() {
+        let table = eval_table("LINEST(SubnormalYPrecision[Y], SubnormalYPrecision[X])").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope.is_finite() && (slope / 7.410_984_687_62e-224 - 1.0).abs() < 1e-9, "subnormal-product slope = {slope}");
     }
 
     #[test]

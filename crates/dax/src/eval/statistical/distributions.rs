@@ -838,28 +838,36 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         .map(|i| {
             let row = inverse.get(i);
             let scale = scales[i];
+            let mut terms = Vec::with_capacity(k);
             let mut normalized = 0.0_f64;
             let mut has_nonzero_product = false;
+            let mut has_imprecise_product = false;
             for j in 0..k {
                 let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
-                let product = factor * xty.get(j).copied().unwrap_or(0.0);
+                let cross = xty.get(j).copied().unwrap_or(0.0);
+                let product = factor * cross;
+                terms.push((factor, cross, product));
                 normalized += product;
-                has_nonzero_product |= product != 0.0;
+                if product != 0.0 {
+                    has_nonzero_product = true;
+                    has_imprecise_product |= product.abs() < f64::MIN_POSITIVE;
+                } else {
+                    has_imprecise_product |= factor != 0.0 && cross != 0.0;
+                }
             }
             let direct = normalized / scale;
-            // Summing normalized terms before unscaling preserves cancellation for huge predictors,
-            // and preserves subnormal cross-products that remain nonzero. Only when every normalized
-            // term underflowed to zero do we unscale each cross-product before multiplying it.
-            if direct.is_finite() && (direct != 0.0 || has_nonzero_product) {
-                return direct;
-            }
-            (0..k)
-                .map(|j| {
-                    let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
-                    let unscaled = xty.get(j).copied().unwrap_or(0.0) / scale;
-                    if unscaled.is_finite() { unscaled * factor } else { factor * xty.get(j).copied().unwrap_or(0.0) / scale }
+            let alternate: f64 = terms
+                .iter()
+                .map(|(factor, cross, product)| {
+                    let unscaled = cross / scale;
+                    if unscaled.is_finite() && (unscaled != 0.0 || *cross == 0.0) { unscaled * factor } else { product / scale }
                 })
-                .sum()
+                .sum();
+            // Normalized accumulation first preserves cancellation for huge predictors. Use the
+            // unscaled-term order when a normalized product is subnormal (or underflowed), so
+            // subnormal responses keep their precision, unless unscaling itself erases the term.
+            let needs_alternate = !direct.is_finite() || (direct == 0.0 && !has_nonzero_product) || has_imprecise_product;
+            if needs_alternate && alternate.is_finite() && (alternate != 0.0 || direct == 0.0) { alternate } else { direct }
         })
         .collect();
     let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();
