@@ -79,6 +79,8 @@ struct Scan {
     open: Vec<Open>,
     /// Where the current string, comment or regex started.
     opened_at: (u32, u32),
+    /// The template's own opening location, restored after each `${…}`.
+    template_opened: Vec<(u32, u32)>,
     /// The last character that was not whitespace and not part of a comment, for the `/`
     /// regular-expression heuristic.
     previous: Option<char>,
@@ -96,6 +98,8 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
+    /// The identifier that ended before `word` (for `for await`).
+    prev_word: String,
     /// `word` follows a `.`, so it is a property name and never an expression keyword.
     word_property: bool,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -141,12 +145,14 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         template_return: Vec::new(),
         open: Vec::new(),
         opened_at: (1, 1),
+        template_opened: Vec::new(),
         previous: None,
         ends_expression: false,
         ends_before_previous: false,
         postfix: false,
         previous_at: None,
         word: String::new(),
+        prev_word: String::new(),
         word_property: false,
         word_gap: false,
         after_control: false,
@@ -214,6 +220,7 @@ impl Scan {
         if !matches!(word.as_str(), "export" | "default" | "async") {
             self.statement_start = false;
         }
+        self.prev_word = word.clone();
     }
 
     fn note(&mut self, c: char) {
@@ -233,8 +240,13 @@ impl Scan {
         let here = self.at.saturating_sub(1);
         let adjacent = self.previous_at.is_some_and(|at| at.saturating_add(1) == here);
         let doubled = adjacent && matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
-        // TypeScript's postfix non-null assertion (`value!`) ends an expression; a prefix `!` does not.
-        let postfix_bang = c == '!' && self.ends_expression && !self.word_property;
+        // TypeScript's postfix non-null assertion (`value!`) ends an expression; a prefix `!`
+        // (including after `return`) does not.
+        let keyword_before = matches!(
+            self.word.as_str(),
+            "return" | "typeof" | "case" | "delete" | "void" | "in" | "new" | "throw" | "else" | "do" | "instanceof" | "yield" | "await"
+        );
+        let postfix_bang = c == '!' && self.ends_expression && !self.word_property && !keyword_before;
         let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
@@ -336,6 +348,7 @@ impl Scan {
                         let (line, column) = (self.line, self.column);
                         self.bump();
                         self.bump();
+                        self.template_opened.push(self.opened_at);
                         self.open.push(Open {
                             ch: '{',
                             line,
@@ -449,7 +462,7 @@ impl Scan {
                 };
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
-                let for_header = c == '(' && !self.word_property && self.word == "for";
+                let for_header = c == '(' && !self.word_property && (self.word == "for" || (self.word == "await" && self.prev_word == "for"));
                 let statement_body = self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                     || matches!(self.word.as_str(), "else" | "do" | "try" | "finally");
                 let block = c == '{' && (self.after_function == Some(true) || (self.after_function != Some(false) && statement_body));
@@ -528,6 +541,7 @@ impl Scan {
         }
         if top.template {
             self.mode = top.return_mode;
+            self.opened_at = self.template_opened.pop().unwrap_or(self.opened_at);
             self.note('}');
         }
         if top.for_header {
@@ -636,6 +650,9 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        // `for await` is a for header, and prefix ! after return starts a regex.
+        assert!(check("async function main() { for await (const s of /\"/.exec(\"x\") || []) {} }").is_ok());
+        assert!(check("function main(){ return !/\"/.test('x'); }").is_ok());
         // CR and CRLF end a line comment too.
         assert!(check("function main(){// x\rreturn 1;\r}").is_ok());
         // A postfix non-null assertion is followed by a division, not a regex.

@@ -1311,7 +1311,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
 /// ExcelScript's `NamedItemType` for a name: a range reference, or the type of its value.
 fn named_type(entry: &Json) -> &'static str {
     let refers = entry["refersTo"].as_str().unwrap_or_default().trim_start_matches('=');
-    if RangeRef::parse(refers).is_some() {
+    if RangeRef::parse(refers.rsplit('!').next().unwrap_or(refers)).is_some() {
         return "Range";
     }
     match &entry["value"] {
