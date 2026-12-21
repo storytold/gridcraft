@@ -2767,26 +2767,29 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
                 })
             })
         };
-        let mut candidates: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();
-        let mut matching: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();
-        for row in &table.rows {
+        let mut candidates: Vec<(Vec<Scalar>, usize, Vec<Scalar>)> = Vec::new();
+        let mut matching: Vec<(Vec<Scalar>, usize)> = Vec::new();
+        for (row_index, row) in table.rows.iter().enumerate() {
             if !matches(row) {
                 continue;
             }
             let key: Vec<Scalar> = order_positions.iter().filter_map(|position| row.get(*position).cloned()).collect();
-            matching.push((key.clone(), row.clone()));
+            matching.push((key.clone(), row_index));
             let inside = limits.iter().all(|(position, first, last)| within_boundaries(row.get(*position), first, last));
             if inside {
-                candidates.push((key, row.clone()));
+                candidates.push((key, row_index, row.clone()));
             }
         }
         candidates.sort_by(|left, right| compare_values(&left.0, &right.0));
         matching.sort_by(|left, right| compare_values(&left.0, &right.0));
-        let window: Vec<Vec<Scalar>> = candidates.iter().take(rows).map(|(_, row)| row.clone()).collect();
-        let start_truncated = window.first().and_then(|first| matching.iter().position(|(_, row)| row == first)).is_some_and(|position| position > 0);
-        let end_truncated =
-            window.last().and_then(|last| matching.iter().rposition(|(_, row)| row == last)).is_some_and(|position| position + 1 < matching.len());
-        for (index, row) in window.iter().enumerate() {
+        let window: Vec<(usize, Vec<Scalar>)> = candidates.iter().take(rows).map(|(_, row_index, row)| (*row_index, row.clone())).collect();
+        let start_truncated =
+            window.first().and_then(|(row_index, _)| matching.iter().position(|(_, index)| index == row_index)).is_some_and(|position| position > 0);
+        let end_truncated = window
+            .last()
+            .and_then(|(row_index, _)| matching.iter().rposition(|(_, index)| index == row_index))
+            .is_some_and(|position| position + 1 < matching.len());
+        for (index, (_, row)) in window.iter().enumerate() {
             let mut output_row = row.clone();
             let indicator = if index == 0 && start_truncated {
                 Scalar::Integer(1)

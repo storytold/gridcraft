@@ -155,11 +155,9 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     } else {
         let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
             let sum = alpha + beta;
-            let p = alpha / sum;
-            let q = beta / sum;
-            let displacement = (z - p) / p;
-            let complement = -displacement * p / q;
-            let log_center = alpha * displacement.ln_1p() + if complement <= -1.0 { f64::NEG_INFINITY } else { beta * complement.ln_1p() };
+            // Compute each logarithmic ratio without subtracting rounded complements:
+            // ln(z/p) = ln z + ln(s/a), ln((1-z)/q) = ln1p(-z) + ln(s/b).
+            let log_center = alpha * (z.ln() + (sum / alpha).ln()) + beta * ((-z).ln_1p() + (sum / beta).ln());
             let inv_a = 1.0 / alpha;
             let inv_b = 1.0 / beta;
             let inv_s = 1.0 / sum;
