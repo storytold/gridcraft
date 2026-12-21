@@ -273,7 +273,7 @@ fn has_main(body: &str) -> bool {
         match c {
             '/' if chars.peek() == Some(&'/') => {
                 for c in chars.by_ref() {
-                    if c == '\n' {
+                    if c == '\n' || c == '\r' {
                         break;
                     }
                 }

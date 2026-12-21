@@ -20,6 +20,9 @@ impl SheetApp {
         // A window's Office Scripts draft lives only in that window's pane: closing it without a
         // save or a Discard would lose the work (File › Close and quitting pass `force`).
         if id == "file.open" && self.has_script_draft() {
+            if let Some(window) = self.parked_window_with_script_draft() {
+                self.show_script_draft_window(window);
+            }
             return Err("Save or discard the Office Scripts draft before opening a workbook.".to_string());
         }
         if matches!(id, "window.close" | "file.close") {

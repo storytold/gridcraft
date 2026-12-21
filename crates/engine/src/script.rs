@@ -725,8 +725,9 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 p.insert("dy".into(), json!(0.0));
                 if let Some(end) = params.get("endCell").and_then(Json::as_str) {
                     let end = CellRef::parse(end).ok_or_else(|| BridgeError::invalid_argument("endCell is a cell address"))?;
-                    p.insert("width".into(), json!(cols.start(end.col) - x));
-                    p.insert("height".into(), json!(rows.start(end.row) - y));
+                    // `endCell` is the bottom-right corner: the chart reaches the end of that cell.
+                    p.insert("width".into(), json!(cols.start(end.col + 1) - x));
+                    p.insert("height".into(), json!(rows.start(end.row + 1) - y));
                 }
             } else {
                 // Numeric positions are points from the sheet origin; translate them to the

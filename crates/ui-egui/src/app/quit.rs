@@ -35,6 +35,10 @@ impl SheetApp {
             self.alert("Save or discard the Office Scripts draft before closing.".into());
             return CloseDecision::Hold;
         }
+        if self.script_recording {
+            self.alert("Stop the Office Scripts recording before closing; the capture is not saved yet.".into());
+            return CloseDecision::Hold;
+        }
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
             return CloseDecision::Close;
         }
@@ -259,7 +263,7 @@ impl SheetApp {
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     /// Brings a window holding a script draft forward, including when it is hidden: the refusal's
     /// alert belongs to it, so the person can settle the draft.
-    fn show_script_draft_window(&mut self, window: u64) {
+    pub(crate) fn show_script_draft_window(&mut self, window: u64) {
         self.enter_window(window);
         self.show_window(window);
         self.session.unhide_window(window);

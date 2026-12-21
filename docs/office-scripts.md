@@ -31,7 +31,8 @@ imported again.
 
 Scripts live in `<config>/scripts/` by default (Windows `%APPDATA%\GridCraft\scripts\`, macOS
 `~/Library/Application Support/GridCraft/scripts/`, Linux/BSD
-`$XDG_CONFIG_HOME/gridcraft/scripts/`). `script.folder` shows it, points it at another absolute
+`$XDG_CONFIG_HOME/gridcraft/scripts/`, or `~/.config/gridcraft/scripts/` when that variable is
+unset or empty). `script.folder` shows it, points it at another absolute
 folder (created and write-tested) such as a synced `OneDrive/Documents/Office Scripts`, or resets
 it with an empty path; the choice is kept in the preferences (per user, not per workbook).
 
