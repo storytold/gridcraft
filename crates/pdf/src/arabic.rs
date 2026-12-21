@@ -39,16 +39,28 @@ pub(crate) enum Script {
 }
 
 impl Script {
-    /// One pass, since every width measurement asks.
+    /// One pass, since every width measurement asks. Arabic-block digits and punctuation are not
+    /// Arabic letters: they take the script of the letters around them, and only pick Arabic when
+    /// no Hebrew letter or shekel sign is there (an Arabic-only digit run keeps the Arabic face).
     pub(crate) fn of(text: &str) -> Option<Self> {
         let mut hebrew = false;
+        let mut arabic_block = false;
         for ch in text.chars() {
             if Self::Arabic.has(ch) {
-                return Some(Self::Arabic);
+                if ch.is_alphabetic() {
+                    return Some(Self::Arabic);
+                }
+                arabic_block = true;
             }
             hebrew |= ch == '\u{20aa}' || Self::Hebrew.has(ch);
         }
-        hebrew.then_some(Self::Hebrew)
+        if hebrew {
+            Some(Self::Hebrew)
+        } else if arabic_block {
+            Some(Self::Arabic)
+        } else {
+            None
+        }
     }
 
     fn has_letters(self, text: &str) -> bool {

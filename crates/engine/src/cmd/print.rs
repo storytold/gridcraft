@@ -131,6 +131,17 @@ pub struct RenderedPdf {
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
 const MISSING_HEBREW_FONT: &str = "Some Hebrew text could not be drawn in this PDF because no Noto Sans Hebrew face was found for it.";
+const MISSING_ARABIC_AND_HEBREW_FONTS: &str = "Some Arabic and Hebrew text could not be drawn in this PDF because no Noto Sans Arabic or Noto Sans Hebrew face was found for it.";
+
+/// The one message for a PDF that lost Arabic, Hebrew or both, so neither warning hides the other.
+fn missing_font_message(arabic: bool, hebrew: bool) -> Option<&'static str> {
+    match (arabic, hebrew) {
+        (true, true) => Some(MISSING_ARABIC_AND_HEBREW_FONTS),
+        (true, false) => Some(MISSING_ARABIC_FONT),
+        (false, true) => Some(MISSING_HEBREW_FONT),
+        (false, false) => None,
+    }
+}
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
@@ -257,11 +268,8 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
-    if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
-    }
-    if pdf.missing_hebrew_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_HEBREW_FONT.into()));
+    if let Some(message) = missing_font_message(pdf.missing_arabic_font, pdf.missing_hebrew_font) {
+        s.ui_requests.push(crate::UiRequest::Message(message.into()));
     }
     Ok((pdf.bytes, pdf.pages))
 }

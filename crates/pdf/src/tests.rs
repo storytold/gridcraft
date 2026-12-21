@@ -1045,6 +1045,34 @@ fn hebrew_and_the_shekel_sign_are_drawn_from_the_hebrew_face() {
 }
 
 #[test]
+fn hebrew_beside_arabic_indic_digits_is_drawn_from_the_hebrew_face() {
+    // The Arabic-block digits must not make the Hebrew letters pick the Arabic face.
+    let text = "שלום ١٢٣";
+    assert_eq!(arabic::Script::of(text), Some(arabic::Script::Hebrew));
+    if arabic::shaping(Font::Helvetica, text) == arabic::Shaping::NoFont(arabic::Script::Hebrew) {
+        return;
+    }
+    let layout = arabic::layout(Font::Helvetica, text, TextDirection::Auto).unwrap();
+    assert_eq!(layout.script, arabic::Script::Hebrew);
+    assert!(layout.items.iter().any(|item| matches!(item, arabic::Item::Glyph { .. })), "{:?}", layout.items);
+    let mut doc = PdfDoc::new();
+    doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], text);
+    assert!(!doc.missing_hebrew_font() && !doc.missing_arabic_font());
+    let pdf = doc.finish().unwrap();
+    check_xref(&pdf).unwrap();
+    assert!(find(&pdf, b"/Subtype /Type3").is_some(), "the Hebrew letters are drawn as glyphs of the embedded face");
+    assert!(find(&pdf, b" <05E9>\n").is_some(), "shin maps back to its character");
+    assert_eq!(utf16_entry(&pdf, "/ActualText").unwrap(), text);
+}
+
+#[test]
+fn arabic_indic_digits_alone_keep_the_arabic_face() {
+    assert_eq!(arabic::Script::of("١٢٣"), Some(arabic::Script::Arabic));
+    assert_eq!(arabic::Script::of("abc"), None);
+    assert_eq!(arabic::Script::of("שלום ابج"), Some(arabic::Script::Arabic), "Arabic letters win over Hebrew, as before");
+}
+
+#[test]
 fn hebrew_points_are_drawn_on_their_letters_from_the_hebrew_face() {
     // Skipped only without a Hebrew face, bundled or installed: a face that fails to lay the text out fails the test.
     if arabic::shaping(Font::Helvetica, "בְּרֵאשִׁית") == arabic::Shaping::NoFont(arabic::Script::Hebrew) {
