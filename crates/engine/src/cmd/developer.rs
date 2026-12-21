@@ -135,16 +135,17 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
                 return Err(fail("too many actions".into()));
             }
             // A plugin is a program the user installed: the workbook is open to it.
-            let baseline = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.redo.clone()));
+            let baseline = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.redo.clone(), d.wb.active_sheet.get()));
             match super::office::run_actions(s, plugin, Permission::ReadWriteDocument, &actions) {
                 Ok(results) => Ok(json!({"results": results})),
                 Err(error) => {
                     // A macro may catch this error and keep going; restore the workbook this
                     // batch changed now, rather than waiting for the whole macro to fail.
-                    if let Some((uid, wb, sel, redo)) = baseline
+                    if let Some((uid, wb, sel, redo, active_sheet)) = baseline
                         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
                     {
                         d.wb = wb;
+                        std::sync::Arc::make_mut(&mut d.wb).active_sheet.set(active_sheet);
                         d.selection = sel;
                         d.redo = redo;
                         d.calc.rebuild(&d.wb);
