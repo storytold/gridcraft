@@ -1743,6 +1743,17 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, _fallback_sheet: u
     Ok(())
 }
 
+/// The part an existing internal `powerPivotData` relationship names, or the canonical model part.
+fn kept_model_part_name(wb: &Workbook) -> String {
+    wb.preserved
+        .as_deref()
+        .and_then(|preserved| {
+            preserved.rels.iter().find(|rel| !rel.external && rel.rel_type == rel_uri(REL_MODEL)).map(|rel| crate::package::normalize(&rel.target))
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| MODEL_DATA_PART.to_string())
+}
+
 /// [`attach_model_pivot`] working on a staging copy of the workbook, which it may mutate freely:
 /// every step that can fail runs before the caller commits the copy.
 fn stage_model_pivot(
@@ -1862,13 +1873,14 @@ fn stage_model_pivot(
             ..Default::default()
         }),
     }
+    let model_name = kept_model_part_name(wb);
     if let Some(data) = model_data {
-        match kept_part_mut(wb, MODEL_DATA_PART) {
+        match kept_part_mut(wb, &model_name) {
             // A kept part holds the model as read; the caller's bytes carry the session's measures,
             // so they replace it rather than being dropped.
             Some(part) => part.data = Arc::from(data),
             None => preserved(wb).parts.push(PreservedPart {
-                name: MODEL_DATA_PART.to_string(),
+                name: model_name.clone(),
                 content_type: CT_MODEL_DATA.to_string(),
                 data: Arc::from(data),
                 ..Default::default()
@@ -1877,14 +1889,14 @@ fn stage_model_pivot(
     }
     // The model database may be kept by a sheet rather than the workbook, so it is looked up before
     // the workbook's kept content is borrowed to hold the relationship.
-    let keeps_model = kept_part(wb, MODEL_DATA_PART).is_some();
+    let keeps_model = kept_part(wb, &model_name).is_some();
     let p = preserved(wb);
     let cache_rid = ensure_rel(p, REL_PIVOT_CACHE, &cache_part);
     if p.parts.iter().any(|q| crate::package::normalize(&q.name) == crate::package::normalize(&connections_name)) {
         let _ = ensure_rel(p, REL_CONNECTIONS, &connections_name);
     }
     if keeps_model {
-        let _ = ensure_rel(p, REL_MODEL, MODEL_DATA_PART);
+        let _ = ensure_rel(p, REL_MODEL, &model_name);
     }
     add_pivot_cache(p, built.cache_id, &cache_rid)?;
     let resolved = resolve_connections(p, built);
