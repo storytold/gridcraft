@@ -711,14 +711,18 @@ fn add_deferred_record(
 }
 
 /// Gives a refused picture whose key collides with a pre-existing live stroke its own key.
-fn rekey_refused_picture(
+fn deferred_key_for_refused(
     key: &str,
     image: &mut Image,
+    live_keys: &std::collections::HashSet<String>,
     used: &mut std::collections::HashSet<String>,
     picture_keys: &std::collections::HashSet<String>,
     traces: &mut BTreeMap<String, InkTrace>,
     ink: &mut BTreeMap<String, InkExtras>,
 ) -> String {
+    if !live_keys.contains(key) {
+        return key.to_string();
+    }
     let fresh = fresh_shape_key(used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
     if let Some(trace) = traces.remove(key) {
         traces.insert(fresh.clone(), trace);
@@ -896,11 +900,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                let deferred_key = if live_keys.contains(&key) {
-                    rekey_refused_picture(&key, &mut image, &mut used, &picture_keys, &mut traces, &mut ink)
-                } else {
-                    key.clone()
-                };
+                let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
                 add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
                 if too_many_output && !over_serialized {
                     over_serialized = true;
