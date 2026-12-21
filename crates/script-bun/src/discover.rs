@@ -25,7 +25,7 @@ pub fn find_exe() -> Option<PathBuf> {
             // Discovery never executes a candidate: a folder other than the person's PATH could
             // otherwise run its `bun` merely by the pane opening. The runtime is verified when the
             // person runs a script or imports Bun.
-            if candidate.is_file() {
+            if executable_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -39,6 +39,23 @@ pub fn find_exe() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Whether `path` is a file this platform can execute, without running it.
+fn executable_file(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// Where the app would put Bun: `<model root>/runtimes/bun/bun(.exe)`. Unlike [`models_root`] it

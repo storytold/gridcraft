@@ -222,7 +222,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").ok_or_else(|| bad("script.save", "missing `name`"))?;
     let code = str_param(p, "code").ok_or_else(|| bad("script.save", "missing `code`"))?;
     let expected = str_param(p, "id");
-    let modified = p.get("modified").and_then(Json::as_u64);
+    let modified = revision_param(p, "script.save")?;
     let store = write_store(s)?;
     let record = match modified {
         Some(modified) => store.save_checked_revision(name, code, expected, modified),
@@ -890,11 +890,19 @@ fn import(s: &mut Session, p: &Json) -> Result<Json> {
     serde_json::to_value(record).map_err(|e| EngineError::Other(e.to_string()))
 }
 
+/// The `modified` precondition: absent means no check, a present value must be a whole number.
+fn revision_param(p: &Json, cmd: &str) -> Result<Option<u64>> {
+    match p.get("modified") {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| bad(cmd, "`modified` must be a whole number")),
+    }
+}
+
 fn export(s: &mut Session, p: &Json) -> Result<Json> {
     let id = super::str_param(p, "id").ok_or_else(|| bad("script.export", "missing `id`"))?;
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.export", "missing `path`"))?;
     let record = read_store(s)?.load(id).map_err(|e| store_error("script.export", e))?;
-    if let Some(modified) = p.get("modified").and_then(Json::as_u64)
+    if let Some(modified) = revision_param(p, "script.export")?
         && record.modified != modified
     {
         return Err(bad("script.export", "the script changed after it was saved; reload it before exporting"));

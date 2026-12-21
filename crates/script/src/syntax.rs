@@ -64,7 +64,7 @@ struct Open {
     for_separator: bool,
     /// The header is still reading its binding, and how deep a destructuring pattern is open.
     binding_start: bool,
-    binding_depth: u16,
+    binding_depth: usize,
     binding_done: bool,
 }
 
@@ -531,7 +531,8 @@ impl Scan {
         if top.for_header {
             self.for_headers = self.for_headers.saturating_sub(1);
             self.for_open.pop();
-        } else if matches!(c, ']' | '}')
+        } else if !top.template
+            && matches!(c, ']' | '}')
             && let Some(header) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
             && header.binding_depth > 0
         {

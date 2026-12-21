@@ -316,12 +316,20 @@ impl ScriptStore {
             }
             seen_names.push(name.clone());
             seen_ids.push(id.clone());
+            let stamp = self
+                .root
+                .join(path)
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
             out.push(ScriptRecord {
                 id,
                 name,
                 code: file.code(),
-                created: 0,
-                modified: 0,
+                created: stamp,
+                modified: stamp,
                 osts: Some(crate::osts::OstsMeta::from_file(&file)),
                 osts_file: true,
             });
@@ -451,7 +459,7 @@ impl ScriptStore {
                 let mut record = records.remove(i);
                 record.name = name.to_string();
                 record.code = code.to_string();
-                record.modified = now;
+                record.modified = now.max(record.modified.saturating_add(1));
                 if meta.is_some() {
                     record.osts = meta;
                 }
@@ -470,7 +478,7 @@ impl ScriptStore {
                 }
                 record.name = name.to_string();
                 record.code = code.to_string();
-                record.modified = now;
+                record.modified = now.max(record.modified.saturating_add(1));
                 if meta.is_some() {
                     record.osts = meta.clone();
                 }
