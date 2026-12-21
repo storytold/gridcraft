@@ -129,6 +129,12 @@ struct OpenGroup {
     /// after the same document UID is reattached and records independent steps; only steps before
     /// this mark belong to the group.
     recorded_end: Option<(u64, u64)>,
+    /// Recorder generations owned by the group: the buffer active when it began and any recording
+    /// restarted while it was open. A newer generation created before the group is not owned.
+    owned_recordings: Vec<u64>,
+    /// Identifies one close of a document UID, so consuming a retained group from that attachment
+    /// does not remove retained groups from a later attachment with the same UID.
+    close_instance: Option<u64>,
     closed: bool,
 }
 
@@ -587,6 +593,7 @@ pub struct Session {
     /// a rollback can still restore their Data Model snapshot and a normal end can discard it.
     closed_groups: Vec<OpenGroup>,
     next_group: u64,
+    next_close_instance: u64,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
@@ -677,6 +684,8 @@ impl Session {
             // workbook/redo/selection snapshots cannot be applied to a closed document and would
             // otherwise keep that workbook data alive until the token is consumed or reclaimed.
             let recorder_mark = self.recorder.as_ref().map(record::Recorder::mark);
+            let close_instance = self.next_close_instance;
+            self.next_close_instance = self.next_close_instance.wrapping_add(1);
             let mut closed = Vec::new();
             self.groups.retain(|g| {
                 if g.doc == d.uid {
@@ -686,6 +695,7 @@ impl Session {
                     group.redo.clear();
                     group.start = 0;
                     group.closed = true;
+                    group.close_instance = Some(close_instance);
                     group.recorded_end = recorder_mark;
                     if !group.dax_changed {
                         group.dax_model = None;
@@ -1096,6 +1106,8 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             recorded_end: None,
+            owned_recordings: self.recorder.as_ref().map(|recorder| recorder.mark().0).into_iter().collect(),
+            close_instance: None,
             closed: false,
         };
         let token = GroupToken { id: g.id, doc: g.doc };
@@ -1186,9 +1198,10 @@ impl Session {
     pub fn accept_closed_group(&mut self, id: u64) -> bool {
         let Some(at) = self.closed_groups.iter().position(|g| g.id == id) else { return false };
         let doc = self.closed_groups[at].doc;
+        let close_instance = self.closed_groups[at].close_instance;
         let mut later = self.closed_groups.split_off(at).into_iter();
         let _ = later.next();
-        self.closed_groups.extend(later.filter(|other| other.doc != doc));
+        self.closed_groups.extend(later.filter(|other| other.doc != doc || other.close_instance != close_instance));
         true
     }
 
@@ -1275,19 +1288,9 @@ impl Session {
                 // when the current buffer matches either mark; without a matching close mark for
                 // this buffer, cut through its end because only reverted Data Model steps are cut.
                 let current_generation = rec.mark().0;
-                let should_cut = match (g.recorded, g.recorded_end) {
-                    // The buffer active when the group began is the group's recording, unless
-                    // recording was restarted inside the group: then the newer close buffer owns
-                    // the group's steps. A close mark from an older swapped-in buffer does not
-                    // authorize trimming that buffer's earlier history.
-                    (Some((start_generation, _)), Some((end_generation, _))) => {
-                        current_generation == start_generation || (current_generation == end_generation && end_generation > start_generation)
-                    }
-                    (Some((start_generation, _)), None) => current_generation == start_generation,
-                    (None, Some((end_generation, _))) => current_generation == end_generation,
-                    (None, None) => false,
-                };
-                if should_cut {
+                let matches_start = g.recorded.is_some_and(|(start_generation, _)| start_generation == current_generation);
+                let restarted_inside = g.owned_recordings.contains(&current_generation);
+                if matches_start || restarted_inside {
                     let end = g.recorded_end.filter(|(end_generation, _)| *end_generation == current_generation);
                     rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc, true);
                 }
@@ -1322,6 +1325,15 @@ impl Session {
     /// progress. Queries, failed commands and commands run by other commands are not recorded.
     pub fn start_recording(&mut self) {
         self.recorder = Some(record::Recorder::default());
+        let generation = self.recorder.as_ref().map(|recorder| recorder.mark().0);
+        let active_doc = self.docs.get(self.active).map(|doc| doc.uid);
+        if let Some(generation) = generation {
+            for group in self.groups.iter_mut().filter(|group| Some(group.doc) == active_doc) {
+                if !group.owned_recordings.contains(&generation) {
+                    group.owned_recordings.push(generation);
+                }
+            }
+        }
     }
 
     /// Stops recording and returns what was recorded (`None` when nothing was recording).
@@ -1374,7 +1386,7 @@ impl Session {
         if let Some(at) = self.closed_groups.iter().position(|g| g.id == token.id) {
             let mut later = self.closed_groups.split_off(at).into_iter();
             let g = later.next().ok_or_else(ended)?;
-            self.closed_groups.extend(later.filter(|o| o.doc != g.doc));
+            self.closed_groups.extend(later.filter(|o| o.doc != g.doc || o.close_instance != g.close_instance));
             return Ok(g);
         }
         Err(ended())

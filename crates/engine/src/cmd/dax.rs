@@ -2437,6 +2437,65 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_does_not_trim_an_unowned_newer_recorder() {
+        let (path, dir) = write_model("closed-doc-unowned-recorder", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        let recorder_a = s.recorder.take().expect("recorder A");
+        s.start_recording();
+        s.execute("dataModel.addMeasure", json!({"name": "Earlier", "formula": "1", "table": "Sales"})).expect("pre-group model edit");
+        let recorder_b = s.recorder.take().expect("recorder B");
+        s.recorder = Some(recorder_a);
+        let token = s.group_begin("Action").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Action", "formula": "2", "table": "Sales"})).expect("action edit");
+        s.recorder = Some(recorder_b);
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recorder B");
+        let names: Vec<&str> = recording.steps.iter().filter_map(|step| step.params.get("name").and_then(Json::as_str)).collect();
+        assert_eq!(names, vec!["Earlier"], "the newer recorder's pre-group step is not removed: {names:?}");
+        assert!(
+            s.dax_model.as_ref().is_some_and(|model| model.measure_index("Earlier").is_some() && model.measure_index("Action").is_none()),
+            "only the group's model edit reverted"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn consuming_a_retained_group_keeps_a_successor_attachments_retained_group() {
+        use crate::{DocState, Trust};
+        use gridcraft_model::Workbook;
+
+        let (path, dir) = write_model("closed-doc-successor-group", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let uid = s.doc().expect("document").uid;
+        s.start_recording();
+        let first = s.group_begin("Old action").expect("old group");
+        s.close_document(s.active_index());
+
+        let mut reattached = DocState::new(Workbook::new(), None, "Book1".into(), Trust::Local);
+        reattached.uid = uid;
+        s.add_document(reattached);
+        s.start_recording();
+        let second = s.group_begin("New action").expect("new group");
+        let second_id = second.id;
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("successor model edit");
+        s.close_document(s.active_index());
+
+        assert!(!s.group_end(first).expect("old completion is inert"));
+        assert!(s.has_retained_groups(), "the successor attachment's group remains retained");
+        let stopped = s.execute("automate.stopAction", json!({"group": second_id})).expect("stop successor group");
+        assert_eq!(stopped["stopped"], json!(true), "the successor rollback handle survived the old completion");
+        assert_eq!(s.dax_model, before, "the successor model edit is reverted by its own group");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_removes_steps_from_a_recording_restarted_inside_it() {
         let (path, dir) = write_model("closed-doc-restarted-recording", SALES_MODEL);
         let mut s = Session::new();
