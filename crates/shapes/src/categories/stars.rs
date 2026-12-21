@@ -273,9 +273,11 @@ fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
 /// A wavy band: `cycles` full sine periods along the horizontal axis.
 fn wave_band(w: f32, h: f32, cycles: f32) -> Vec<Path> {
     const STEPS: usize = 64;
-    let amplitude = 0.18 * h;
-    let base = 0.36 * h;
-    let thickness = 0.28 * h;
+    // The preset's default left edge spans 12.5%..87.5% of the box; the sine peaks reach the
+    // top and bottom edges.
+    let amplitude = 0.125 * h;
+    let base = 0.125 * h;
+    let thickness = 0.75 * h;
 
     let mut points = Vec::with_capacity(2 * (STEPS + 1));
     for i in 0..=STEPS {
