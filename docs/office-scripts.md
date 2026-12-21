@@ -119,7 +119,8 @@ Each call becomes a normal engine command through `Session::execute`, so a scrip
 journaling, protection, arrays, spills and undo as the ribbon. A run is an undo group: every call
 is one step, and the whole run is **one undo step**. A syntax error, a runtime error, a refused
 call or a timeout rolls the workbook and its undo history back. Scripts may `try`/`catch` a call's
-error; an uncaught one fails the run.
+error; a caught refusal leaves earlier edits committed, and an uncaught error fails the run and
+rolls back.
 
 Bounds: 100,000 characters of code, 10,000 calls, 30 s default (100 ms … 600 s with
 `script.run {timeoutMs}`), 1 MiB of console output, 8 MiB per line, 16 MiB of runtime output. On
@@ -182,9 +183,9 @@ left out with a comment saying why: split a large write into blocks of at most 1
 values are the ones the write stored — typed input and the destination format applied, a formula
 kept as a formula, text that would read as a formula written back with the apostrophe that keeps
 it text (`'=1+1`), and an empty string for a cell the write cleared, which the replay clears with.
-A `cell.set` records the value the cell stored, like a `range.setValues`, and the replay keeps it
-verbatim. `setText` and `setTexts` store the text they are given: a leading apostrophe stays text
-there, never the marker.
+A `cell.set` records the value the cell stored, like a `range.setValues`; the replay encodes a
+leading apostrophe as the text marker so the stored text is restored. `setText` and `setTexts`
+store the text they are given: a leading apostrophe stays text there, never the marker.
 
 With an unsaved draft in the editor, stopping the recorder saves the recording and lists it but
 leaves the draft alone. Save the draft under a name of its own — check the recording's

@@ -208,8 +208,8 @@ class Worksheet {
   set sheetName(name: string | undefined) {
     this.sheet.name = name;
   }
-  getRange(address: string): Range {
-    const a = parseAddress(address);
+  getRange(address?: string): Range {
+    const a = parseAddress(address === undefined ? "A1:XFD1048576" : address);
     const name = this.sheetName;
     if (a.sheet !== undefined && name !== undefined && a.sheet.toLowerCase() !== name.toLowerCase()) {
       throw new Error(`range address names worksheet "${a.sheet}", not "${name}"`);
