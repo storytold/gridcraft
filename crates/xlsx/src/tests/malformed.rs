@@ -699,17 +699,21 @@ fn refused_shared_copies_keep_their_values_inside_array_ranges() {
 }
 
 /// #4455: a typed date with a negative UTC offset reads like one with a positive offset instead of
-/// importing blank; a multi-byte offset is malformed, not a crash.
+/// importing blank; a multi-byte offset is malformed, not a crash, and so is a suffix left over after
+/// the seconds or the day (`10:34:56:ZZ`, `2025-01-02-05Z`): blank, not a misread time.
 #[test]
 fn typed_dates_with_negative_utc_offsets_are_read() {
     use gridcraft_core::{CellRef, Value};
     let row = |r: u32, v: &str| format!(r#"<row r="{r}"><c r="A{r}" t="d"><v>{v}</v></c><c r="B{r}"><v>{r}</v></c></row>"#);
     let body = format!(
-        "<sheetData>{}{}{}{}</sheetData>",
+        "<sheetData>{}{}{}{}{}{}{}</sheetData>",
         row(1, "2025-01-02T10:34:56-00:00"),
         row(2, "2025-01-02T10:34:56-08:00"),
         row(3, "2025-01-02T10:34:56+00:00"),
-        row(4, "2025-01-02T10:34:56-€0")
+        row(4, "2025-01-02T10:34:56-€0"),
+        row(5, "2025-01-02T10:34:56:ZZ"),
+        row(6, "2025-01-02T10:34:56:-05:00"),
+        row(7, "2025-01-02-05Z")
     );
     let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
     let s = wb.sheet(0).unwrap();
@@ -718,8 +722,10 @@ fn typed_dates_with_negative_utc_offsets_are_read() {
     for a in ["A1", "A2", "A3"] {
         assert_eq!(at(a), want, "{a}");
     }
-    assert_eq!(at("A4"), Value::Empty);
-    for r in 1..=4 {
+    for a in ["A4", "A5", "A6", "A7"] {
+        assert_eq!(at(a), Value::Empty, "{a}");
+    }
+    for r in 1..=7 {
         assert_eq!(at(&format!("B{r}")), Value::Number(f64::from(r)), "sentinel B{r}");
     }
 }

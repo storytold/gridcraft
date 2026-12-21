@@ -1149,7 +1149,8 @@ pub(crate) fn parse_iso_datetime_with(s: &str, ymd: impl Fn(i64, i64, i64) -> Op
         let y: i64 = it.next()?.parse().ok()?;
         let m: i64 = it.next()?.parse().ok()?;
         let d: i64 = it.next()?.parse().ok()?;
-        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        // Nothing after the day: `2025-01-02-05` is no date.
+        if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
             return None;
         }
         serial = ymd(y, m, d)?;
@@ -1164,7 +1165,8 @@ pub(crate) fn parse_iso_datetime_with(s: &str, ymd: impl Fn(i64, i64, i64) -> Op
         let h: f64 = it.next()?.parse().ok()?;
         let mi: f64 = it.next().unwrap_or("0").parse().ok()?;
         let se: f64 = it.next().unwrap_or("0").parse().ok()?;
-        if !(0.0..24.0).contains(&h) || !(0.0..60.0).contains(&mi) || !(0.0..61.0).contains(&se) {
+        // Nothing after the seconds: `10:34:56:Z` is no time.
+        if it.next().is_some() || !(0.0..24.0).contains(&h) || !(0.0..60.0).contains(&mi) || !(0.0..61.0).contains(&se) {
             return None;
         }
         serial += time_fraction(h, mi, se);
@@ -1402,6 +1404,12 @@ mod tests {
             "2025-01-02T10:34:56ZZ",
             "2025-01-02T10:34:56+05:00+05:00",
             "2025-01-02T10:34:56Z-05:00",
+            // Nothing is left over after the day or the seconds.
+            "2025-01-02-05Z",
+            "2025-01-02-05",
+            "10:34:56:ZZ",
+            "10:34:56:-05:00",
+            "2025-01-02T10:34:56:00",
         ] {
             assert_eq!(parse_iso_datetime(s, DateSystem::D1900), None, "{s}");
         }
