@@ -206,6 +206,9 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     }
     let z = if probability >= 1.0 {
         1.0
+    } else if probability == 0.5 && alpha == beta {
+        // Equal shapes are symmetric about 0.5, including beyond the continued-fraction range.
+        0.5
     } else {
         let z = invert(|value| reg_inc_beta(value, alpha, beta), probability, 0.0, 1.0, 1.0);
         if !z.is_finite() {
@@ -1350,6 +1353,9 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     }
     if x == 1.0 {
         return 1.0;
+    }
+    if x == 0.5 && a == b {
+        return 0.5;
     }
     let front = (-ln_beta(a, b) + a * x.ln() + b * (-x).ln_1p()).exp();
     if x < (a + 1.0) / (a + b + 2.0) { front * beta_cf(a, b, x) / a } else { 1.0 - front * beta_cf(b, a, 1.0 - x) / b }
