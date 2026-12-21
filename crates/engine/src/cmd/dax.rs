@@ -1204,7 +1204,11 @@ fn walk_names_scoped(expr: &Expr, scope: &mut Vec<String>, visit: &mut impl FnMu
             }
         }
         ExprKind::Call(call) => {
-            for argument in &call.args {
+            for (index, argument) in call.args.iter().enumerate() {
+                // The interval argument of DATEDIFF is a keyword, not a name reference.
+                if index == 2 && call.name.text.eq_ignore_ascii_case("DATEDIFF") {
+                    continue;
+                }
                 walk_names_scoped(argument, scope, visit);
             }
         }

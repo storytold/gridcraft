@@ -2162,6 +2162,8 @@ struct CacheFieldRead {
 
 struct HierarchyRead {
     caption: String,
+    /// The measure or column name from `uniqueName`, independent of the caption.
+    name: String,
     table: String,
     column: Option<String>,
     measure: bool,
@@ -2226,6 +2228,7 @@ fn read_cache_xml(x: &El, part: &str, connections: &WorkbookConnections, report:
             let table = if measure { h.attr("measureGroup").filter(|g| !g.trim().is_empty()).unwrap_or(&table).to_string() } else { table };
             hierarchies.push(Some(HierarchyRead {
                 caption: h.attr("caption").unwrap_or(&column).to_string(),
+                name: column.clone(),
                 table,
                 column: if measure { None } else { Some(column) },
                 measure,
@@ -2568,7 +2571,7 @@ fn read_table(
         for f in data.kids("dataField") {
             let Some(idx) = f.attr_u32("fld").map(|i| i as usize) else { continue };
             let Some(cf) = cache.fields.get(idx) else { continue };
-            let name = cache.hierarchies.get(cf.hierarchy).and_then(|h| h.as_ref()).map(|h| h.caption.clone()).unwrap_or_else(|| cf.caption.clone());
+            let name = cache.hierarchies.get(cf.hierarchy).and_then(|h| h.as_ref()).map(|h| h.name.clone()).unwrap_or_else(|| cf.caption.clone());
             if !cache.hierarchies.get(cf.hierarchy).and_then(|h| h.as_ref()).is_some_and(|h| h.measure) {
                 report.warn(format!("model PivotTable \"{}\": implicit measures on columns are not supported", spec.name));
                 continue;
