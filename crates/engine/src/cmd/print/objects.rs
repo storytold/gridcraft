@@ -626,9 +626,10 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
         let fm = &shp.format;
         let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * 96.0 / 72.0;
         let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        // `no_wrap` still wraps at the 1,000,000-unit width, so measure the lines the renderer
-        // would draw, not just the newline-delimited ones.
-        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0, TextDirection::Auto);
+        // `no_wrap` still wraps at the renderer's 1,000,000 page points; in this function's sheet
+        // units that limit is `k` larger. Measure the lines the renderer would draw, not just the
+        // newline-delimited ones.
+        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0 * k, TextDirection::Auto);
         let mut widest = 0.0f32;
         for line in &wrapped {
             widest = widest.max(gridcraft_pdf::text_width_with_direction(font, size, &line.text, TextDirection::Auto));

@@ -626,11 +626,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
-        // The authored width, with DrawingML zero as a device hairline; absent is the 1 px default.
+        // The authored width, with DrawingML zero as a device hairline. Absent renders as the
+        // exported default (9525 EMU, 0.75 pt), so saving and reopening a shape keeps its outline.
         let stroke_w = match sp.format.stroke_width_pt() {
             Some(0.0) => p.pixels_per_point().recip(),
             Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
-            None => 1.0,
+            None => 0.75 * (4.0 / 3.0) * geo.z,
         };
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own); a 3-D format
