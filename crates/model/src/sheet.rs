@@ -464,7 +464,15 @@ impl Sheet {
             }
             // A sheet AutoFilter hosted on a table's header row is that table's dropdowns: respect
             // the table's Filter Button state (the sheet still owns ordinary filters elsewhere).
-            !self.tables.iter().any(|t| t.header_row && !t.filter_button && t.range.start.row == af.range.start.row && t.range.contains(c))
+            !self.tables.iter().any(|t| {
+                t.header_row
+                    && !t.filter_button
+                    && t.range.start.row == af.range.start.row
+                    && t.range.start.col == af.range.start.col
+                    && t.range.contains(af.range.start)
+                    && t.range.contains(af.range.end)
+                    && t.range.contains(c)
+            })
         });
         sheet_button
             || self
