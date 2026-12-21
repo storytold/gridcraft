@@ -1176,8 +1176,12 @@ impl Session {
         // even when equal so a following equal load owns it (CodeRabbit, #3412).
         // The whole-model marker is recorded first: entity inverses then carry higher write ids,
         // so their parent check does not mistake their own load's marker for a later replacement.
+        let same_layout = Self::same_model_layout(&before, self.dax_model.as_ref());
+        if !same_layout {
+            self.dax_writes.invalidate_children();
+        }
         let mut changes = vec![daxstate::load_model_change(&before, self.dax_model.as_ref())];
-        if Self::same_model_layout(&before, self.dax_model.as_ref()) {
+        if same_layout {
             changes.extend(daxstate::model_changes(&before, self.dax_model.as_ref()));
         }
         self.record_dax(changes);

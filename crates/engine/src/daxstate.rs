@@ -275,6 +275,13 @@ impl Writes {
         self.next
     }
 
+    /// A layout-changing load replaces every entity, so no older child inverse is current any
+    /// more; its whole-model inverse restores the whole state. Without this, an old formula write
+    /// can become current again after the load marker is retired.
+    pub(crate) fn invalidate_children(&mut self) {
+        self.current.retain(|key, _| !is_child_key(key));
+    }
+
     /// Every view key any live or historical write touched, plus both toggles. A load resets the
     /// whole view and must claim these keys even when their current value is already `None`
     /// (CodeRabbit, #3412).

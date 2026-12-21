@@ -148,6 +148,24 @@ fn a_same_layout_load_restores_rows_under_a_later_column_type() {
     assert_eq!(column(&state, "Sales", "Amount")["type"], json!("Decimal"), "B's later column type stayed");
 }
 
+/// A layout-changing load invalidates every entity-level inverse of the model it replaced
+/// (CodeRabbit, #3412).
+#[test]
+fn a_layout_changing_load_invalidates_older_formula_inverses() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "2"})).expect("A sets the formula");
+    s.new_workbook();
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Extra","data_type":"String"}],"rows":[["East",10,"x"]]}],"relationships":[],"measures":[{"name":"Total","formula":"9","table":"Sales"}]}"#,
+    );
+    s.group_rollback(a).expect("roll back A");
+    assert_eq!(measure(&status(&mut s), "Total")["formula"], json!("9"), "the replacement model's formula survived the older rollback");
+}
+
 /// A load's rollback does not delete a table a surviving relationship still references, and a
 /// later load of an equal model owns the model write (CodeRabbit, #3412).
 #[test]
