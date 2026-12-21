@@ -131,9 +131,9 @@ fn pre_1900_date_raw(cell: &craft_ods::Cell) -> Option<&str> {
     if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return None;
     }
-    let year: i32 = date.get(..4)?.parse().ok()?;
-    let month: u32 = date.get(5..7)?.parse().ok()?;
-    let day: u32 = date.get(8..10)?.parse().ok()?;
+    let year: i32 = fixed_digits(date.get(..4))?;
+    let month: u32 = fixed_digits(date.get(5..7))?;
+    let day: u32 = fixed_digits(date.get(8..10))?;
     if year >= 1900 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
         return None;
     }
@@ -142,9 +142,9 @@ fn pre_1900_date_raw(cell: &craft_ods::Cell) -> Option<&str> {
         if hms.len() != 8 || hms.as_bytes().get(2) != Some(&b':') || hms.as_bytes().get(5) != Some(&b':') {
             return None;
         }
-        let hour: u32 = hms.get(..2)?.parse().ok()?;
-        let minute: u32 = hms.get(3..5)?.parse().ok()?;
-        let second: u32 = hms.get(6..8)?.parse().ok()?;
+        let hour: u32 = fixed_digits(hms.get(..2))?;
+        let minute: u32 = fixed_digits(hms.get(3..5))?;
+        let second: u32 = fixed_digits(hms.get(6..8))?;
         if hour >= 24 || minute >= 60 || second >= 60 {
             return None;
         }
@@ -155,6 +155,16 @@ fn pre_1900_date_raw(cell: &craft_ods::Cell) -> Option<&str> {
         }
     }
     Some(raw)
+}
+
+/// A fixed-width date or time field: ASCII digits only. `str::parse` also takes a sign, so
+/// `-012` or `+1` would otherwise read as a year or a month.
+fn fixed_digits<T: std::str::FromStr>(field: Option<&str>) -> Option<T> {
+    let field = field?;
+    if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    field.parse().ok()
 }
 
 /// What an unsupported cell keeps: a pre-1900 date's complete value, else what it

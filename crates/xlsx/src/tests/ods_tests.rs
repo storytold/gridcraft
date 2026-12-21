@@ -331,6 +331,23 @@ fn ods_pre_1900_dates_keep_raw_while_other_fallbacks_stay() {
 }
 
 #[test]
+fn ods_pre_1900_fixed_width_fields_are_ascii_digits_only() {
+    // A sign is not a digit: `-012`, `+2` and `+1` keep the display text, not the raw value.
+    let bytes = row(r#"
+        <table:table-cell office:value-type="date" office:date-value="-012-01-01"><text:p>signed year</text:p></table:table-cell>
+        <table:table-cell office:value-type="date" office:date-value="1750-+2-03"><text:p>signed month</text:p></table:table-cell>
+        <table:table-cell office:value-type="date" office:date-value="1750-02-03T+1:00:00"><text:p>signed hour</text:p></table:table-cell>
+        <table:table-cell office:value-type="date" office:date-value="1750-02-03T14:30:00"><text:p>plain</text:p></table:table-cell>
+    "#);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let s = &wb.sheets[0];
+    assert_eq!(s.value(CellRef::new(0, 0)), text("signed year"));
+    assert_eq!(s.value(CellRef::new(0, 1)), text("signed month"));
+    assert_eq!(s.value(CellRef::new(0, 2)), text("signed hour"));
+    assert_eq!(s.value(CellRef::new(0, 3)), text("1750-02-03T14:30:00"));
+}
+
+#[test]
 fn ods_trailing_zone_date_is_not_treated_as_pre_1900() {
     let bytes = row(
         r#"<table:table-cell office:value-type="date" office:date-value="2024-02-29T00:15:00Z"><text:p>02/29/2024 00:15:00</text:p></table:table-cell>"#,
