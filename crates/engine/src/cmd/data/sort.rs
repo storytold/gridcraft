@@ -258,13 +258,13 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         for (a, n) in shm.object_anchors_mut().zip(new_anchors) {
             *a = n;
         }
-        // Only a sort over rows of the filter range can change which rows match it. Elsewhere,
-        // reapplying would clear `hidden` on matching rows and reveal rows hidden by hand.
-        let filter_affected = cx
-            .wb
-            .sheet(sheet)
-            .and_then(|sh| sh.autofilter.as_ref())
-            .is_some_and(|af| !af.criteria.is_empty() && body.intersection(&af.range).is_some());
+        // Only a sort over the filter's data rows can change which rows match it. Elsewhere,
+        // reapplying would clear `hidden` on matching rows and reveal rows hidden by hand. The
+        // header row holds the labels, not matching rows, so a sort of it alone does not count.
+        let filter_affected = cx.wb.sheet(sheet).and_then(|sh| sh.autofilter.as_ref()).is_some_and(|af| {
+            let data = RangeRef::new(CellRef::new(af.range.start.row + 1, af.range.start.col), af.range.end);
+            !af.criteria.is_empty() && af.range.start.row < af.range.end.row && body.intersects(&data)
+        });
         if filter_affected {
             super::apply_filter(&mut cx.wb, sheet);
         }
