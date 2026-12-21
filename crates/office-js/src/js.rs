@@ -175,7 +175,13 @@ struct P {
 }
 
 impl P {
-    fn to(&self, step: Json) -> P {
+    fn to(&self, mut step: Json) -> P {
+        if step.get("m").and_then(Json::as_str) == Some("getItem")
+            && self.path.last().and_then(|s| s.get("p")).and_then(Json::as_str) == Some("worksheets")
+        {
+            let epoch = self.ctx.borrow().rename_epoch();
+            step["epoch"] = serde_json::json!(epoch);
+        }
         P { ctx: self.ctx.clone(), path: child(&self.path, step) }
     }
     fn get(&self, name: &str) -> Result<JsValue, JsValue> {

@@ -162,6 +162,8 @@ pub struct Pending {
     write_gen: u64,
     /// Table renames made in this batch, so a rejection can reverse them.
     renames: Vec<SpeculativeRename>,
+    /// Worksheet renames made in this batch, so a rejection can remove their mappings.
+    sheet_renames: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -194,7 +196,9 @@ pub struct Ctx {
     renames: Vec<(String, String)>,
     /// Worksheet names a proxy follows after a rename (worksheet identity is the shared id, but
     /// the bridge paths carry the written name).
-    sheet_renames: Vec<(String, String)>,
+    sheet_renames: Vec<(String, String, u64)>,
+    /// Worksheet renames made in the current batch, for rollback.
+    batch_sheet_renames: Vec<u64>,
     cache: HashMap<String, Map<String, Json>>,
 }
 
@@ -254,9 +258,10 @@ impl Ctx {
         for i in 0..p.len() {
             if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
                 if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
+                    let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                     let mut current = name.clone();
-                    for (from, to) in &self.sheet_renames {
-                        if from.eq_ignore_ascii_case(&current) {
+                    for (from, to, id) in &self.sheet_renames {
+                        if *id >= epoch && from.eq_ignore_ascii_case(&current) {
                             current = to.clone();
                         }
                     }
@@ -295,7 +300,10 @@ impl Ctx {
             && let Some(old) = renamed_worksheet(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
         {
-            self.sheet_renames.push((old, new.to_string()));
+            let id = self.next_rename_id;
+            self.next_rename_id = self.next_rename_id.wrapping_add(1);
+            self.sheet_renames.push((old, new.to_string(), id));
+            self.batch_sheet_renames.push(id);
         }
         if prop == "name"
             && let Some(old) = renamed_table(path)
@@ -561,9 +569,10 @@ impl Ctx {
         for i in 0..p.len() {
             if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
                 if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
+                    let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                     let mut current = name.clone();
-                    for (from, to) in &self.sheet_renames {
-                        if from.eq_ignore_ascii_case(&current) {
+                    for (from, to, id) in &self.sheet_renames {
+                        if *id >= epoch && from.eq_ignore_ascii_case(&current) {
                             current = to.clone();
                         }
                     }
@@ -628,7 +637,17 @@ impl Ctx {
                 o.remove("_path_raw");
             }
         }
-        (queue, Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen, renames })
+        (
+            queue,
+            Pending {
+                loads: std::mem::take(&mut self.loads),
+                sets: std::mem::take(&mut self.sets),
+                actions,
+                write_gen: self.write_gen,
+                renames,
+                sheet_renames: std::mem::take(&mut self.batch_sheet_renames),
+            },
+        )
     }
 
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
@@ -657,6 +676,7 @@ impl Ctx {
                 // rename that chained from them without restoring an intermediate name.
                 // Rebase renames queued while this batch was in flight: a later rename of the
                 // same proxy must keep the name the host still has after the rejection.
+                self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
