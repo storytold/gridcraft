@@ -479,6 +479,11 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             Prim::Line { pts, color, .. } if near(pts) => {
                 hit = true;
+                // A legend marker/swatch line is legend chrome even when it reuses an axis or
+                // gridline colour; classify it before the colour fallback below.
+                if drawing.is_legend(index) {
+                    return remember(ChartElement::Legend);
+                }
                 // Ownership wins first: a series' own line selects the series even when it
                 // shares a colour with the gridlines or an axis. The colour match below serves
                 // only lines no series owns (gridlines, axes, unbracketed decorations).
