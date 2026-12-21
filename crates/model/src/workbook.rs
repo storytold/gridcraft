@@ -532,6 +532,11 @@ pub struct Workbook {
     /// `preserved` are relative to. Saving into another folder rewrites them from there. Not in JSON.
     #[serde(skip)]
     pub source_dir: Option<std::path::PathBuf>,
+    /// The workbook's data model when the reader could not keep it (per-part limit or keep
+    /// budget). The writer refuses to save such a workbook rather than lose the model and the
+    /// PivotTables built on it. Not in JSON.
+    #[serde(skip)]
+    pub dropped_model: Option<crate::preserved::DroppedPart>,
     /// The region whose formats this workbook is typed and shown in (Options › Region). A runtime
     /// setting of the application, not of the file: it is not saved, and the engine session sets
     /// it on every document it holds. en-US until then.
@@ -882,6 +887,7 @@ impl Workbook {
             preserved: None,
             dropped_model: None,
             source_dir: None,
+            dropped_model: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
         }

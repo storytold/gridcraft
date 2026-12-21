@@ -42,6 +42,7 @@ mod table_styles;
 mod tablefilter;
 mod trendline_roundtrip;
 mod wordart_3d;
+mod write_guard;
 mod xls_dv_tests;
 mod xls_style_tests;
 mod xls_tests;

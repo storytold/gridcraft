@@ -345,9 +345,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
     format.no_line = outline.no_line;
-    // The default 9525 EMU (0.75 pt) is the writer's value for `None`; keep it absent so a
-    // default shape round-trips unchanged. Any other authored width is kept.
-    format.line_width_pt = outline.width_pt.filter(|w| (w - 0.75).abs() > 1e-9);
+    format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
     let rotation = sp
