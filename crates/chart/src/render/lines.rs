@@ -289,6 +289,7 @@ pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: 
         let Some(color) = points::line_color(chart, si, j) else { continue };
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
         if inside(&a) && inside(&b) {
+            let width = points::point(chart, si, j).and_then(|point| point.line_width).unwrap_or(width);
             ctx.line(vec![a, b], color, width);
         }
     }

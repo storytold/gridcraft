@@ -18,7 +18,7 @@ impl SheetApp {
             ChartElement::YAxisTitle => ("y_axis_title", false),
             ChartElement::Legend => ("legend", false),
             ChartElement::DataLabels => ("data_labels", true),
-            ChartElement::Series(_) => ("data_labels", false),
+            ChartElement::Series(_) => ("data_labels", true),
             ChartElement::TrendlineText => ("trendline", false),
             _ => ("chart", false),
         };
