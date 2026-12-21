@@ -112,6 +112,13 @@ impl SheetApp {
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
         if self.session.active().is_some_and(|x| !x.is_dirty()) {
+            // The workbook save does not save a script draft: recheck the closing document's
+            // panes immediately before the forced close, as Don't Save does.
+            if let Some((window, message)) = crate::window_ui::draft_blocks_close(self, "file.close", &json!({"document": true})) {
+                self.show_script_draft_window(window);
+                self.alert(message);
+                return;
+            }
             self.run_or_alert("file.close", json!({"force": true, "document": true}));
             if quitting {
                 self.continue_quit(ctx);
