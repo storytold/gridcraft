@@ -680,7 +680,6 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     let mut file = std::fs::File::from(temp_fd);
     let written = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
-        apply_existing_access(&file, existing.as_ref())?;
         file.sync_all()
     })();
     if let Err(error) = written {
@@ -708,7 +707,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         return Err(format!("can't write {path}: {error}"));
     }
     let published = match expected_identity {
-        Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity, existing.as_ref()),
+        Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity, existing.as_ref(), &file),
         None => {
             publish_fresh_bound(&staging, &parent, file_name).map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })
         }
@@ -787,6 +786,7 @@ fn publish_existing_bound(
     file_name: &std::ffi::OsStr,
     expected: FileIdentity,
     expected_access: Option<&ExistingAccess>,
+    file: &std::fs::File,
 ) -> Result<(), PublishRejection> {
     use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
     let ours = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW)
@@ -813,6 +813,18 @@ fn publish_existing_bound(
         }
     };
     if identity_same && policy_same {
+        // Apply the sampled policy only after the exchange and its verification: until here the
+        // published inode stays mode 0600, so a policy tightened during publication cannot expose
+        // the new workbook under the old permissions.
+        let applied = apply_existing_access(file, expected_access).and_then(|()| file.sync_all());
+        if let Err(error) = applied {
+            let target_is_ours =
+                statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
+            if target_is_ours {
+                let _ = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE);
+            }
+            return Err(PublishRejection { message: format!("cannot preserve the destination's access policy: {error}"), cleanup_staging: false });
+        }
         return Ok(());
     }
     let conflict =
@@ -1824,7 +1836,8 @@ mod tests {
         stage_bytes(&staging, b"new")?;
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400))?;
 
-        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed policy is refused");
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &std::fs::File::open(&target)?)
+            .expect_err("a changed policy is refused");
         assert!(error.message.contains("access policy changed"), "{error:?}");
         assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"old", "the old inode remains");
@@ -1855,7 +1868,8 @@ mod tests {
         std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&replacement, &target)?;
 
-        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed destination is refused");
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &std::fs::File::open(&target)?)
+            .expect_err("a changed destination is refused");
         assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent writer's file is restored");
         discard_private_temporary(&staging, &parent, &staging_name);
