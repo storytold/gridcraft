@@ -475,16 +475,27 @@ fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, spec: 
                 .filter(|col| *col < MAX_COLS)
                 .ok_or_else(|| IoError::Format("the PivotTable report does not fit on the sheet".into()))?;
             let cell = CellRef::new(row, col);
-            let format = if r >= offsets.data_start && c >= offsets.data_col && !formats.is_empty() {
+            let data_cell = r >= offsets.data_start && c >= offsets.data_col;
+            let format = if data_cell && !formats.is_empty() {
                 let value_index = if spec.values.len() > 1 { (c - offsets.data_col) % spec.values.len() } else { 0 };
                 formats.get(value_index).cloned().flatten()
             } else {
                 None
             };
-            let style = format.map(|code| {
-                let existing = wb.sheet(sheet_index).map(|sheet| sheet.style_id(cell)).unwrap_or(StyleId::DEFAULT);
-                wb.styles.derive(existing, |style| style.num_fmt = NumFmt::new(&code))
-            });
+            // A data cell always receives a style: when no format is selected it returns to the
+            // default style instead of keeping a format from an earlier pivot application. This
+            // deliberately accepts losing hand-applied formatting on those cells.
+            let style = if data_cell {
+                Some(match format {
+                    Some(code) => {
+                        let existing = wb.sheet(sheet_index).map(|sheet| sheet.style_id(cell)).unwrap_or(StyleId::DEFAULT);
+                        wb.styles.derive(existing, |style| style.num_fmt = NumFmt::new(&code))
+                    }
+                    None => StyleId::DEFAULT,
+                })
+            } else {
+                None
+            };
             let sheet = wb.sheet_mut(sheet_index).ok_or_else(|| IoError::Format("missing worksheet".into()))?;
             sheet.set_value(cell, value.clone());
             if let Some(style) = style {
@@ -1130,6 +1141,12 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
         (0..row_x.len()).map(|field| parts.get(field).map(|part| (*part).to_string())).collect()
     };
     let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
+    let is_generated_subtotal = |label: &str| -> bool {
+        let Some(prefix) = label.len().checked_sub(" Total".len()).filter(|remaining| *remaining > 0) else { return false };
+        let suffix = label.get(prefix..).unwrap_or("");
+        suffix.eq_ignore_ascii_case(" Total")
+            && spec.row_members.iter().flatten().any(|member| member.label().eq_ignore_ascii_case(label[..prefix].trim()))
+    };
     let data_start = report.data_start.unwrap_or_else(|| {
         if !report.rows.is_empty() {
             return report
@@ -1150,7 +1167,10 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
                 if fields.iter().any(|field| field.caption == label) {
                     return false;
                 }
-                first_members.is_empty() || first_members.iter().any(|member| member.label() == label)
+                if first_members.is_empty() || first_members.iter().any(|member| member.label() == label) {
+                    return true;
+                }
+                is_generated_subtotal(&label)
             })
             .unwrap_or(default_data_row.min(report.cells.len()))
     });

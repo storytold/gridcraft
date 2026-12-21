@@ -3025,6 +3025,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "rustix 1.1.6",
  "serde_json",
+ "tempfile",
  "xattr",
  "zip",
 ]

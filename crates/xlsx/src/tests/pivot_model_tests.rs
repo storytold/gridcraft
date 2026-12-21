@@ -766,6 +766,49 @@ fn supplied_measure_and_value_number_formats_are_written_and_applied() {
 }
 
 #[test]
+fn reapplying_a_pivot_clears_a_previous_number_format() {
+    let mut wb = workbook();
+    let mut formatted = spec();
+    formatted.measures[0].number_format = Some("0.00%".into());
+    write_model_pivot(&mut wb, "Pivot", at("A3"), &formatted, &report(), None).unwrap();
+    let bytes = write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let (reopened, _) = read_xlsx(&bytes).unwrap();
+    let style = reopened.styles.get(reopened.sheet(1).unwrap().style_id(at("B5")));
+    assert_eq!(style.num_fmt.as_str(), "General");
+}
+
+#[test]
+fn location_inference_includes_a_leading_top_subtotal() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Widget".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = true;
+    spec.subtotal_top = true;
+    spec.grand_totals = false;
+    spec.measures[0].number_format = Some("0.00%".into());
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Category"), Value::text("Total Amount")],
+        vec![Value::text("East Total"), Value::text(""), Value::number(30.0)],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let parts = entries(&bytes);
+    let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+    let location = table.split("<location ").nth(1).expect("location").split("/>").next().expect("location end");
+    assert!(location.contains("firstHeaderRow=\"0\""), "{location}");
+    assert!(location.contains("firstDataRow=\"1\""), "{location}");
+    let (reopened, _) = read_xlsx(&bytes).unwrap();
+    let subtotal_style = reopened.styles.get(reopened.sheet(1).unwrap().style_id(at("C2")));
+    assert_eq!(subtotal_style.num_fmt.as_str(), "0.00%");
+}
+
+#[test]
 fn location_uses_inferred_header_and_data_offsets() {
     let mut spec = spec();
     spec.filters.clear();

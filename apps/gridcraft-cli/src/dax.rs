@@ -643,7 +643,7 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// check and the rename is still possible without coordination with other writers.
 #[cfg(target_os = "linux")]
 fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
-    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, statat};
+    use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, statat};
     use std::os::unix::fs::MetadataExt;
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
@@ -700,7 +700,12 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: {error}"));
     }
-    match renameat(&staging, "out.tmp", &parent, file_name) {
+    let published = if existing.is_none() {
+        renameat_with(&staging, "out.tmp", &parent, file_name, RenameFlags::NOREPLACE)
+    } else {
+        renameat(&staging, "out.tmp", &parent, file_name)
+    };
+    match published {
         Ok(()) => {
             remove_private_staging(&parent, &staging_name, &staging);
             Ok(())
@@ -779,15 +784,14 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
     })?;
-    // Publish the fresh output with an atomic no-replace link: unlike rename, a link fails if
-    // another writer claimed the destination after our admission check, instead of replacing
-    // their file and its access policy.
-    std::fs::hard_link(&temporary, target).map_err(|e| {
+    // Publish the fresh output with a platform no-replace move: unlike rename, it fails if another
+    // writer claimed the destination after our admission check, without requiring hard links
+    // (which FAT32/exFAT do not support on Windows).
+    let temp_path = tempfile::TempPath::try_from_path(temporary.clone()).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
-        format!("can't write {path}: {e}")
+        format!("can't write {path}: {error}")
     })?;
-    let _ = std::fs::remove_file(&temporary);
-    Ok(())
+    temp_path.persist_noclobber(target).map_err(|error| format!("can't write {path}: {}", error.error))
 }
 
 /// Bits another user cannot predict, drawn from the OS-seeded hasher state.
