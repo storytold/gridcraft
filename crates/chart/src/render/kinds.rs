@@ -733,8 +733,15 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                         );
                         label.text = text;
                         labels.push((x, y, label, *si, color, label_fill));
-                    } else if ctx.tw(&label.text, LABEL_SIZE) <= room.max(outer - inner) && room >= LABEL_SIZE {
-                        labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, *si, color, label_fill));
+                    } else {
+                        let style = ctx.label_style(Some(&label));
+                        let size = style.size.unwrap_or(LABEL_SIZE);
+                        let bold = style.bold.unwrap_or(false);
+                        let shown = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                        let key = if label.legend_key { size * 0.85 + 2.0 } else { 0.0 };
+                        if ctx.tw_weight(&shown, size, bold) + key <= room.max(outer - inner) && room >= size {
+                            labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), label, *si, color, label_fill));
+                        }
                     }
                 }
             }
@@ -839,11 +846,17 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
-                && b.h > LABEL_SIZE * 3.2
                 && let Some(mut label) = point_label(chart, 0, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
             {
-                label.text = ctx.fit(&label.text, LABEL_SIZE, b.w - 8.0);
-                ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);
+                let style = ctx.label_style(Some(&label));
+                let size = style.size.unwrap_or(LABEL_SIZE);
+                let bold = style.bold.unwrap_or(false);
+                let shown = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+                let key = if label.legend_key { size * 0.85 + 2.0 } else { 0.0 };
+                if b.h > size * 3.2 {
+                    label.text = ctx.fit_weight(&shown, size, (b.w - 8.0 - key).max(0.0), bold);
+                    ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, size, on(fill), HAlign::Left, VAlign::Top, fill);
+                }
             }
         }
     }
