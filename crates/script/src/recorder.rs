@@ -124,19 +124,8 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
             // The literal is what the engine resolved the cell to store: `record()` already
             // substituted the stored value for the typed text, like a range write's values. The
             // replay stores it verbatim (`parse: false`), because the shim drops `parse`.
-            if let Some(text) = value.as_str() {
-                // Text replays through `setText`, which stores exactly the decoded capture; this
-                // keeps the generated call standard ExcelScript while restoring a leading
-                // apostrophe without a marker argument.
-                let decoded = text.strip_prefix("''").map_or(text.to_string(), |rest| format!("'{rest}"));
-                let call = range_call("Range.setText", step, cell, "text", Json::String(decoded.clone()));
-                return Some((call, format!("{}.setText({});", target(step, cell), js_string(&decoded))));
-            }
             let literal = js_literal(value)?;
-            let mut call = range_call("Range.setValue", step, cell, "value", value.clone());
-            if let Json::Object(map) = &mut call.params {
-                map.insert("parse".into(), Json::Bool(false));
-            }
+            let call = range_call("Range.setValue", step, cell, "value", value.clone());
             Some((call, format!("{}.setValue({literal});", target(step, cell))))
         }
         "range.setValues" => {
@@ -375,17 +364,16 @@ mod tests {
             r.code,
             "// Recorded in GridCraft.\nfunction main(workbook: ExcelScript.Workbook) {\n  \
              workbook.getActiveWorksheet().getRange(\"A1\").setValue(42);\n  \
-             workbook.getActiveWorksheet().getRange(\"B1\").setText(\"Sales\");\n  \
+             workbook.getActiveWorksheet().getRange(\"B1\").setValue(\"Sales\");\n  \
              workbook.getActiveWorksheet().getRange(\"C1\").setValue(true);\n  \
              workbook.getActiveWorksheet().getRange(\"A2:B3\").setValues([[1, \"two\"], [false, null]]);\n}\n"
         );
         assert_eq!(r.calls.len(), 4);
         assert_eq!(r.calls[3].method, "Range.setValues");
         assert_eq!(r.calls[0].params["value"], json!(42));
-        assert_eq!(r.calls[0].params["parse"], json!(false), "the stored value replays verbatim");
+        assert_eq!(r.calls[0].method, "Range.setValue");
         assert_eq!(r.calls[3].params["parse"], json!(true), "a range write parses as the command did");
-        assert_eq!(r.calls[1].method, "Range.setText");
-        assert_eq!(r.calls[1].params["text"], json!("Sales"));
+        assert_eq!(r.calls[1].params["value"], json!("Sales"));
         assert!(r.skipped.is_empty());
     }
 
@@ -411,7 +399,7 @@ mod tests {
     fn a_named_sheet_is_scoped_in_the_script_and_the_call() {
         let journal = vec![step("cell.set", json!({"sheet": "Data", "cell": "A1", "input": "x"}))];
         let r = record(&journal);
-        assert!(r.code.contains("workbook.getWorksheet(\"Data\").getRange(\"A1\").setText(\"x\");"), "{}", r.code);
+        assert!(r.code.contains("workbook.getWorksheet(\"Data\").getRange(\"A1\").setValue(\"x\");"), "{}", r.code);
         assert_eq!(r.calls[0].params["sheet"], json!("Data"));
     }
 
@@ -520,13 +508,13 @@ mod tests {
         // drops `parse`.
         let number = record(&[step("cell.set", json!({"cell": "A1", "input": 42}))]);
         assert!(number.code.contains("setValue(42);"), "{}", number.code);
-        assert_eq!(number.calls[0].params["parse"], json!(false));
+        assert_eq!(number.calls[0].method, "Range.setValue");
         // Formula-like text the cell kept as text carries its marker; a literal leading
         // apostrophe is itself text, so the engine doubles it when substituting the stored
         // value, and the recorder emits that verbatim.
         let text = record(&[step("cell.set", json!({"cell": "B1", "input": "''=1+1"}))]);
-        assert!(text.code.contains("setText(\"'=1+1\");"), "{}", text.code);
-        assert_eq!(text.calls[0].method, "Range.setText");
+        assert!(text.code.contains("setValue(\"''=1+1\");"), "{}", text.code);
+        assert_eq!(text.calls[0].params["value"], json!("''=1+1"));
     }
 
     #[test]
