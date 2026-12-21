@@ -519,7 +519,14 @@ pub fn paint_remote(p: &Painter, geo: &Geo, sh: &Sheet, app: &SheetApp, rows: (u
             && *s == si
         {
             for r in ranges.iter().filter(|r| visible(r)) {
-                let rect = geo.range_rect(sh, *r);
+                // Clamp the logical range to the rows and columns on screen before converting it,
+                // so a frozen pane and a scrolled pane cannot make an inverted rectangle.
+                let start = CellRef::new(r.start.row.max(rows.0), r.start.col.max(cols.0));
+                let end = CellRef::new(r.end.row.min(rows.1), r.end.col.min(cols.1));
+                if start.row > end.row || start.col > end.col {
+                    continue;
+                }
+                let rect = geo.range_rect(sh, RangeRef::new(start, end));
                 p.rect_filled(rect, 0.0, c.gamma_multiply(0.12));
                 p.rect_stroke(rect, 0.0, Stroke::new(2.0, c), StrokeKind::Inside);
             }

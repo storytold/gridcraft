@@ -1351,6 +1351,9 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
     let mut r = s.collab.rooms.remove(i);
     flush(s, &mut r);
     let out = (|| {
+        if let Some(why) = &r.refused {
+            return Err(err(why.clone()));
+        }
         if !r.replica.is_ready() {
             return Err(err("the room's document hasn't arrived yet".into()));
         }

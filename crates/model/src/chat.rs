@@ -131,7 +131,10 @@ impl ChatMessage {
 /// two start alike): `@` at the start or after a character that isn't a letter or digit, the
 /// name in any case, then no letter or digit.
 pub fn mention_spans(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
-    let mut sorted: Vec<String> = names.iter().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
+    // Lower per character, exactly as `lowercased_prefix` does: a whole-string `to_lowercase`
+    // can choose a context-sensitive form (Greek final sigma) that the text scan will not.
+    let mut sorted: Vec<String> =
+        names.iter().map(|n| n.trim().chars().flat_map(char::to_lowercase).collect()).filter(|n: &String| !n.is_empty()).collect();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out = Vec::new();
     for (at, _) in text.match_indices('@') {

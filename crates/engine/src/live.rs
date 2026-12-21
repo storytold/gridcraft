@@ -1109,6 +1109,9 @@ impl LiveClient {
                     self.control(json!({"type": "saveResult", "id": save, "ok": false, "error": clip(&why, 300)}));
                 }
             }
+            // A Prepare POST can answer after the person closed the document or the session
+            // ended. Its reseed must not revive a terminal phase.
+            Purpose::Prepare if matches!(self.phase, Phase::Closed | Phase::Ended) => {}
             Purpose::Prepare => match answer {
                 Ok(r) if r.status == 200 => {
                     let v: Json = serde_json::from_slice(&r.body).unwrap_or(Json::Null);
