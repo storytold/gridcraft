@@ -239,6 +239,24 @@ impl SheetApp {
             return;
         }
         let t0 = now_ms();
+        // Links in the chat and other chrome are `OpenUrl` commands too; dialogs drain them
+        // only while a dialog is open, so drain the frame's commands for the host here.
+        if let Some(open_url) = &self.services.open_url {
+            let urls: Vec<String> = ctx.output_mut(|o| {
+                let mut urls = Vec::new();
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::OpenUrl(u) => {
+                        urls.push(u.url.clone());
+                        false
+                    }
+                    _ => true,
+                });
+                urls
+            });
+            for u in urls {
+                open_url(&u);
+            }
+        }
         // A script may have switched windows since the last frame.
         self.follow_active_window();
         // This window's key tip request that waited for this frame (its tab or ribbon was just

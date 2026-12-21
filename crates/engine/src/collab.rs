@@ -1376,7 +1376,15 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
         if !r.replica.is_ready() {
             return Err(err("the room's document hasn't arrived yet".into()));
         }
-        let update = seal(&r, "collab/snapshot", &r.replica.full_state()).map_err(|e| err(e.to_string()))?;
+        let state = r.replica.full_state();
+        if state.len() > gridcraft_collab::MAX_UPDATE {
+            return Err(err(format!(
+                "the room state is {} bytes, above the {} MiB update limit; a snapshot cannot restore it",
+                state.len(),
+                gridcraft_collab::MAX_UPDATE >> 20
+            )));
+        }
+        let update = seal(&r, "collab/snapshot", &state).map_err(|e| err(e.to_string()))?;
         let mut out = json!({"update": update});
         if params.get("file").and_then(Json::as_bool) == Some(true) {
             if r.key.is_some() {

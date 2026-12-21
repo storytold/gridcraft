@@ -1622,6 +1622,9 @@ impl Replica {
             proj.push(ids);
         }
         if ch.book {
+            // Book settings include defined names and other calculation-relevant state; a
+            // property-only change still needs a rebuild/recalculation and is a shared change.
+            structural = true;
             match txn.get_map("book") {
                 Some(book) => read_book(&txn, &book, &mut wb),
                 None => read_names(&txn, &mut wb),

@@ -621,8 +621,8 @@ impl Ctx {
             // after the batch left the context is newer than every load in it, even if that
             // write's own sync finished first; the batch's generation is the baseline.
             let overridden = |p: &str| {
-                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && sp == &path && *j > i)
-                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && sp == &path)
+                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && key(sp) == key(&path) && *j > i)
+                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && key(sp) == key(&path))
                     || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
             };
             let mut props = props.clone();
