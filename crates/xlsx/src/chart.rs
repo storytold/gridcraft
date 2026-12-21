@@ -1454,8 +1454,13 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
     // The extension is a fallback: only a native `a:ln` replaces its stored axis line.
     if let Some(ln) = a.path(&["spPr", "ln"]) {
         let surface = read_surface_with(a.child("spPr"), pictures);
-        options.line.color = surface.border.filter(|color| *color != [217, 217, 217, 255]);
-        options.line.width = surface.border_width;
+        // A `noFill` retains the stored colour so restoring a width keeps that colour.
+        if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
+            options.line.color = Some(color);
+        }
+        if surface.border_width.is_some() {
+            options.line.width = surface.border_width;
+        }
         if ln.child("noFill").is_some() {
             options.line.width = Some(0.0);
         }
@@ -1470,9 +1475,14 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
 fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, bottom: bool, pictures: PictureLookup<'_>) {
     if let Some(grid) = a.child("majorGridlines") {
         let surface = read_surface_with(grid.child("spPr"), pictures);
+        let (stored_color, stored_width) = if bottom {
+            (format.vertical_gridline.color, format.vertical_gridline.width)
+        } else {
+            (format.horizontal_gridline.color, format.horizontal_gridline.width)
+        };
         let style = gridcraft_model::ChartStroke {
-            color: surface.border.filter(|color| *color != [217, 217, 217, 255]),
-            width: surface.border_width.filter(|width| *width != 1.0),
+            color: surface.border.filter(|color| *color != [217, 217, 217, 255]).or(stored_color),
+            width: surface.border_width.filter(|width| *width != 1.0).or(stored_width),
         };
         if bottom {
             format.vertical_gridline = style;
