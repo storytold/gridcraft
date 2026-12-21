@@ -763,13 +763,6 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
-/// The subset of `rows` that any active sheet or table filter excludes right now.
-pub(crate) fn filter_excluded_rows(wb: &Workbook, sheet: usize, rows: &[u32]) -> HashSet<u32> {
-    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return HashSet::new() };
-    let Some(sh) = wb.sheet(sheet) else { return HashSet::new() };
-    specs.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, rows)).collect()
-}
-
 /// Re-evaluates every active filter on the sheet for `rows` only, after another command changed
 /// them: exclusions are combined first, and manually or Advanced-Filter owned rows keep their
 /// state. Rows outside `rows` are not touched.
