@@ -55,7 +55,7 @@ fn chart_series_controls(
         ui.horizontal(|ui| {
             ui.label(crate::widgets::tr(ui, "Point"));
             ComboBox::from_id_salt(("chart_series_point", id, i))
-                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
+                .selected_text(if picked == 0 { crate::widgets::tr(ui, "All").to_string() } else { format!("Point {picked}") })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
                     for n in 1..=point_count {
@@ -467,7 +467,7 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     ui.label(crate::widgets::tr(ui, "Title"));
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
     let title = format.alt_title.clone().unwrap_or_default();
-    let title_label = crate::widgets::tr(ui, "Title");
+    let title_label = crate::widgets::tr(ui, "Alt text title");
     if let Some(text) = alt_text_field(ui, title_id, &title, &title_label, None) {
         format.alt_title = (!text.is_empty()).then_some(text);
         changed = true;
@@ -479,8 +479,12 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     let decorative = format.alt_decorative;
     ui.label(crate::widgets::tr(ui, "Description"));
     // A decorative object has no description; keep the field visible but read-only.
-    let description_label = crate::widgets::tr(ui, "Description");
-    if !decorative && let Some(text) = alt_text_field(ui, description_id, &description, &description_label, Some(5)) {
+    let description_label = crate::widgets::tr(ui, "Alt text description");
+    if decorative {
+        ui.add_enabled_ui(false, |ui| {
+            alt_text_field(ui, description_id, &description, &description_label, Some(5));
+        });
+    } else if let Some(text) = alt_text_field(ui, description_id, &description, &description_label, Some(5)) {
         format.alt_description = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -1197,7 +1201,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         ui.horizontal(|ui| {
             ui.label(crate::widgets::tr(ui, "Point"));
             ComboBox::from_id_salt(("chart_data_label_point", id))
-                .selected_text(if picked == 0 { "All".to_string() } else { format!("Point {picked}") })
+                .selected_text(if picked == 0 { crate::widgets::tr(ui, "All").to_string() } else { format!("Point {picked}") })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut picked, 0, crate::widgets::tr(ui, "All"));
                     for n in 1..=label_point_count {
@@ -2856,6 +2860,8 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 (0.0, 0.0, 100.0, 1.0)
             } else if label.ends_with("Distance (pt)") {
                 (0.0, 0.0, 200.0, 1.0)
+            } else if label.starts_with("Scale X (%)") || label.starts_with("Scale Y (%)") {
+                (100.0, 0.0, 100.0, 1.0)
             } else if label.starts_with("Offset X (pt)") || label.starts_with("Offset Y (pt)") {
                 (0.0, -100.0, 100.0, 1.0)
             } else if label.contains("(pt") {
@@ -2891,8 +2897,13 @@ fn chart_number_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>) -> bool {
     // Preserve the shortest f32 spelling when the shared f64 editor builds its text.
     let mut n = value.and_then(|v| v.to_string().parse::<f64>().ok());
     if chart_number(ui, label, &mut n) {
-        *value = n.map(|v| v as f32);
-        true
+        match n {
+            Some(v) if !(v as f32).is_finite() => false,
+            _ => {
+                *value = n.map(|v| v as f32);
+                true
+            }
+        }
     } else {
         false
     }
@@ -2916,6 +2927,37 @@ mod chart_numeric_tests {
         h.run_steps(2);
         assert_eq!(*h.state(), Some(1.35));
         assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").value().as_deref(), Some("1.35"));
+    }
+
+    #[test]
+    fn scale_steppers_start_from_one_hundred_percent() {
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, value: &mut Option<f64>| {
+                chart_number(ui, "Scale X (%)", value);
+            },
+            None,
+        );
+        h.run_steps(2);
+        h.get_by_label("−").click();
+        h.run_steps(2);
+        assert_eq!(*h.state(), Some(99.0), "decrementing an unset scale starts from the rendered 100%");
+    }
+
+    #[test]
+    fn an_f32_overflow_keeps_the_previous_width() {
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, value: &mut Option<f32>| {
+                chart_number_f32(ui, "Line Width (pt)", value);
+            },
+            Some(1.5f32),
+        );
+        h.run_steps(2);
+        let _ = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").focus();
+        h.input_mut().events.push(egui::Event::Text("1e400".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(*h.state(), Some(1.5), "an overflowing entry does not replace the width");
     }
 
     #[test]
