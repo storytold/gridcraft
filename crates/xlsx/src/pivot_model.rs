@@ -1275,12 +1275,18 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
 /// The text with XML comment bodies replaced by spaces, preserving byte positions.
 fn without_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
-    for (open, close) in [("<?", "?>"), ("<!--", "-->")] {
-        let mut at = 0;
-        while let Some(start) = text.get(at..).and_then(|rest| rest.find(open)).map(|i| at + i) {
-            let Some(end) = text.get(start..).and_then(|rest| rest.find(close)).map(|i| start + i + close.len()) else { break };
-            bytes[start..end].fill(b' ');
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with("<!--") {
+            let Some(end) = text[at..].find("-->").map(|i| at + i + 3) else { break };
+            bytes[at..end].fill(b' ');
             at = end;
+        } else if text[at..].starts_with("<?") {
+            let Some(end) = text[at..].find("?>").map(|i| at + i + 2) else { break };
+            bytes[at..end].fill(b' ');
+            at = end;
+        } else {
+            at += text[at..].chars().next().map_or(1, char::len_utf8);
         }
     }
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
