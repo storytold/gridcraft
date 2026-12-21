@@ -56,6 +56,8 @@ pub struct MacrosWindow {
 /// Developer › Ribbon Buttons: the workbook's buttons, and the form adding one.
 #[derive(Default)]
 pub struct ButtonsWindow {
+    /// The workbook the macro list was read from.
+    pub doc: Option<u64>,
     /// Each macro's name and the add-in it belongs to.
     pub macros: Vec<(String, Option<String>)>,
     pub macro_name: String,
@@ -165,7 +167,7 @@ fn editor_has_drafts(app: &SheetApp) -> bool {
 
 /// Whether any Developer window is open.
 pub(crate) fn windows_open(app: &SheetApp) -> bool {
-    app.dev.editor.is_some() || app.dev.macros.is_some() || app.dev.buttons.is_some()
+    app.dev.editor.is_some() || app.dev.macros.is_some() || app.dev.buttons.is_some() || app.dev.security
 }
 
 /// Whether `uid` has unsaved module text in its open or parked editor.
@@ -319,7 +321,13 @@ pub fn book_ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_f
 
 /// Opens Developer › Ribbon Buttons, with `macro_name` (and its add-in `plugin`) filled in.
 pub fn open_buttons(app: &mut SheetApp, macro_name: Option<&str>, plugin: Option<&str>) {
-    let mut w = ButtonsWindow { tab: "Macros".into(), group: "Macros".into(), image: "MacroPlay".into(), ..Default::default() };
+    let mut w = ButtonsWindow {
+        doc: app.session.active().map(|d| d.uid),
+        tab: "Macros".into(),
+        group: "Macros".into(),
+        image: "MacroPlay".into(),
+        ..Default::default()
+    };
     if let Ok(r) = app.session.run("developer.macros", json!({})) {
         w.macros = r
             .get("macros")
@@ -342,6 +350,11 @@ pub fn open_buttons(app: &mut SheetApp, macro_name: Option<&str>, plugin: Option
 
 fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut w) = app.dev.buttons.take() else { return };
+    if w.doc != app.session.active().map(|d| d.uid) {
+        // The list belongs to the workbook it was read from; after a switch, close rather
+        // than adding B's button from A's retained macro.
+        return;
+    }
     let mut open = true;
     let mut close = false;
     let (tabs, editable) = book(app);
@@ -738,7 +751,8 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut e) = app.dev.editor.take() else { return };
     let mut open = true;
     let bound = e.doc.is_none_or(|uid| app.session.active().is_some_and(|d| d.uid == uid));
-    let title = format!("{} — {}", app.ui.language.tr("Visual Basic"), app.session.active().map(|d| d.display_title()).unwrap_or_default());
+    let edited = e.doc.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.display_title()));
+    let title = format!("{} — {}", app.ui.language.tr("Visual Basic"), edited.unwrap_or_else(|| "Closed workbook".into()));
     let lang = app.ui.language;
     let save = lang.tr("Save").to_string();
     let save_hint = lang.tr("Saves the module into the workbook (save the workbook as .xlsm to keep it)").to_string();

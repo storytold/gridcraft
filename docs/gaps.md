@@ -186,7 +186,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   in the system web view on macOS and Windows, GridCraft's own Office.js (a subset of ExcelApi
   1.1–1.4, AddinCommands 1.1 with function commands, DocumentEvents 1.1; Microsoft's own
   `office.js` never runs in the pane; colour names; [officejs.md](officejs.md)). Missing for
-  Microsoft's samples: Excel tables, the dialog API, the shared runtime and `Office.addin`,
+  Microsoft's samples: Excel table creation/deletion (existing tables can be read, renamed and
+  their ranges accessed), the dialog API, the shared runtime and `Office.addin`,
   keyboard shortcuts, custom functions, the unified JSON manifest. VBA runs through a macro add-in (craft-vba, out of process) and
   the Developer tab: Visual Basic editor, Macros, Record Macro, Macro Security, ribbon buttons that
   run macros (saved as `customUI14.xml`, shown by Excel too) (protocol 1.1,

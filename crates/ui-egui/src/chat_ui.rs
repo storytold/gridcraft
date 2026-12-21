@@ -261,7 +261,13 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         let start = i + off;
         let len = text.get(start..).map(|r| r.find(char::is_whitespace).unwrap_or(r.len())).unwrap_or(0);
         let mut end = start + len;
-        while end > start && text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?}]}'\"".contains(c)) {
+        while end > start
+            && text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| {
+                // A closing bracket that matches an opener inside the link (IPv6 `[::1]`) is
+                // part of the URL, not trailing punctuation.
+                (c != ']' || !text.get(start..end).is_some_and(|s| s.contains('['))) && ".,;:!?}]}'\"".contains(c)
+            })
+        {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
         }
         // Trim only closing parentheses that don't have a matching opener inside the link.
