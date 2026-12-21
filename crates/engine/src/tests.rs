@@ -1267,7 +1267,9 @@ fn sorting_elsewhere_keeps_rows_hidden_by_hand_in_filter() {
     assert_eq!(v(&s, "E1"), Value::from("x"));
     let sh = s.doc().unwrap().wb.active().unwrap();
     let hidden: Vec<u32> = sh.rows.iter().filter(|(_, row)| row.hidden).map(|(row, _)| *row).collect();
-    assert_eq!(hidden, vec![3, 4, 5]);
+    // Rows are 0-based: the filter hides rows 2 and 4 (Excel 3 and 5), and the row hidden by hand
+    // is row 3 (Excel 4). All three stay hidden.
+    assert_eq!(hidden, vec![2, 3, 4]);
 }
 
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
