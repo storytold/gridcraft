@@ -28,7 +28,7 @@ pub(super) struct PicCache {
     bytes: u64,
     /// Laid-out charts (with their [`chart_cost`](super::chart_cost)) keyed by (sheet, chart),
     /// rendered once however many pages they touch. Only charts that can still be drawn are kept.
-    pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize, u64)>,
+    pub(super) charts: std::collections::HashMap<(usize, usize), (Vec<gridcraft_chart::Prim>, usize, Vec<(usize, u64)>)>,
     /// Charts too big for what was left of the budget: never drawn, so not rendered again.
     pub(super) rejected_charts: std::collections::HashSet<(usize, usize)>,
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
@@ -44,7 +44,11 @@ pub(super) struct PicCache {
     /// Charts whose fallback was rejected by the document allowance; never tried again.
     rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
     /// Encoded image payloads retained by `charts`, charged when a drawing is cached.
-    chart_image_bytes: u64,
+    pub(super) chart_image_bytes: u64,
+    /// Payload allocations currently charged, with their length and how many cached charts hold
+    /// them. A workbook's reader shares one `Arc` per media target, so charts sharing a payload
+    /// must charge it once, not once per chart.
+    pub(super) chart_payloads: std::collections::HashMap<usize, (u64, usize)>,
 }
 
 /// Document-level bounds for the raster chart fallback: at most sixteen bitmaps and 64 MiB, so a
@@ -52,7 +56,7 @@ pub(super) struct PicCache {
 const MAX_CHART_FALLBACKS: usize = 16;
 const MAX_FALLBACK_BYTES: u64 = 64 * 1024 * 1024;
 /// Encoded effect pictures (glow/shadow/soft-edge rasters) the regular chart cache may retain.
-const MAX_CHART_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_CHART_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 impl PicCache {
     /// The decoded picture for `key`, running `decode` the first time. A failed decode is
@@ -104,38 +108,63 @@ impl PicCache {
         if self.rejected_charts.contains(&key) {
             return None;
         }
-        let (prims, cost, image_bytes, cached) = match self.charts.remove(&key) {
-            Some((prims, cost, image_bytes)) => (prims, cost, image_bytes, true),
+        let (prims, cost, payloads, cached) = match self.charts.remove(&key) {
+            Some((prims, cost, payloads)) => (prims, cost, payloads, true),
             None => {
                 let prims = render();
                 let cost = super::chart_cost(&prims);
-                // Tiles clone one shared allocation; count each payload once.
-                let mut payloads = std::collections::HashSet::new();
-                let image_bytes: u64 = prims
+                // Tiles clone one shared allocation; keep each payload once per drawing.
+                let mut seen = std::collections::HashSet::new();
+                let payloads: Vec<(usize, u64)> = prims
                     .iter()
                     .filter_map(|p| match p {
-                        gridcraft_chart::Prim::Image { data, .. } => payloads.insert(data.as_ptr() as usize).then_some(data.len() as u64),
+                        gridcraft_chart::Prim::Image { data, .. } => {
+                            let ptr = data.as_ptr() as usize;
+                            seen.insert(ptr).then_some((ptr, data.len() as u64))
+                        }
                         _ => None,
                     })
-                    .sum();
-                (prims, cost, image_bytes, false)
+                    .collect();
+                (prims, cost, payloads, false)
             }
         };
-        // Encoded payloads are resident once, not per page placement; only a first-time entry is
-        // charged. If a cached drawing is dropped, release its resident charge.
-        let image_charge = if cached { 0 } else { image_bytes };
+        // Charge only payloads no cached chart holds yet; a shared `Arc` is resident once.
+        let image_charge: u64 =
+            if cached { 0 } else { payloads.iter().filter(|(ptr, _)| !self.chart_payloads.contains_key(ptr)).map(|(_, len)| *len).sum() };
         if self.chart_prims.saturating_add(cost) > super::MAX_CHART_PRIMS
             || self.chart_image_bytes.saturating_add(image_charge) > MAX_CHART_IMAGE_BYTES
         {
             if cached {
-                self.chart_image_bytes = self.chart_image_bytes.saturating_sub(image_bytes);
+                self.release_payloads(&payloads);
             }
             self.rejected_charts.insert(key);
             return None;
         }
+        if !cached {
+            for (ptr, len) in &payloads {
+                let entry = self.chart_payloads.entry(*ptr).or_insert((*len, 0));
+                entry.1 += 1;
+            }
+            self.chart_image_bytes = self.chart_image_bytes.saturating_add(image_charge);
+        }
         self.chart_prims += cost;
-        self.chart_image_bytes += image_charge;
-        Some(&self.charts.entry(key).or_insert((prims, cost, image_bytes)).0)
+        Some(&self.charts.entry(key).or_insert((prims, cost, payloads)).0)
+    }
+
+    /// Releases the payload charges a dropped drawing held; the last chart frees the allocation's
+    /// charge.
+    fn release_payloads(&mut self, payloads: &[(usize, u64)]) {
+        for (ptr, len) in payloads {
+            if let Some((charged, count)) = self.chart_payloads.get_mut(ptr) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.chart_image_bytes = self.chart_image_bytes.saturating_sub(*charged);
+                    self.chart_payloads.remove(ptr);
+                }
+            } else {
+                self.chart_image_bytes = self.chart_image_bytes.saturating_sub(*len);
+            }
+        }
     }
 }
 

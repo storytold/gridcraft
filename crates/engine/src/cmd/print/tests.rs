@@ -1777,3 +1777,31 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn charts_sharing_one_payload_charge_it_once() {
+    use super::objects::MAX_CHART_IMAGE_BYTES;
+    use gridcraft_chart::Prim;
+    let data = std::sync::Arc::new(vec![7u8; 100]);
+    let image = || {
+        vec![Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+            decorative: false,
+        }]
+    };
+    let mut pics = PicCache::default();
+    pics.chart_image_bytes = MAX_CHART_IMAGE_BYTES - 100;
+    assert!(pics.chart((0, 0), image).is_some(), "the first chart takes the remaining payload room");
+    assert!(pics.chart((0, 1), image).is_some(), "a second chart sharing the Arc costs no more");
+    assert_eq!(pics.chart_image_bytes, MAX_CHART_IMAGE_BYTES);
+    assert_eq!(pics.chart_payloads.len(), 1);
+}
