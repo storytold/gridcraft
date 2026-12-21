@@ -1092,8 +1092,8 @@ mod tests {
         };
         assert_eq!(get(&mut s, "DataValidation.getType"), json!("WholeNumber"));
         let rule = get(&mut s, "DataValidation.getRule");
-        assert_eq!(rule["type"], json!("WholeNumber"));
-        assert_eq!(rule["operator"], json!("EqualTo"), "the operator is the ExcelScript enum value");
+        assert_eq!(rule["wholeNumber"]["operator"], json!("EqualTo"), "the operator is the ExcelScript enum value");
+        assert_eq!(rule["wholeNumber"]["formula1"], json!("5"));
         let mut bridge = crate::script::SessionBridge { session: &mut s };
         let set = BridgeCall::new("DataValidation.setRule", json!({"cell": "A1", "rule": rule}));
         gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
