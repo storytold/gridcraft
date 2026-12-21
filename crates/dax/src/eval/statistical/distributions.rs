@@ -158,7 +158,8 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let p = alpha / sum;
             let q = beta / sum;
             let displacement = (z - p) / p;
-            let log_center = alpha * displacement.ln_1p() + beta * (-displacement * p / q).ln_1p();
+            let complement = -displacement * p / q;
+            let log_center = alpha * displacement.ln_1p() + if complement <= -1.0 { f64::NEG_INFINITY } else { beta * complement.ln_1p() };
             let inv_a = 1.0 / alpha;
             let inv_b = 1.0 / beta;
             let inv_s = 1.0 / sum;

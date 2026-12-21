@@ -2757,7 +2757,14 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         }
         let matches = |row: &[Scalar]| {
             criteria.iter().all(|(position, values)| {
-                row.get(*position).is_some_and(|value| values.iter().any(|candidate| relationship_key(candidate) == relationship_key(value)))
+                row.get(*position).is_some_and(|value| {
+                    let value_key = relationship_key(value);
+                    !crate::value::is_nan_key(&value_key)
+                        && values.iter().any(|candidate| {
+                            let candidate_key = relationship_key(candidate);
+                            !crate::value::is_nan_key(&candidate_key) && candidate_key == value_key
+                        })
+                })
             })
         };
         let mut candidates: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();

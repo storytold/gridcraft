@@ -84,8 +84,7 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// Builds a row frame for one row of a table value, mapping columns back to the model by name
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
-    let position = table.row_positions.as_ref().and_then(|_| table.rows.iter().position(|candidate| std::ptr::eq(candidate.as_slice(), row)));
-    frame_for_at_position(ev, table, row, position, None)
+    frame_for_at_position(ev, table, row, None, None)
 }
 
 /// [`frame_for`] for an iterator that already has the row index.
