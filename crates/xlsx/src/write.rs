@@ -355,10 +355,53 @@ std::thread_local! {
     pub(crate) static PACKAGE_ENTRY_LIMIT_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
+/// Gives every ink shape with a missing or malformed key a valid key, avoiding all stored valid
+/// keys and preserving the deterministic id-derived GUID when it is free.
+fn assign_missing_ink_keys(wb: &mut Workbook) {
+    let mut used: std::collections::HashSet<String> = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.shapes.iter())
+        .filter_map(|s| s.ink.as_ref().and_then(|i| i.key.as_deref()))
+        .filter_map(gridcraft_model::ink_guid)
+        .collect();
+    for sheet in wb.sheets.iter_mut() {
+        let sheet = std::sync::Arc::make_mut(sheet);
+        for shape in &mut sheet.shapes {
+            let missing = shape.ink.as_ref().is_some_and(|ink| ink.key.as_deref().and_then(gridcraft_model::ink_guid).is_none());
+            if !missing {
+                continue;
+            }
+            let candidate = crate::drawing::creation_id(shape);
+            let key = if used.insert(candidate.clone()) {
+                candidate
+            } else {
+                loop {
+                    let fresh = gridcraft_model::ink_creation_id(None);
+                    if used.insert(fresh.clone()) {
+                        break fresh;
+                    }
+                }
+            };
+            if let Some(ink) = shape.ink.as_mut() {
+                ink.key = Some(key);
+            }
+        }
+    }
+}
+
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
 fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
-    let Some(data) = crate::ink_sheet::from_workbook(wb) else { return Ok(None) };
+    let has_ink = !wb.ink_textures.is_empty()
+        || wb.ink_pending.is_some()
+        || wb.sheets.iter().any(|s| s.shapes.iter().any(|sh| sh.kind == gridcraft_model::ShapeKind::Ink || sh.ink.is_some()));
+    if !has_ink {
+        return Ok(None);
+    }
+    let mut copy = wb.clone();
+    assign_missing_ink_keys(&mut copy);
+    let Some(data) = crate::ink_sheet::from_workbook(&copy) else { return Ok(None) };
     // The reader restores at most MAX_INK_PRESSURE_TOTAL partial pressure samples across the
     // sheet's ink rows; committing more would silently drop the excess on reopen, so the save is
     // refused before anything is written.
@@ -391,8 +434,7 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
             crate::ink_sheet::MAX_INK_SHEET_BYTES
         )));
     }
-    let name = crate::ink_sheet::unique_name(wb);
-    let mut copy = wb.clone();
+    let name = crate::ink_sheet::unique_name(&copy);
     copy.sheets.push(std::sync::Arc::new(crate::ink_sheet::build(&name, &data)));
     // The reader counts every `<sheet>` in the file (model worksheets, the preserved chart sheets
     // the passthrough keeps and this hidden one) and every `<c>` element (including the hidden

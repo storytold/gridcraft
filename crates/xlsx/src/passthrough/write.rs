@@ -390,6 +390,26 @@ pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
 /// refers only to sheets that exist (`false` when the relationship is missing): entries sharing one
 /// graph, under the same or different relationship ids, are analysed once, and only the verdict is
 /// kept, not the references it came from.
+/// Every worksheet name a preserved chart sheet's formulas refer to, whether or not it exists.
+pub(crate) fn chart_referenced_sheet_names(wb: &Workbook) -> Vec<String> {
+    let Some(p) = wb.preserved.as_deref() else { return Vec::new() };
+    let mut out = Vec::new();
+    for s in &p.sheets {
+        let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { continue };
+        let parts = reachable(p, root);
+        let mut formulas = Vec::new();
+        for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
+            if let Ok(x) = xml::parse(&q.data) {
+                chart_formulas(&x, &mut formulas);
+            }
+        }
+        for formula in &formulas {
+            out.extend(sheet_names_in(formula));
+        }
+    }
+    out
+}
+
 fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: &mut HashMap<String, bool>) -> bool {
     let same = |a: &str, b: &str| a.chars().take(31).collect::<String>().eq_ignore_ascii_case(&b.chars().take(31).collect::<String>());
     if wb.sheets.iter().any(|w| same(&w.name, &s.name)) {

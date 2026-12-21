@@ -681,23 +681,18 @@ fn a_preserved_chart_sheet_counts_toward_the_ink_sheet_limit() {
     }
 }
 
-/// A preserved chart sheet whose chart refers to the sheet the hidden ink sheet adds becomes
-/// keepable only once that sheet is in the serialized workbook, so the sheet preflight must count
-/// it against the copy that is written.
+/// A preserved chart sheet whose missing source is named `GridCraft Ink` must not be revived by
+/// the hidden ink sheet taking that name: the metadata sheet picks a fresh numbered name instead.
 #[test]
-fn a_chart_sheet_enabled_by_the_ink_sheet_counts_toward_the_sheet_limit() {
+fn the_ink_sheet_does_not_revive_a_deleted_chart_source() {
     let wb = with_preserved_chart_sheet_referencing(with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}")), INK_SHEET_NAME);
-    assert_eq!(crate::passthrough::kept_chart_sheet_count(&wb), 0, "the chart sheet's sheet does not exist in the original workbook");
+    assert_eq!(crate::passthrough::kept_chart_sheet_count(&wb), 0, "the chart sheet's source is missing before the save");
     {
         let _limits = OutputLimits::set(2, u64::MAX);
-        let err = write_xlsx(&wb).expect_err("model sheet + ink sheet + newly usable chart sheet is 3, past the limit of 2");
-        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
-        assert!(err.to_string().contains("sheets"), "{err}");
-    }
-    {
-        let _limits = OutputLimits::set(3, u64::MAX);
-        let bytes = write_xlsx(&wb).expect("three sheets fit the limit");
-        assert_eq!(sheet_names(&bytes).len(), 3, "the model, ink and preserved chart sheets are all written");
+        let bytes = write_xlsx(&wb).expect("the model and renamed ink sheet fit the limit");
+        let names = sheet_names(&bytes);
+        assert_eq!(names.len(), 2, "the preserved chart sheet stays dropped: {names:?}");
+        assert!(names.iter().any(|n| n == "GridCraft Ink 2"), "the ink sheet avoids the referenced name: {names:?}");
         let (back, _) = read_xlsx(&bytes).expect("reads");
         assert_eq!(back.sheets.len(), 1, "the hidden ink sheet is consumed on read");
     }

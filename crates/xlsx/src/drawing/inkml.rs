@@ -151,12 +151,9 @@ fn read_traces(
     if rel.kind != REL_CUSTOM_XML || !declared.contains(&normalize(&rel.target)) {
         return None;
     }
-    // The part is optional: the fallback picture is read after it, so a read that fails partway is
-    // charged to this part's allowance rather than ending the package's budget.
-    let bytes = match cx.pkg.read_optional_limited(&rel.target, MAX_PART) {
-        Ok(Some(b)) => b,
-        _ => return None,
-    };
+    // The part is optional: read it through the isolated scan budget so a damaged InkML part
+    // cannot consume the primary package allowance needed for the fallback picture and later parts.
+    let bytes = cx.read_optional_isolated(&rel.target, MAX_PART)?;
     let root = xml::parse(&bytes).ok()?;
     if root.name != "ink" {
         return None;

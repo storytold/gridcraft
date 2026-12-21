@@ -1260,6 +1260,7 @@ mod tests {
         Ctx {
             pkg,
             source: b"",
+            optional_scan: None,
             report: Default::default(),
             sst: vec![],
             long_strings: Default::default(),

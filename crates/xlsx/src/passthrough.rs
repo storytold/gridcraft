@@ -67,6 +67,7 @@ mod write;
 
 pub use read::KeptReader;
 pub use rebase::{SheetKept, rebase_links};
+pub(crate) use write::chart_referenced_sheet_names;
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{

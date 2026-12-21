@@ -18,6 +18,9 @@ pub struct Ctx<'a> {
     pub pkg: Package<'a>,
     /// The workbook bytes, for an optional scan whose read budget must stay separate.
     pub source: &'a [u8],
+    /// An isolated package for optional InkML reads: their failures cannot exhaust the primary
+    /// package's decompression allowance for fallback pictures and required parts.
+    pub optional_scan: Option<craft_opc::LazyPackage<'a>>,
     pub report: ReadReport,
     /// The shared strings by index, `None` for a string that lost all its text at the element cap:
     /// a cell using it reads as one naming a string the table doesn't hold.
@@ -130,6 +133,17 @@ impl SheetNames {
     }
 }
 impl Ctx<'_> {
+    /// Reads an optional part from the isolated scan package, bounded overall without touching the
+    /// primary package's budget.
+    pub(crate) fn read_optional_isolated(&mut self, part: &str, maximum: u64) -> Option<Vec<u8>> {
+        if self.optional_scan.is_none() {
+            self.optional_scan = Package::open_optional_scan(self.source);
+        }
+        match self.optional_scan.as_mut()?.read_optional_limited(part, maximum) {
+            Ok(Some(bytes)) => Some(bytes),
+            _ => None,
+        }
+    }
     pub fn warn(&mut self, m: impl Into<String>) {
         self.report.warn(m);
     }
@@ -577,6 +591,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let mut cx = Ctx {
         pkg,
         source: bytes,
+        optional_scan: None,
         report: ReadReport::default(),
         sst: vec![],
         long_strings: Default::default(),

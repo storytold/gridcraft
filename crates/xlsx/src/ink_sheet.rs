@@ -227,9 +227,12 @@ pub fn unique_name(wb: &Workbook) -> String {
     // Excel caps a sheet name at 31 characters and compares names without regard to case, which is
     // how `chart_sheet_usable` decides that a preserved chart sheet conflicts with a model sheet.
     let key = |name: &str| -> String { name.chars().take(31).map(|c| c.to_ascii_lowercase()).collect() };
+    let chart_references = crate::passthrough::chart_referenced_sheet_names(wb);
     let taken = |name: &str| {
         let wanted = key(name);
-        wb.sheet_index(name).is_some() || wb.preserved.as_ref().is_some_and(|p| p.sheets.iter().any(|s| key(&s.name) == wanted))
+        wb.sheet_index(name).is_some()
+            || wb.preserved.as_ref().is_some_and(|p| p.sheets.iter().any(|s| key(&s.name) == wanted))
+            || chart_references.iter().any(|n| key(n) == wanted)
     };
     if !taken(INK_SHEET_NAME) {
         return INK_SHEET_NAME.to_string();
@@ -329,6 +332,8 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let mut store_bytes = 0usize;
     let mut records_bytes = 0usize;
     let mut records_warned = false;
+    let mut trace_attempts = 0usize;
+    let mut trace_attempts_warned = false;
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     for row in rows.values() {
@@ -427,6 +432,16 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let Some(key) = gridcraft_model::ink_guid(&text(1)) else { continue };
                 let parts = chunks(2);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TRACE_BYTES) else { continue };
+                if trace_attempts.saturating_add(encoded.len()) > MAX_INK_SHEET_BYTES {
+                    if !trace_attempts_warned {
+                        trace_attempts_warned = true;
+                        warnings.push(format!(
+                            "the GridCraft ink sheet's trace rows exceed the {MAX_INK_SHEET_BYTES}-byte attempt budget; the later traces were skipped"
+                        ));
+                    }
+                    continue;
+                }
+                trace_attempts = trace_attempts.saturating_add(encoded.len());
                 let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
                 if bytes.len() > MAX_INK_TRACE_BYTES {
                     continue;
