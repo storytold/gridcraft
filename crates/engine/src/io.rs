@@ -450,6 +450,8 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
             warnings.extend(drop_damaged_values(&mut wb));
+            // Legacy criteria migrate first; their newly revealed rows are not hand hides.
+            crate::cmd::data::migrate_loaded_autofilters(&mut wb);
             mark_manual_hides(&mut wb);
             Ok((wb, warnings))
         }

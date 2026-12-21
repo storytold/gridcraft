@@ -171,20 +171,22 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         rehost_rule(dv.formulas_mut(), &before, &moves, &e);
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
-    for t in sh.tables.iter_mut() {
-        if let Some(r) = map_range(t.range) {
-            if axis == Axis::Cols {
-                shift_table_columns(t, at, count, insert);
+    let mut removed = Vec::new();
+    for (i, t) in sh.tables.iter_mut().enumerate() {
+        match map_range(t.range) {
+            Some(r) => {
+                if axis == Axis::Cols {
+                    shift_table_columns(t, at, count, insert);
+                }
+                t.range = r;
             }
-            t.range = r;
-        } else {
-            t.range = RangeRef::default();
+            None => removed.push(i),
         }
     }
-    // Only a delete can remove a table (map_range returns None → default); an insert keeps every
-    // table, including a single-cell A1 one whose mapped range is also the default.
-    let inserting = matches!(e, Edit::InsertCells { .. });
-    sh.tables.retain(|t| !t.columns.is_empty() && (inserting || t.range != RangeRef::default()));
+    for i in removed.into_iter().rev() {
+        sh.tables.remove(i);
+    }
+    sh.tables.retain(|t| !t.columns.is_empty());
     if let Some(af) = sh.autofilter.as_mut() {
         match map_range(af.range) {
             Some(r) => af.range = r,
@@ -849,7 +851,8 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         rehost_rule(dv.formulas_mut(), &before, &moves, e);
     }
     sh.validations.retain(|dv| !dv.ranges.is_empty());
-    for t in sh.tables.iter_mut() {
+    let mut removed = Vec::new();
+    for (i, t) in sh.tables.iter_mut().enumerate() {
         // Cells inserted or deleted across a table's full height add or remove table columns.
         if let Edit::InsertCells { axis: Axis::Cols, range } | Edit::DeleteCells { axis: Axis::Cols, range } = *e
             && range.start.row <= t.range.start.row
@@ -857,12 +860,15 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         {
             shift_table_columns(t, range.start.col, range.width(), matches!(e, Edit::InsertCells { .. }));
         }
-        t.range = map_range(t.range, e).unwrap_or_default();
+        match map_range(t.range, e) {
+            Some(r) => t.range = r,
+            None => removed.push(i),
+        }
     }
-    // Only a delete can remove a table (map_range returns None → default); an insert keeps every
-    // table, including a single-cell A1 one whose mapped range is also the default.
-    let inserting = matches!(e, Edit::InsertCells { .. });
-    sh.tables.retain(|t| !t.columns.is_empty() && (inserting || t.range != RangeRef::default()));
+    for i in removed.into_iter().rev() {
+        sh.tables.remove(i);
+    }
+    sh.tables.retain(|t| !t.columns.is_empty());
     if let Some(af) = sh.autofilter.as_mut() {
         match map_range(af.range, e) {
             Some(r) => af.range = r,
