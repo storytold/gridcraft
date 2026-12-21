@@ -3636,7 +3636,11 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
         G::Bar { .. } => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         G::Stock if stock_close => x.push_str("<c:marker><c:symbol val=\"dash\"/><c:size val=\"6\"/></c:marker>"),
         G::Stock if has_picture => {
-            let marker = spec.and_then(|style| style.marker.as_deref()).unwrap_or("none");
+            let marker = match spec.and_then(|style| style.marker.as_deref()).unwrap_or("none") {
+                "cross" | "x" => "x",
+                marker @ ("circle" | "square" | "diamond" | "triangle" | "plus" | "star" | "dash" | "none") => marker,
+                _ => "circle",
+            };
             let _ = write!(x, "<c:marker><c:symbol val=\"{marker}\"/><c:size val=\"5\"/></c:marker>");
         }
         G::Scatter { lines: false } if spec.is_none() && color.is_none() => {
