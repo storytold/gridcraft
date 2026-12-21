@@ -183,10 +183,22 @@ fn read_traces(
         }
         decoded.push((points, pressure, style, color));
     }
-    let part_key = creation_id_of(content_part).filter(|key| {
-        cx.ink_reserved.remove(key);
-        cx.ink_keys.insert(key.clone())
-    });
+    let persisted = creation_id_of(content_part);
+    let mut part_key = None;
+    if let Some(key) = persisted {
+        cx.ink_reserved.remove(&key);
+        if cx.ink_keys.insert(key.clone()) {
+            cx.ink_persisted_keys.insert(key.clone());
+            part_key = Some(key);
+        } else if cx.ink_generated_keys.contains(&key) && !cx.ink_persisted_keys.contains(&key) {
+            // The workbook-wide scan missed this part, so an earlier unkeyed stroke already
+            // minted this persisted key. The persisted stroke keeps it; reconciliation rekeys
+            // the generated owner before hidden metadata is applied.
+            cx.ink_persisted_keys.insert(key.clone());
+            cx.ink_rekey_conflicts.insert(key.clone());
+            part_key = Some(key);
+        }
+    }
     let mut shapes = Vec::new();
     for (i, (points, pressure, style, color)) in decoded.into_iter().enumerate() {
         let width_px = (style.width_cm * PX_PER_CM as f32).clamp(1.0, 255.0).round();
@@ -198,7 +210,11 @@ fn read_traces(
         // repeating an id.
         image.key = match (i, part_key.clone()) {
             (0, Some(first)) => Some(first),
-            _ => Some(mint_ink_key(&mut cx.ink_keys, &cx.ink_reserved)),
+            _ => {
+                let key = mint_ink_key(&mut cx.ink_keys, &cx.ink_reserved);
+                cx.ink_generated_keys.insert(key.clone());
+                Some(key)
+            }
         };
         image.pressure = pressure;
         // The part carries one brush; successive strokes keep their drawing order.

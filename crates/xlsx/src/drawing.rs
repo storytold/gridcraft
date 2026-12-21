@@ -26,6 +26,16 @@ pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as In
 #[cfg(test)]
 pub(crate) use inkml::{mint_ink_key, push_mint_candidates};
 
+#[cfg(test)]
+thread_local! {
+    static MAX_SCAN_PART_FOR_TEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_max_scan_part_for_test(limit: Option<u64>) {
+    MAX_SCAN_PART_FOR_TEST.with(|c| c.set(limit));
+}
+
 /// The InkML part and fallback picture for a native ink stroke (see [`inkml`]). `budget` is the
 /// save's remaining fallback-picture raster budget, spent as pictures are drawn.
 pub(crate) fn ink_parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u64) -> Option<InkParts> {
@@ -164,10 +174,14 @@ pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> R
         }
     }
     // A smaller per-part allowance keeps the reusable scan index while leaving room in its
-    // aggregate budget for later readable drawings after a few damaged parts.
-    const MAX_SCAN_PART: u64 = 64 * 1024 * 1024;
+    // aggregate budget for later readable drawings after a few damaged parts. Parts past it are
+    // reconciled when actually read (see `reconcile_generated_key_collisions`).
+    #[cfg(test)]
+    let max_scan_part = MAX_SCAN_PART_FOR_TEST.with(|c| c.get()).unwrap_or(64 * 1024 * 1024);
+    #[cfg(not(test))]
+    let max_scan_part = 64 * 1024 * 1024;
     for part in parts {
-        let bytes = match scan.read_optional_limited(&part, MAX_SCAN_PART) {
+        let bytes = match scan.read_optional_limited(&part, max_scan_part) {
             Ok(Some(bytes)) => bytes,
             Ok(None) | Err(_) => continue,
         };

@@ -702,6 +702,53 @@ fn an_unkeyed_trace_never_mints_a_later_parts_guid() {
     assert_eq!(keys[1].as_str(), GUIDE, "the later part keeps its own GUID: {keys:?}");
 }
 
+/// A persisted part GUID missed by the workbook-wide scan still owns its key: the unkeyed stroke
+/// that minted it earlier is rekeyed before hidden metadata is applied.
+#[test]
+fn a_missed_scan_guid_rekeys_the_earlier_unkeyed_stroke() {
+    let workbook = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Data2" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
+    let workbook_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData/><drawing r:id="rId1"/></worksheet>"#;
+    let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let sheet2_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing2.xml"/></Relationships>"#;
+    let drels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../ink/ink1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#;
+    let drels2 = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../ink/ink2.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#;
+    let root = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let drawing1 = drawing("");
+    let drawing2 = drawing(GUIDE);
+    let first = inkml("!0 !0,'100'100", false, PEN_PROPS);
+    let second = inkml("!400 !400,'500'500", false, PEN_PROPS);
+    let png = tiny_png();
+    let ct = content_types_two();
+    let parts: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", ct.as_bytes()),
+        ("_rels/.rels", root.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/worksheets/sheet2.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet2.xml.rels", sheet2_rels.as_bytes()),
+        ("xl/drawings/drawing1.xml", drawing1.as_bytes()),
+        ("xl/drawings/drawing2.xml", drawing2.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", drels.as_bytes()),
+        ("xl/drawings/_rels/drawing2.xml.rels", drels2.as_bytes()),
+        ("xl/ink/ink1.xml", first.as_bytes()),
+        ("xl/ink/ink2.xml", second.as_bytes()),
+        ("xl/media/image1.png", &png),
+    ];
+    let bytes = make_zip(&parts);
+    crate::drawing::set_max_scan_part_for_test(Some(1));
+    crate::drawing::push_mint_candidates([GUIDE.to_string()]);
+    let (wb, report) = read_xlsx(&bytes).expect("reads");
+    crate::drawing::set_max_scan_part_for_test(None);
+    let keys: Vec<String> = wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?} {:?}", report.warnings);
+    assert_ne!(keys[0].as_str(), GUIDE, "the earlier unkeyed stroke is rekeyed: {keys:?}");
+    assert_eq!(keys[1].as_str(), GUIDE, "the persisted stroke keeps its key: {keys:?}");
+    assert_ne!(keys[0], keys[1], "the two strokes never share a key: {keys:?}");
+}
+
 /// Two parts carrying the same GUID keep distinct hidden-sheet extras across a save and reopen:
 /// each stroke's own draw order and brush subtype follow its distinct key.
 #[test]

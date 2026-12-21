@@ -76,6 +76,12 @@ pub struct Ctx<'a> {
     /// Part GUIDs reserved for drawings not yet read: an unkeyed trace mints past these, but a
     /// part still claims its own GUID when its turn comes, even if an earlier part reserved it.
     pub ink_reserved: HashSet<String>,
+    /// Keys minted for unkeyed traces rather than taken from a persisted `a16:creationId`. A
+    /// persisted key that later collides with one of these takes the key back for its stroke and
+    /// the generated owner is rekeyed before the hidden sheet's metadata is applied.
+    pub ink_generated_keys: HashSet<String>,
+    pub ink_persisted_keys: HashSet<String>,
+    pub ink_rekey_conflicts: HashSet<String>,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
@@ -458,6 +464,48 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
 /// describe the same stroke cannot silently change its brush. Combining the sheets' textures past
 /// the store's caps is refused: the later sheet is consumed, so skipping a texture would lose it
 /// on the next save.
+/// A persisted creation id can arrive after an earlier unkeyed stroke has already minted the same
+/// deterministic key (the workbook scan skipped its drawing part). The persisted stroke owns its
+/// key; rekey the earlier generated owner(s), keeping every stroke distinct before hidden-sheet
+/// brush metadata is applied by key.
+fn reconcile_generated_key_collisions(wb: &mut Workbook, conflicts: &HashSet<String>, known_keys: &HashSet<String>, reserved: &HashSet<String>) {
+    if conflicts.is_empty() {
+        return;
+    }
+    let mut held: HashSet<String> = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.shapes.iter())
+        .filter_map(|s| s.ink.as_ref().and_then(|i| i.key.clone()))
+        .chain(known_keys.iter().cloned())
+        .chain(reserved.iter().cloned())
+        .collect();
+    let mut positions: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+    for (si, sheet) in wb.sheets.iter().enumerate() {
+        for (sh, shape) in sheet.shapes.iter().enumerate() {
+            if let Some(key) = shape.ink.as_ref().and_then(|i| i.key.as_deref())
+                && conflicts.contains(key)
+            {
+                positions.entry(key.to_string()).or_default().push((si, sh));
+            }
+        }
+    }
+    for (key, at) in positions {
+        // The persisted owner is the last shape read with the key; any earlier owner minted it.
+        if at.len() < 2 {
+            continue;
+        }
+        for (si, sh) in &at[..at.len() - 1] {
+            let fresh = gridcraft_model::ink_creation_id_free(|k| held.contains(k));
+            held.insert(fresh.clone());
+            if let Some(ink) = Arc::make_mut(&mut wb.sheets[*si]).shapes[*sh].ink.as_mut() {
+                ink.key = Some(fresh);
+            }
+        }
+        let _ = key;
+    }
+}
+
 fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, record_bytes: &mut usize, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
     // When two sheets both record a trace under one key, their trace and dependent metadata must
     // agree; otherwise merging field by field would synthesize a stroke neither sheet recorded.
@@ -637,6 +685,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         inkml_parts: None,
         ink_keys: HashSet::new(),
         ink_reserved: HashSet::new(),
+        ink_generated_keys: HashSet::new(),
+        ink_persisted_keys: HashSet::new(),
+        ink_rekey_conflicts: HashSet::new(),
         chart_parts: vec![],
         cells: 0,
     };
@@ -760,6 +811,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
+    reconcile_generated_key_collisions(&mut wb, &cx.ink_rekey_conflicts, &cx.ink_keys, &cx.ink_reserved);
     if let Some((data, _)) = ink_data {
         for warning in crate::ink_sheet::apply_to_workbook(&mut wb, data)?.warnings {
             cx.warn(warning);
