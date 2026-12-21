@@ -1868,8 +1868,7 @@ fn open_keeps_custom_height_rows() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 25.0, "custom-height rows are left alone on open");
 }
 
-/// Excel fits a row the file saved taller than its content, without `customHeight`, on open
-/// (checked on a synthetic workbook: saved 30 pt with one line of text, it opens 14.4 pt).
+/// Excel fits a row the file saved taller than its content, without `customHeight`, on open.
 #[test]
 fn open_fits_taller_auto_rows_to_their_content() {
     let fitted = |name: &str, big: bool| {
@@ -1900,6 +1899,17 @@ fn open_fits_empty_auto_rows_to_the_default() {
     s.execute("file.open", json!({"name": "empty.xlsx", "base64": crate::io::base64_encode(&gridcraft_xlsx::write_xlsx(&wb).unwrap())})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!((sh.row_height(2), sh.row_height(3)), (default_h, 40.0));
+}
+
+/// The open-time fit is verified for xlsx only: a JSON workbook keeps the height it saved.
+#[test]
+fn open_keeps_saved_row_heights_outside_xlsx() {
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().rows.entry(2).or_default().size = Some(60.0);
+    let bytes = crate::macros::json_bytes(&wb).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "saved.json", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(2), 60.0, "a JSON workbook keeps the heights it saved");
 }
 
 #[test] // D — Review Focus 5

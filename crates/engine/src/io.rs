@@ -76,7 +76,7 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
         let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
-        fit_imported_rows(&mut wb);
+        fit_if_xlsx(bytes, &mut wb);
         return Ok((wb, warnings));
     }
     // A scheme no password opens is said straight away, rather than after asking for one.
@@ -90,18 +90,22 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
     let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
-    fit_imported_rows(&mut wb);
+    fit_if_xlsx(&plain, &mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
 }
 
-/// Excel auto-fits every row without a user-set height when it opens a file: a height the file
-/// saves without `customHeight` is only a cache. Checked in Excel on synthetic workbooks: a row
-/// saved 30 pt tall holding one line of text opens 14.4 pt tall, an empty one at the default, and
-/// one saved too short grows. So rows are fitted to their content both ways. (They used to keep a
-/// taller saved height, in case our estimate came out short; that left rows twice as tall as
-/// Excel's.) Custom-height rows are left alone, and so are empty rows with a style of their own,
-/// whose font this doesn't measure.
+/// Fits the rows of an xlsx file, and only those: Excel's open-time fit (a height saved without
+/// `customHeight` is only a cache) is verified for xlsx. Other formats keep the heights they saved.
+fn fit_if_xlsx(bytes: &[u8], wb: &mut Workbook) {
+    if gridcraft_xlsx::sniff(bytes) == gridcraft_xlsx::Format::Xlsx {
+        fit_imported_rows(wb);
+    }
+}
+
+/// Excel auto-fits every row without a user-set height when it opens an xlsx file, both taller
+/// and shorter than saved. Custom-height rows are left alone, and so are empty rows with a style
+/// of their own, whose font this doesn't measure.
 fn fit_imported_rows(wb: &mut Workbook) {
     // The whole pass shares one budget of merge comparisons: later sheets keep their heights once it is spent.
     let mut left = crate::cmd::MERGE_FIT_WORK;
