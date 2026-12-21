@@ -117,7 +117,7 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
         let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
         let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);
-        if matches!(&old.pushed.incoming, Incoming::Message(m) if m.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync2"))
+        if matches!(&old.pushed.incoming, Incoming::Message(m) if m.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync1" || m == "collab/sync2"))
             && !overflowed.iter().any(|(p, g)| p == &old.pushed.plugin && *g == old.pushed.generation)
         {
             overflowed.push((old.pushed.plugin.clone(), old.pushed.generation));

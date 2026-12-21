@@ -171,11 +171,13 @@ impl eframe::App for WebShell {
                 }
             });
         }
-        self.app.logic(ctx);
-        self.app.close_path(ctx);
+        // Receipts belong to the workbook the host actually saved. Apply them before this frame's
+        // commands can edit the document.
         if let Some(bridge) = &mut self.bridge {
             bridge.sync(&mut self.app);
         }
+        self.app.logic(ctx);
+        self.app.close_path(ctx);
         if let Some(live) = &mut self.live {
             live.frame(&mut self.app);
         }

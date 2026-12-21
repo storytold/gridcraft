@@ -597,7 +597,7 @@ before its release, `+build` is ignored, and an Office add-in's `1.0.0.0` compar
 three parts. **Ranges** are Cargo's: comma-separated comparators that must all hold. `^1.2.3` (also
 a bare `1.2.3`) is `>=1.2.3, <2.0.0`, and for 0.x `^0.1.4` is `>=0.1.4, <0.2.0`; `~1.2.3` is
 `>=1.2.3, <1.3.0`; `>=`, `>`, `<=`, `<`, `=` take a full or partial version (`>=0.1` is `>=0.1.0`;
-as in Cargo, `=1.2` and `<=1.2` mean `1.2.*`, `>1.2` means `>=1.3.0`); `1.*` and `1.2.*` are
+as in Cargo, `=1.2` means `1.2.*`, while `<=1.2` is an upper bound below `1.3.0`; `>1.2` means `>=1.3.0`); `1.*` and `1.2.*` are
 wildcards; `*` or nothing is any version, pre-releases included. Otherwise a pre-release only
 matches a comparator that names a pre-release of the same version (`>=1.0.0-rc.1`). For the
 protocol write `>=1.2`: Cargo's `^1.2` leaves out 2.0. Ranges are at most 128 characters.

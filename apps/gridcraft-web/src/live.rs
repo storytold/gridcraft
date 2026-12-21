@@ -240,7 +240,7 @@ impl Live {
         }
         if self.save_asked.take() {
             if client.is_joined_active(&app.session) {
-                client.save_now();
+                client.save_now(&mut app.session);
             } else {
                 app.message = Some(("GridCraft".into(), "Only the workbook joined through craft-live can be saved to Nextcloud.".into()));
             }

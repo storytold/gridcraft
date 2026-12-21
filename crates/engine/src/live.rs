@@ -1180,7 +1180,7 @@ impl LiveClient {
         self.doc.is_some_and(|uid| s.active().is_some_and(|d| d.uid == uid))
     }
 
-    pub fn save_now(&mut self) {
+    pub fn save_now(&mut self, s: &mut Session) {
         if self.cfg.view_only {
             self.notice("warning", "You can view this workbook, not save it");
             return;
@@ -1189,6 +1189,8 @@ impl LiveClient {
             return;
         }
         if self.link == Link::Open {
+            // Send the local update queued since the last poll before asking the host to save.
+            self.flush_outgoing(s);
             self.save_asked = true;
             self.add_save_request();
             self.control(json!({"type": "saveNow"}));
