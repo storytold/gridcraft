@@ -495,6 +495,10 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
     }
     let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
     let backdrop = el.child("backdrop")?;
+    // The schema needs anchor, norm and up: a partial backdrop is invalid, not an empty one.
+    if ["anchor", "norm", "up"].iter().any(|name| backdrop.child(name).is_none()) {
+        return None;
+    }
     // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on
     // emission; validate the normalized names, not just the raw text.
     for c in &backdrop.children {
@@ -564,7 +568,7 @@ fn sp3d_xml(f: &Sp3d) -> String {
 fn scene3d_xml(s: &Scene3d) -> String {
     let mut x = String::from("<a:scene3d><a:camera");
     if !s.camera.preset.is_empty() {
-        let _ = write!(x, " prst=\"{}\"", esc(&s.camera.preset));
+        let _ = write!(x, " prst=\"{}\"", esc_attr(&s.camera.preset));
     }
     if let Some(fov) = s.camera.fov {
         // ST_FOVAngle: 60000ths of a degree, 0..10800000 (0..180°).
@@ -580,10 +584,10 @@ fn scene3d_xml(s: &Scene3d) -> String {
     }
     x.push_str("</a:camera><a:lightRig");
     if !s.light.rig.is_empty() {
-        let _ = write!(x, " rig=\"{}\"", esc(&s.light.rig));
+        let _ = write!(x, " rig=\"{}\"", esc_attr(&s.light.rig));
     }
     if !s.light.direction.is_empty() {
-        let _ = write!(x, " dir=\"{}\"", esc(&s.light.direction));
+        let _ = write!(x, " dir=\"{}\"", esc_attr(&s.light.direction));
     }
     x.push('>');
     if let Some(r) = &s.light.rotation {

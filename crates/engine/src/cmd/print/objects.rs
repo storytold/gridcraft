@@ -1,6 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
 use gridcraft_pdf::Affine;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -178,7 +179,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     // those in print too, including when it lies exactly on a page band's top edge. Closed shapes
     // with a zero extent still contribute nothing and stay out.
     let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
-        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
+        let vertical = if thin_line { r.1 < sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
         r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && vertical
     };
     let place = |r: (f64, f64, f64, f64)| {
@@ -372,10 +373,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {
-            *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
+            *q = rotate_card(*q, [cx, cy], (rx, ry, rz));
         }
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
-        draw_card_3d(pg, td, base, depth, rotated, &outline, b.k);
+        // The extruder's faces are built after the camera projection; the shape's own rotation
+        // applies to every emitted point, not only the outline.
+        draw_card_3d(pg, td, base, depth, rotated, &outline, b.k, &turn);
     }
     if shp.text.is_empty() {
         return;
@@ -443,7 +446,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let per_copy = text_room(&l.text).max(1);
             let copies = reserved_copies(shp);
             let line_room = per_copy.saturating_mul(copies);
-            let kept_later: usize = lines.iter().skip(li + 1).map(|later| text_room(&later.text).max(1).saturating_mul(copies)).sum();
+            let kept_later: usize = lines.iter().take(500).skip(li + 1).map(|later| text_room(&later.text).max(1).saturating_mul(copies)).sum();
             let affordable = pg.content_room().saturating_sub(*reserve).saturating_sub(kept_later).saturating_sub(line_room) / per_copy;
             let steps = ext.steps.min(affordable);
             // The extruder's depth offset is view-space: it travels with the shape's own
@@ -488,19 +491,34 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let front = if hollow { card_front } else { Some(color) };
         if let Some(front) = front {
             pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
+        } else {
+            // Hollow with no card: the logical run stays, unpainted, so extraction sees the text.
+            pg.text_transformed_invisible(at(0.0, 0.0), size, font, &l.text, l.direction);
         }
         yy += size * 1.2;
     }
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]], k: f32) {
+fn draw_card_3d(
+    pg: &mut Page,
+    td: &gridcraft_model::Shape3d,
+    base: [u8; 3],
+    depth: f32,
+    rotated: bool,
+    outline: &[[f32; 2]],
+    k: f32,
+    turn: &impl Fn([f32; 2]) -> [f32; 2],
+) {
     // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
     // zero depth, so only a plain zero-depth card skips it.
     let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
     if depth <= 0.0 && !bevelled {
+        // The main print test expects the projected face in addition to the flat polygon
+        // (`zero_depth_wordart_draws_the_projected_card_face`: turned = flat + 1).
         if rotated {
-            pg.polygon(outline, Some(base), None);
+            let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
+            pg.polygon(&face, Some(base), None);
         }
         return;
     }
@@ -518,7 +536,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     let mut rim = Vec::new();
     for face in mesh.faces {
         if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
-            let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
+            let pts: Vec<[f32; 2]> = points.iter().map(|q| turn([q[0] as f32, q[1] as f32])).collect();
             if d > 0.0 && d < 1.0 {
                 rim.push((pts, fill));
             } else {
@@ -593,6 +611,44 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         x1 += reach;
         y1 += reach;
     }
+    // Unwrapped text paints past its anchor: measure it as the renderer does and include the
+    // aligned box, projected like the card.
+    if shp.format.no_wrap && !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        let fm = &shp.format;
+        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0) * scale;
+        let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0, TextDirection::Auto);
+        let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
+        let height = wrapped.len() as f32 * size * 1.2;
+        let pad = 2.0;
+        let text_box = shp.kind == ShapeKind::TextBox;
+        let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
+        let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
+        let left = match align {
+            ShapeTextAlign::Left => x + pad,
+            ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
+            ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+        };
+        let top = match anchor {
+            ShapeTextAnchor::Top => y + pad,
+            ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
+            ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
+        };
+        for [px, py] in
+            [[left, top], [left + f64::from(widest), top], [left + f64::from(widest), top + f64::from(height)], [left, top + f64::from(height)]]
+        {
+            let [qx, qy] = match camera {
+                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [px, py],
+            };
+            let (dx, dy) = (qx - cx, qy - cy);
+            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
+        }
+    }
     (x0, y0, x1 - x0, y1 - y0)
 }
 
@@ -641,7 +697,7 @@ struct TextExtrusion {
 
 fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
     use craft_drawingml::chart3d::render;
-    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).clamp(0.0, 200.0);
+    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).max(0.0);
     if depth <= 0.0 {
         return None;
     }

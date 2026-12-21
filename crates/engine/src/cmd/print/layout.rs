@@ -1,9 +1,9 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for, wrap_lines};
 use super::{
-    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
-    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
+    Anchor, CellRef, Font, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet,
+    TextDirection, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -176,30 +176,80 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     for i in &sh.images {
         grow_anchor(sh, &mut r, &i.anchor);
     }
-    // A camera-rotated card paints outside its anchor: paginate over the projected extent too, or
-    // the automatic body would clip a part the physical page has room for.
+    // A 3-D card paints outside its anchor — camera projection, shape rotation and extrusion
+    // reach: paginate over that extent too, or the automatic body would clip a part the physical
+    // page has room for. Only WordArt and text boxes paint a card; other 3-D kinds print flat.
     let scale = f32::from(sh.print.scale.max(10)) / 100.0;
+    let k = f64::from(PX_TO_PT * scale);
     for s in &sh.shapes {
         grow_anchor(sh, &mut r, &s.anchor);
-        let camera = s.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
-        let Some(rot) = camera else { continue };
-        if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
+        let Some(td) = &s.format.three_d else { continue };
+        if !matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox) {
             continue;
         }
         let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
         let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
+        let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+        let (sn, cs) = angle.sin_cos();
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let [qx, qy] = super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rot.x, rot.y, rot.z));
-            x0 = x0.min(f64::from(qx));
-            y0 = y0.min(f64::from(qy));
-            x1 = x1.max(f64::from(qx));
-            y1 = y1.max(f64::from(qy));
+            let [qx, qy] = match rot {
+                Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [px, py],
+            };
+            let (dx, dy) = (qx - cx, qy - cy);
+            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
         }
-        let depth = s.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale;
-        let reach = f64::from(depth.max(0.0)) * 1.1;
-        let (gx, gy, gw, gh) = (x0 - reach, y0 - reach, (x1 - x0) + reach * 2.0, (y1 - y0) + reach * 2.0);
+        let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * k;
+        let reach = depth * 1.1;
+        let (mut gx, mut gy, mut gw, mut gh) = (x0 - reach, y0 - reach, (x1 - x0) + reach * 2.0, (y1 - y0) + reach * 2.0);
+        // Unwrapped text paints past the anchor: the page must keep the measured box.
+        if s.format.no_wrap && !s.text.is_empty() {
+            let fm = &s.format;
+            let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0) * scale;
+            let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+            let wrapped = wrap_lines(&s.text, font, size, 1_000_000.0, TextDirection::Auto);
+            let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
+            let height = wrapped.len() as f32 * size * 1.2;
+            let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
+            let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
+            let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
+            let pad = 2.0;
+            let left = match align {
+                gridcraft_model::ShapeTextAlign::Left => x + pad,
+                gridcraft_model::ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
+                gridcraft_model::ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+            };
+            let top = match anchor {
+                gridcraft_model::ShapeTextAnchor::Top => y + pad,
+                gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
+                gridcraft_model::ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
+            };
+            for [px, py] in
+                [[left, top], [left + f64::from(widest), top], [left + f64::from(widest), top + f64::from(height)], [left, top + f64::from(height)]]
+            {
+                let [qx, qy] = match rot {
+                    Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                    None => [px, py],
+                };
+                let (dx, dy) = (qx - cx, qy - cy);
+                let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+                x0 = x0.min(qx);
+                y0 = y0.min(qy);
+                x1 = x1.max(qx);
+                y1 = y1.max(qy);
+            }
+            gx = x0 - reach;
+            gy = y0 - reach;
+            gw = (x1 - x0) + reach * 2.0;
+            gh = (y1 - y0) + reach * 2.0;
+        }
         let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
         r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
