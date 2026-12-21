@@ -294,7 +294,7 @@ impl Scan {
                 Mode::Normal => self.normal(c)?,
                 Mode::LineComment => {
                     self.bump();
-                    if c == '\n' {
+                    if c == '\n' || c == '\r' {
                         self.mode = Mode::Normal;
                     }
                 }
@@ -636,6 +636,8 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        // CR and CRLF end a line comment too.
+        assert!(check("function main(){// x\rreturn 1;\r}").is_ok());
         // A postfix non-null assertion is followed by a division, not a regex.
         assert!(check("function main(){ const n = value! / 2; }").is_ok());
         // A return type does not end the declaration context.

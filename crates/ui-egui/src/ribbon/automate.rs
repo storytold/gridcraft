@@ -134,7 +134,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
                         text.push_str(line);
                     }
                     // Opening the pane refreshes it; keep this run's result through that refresh.
-                    if app.office_scripts.status.as_ref().is_some_and(|status| status.error) {
+                    if app.dialog.is_none() && app.office_scripts.status.as_ref().is_some_and(|status| status.error) {
                         app.office_scripts.pending_error = Some(text.clone());
                     }
                     open_pane_or_message(app, text);

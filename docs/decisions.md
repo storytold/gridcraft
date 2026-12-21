@@ -85,7 +85,8 @@ claim honest as the object model grows.
 
 A managed script is `<config>/scripts/<id>.json` (the default); runnable scripts may also be
 `.osts` files in the configured folder, which can differ from `/scripts`. An id is `[a-z0-9-]`,
-made from the name, so a name cannot address another file. Unlike the older `automate.*` scripts and macros, which are workbook
+made from the file stem or name (`Sales.osts` → `sales`), while the list shows the description
+(`Financials`); commands address the id, not the displayed name. Unlike the older `automate.*` scripts and macros, which are workbook
 content and therefore travel with a file, Office Scripts belong to the application: opening a
 workbook never brings code, so there is no trust prompt for them. Code is checked for balanced
 strings, comments and brackets before it is saved or run; the runtime reports real grammar errors

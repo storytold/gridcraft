@@ -218,8 +218,8 @@ editor, where it can be edited, run, saved and exported.
   operations are on the active worksheet; `setValue` fills every cell of the range (use a
   single-cell range to change only its top-left cell), while `setValue(null)` is ignored — use
   `clear(ExcelScript.ClearApplyTo.contents)` to clear. In a range with a checked checkbox, the
-  first clear sets every checkbox to false and removes checked formats; unchecked checkboxes are
-  emptied on that pass or the next;
+  first clear sets every checkbox value to false and keeps the checkbox format; a second contents
+  clear removes that formatting and empties the cells;
   runtime-reported line numbers can be off
   by the transpiler wrapper's few
   lines; the web build has no child processes and disables Office Scripts.
