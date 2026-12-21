@@ -472,6 +472,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
             Prim::Image { clip, .. } if bounds.contains(p.to_pos2()) && clip.as_ref().is_none_or(|c| c.len() < 3 || polygon_contains(c)) => {
+                hit = true;
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
@@ -550,6 +551,7 @@ fn points_bounds(points: &[[f32; 2]]) -> Rect {
 enum SeriesSelectionMark {
     Shape(Rect),
     Point(Pos2),
+    Wedge { cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, a1: f32 },
 }
 
 /// Returns per-datum geometry for the active series rather than one confusing frame around its
@@ -595,6 +597,9 @@ fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) 
                     if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) =>
                 {
                     marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
+                }
+                Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, .. } if owned || matches(*fill) => {
+                    marks.push(SeriesSelectionMark::Wedge { cx: *cx, cy: *cy, r_outer: *r_outer, r_inner: *r_inner, a0: *a0, a1: *a1 });
                 }
                 Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
                     // Small polygons are marker glyphs (triangles/diamonds); large ones are filled
@@ -643,6 +648,17 @@ fn paint_series_selection(p: &Painter, marks: &[SeriesSelectionMark], origin: Po
                 let bounds = Rect::from_center_size(center, vec2(7.0, 7.0));
                 p.rect_filled(bounds, 1.0, Color32::WHITE);
                 p.rect_stroke(bounds, 1.0, Stroke::new(1.25, accent), StrokeKind::Outside);
+            }
+            SeriesSelectionMark::Wedge { cx, cy, r_outer, r_inner, a0, a1 } => {
+                const SEGMENTS: usize = 32;
+                let at = |angle: f32, radius: f32| origin + vec2(cx + radius * angle.sin(), cy - radius * angle.cos()) * z;
+                let mut pts: Vec<Pos2> = (0..=SEGMENTS).map(|i| at(a0 + (a1 - a0) * i as f32 / SEGMENTS as f32, *r_outer)).collect();
+                if *r_inner > 0.0 {
+                    pts.extend((0..=SEGMENTS).rev().map(|i| at(a0 + (a1 - a0) * i as f32 / SEGMENTS as f32, *r_inner)));
+                } else {
+                    pts.push(origin + vec2(*cx, *cy) * z);
+                }
+                p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, accent)));
             }
         }
     }
@@ -1326,9 +1342,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             continue;
         }
         let start = p.add(egui::Shape::Noop);
-        // Soft shadow + white card.
-        p.rect_filled(r.translate(vec2(0.0, 1.5)), 2.0, Color32::from_black_alpha(18));
-        // The renderer owns the area fill, including transparency.
+        // The renderer owns the area fill, including transparency; no synthetic card covers it.
         let drawing = chart_drawing(app, p, geo.z, wb, si, ci, ch);
         paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &drawing.prims, geo.z);
         if app.selected_chart() == Some(ch.id) {
