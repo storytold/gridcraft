@@ -826,9 +826,10 @@ fn publish_existing_bound(
         Ok(()) => {
             let now_staged = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW);
             if now_staged.is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino) {
-                // The exchange restored the displaced entry and moved only our staged file to
-                // staging, so cleanup is safe even if another writer replaced the destination.
-                return Err(PublishRejection { message: conflict.into(), cleanup_staging: true });
+                // A same-user writer can open the published inode and modify it in place before
+                // rollback; even an inode match cannot prove our staged content is untouched, so
+                // preserve the staged file for reconciliation instead of unlinking it.
+                return Err(PublishRejection { message: format!("{conflict}; staged file preserved for reconciliation"), cleanup_staging: false });
             }
             // A concurrent save C appeared while the exchange ran: C is now in staging and the
             // displaced entry is at the destination. Put C back only while the destination still
@@ -1813,7 +1814,7 @@ mod tests {
 
         let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed policy is refused");
         assert!(error.message.contains("access policy changed"), "{error:?}");
-        assert!(error.cleanup_staging, "{error:?}");
+        assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"old", "the old inode remains");
         assert_eq!(std::fs::metadata(&target)?.permissions().mode() & 0o777, 0o400, "the restriction remains");
         discard_private_temporary(&staging, &parent, &staging_name);
@@ -1843,7 +1844,7 @@ mod tests {
         std::fs::rename(&replacement, &target)?;
 
         let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed destination is refused");
-        assert!(error.cleanup_staging, "{error:?}");
+        assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
         assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent writer's file is restored");
         discard_private_temporary(&staging, &parent, &staging_name);
         assert_eq!(std::fs::read(&target)?, b"concurrent", "cleanup keeps the restored destination");
