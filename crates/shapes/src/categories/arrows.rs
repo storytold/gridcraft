@@ -325,13 +325,33 @@ fn circular_arrow(w: f32, h: f32, start: f32, end: f32) -> Vec<Path> {
 
 fn left_right_circular_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
-    let cx = w / 2.0;
-    let cy = h / 2.0;
-    let r_out = 0.36 * m;
-    let r_in = 0.22 * m;
-    let mut paths = radial_arrow(cx, cy, r_out, r_in, 19.0 * PI / 18.0, 14.0 * PI / 9.0);
-    paths.extend(radial_arrow(cx, cy, r_out, r_in, PI / 18.0, 5.0 * PI / 9.0));
-    paths
+    left_right_circular_band(w / 2.0, h / 2.0, 0.36 * m, 0.22 * m, 19.0 * PI / 18.0, 19.0 * PI / 18.0 + PI)
+}
+
+/// One annular band with an arrowhead at each end, as the native `leftRightCircularArrow` draws.
+fn left_right_circular_band(cx: f32, cy: f32, r_out: f32, r_in: f32, start: f32, end: f32) -> Vec<Path> {
+    const SEGMENTS: usize = 64;
+    let band = (r_out - r_in).max(f32::EPSILON);
+    let head_extra = 0.25 * band;
+    let head_len = 0.9 * band;
+    let r_mid = 0.5 * (r_out + r_in);
+    let head = |angle: f32, forward: bool| {
+        let (sin, cos) = angle.sin_cos();
+        let dir = if forward { 1.0 } else { -1.0 };
+        let tangent = [-sin * dir, cos * dir];
+        [
+            [cx + (r_out + head_extra) * cos, cy + (r_out + head_extra) * sin],
+            [cx + r_mid * cos + tangent[0] * head_len, cy + r_mid * sin + tangent[1] * head_len],
+            [cx + (r_in - head_extra).max(0.0) * cos, cy + (r_in - head_extra).max(0.0) * sin],
+        ]
+    };
+    let start_head = head(start, false);
+    let end_head = head(end, true);
+    let mut points = vec![start_head[0], start_head[1], start_head[2]];
+    points.extend(arc_points(cx, cy, r_in, start, end, SEGMENTS));
+    points.extend([end_head[2], end_head[1], end_head[0]]);
+    points.extend(arc_points(cx, cy, r_out, end, start, SEGMENTS));
+    polygon(points)
 }
 
 /// A thick annular arc with an arrowhead at `end`; the head points along the sweep direction.
@@ -424,6 +444,13 @@ mod tests {
     use crate::{Category, ShapePreset, geometry};
 
     const SIZES: [(f32, f32); 3] = [(100.0, 100.0), (200.0, 60.0), (60.0, 200.0)];
+
+    #[test]
+    fn the_left_right_circular_arrow_is_one_double_headed_band() {
+        let paths = geometry(ShapePreset::LeftRightCircularArrow, 100.0, 100.0);
+        assert_eq!(paths.len(), 1, "one connected band, not two arrows");
+        assert!(paths[0].closed);
+    }
 
     #[test]
     fn every_block_arrow_is_non_empty_and_in_bounds() {
