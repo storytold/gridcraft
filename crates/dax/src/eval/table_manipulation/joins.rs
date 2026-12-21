@@ -182,8 +182,8 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let mut output_rows = 0usize;
     let mut evaluated_work = 0usize;
     let mut output_bytes = 0usize;
-    for row in &left.rows {
-        ctx.rows.push(frame_for(ev, &left, row));
+    for (position, row) in left.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &left, row, position));
         let right = ev.eval_table(second, ctx);
         ctx.rows.pop();
         let right = right?;
@@ -797,7 +797,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
             point_rows.push(None);
             continue;
         };
-        ctx.rows.push(frame_for(ev, &table, row));
+        ctx.rows.push(frame_for_index(ev, &table, row, row_index));
         let measure = ev.eval(measure_expr, ctx);
         ctx.rows.pop();
         let measure = measure?.to_number().ok_or_else(|| EvalError::new("SAMPLEAXISWITHLOCALMINMAX Measure must be numeric"))?;
@@ -936,8 +936,8 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut order: Vec<usize> = (0..index_table.rows.len()).collect();
     if !order_specs.is_empty() {
         let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(index_table.rows.len());
-        for row in &index_table.rows {
-            ctx.rows.push(frame_for(ev, &index_table, row));
+        for (position, row) in index_table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for_index(ev, &index_table, row, position));
             let row_keys = order_specs.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
             ctx.rows.pop();
             keys.push(row_keys?);

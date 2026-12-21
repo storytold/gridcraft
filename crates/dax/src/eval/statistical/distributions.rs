@@ -16,7 +16,7 @@ use std::f64::consts::{PI, SQRT_2};
 
 use crate::ast::Literal;
 
-use super::super::support::{args as make_args, eval_all, frame_for};
+use super::super::support::{args as make_args, eval_all, frame_for_index};
 use super::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -157,7 +157,8 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             let sum = alpha + beta;
             let p = alpha / sum;
             let q = beta / sum;
-            let log_center = alpha * ((z - p) / p).ln_1p() + beta * (((1.0 - z) - q) / q).ln_1p();
+            let displacement = (z - p) / p;
+            let log_center = alpha * displacement.ln_1p() + beta * (-displacement * p / q).ln_1p();
             let inv_a = 1.0 / alpha;
             let inv_b = 1.0 / beta;
             let inv_s = 1.0 / sum;
@@ -683,8 +684,8 @@ fn linestx(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let x_exprs = &args[2..end];
     let mut y = Vec::new();
     let mut xs = vec![Vec::new(); x_exprs.len()];
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &table, row, position));
         let mut evaluated = Vec::with_capacity(1 + x_exprs.len());
         let mut failure = None;
         for expr in std::iter::once(y_expr).chain(x_exprs.iter()) {
@@ -1464,7 +1465,17 @@ fn observation_origin(values: &[f64]) -> f64 {
     sorted.sort_by(|left, right| left.total_cmp(right));
     let middle = sorted.len() / 2;
     let origin = if sorted.len() % 2 == 1 { sorted[middle] } else { sorted[middle - 1] * 0.5 + sorted[middle] * 0.5 };
-    if origin.is_finite() && values.iter().all(|value| (value - origin).is_finite()) { origin } else { 0.0 }
+    if !origin.is_finite() || !values.iter().all(|value| (value - origin).is_finite()) {
+        return 0.0;
+    }
+    // A shift that rounds distinct observations together loses real information: for a mixed
+    // huge/small response the median can sit far from the small values. Keep the unshifted path.
+    let mut original_distinct: Vec<u64> = sorted.iter().map(|value| value.to_bits()).collect();
+    original_distinct.dedup();
+    let mut shifted_distinct: Vec<u64> = sorted.iter().map(|value| (value - origin).to_bits()).collect();
+    shifted_distinct.sort_unstable();
+    shifted_distinct.dedup();
+    if original_distinct.len() != shifted_distinct.len() { 0.0 } else { origin }
 }
 
 /// Splits a finite nonzero `f64` into a signed mantissa in `[1, 2)` and a binary exponent. Subnormal

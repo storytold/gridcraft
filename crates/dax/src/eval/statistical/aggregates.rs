@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 
-use super::super::support::{eval_all, frame_for, total_order};
+use super::super::support::{eval_all, frame_for_index, total_order};
 use super::*;
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -230,8 +230,8 @@ fn iterate_values(
 ) -> Result<Vec<Scalar>, EvalError> {
     let table = ev.eval_table(table_expr, ctx).map_err(|error| EvalError::new(format!("{name}: {error}")))?;
     let mut values = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &table, row, position));
         let value = ev.eval(value_expr, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -601,8 +601,8 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     let table = ev.eval_table(&args[0], ctx)?;
     let expression = &args[1];
     let mut values = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &table, row, position));
         let value = ev.eval(expression, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -716,8 +716,8 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     }
 
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &table, row, position));
         let row_keys = specs.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         keys.push(row_keys?);

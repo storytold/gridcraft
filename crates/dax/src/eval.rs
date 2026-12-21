@@ -1883,8 +1883,8 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                for (position, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_index(self, &table, row, position));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
@@ -2588,8 +2588,8 @@ impl<'a> Evaluator<'a> {
         let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("iterator needs a table"))?, ctx)?;
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
         let mut values = Vec::with_capacity(table.rows.len());
-        for row in &table.rows {
-            ctx.rows.push(frame_for(self, &table, row));
+        for (position, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for_index(self, &table, row, position));
             let value = self.eval(expression, ctx);
             ctx.rows.pop();
             values.push(value?);

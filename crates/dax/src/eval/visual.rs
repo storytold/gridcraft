@@ -139,7 +139,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     if key.is_empty() {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
-    let matches = |row: &Vec<Scalar>| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
+    let matches = |row: &Vec<Scalar>| {
+        key.iter().all(|(column, key)| {
+            row.get(*column).is_some_and(|value| {
+                same_value(key, value)
+                    || (matches!(key, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan())
+                        && matches!(value, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan()))
+            })
+        })
+    };
     // A frame's position identifies an axis row only when the iterator walked the axis itself:
     // a derived table's index (after `FILTER` dropped rows) means nothing, and a reordered table
     // (a `TOPN` over the axis) holds the same rows in another order, so its position would point
@@ -147,7 +155,9 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let positioned = frame
         .position
         .filter(|position| {
-            frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some()
+            frame.table_fingerprint == Some(fingerprint)
+                && frame.table_rows == Some(value.rows.len())
+                && value.rows.get(*position).is_some_and(matches)
         })
         .or_else(|| {
             frame.source_axis.and_then(|(position, source_fingerprint, source_rows)| {

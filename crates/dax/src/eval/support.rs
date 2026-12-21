@@ -88,6 +88,11 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) 
     frame_for_at_position(ev, table, row, position, None)
 }
 
+/// [`frame_for`] for an iterator that already has the row index.
+pub(crate) fn frame_for_index(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize) -> RowFrame {
+    frame_for_at_position(ev, table, row, Some(position), None)
+}
+
 /// [`frame_for`] for an iterator that knows the row's position in `table`.
 ///
 /// `fingerprint` identifies the table the rows came from: it is computed once for the table, so

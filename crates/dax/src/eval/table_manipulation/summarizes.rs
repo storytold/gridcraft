@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use super::super::FilterContext;
-use super::super::support::{SubtotalGuard, frame_for};
+use super::super::support::{SubtotalGuard, frame_for_index};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
 use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
@@ -2601,8 +2601,8 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         }
     }
     let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        ctx.rows.push(frame_for(ev, &table, row));
+    for (position, row) in table.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, &table, row, position));
         let scores = keys.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         scored.push((scores?, row.clone()));
@@ -2757,7 +2757,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         }
         let matches = |row: &[Scalar]| {
             criteria.iter().all(|(position, values)| {
-                row.get(*position).is_some_and(|value| values.iter().any(|candidate| values_equal_for_relationship(candidate, value)))
+                row.get(*position).is_some_and(|value| values.iter().any(|candidate| relationship_key(candidate) == relationship_key(value)))
             })
         };
         let mut candidates: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();

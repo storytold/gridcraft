@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use crate::ast::Literal;
 use crate::value::{distinct_key, folded_key, relationship_key};
 
-use super::support::{eval_table as support_eval_table, folded_order, frame_for, total_order};
+use super::support::{eval_table as support_eval_table, folded_order, frame_for_index, total_order};
 use super::*;
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -542,8 +542,8 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
     let default_order = clause.order.is_empty().then(|| default_order_positions(ev, relation, clause));
     let order_len = default_order.as_ref().map_or(clause.order.len(), Vec::len);
     let mut entries = Vec::with_capacity(relation.rows.len());
-    for row in &relation.rows {
-        ctx.rows.push(frame_for(ev, relation, row));
+    for (position, row) in relation.rows.iter().enumerate() {
+        ctx.rows.push(frame_for_index(ev, relation, row, position));
         let computed = (|| -> Result<(Vec<ScalarKey>, Vec<Scalar>), EvalError> {
             let mut partition = Vec::with_capacity(clause.partitions.len());
             for (table, column) in &clause.partitions {

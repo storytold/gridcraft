@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use crate::ast::Literal;
 use crate::value::{ScalarKey, folded_key};
 
-use super::support::{args, eval_all, eval_table, frame_for, total_order};
+use super::support::{args, eval_all, eval_table, frame_for_index, total_order};
 use super::*;
 
 /// FNV-1a 64-bit offset basis and prime. `HASH` uses a fixed, version-independent algorithm so
@@ -583,7 +583,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         // inside a measure `ctx.filters` pins the current row, and inside SUMMARIZECOLUMNS it holds
         // the group's own value, so ranking over it would answer 1 everywhere.
         let selection = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
-        table = default_relation(ev, relation_table, &spec.order, &spec.partition, selection);
+        table = default_relation(ev, relation_table, &spec.order, &spec.partition, selection, ctx);
     }
 
     let mut order = spec.order;
@@ -593,7 +593,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
 
     // Evaluate the key and partition values in each relation row's context.
     let mut rows: Vec<WindowRow> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
+    for (position, row) in table.rows.iter().enumerate() {
         let index = rows.len();
         // A relation without table-level lineage still carries each output column's model origin:
         // build the frame from those origins so a qualified ORDERBY reads the relation row.
@@ -615,7 +615,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                 source_axis: None,
             }
         } else {
-            frame_for(ev, &table, row)
+            frame_for_index(ev, &table, row, position)
         };
         ctx.rows.push(frame);
         let keys = evaluate_keys(ev, &order, ctx);
@@ -700,18 +700,9 @@ fn default_relation<'a>(
     order: &[OrderKey<'a>],
     partition: &[&'a BoundExpr],
     filters: &FilterContext,
+    ctx: &Context,
 ) -> TableValue {
-    let resolve_column = |expr: &BoundExpr| -> Option<(usize, usize)> {
-        if let Some(pair) = column_reference(expr) {
-            return Some(pair);
-        }
-        let BoundExpr::UnqualifiedColumn { name } = expr else { return None };
-        let tables = ev.model().tables_with_column(name);
-        if tables.len() != 1 {
-            return None;
-        }
-        ev.model().column_index(tables[0], name).map(|column| (tables[0], column))
-    };
+    let resolve_column = |expr: &BoundExpr| -> Option<(usize, usize)> { resolve_column_reference(ev, expr, ctx, "window").ok() };
     let mut projected: Vec<usize> = Vec::new();
     for key in order {
         let column = match key.source {
@@ -1089,7 +1080,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
 
     let mut points: Vec<(usize, f64, f64, Option<f64>)> = Vec::new();
     for (index, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for(ev, &table, row));
+        ctx.rows.push(frame_for_index(ev, &table, row, index));
         let x = ev.eval(&exprs[2], ctx);
         let y = ev.eval(&exprs[3], ctx);
         let radius = match exprs.get(4) {
