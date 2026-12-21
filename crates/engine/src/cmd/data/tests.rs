@@ -989,6 +989,19 @@ fn filter_menu_sort_from_a_second_table_sorts_that_table_not_the_sheet_filter() 
     let undo_before = s.doc().unwrap().undo.len();
     assert!(s.execute("data.sortAscending", json!({"column": "A", "filter": true, "tableRange": "A20:B22"})).is_err());
     assert_eq!(s.doc().unwrap().undo.len(), undo_before);
+    // A `tableRange` of the wrong JSON type is refused too: it must not be read as
+    // "no table named" and fall back to sorting the sheet's AutoFilter.
+    for wrong in [json!(42), json!(null), json!(true)] {
+        let undo_before = s.doc().unwrap().undo.len();
+        assert!(
+            s.execute("data.sortAscending", json!({"column": "A", "filter": true, "tableRange": wrong})).is_err(),
+            "tableRange {wrong} must be refused"
+        );
+        assert_eq!(s.doc().unwrap().undo.len(), undo_before);
+        assert_eq!(column_text(&s, "A", 1..=4), ["Name", "z", "y", "x"], "the filtered block must not move");
+        assert_eq!(column_text(&s, "A", 7..=10), ["Item", "a", "b", "c"], "the table must not move");
+        assert_eq!(column_text(&s, "A", 11..=11), totals_row);
+    }
 }
 
 fn finds(item: &str, typed: &str) -> bool {

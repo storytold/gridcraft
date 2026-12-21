@@ -64,7 +64,10 @@ fn filter_sort_target(s: &Session, p: &Json, cmd: &str) -> Result<(usize, RangeR
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    if let Some(named) = str_param(p, "tableRange") {
+    if let Some(raw) = p.get("tableRange") {
+        // A present `tableRange` of the wrong type is a caller error, not "no table
+        // named": reading it as absent would fall back to sorting the sheet AutoFilter.
+        let named = raw.as_str().ok_or_else(|| bad(cmd, "`tableRange` must be a range string"))?;
         let want = RangeRef::parse(named).ok_or_else(|| bad(cmd, format!("not a range: `{named}`")))?;
         let Some(t) = sh.tables.iter().find(|t| t.range == want) else {
             return Err(bad(cmd, format!("no table at `{named}` on this sheet")));
