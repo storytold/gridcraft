@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::Literal;
-use crate::value::{fold_intersect, folded_key};
+use crate::value::{distinct_key, fold_intersect, folded_key};
 
 use super::support::{eval_table as support_eval_table, frame_for, total_order};
 use super::*;
@@ -99,6 +99,20 @@ struct RowEntry {
     row: Vec<Scalar>,
     partition: Vec<ScalarKey>,
     order: Vec<Scalar>,
+    origin: Option<usize>,
+}
+
+fn push_entry_row(rows: &mut Vec<Vec<Scalar>>, origins: &mut Vec<usize>, origins_complete: &mut bool, entry: &RowEntry) {
+    rows.push(entry.row.clone());
+    match entry.origin {
+        Some(origin) => origins.push(origin),
+        None => *origins_complete = false,
+    }
+}
+
+fn table_with_origins(relation: &TableValue, rows: Vec<Vec<Scalar>>, origins: Vec<usize>, origins_complete: bool) -> TableValue {
+    let table = TableValue::new(relation.columns.clone(), rows).with_lineage_if(relation.lineage);
+    if relation.row_origins.is_some() && origins_complete { table.with_row_origins(origins) } else { table }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -112,16 +126,18 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
     let mut rows = Vec::new();
+    let mut origins = Vec::new();
+    let mut origins_complete = true;
     if position != 0 {
         for range in ranges {
             let length = (range.end - range.start) as i64;
             let index = if position > 0 { position - 1 } else { length.saturating_add(position) };
             if index >= 0 && index < length {
-                rows.push(entries[range.start + index as usize].row.clone());
+                push_entry_row(&mut rows, &mut origins, &mut origins_complete, &entries[range.start + index as usize]);
             }
         }
     }
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    Ok(table_with_origins(&relation, rows, origins, origins_complete))
 }
 
 fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -144,8 +160,13 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let length = (range.end - range.start) as i64;
     let index = (found - range.start) as i64;
     let index = index.saturating_add(delta);
-    let rows = if index >= 0 && index < length { vec![entries[range.start + index as usize].row.clone()] } else { Vec::new() };
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    let mut rows = Vec::new();
+    let mut origins = Vec::new();
+    let mut origins_complete = true;
+    if index >= 0 && index < length {
+        push_entry_row(&mut rows, &mut origins, &mut origins_complete, &entries[range.start + index as usize]);
+    }
+    Ok(table_with_origins(&relation, rows, origins, origins_complete))
 }
 
 fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -191,6 +212,8 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     };
 
     let mut rows = Vec::new();
+    let mut origins = Vec::new();
+    let mut origins_complete = true;
     for range in ranges {
         if let Some(anchor) = anchored
             && !(anchor >= range.start && anchor < range.end)
@@ -209,10 +232,10 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         let start = start.max(0) as usize;
         let end = end.min(length - 1) as usize;
         for entry in &entries[range.start + start..=range.start + end] {
-            rows.push(entry.row.clone());
+            push_entry_row(&mut rows, &mut origins, &mut origins_complete, entry);
         }
     }
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    Ok(table_with_origins(&relation, rows, origins, origins_complete))
 }
 
 /// Ceiling for the cross-joined scan rows of `GROUPCROSSAPPLYTABLE`/`FILTERCLUSTER`, the same one
@@ -347,14 +370,21 @@ fn parse_order_by(expr: &BoundExpr) -> Result<Vec<OrderKey>, EvalError> {
 }
 
 fn direction_of(expr: &BoundExpr) -> Option<bool> {
-    let word = match expr {
-        BoundExpr::Keyword(word) => word.as_str(),
-        BoundExpr::Literal(Literal::String(word)) => word.as_str(),
-        _ => return None,
-    };
-    if word.eq_ignore_ascii_case("ASC") {
+    match expr {
+        BoundExpr::Keyword(word) => direction_word(word),
+        BoundExpr::Literal(Literal::String(word)) => direction_word(word),
+        BoundExpr::Literal(Literal::Integer(0)) | BoundExpr::Literal(Literal::Boolean(false)) => Some(true),
+        BoundExpr::Literal(Literal::Integer(1)) | BoundExpr::Literal(Literal::Boolean(true)) => Some(false),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 0.0 => Some(true),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 1.0 => Some(false),
+        _ => None,
+    }
+}
+
+fn direction_word(word: &str) -> Option<bool> {
+    if word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("TRUE") {
         Some(false)
-    } else if word.eq_ignore_ascii_case("DESC") {
+    } else if word.eq_ignore_ascii_case("DESC") || word.eq_ignore_ascii_case("FALSE") {
         Some(true)
     } else {
         None
@@ -414,19 +444,27 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, filters: &FilterC
         selected.push(*column);
     }
     let source = ev.table(table, filters);
+    let tracks_origins = source.row_origins.is_some();
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
-    for row in &source.rows {
+    let mut origins = Vec::new();
+    let mut origins_complete = true;
+    for (row_index, row) in source.rows.iter().enumerate() {
         let projected: Vec<Scalar> = selected.iter().filter_map(|column| row.get(*column).cloned()).collect();
         if projected.len() != selected.len() {
             continue;
         }
-        let key: Vec<ScalarKey> = projected.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = projected.iter().map(distinct_key).collect();
         if seen.insert(key) {
             rows.push(projected);
+            match source.model_index(row_index) {
+                Some(origin) => origins.push(origin),
+                None => origins_complete = false,
+            }
         }
     }
-    Ok(TableValue::new(names, rows).with_lineage(table))
+    let table_value = TableValue::new(names, rows).with_lineage(table);
+    Ok(if tracks_origins && origins_complete { table_value.with_row_origins(origins) } else { table_value })
 }
 
 fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClause, ctx: &mut Context) -> Result<Vec<RowEntry>, EvalError> {
@@ -454,11 +492,11 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
         // engine returns the union of partitions only for the columns without an outer value.
         // Selection uses the filter collation, so `"east"` selects the partition keyed `"East"`.
         if let Some(split) = &split
-            && !same_partition(&partition, split)
+            && !matches_partition(&partition, split)
         {
             continue;
         }
-        entries.push(RowEntry { row: row.clone(), partition, order });
+        entries.push(RowEntry { row: row.clone(), partition, order, origin: relation.model_index(row_index) });
     }
     entries.sort_by(|left, right| left.partition.cmp(&right.partition).then_with(|| compare_orders(&left.order, &right.order, clause)));
     Ok(entries)
@@ -470,21 +508,34 @@ fn same_partition(left: &[ScalarKey], right: &[ScalarKey]) -> bool {
     left.len() == right.len() && left.iter().zip(right).all(|(a, b)| folded_key(a) == folded_key(b))
 }
 
+/// Whether a partition key agrees with every coordinate the outer filter pins; coordinates
+/// without a singleton filter are represented as `None` and may take any value.
+fn matches_partition(entry: &[ScalarKey], selector: &[Option<ScalarKey>]) -> bool {
+    entry.len() == selector.len()
+        && entry.iter().zip(selector).all(|(value, wanted)| wanted.as_ref().is_none_or(|wanted| folded_key(value) == folded_key(wanted)))
+}
+
 /// The partition selected by the outer filter context, when a `PARTITIONBY` column is filtered
 /// down to exactly one value.
-fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<ScalarKey>> {
+fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<ScalarKey>>> {
     if clause.partitions.is_empty() {
         return None;
     }
     let mut values = Vec::with_capacity(clause.partitions.len());
+    let mut any_known = false;
     for (table, column) in &clause.partitions {
-        match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if keys.len() == 1 => values.push(keys.iter().next()?.clone()),
-            // Without a single outer value every partition is evaluated and unioned.
-            _ => return None,
-        }
+        let known = match ctx.filters.filters.get(&(*table, *column)) {
+            Some(keys) if keys.len() == 1 => {
+                any_known = true;
+                Some(keys.iter().next()?.clone())
+            }
+            _ => None,
+        };
+        values.push(known);
     }
-    Some(values)
+    // Coordinates without a singleton outer filter stay unspecified while the known ones still
+    // select their partition, matching the documented union over unpinned coordinates.
+    any_known.then_some(values)
 }
 
 fn compare_orders(left: &[Scalar], right: &[Scalar], clause: &WindowClause) -> Ordering {
@@ -773,8 +824,27 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &matched_rows, *table, *column, &filters),
         BoundExpr::Column { .. } if matches.len() > 1 => Err(EvalError::new(format!("{name} result column matches more than one row"))),
         BoundExpr::Column { column, .. } => Ok(source.rows.get(first_match).and_then(|row| row.get(*column)).cloned().unwrap_or(Scalar::Blank)),
-        expression => eval_with(ev, expression, ctx, &mut filters),
+        expression => eval_lookup_expression(ev, expression, ctx, search_table, filters),
     }
+}
+
+/// Evaluates a LOOKUP result expression under the search cells without letting a retained row
+/// frame for the search table transition over those cells. Caller state is restored on every
+/// outcome.
+fn eval_lookup_expression(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    ctx: &mut Context,
+    search_table: usize,
+    filters: FilterContext,
+) -> Result<Scalar, EvalError> {
+    let saved_filters = std::mem::replace(&mut ctx.filters, filters);
+    let saved_rows = std::mem::take(&mut ctx.rows);
+    ctx.rows = saved_rows.iter().filter(|frame| frame.lineage != Some(search_table)).cloned().collect();
+    let result = ev.eval(expr, ctx);
+    ctx.rows = saved_rows;
+    ctx.filters = saved_filters;
+    result
 }
 
 /// Evaluates a result column that lives in a table related to the search table, using the same
@@ -1051,7 +1121,7 @@ fn distinct_group_values(ev: &Evaluator<'_>, table: usize, groups: &[(usize, usi
         if group.len() != groups.len() {
             continue;
         }
-        let key: Vec<ScalarKey> = group.iter().map(ScalarKey::from).collect();
+        let key: Vec<ScalarKey> = group.iter().map(distinct_key).collect();
         if seen.insert(key) {
             values.push(group);
         }

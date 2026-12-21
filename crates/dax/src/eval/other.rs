@@ -463,13 +463,18 @@ fn keyword_text(expr: &BoundExpr) -> Option<String> {
 }
 
 fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> Result<(), EvalError> {
+    let mut can_take_direction = false;
     for expr in inner {
         if let Some(text) = keyword_text(expr) {
             let keyword = text.trim().to_ascii_uppercase();
             match keyword.as_str() {
                 "ASC" | "DESC" => {
+                    if !can_take_direction {
+                        return Err(EvalError::new("ORDERBY needs an expression before a sort direction"));
+                    }
                     let key = order.last_mut().ok_or_else(|| EvalError::new("ORDERBY needs an expression before a sort direction"))?;
                     key.descending = keyword == "DESC";
+                    can_take_direction = false;
                     continue;
                 }
                 "DEFAULT" | "FIRST" | "LAST" => {
@@ -484,9 +489,38 @@ fn parse_order_by<'a>(inner: &'a [BoundExpr], order: &mut Vec<OrderKey<'a>>) -> 
                 _ => {}
             }
         }
+        if can_take_direction && let Some(descending) = order_direction(expr) {
+            let key = order.last_mut().ok_or_else(|| EvalError::new("ORDERBY needs an expression before a sort direction"))?;
+            key.descending = descending;
+            can_take_direction = false;
+            continue;
+        }
         order.push(OrderKey { source: KeySource::Expr(expr), descending: false, blanks: None });
+        can_take_direction = true;
     }
     Ok(())
+}
+
+fn order_direction(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Keyword(word) => direction_word(word),
+        BoundExpr::Literal(Literal::String(word)) => direction_word(word),
+        BoundExpr::Literal(Literal::Integer(0)) | BoundExpr::Literal(Literal::Boolean(false)) => Some(true),
+        BoundExpr::Literal(Literal::Integer(1)) | BoundExpr::Literal(Literal::Boolean(true)) => Some(false),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 0.0 => Some(true),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 1.0 => Some(false),
+        _ => None,
+    }
+}
+
+fn direction_word(word: &str) -> Option<bool> {
+    if word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("TRUE") {
+        Some(false)
+    } else if word.eq_ignore_ascii_case("DESC") || word.eq_ignore_ascii_case("FALSE") {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, rank: bool) -> Result<Scalar, EvalError> {

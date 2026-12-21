@@ -304,3 +304,17 @@ fn sample_cartesian_points_by_cover_drops_overlapping_points() {
 
     assert!(eval_table("SAMPLECARTESIANPOINTSBYCOVER(0, Sales, Sales[X], Sales[Y])").is_err());
 }
+
+#[test]
+fn orderby_rank_accepts_numeric_and_boolean_directions() {
+    for descending in ["0", "FALSE"] {
+        let source = format!("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], {descending})) * Sales[Amount])");
+        assert_eq!(scalar(&source), Scalar::Decimal(290.0), "{source}");
+    }
+    for ascending in ["1", "TRUE"] {
+        let source = format!("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(Sales[Amount], {ascending})) * Sales[Amount])");
+        assert_eq!(scalar(&source), Scalar::Decimal(430.0), "{source}");
+    }
+    // A constant in the expression position remains a sort key rather than becoming a direction.
+    assert_eq!(scalar("SUMX(Sales, ROWNUMBER(Sales, ORDERBY(1, Sales[Amount])) * Sales[Amount])"), Scalar::Decimal(430.0));
+}

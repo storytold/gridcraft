@@ -1007,3 +1007,60 @@ fn allexcept_projects_tuple_restrictions_onto_kept_columns() {
     assert_eq!(scan.rows.len(), 4, "both ProductKey rows survive for each OrderKey");
     assert_eq!(column(&scan, "ProductKey"), vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2)]);
 }
+
+#[test]
+fn window_dedup_and_partition_selection_use_the_filter_collation() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows = vec![
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45292.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("east".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
+        vec![Scalar::Integer(3), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(300), Scalar::DateTime(45294.0)],
+    ];
+    let indexed = eval_table_on(&model, "INDEX(2, ORDERBY(Sales[Region]))").expect("INDEX with folded dedup");
+    assert_eq!(column(&indexed, "Region"), vec![Scalar::String("West".into())]);
+    let grouped = eval_table_on(&model, "GROUPCROSSAPPLY(Sales[Region], ALL(Sales), \"N\", COUNTROWS(Sales))").expect("grouped collation");
+    assert_eq!(column(&grouped, "Region"), vec![Scalar::String("East".into()), Scalar::String("West".into())]);
+    assert_eq!(column(&grouped, "N"), vec![Scalar::Integer(2), Scalar::Integer(1)]);
+
+    let selected = eval_table_on(
+        &model,
+        "CALCULATETABLE(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region], Sales[ProductKey])), \
+         Sales[Region] = \"East\")",
+    )
+    .expect("known partition coordinate");
+    assert_eq!(column(&selected, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(3)]);
+}
+
+#[test]
+fn windows_preserve_model_row_origins() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows = vec![
+        vec![Scalar::Integer(3), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(30), Scalar::DateTime(45292.0)],
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(10), Scalar::DateTime(45293.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(10), Scalar::DateTime(45294.0)],
+    ];
+    let window = eval_table_on(&model, "WINDOW(1, ABS, -1, ABS, Sales, ORDERBY(Sales[Amount]))").expect("WINDOW origins");
+    assert_eq!(window.row_origins, Some(vec![1, 2, 0]));
+    let indexed = eval_table_on(&model, "INDEX(1, Sales, ORDERBY(Sales[Amount]))").expect("INDEX origins");
+    assert_eq!(indexed.row_origins, Some(vec![1]));
+}
+
+#[test]
+fn lookup_measure_keeps_search_coordinates_in_a_row_context() {
+    for function in ["LOOKUP", "LOOKUPWITHTOTALS"] {
+        let source = format!("ADDCOLUMNS(Sales, \"Other\", {function}([Total Amount], Sales[OrderKey], 2))");
+        let table = eval_table(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(column(&table, "Other"), vec![Scalar::Decimal(200.0); 4], "{function}");
+    }
+}
+
+#[test]
+fn orderby_accepts_numeric_and_boolean_directions() {
+    for direction in ["0", "FALSE"] {
+        let source = format!("INDEX(2, Sales, ORDERBY(Sales[Amount], {direction}))");
+        let table = eval_table(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(column(&table, "Amount"), vec![Scalar::Integer(300)], "{source}");
+    }
+}
