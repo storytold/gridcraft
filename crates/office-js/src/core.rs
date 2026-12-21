@@ -629,9 +629,10 @@ impl Ctx {
                 && p[i].get("m").and_then(Json::as_str) == Some("getItem")
                 && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string)
             {
+                let proxy_epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                 let mut current = name.clone();
                 for (from, to, id) in &self.sheet_renames {
-                    if *id < bound && from.eq_ignore_ascii_case(&current) {
+                    if *id >= proxy_epoch && *id < bound && from.eq_ignore_ascii_case(&current) {
                         current = to.clone();
                     }
                 }
@@ -847,9 +848,10 @@ impl Ctx {
             // it: the assignment is newer. One queued after the assignment does. A write queued
             // after the batch left the context is newer than every load in it, even if that
             // write's own sync finished first; the batch's generation is the baseline.
+            let load_key = key(&path);
             let overridden = |p: &str| {
-                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && key(sp) == key(&path) && *j > i)
-                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && key(sp) == key(&path))
+                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && key(&self.with_current_names(sp)) == load_key && *j > i)
+                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && key(&self.with_current_names(sp)) == load_key)
                     || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
             };
             let mut props = props.clone();
