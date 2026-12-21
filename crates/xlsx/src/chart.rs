@@ -2390,7 +2390,7 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
 
 /// An `a:effectLst` in schema order (blur, glow, inner and outer shadow, reflection, soft edge),
 /// or empty when no effect is set.
-fn effects_xml(effects: &ChartEffects) -> String {
+fn effects_xml(effects: &ChartEffects, fallback: Option<[u8; 4]>) -> String {
     if effects.is_default() {
         return String::new();
     }
@@ -2403,7 +2403,7 @@ fn effects_xml(effects: &ChartEffects) -> String {
     if let Some(glow) = &effects.glow {
         let rad = emu_xml(glow.radius).map(|rad| format!(" rad=\"{rad}\"")).unwrap_or_default();
         // DrawingML requires a colour child; an automatic glow keeps the renderer's default.
-        let color = effect_color_xml(Some(glow.color.unwrap_or(DEFAULT_GLOW_COLOR)), glow.alpha);
+        let color = effect_color_xml(Some(glow.color.or(fallback).unwrap_or(DEFAULT_GLOW_COLOR)), glow.alpha);
         let _ = write!(s, "<a:glow{rad}>{color}</a:glow>");
     }
     if let Some(shadow) = &effects.inner_shadow {
@@ -2664,7 +2664,7 @@ pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &s
         }
         s.push_str("</a:ln>");
     }
-    s.push_str(&effects_xml(&style.effects));
+    s.push_str(&effects_xml(&style.effects, style.fill.or(style.border)));
     let _ = write!(s, "</{prefix}:spPr>");
     s
 }
@@ -3516,7 +3516,7 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
         x.push_str("<a:prstDash val=\"dash\"/>");
     }
     x.push_str("</a:ln>");
-    x.push_str(&effects_xml(&spec.effects));
+    x.push_str(&effects_xml(&spec.effects, spec.fill_color.or(spec.line_color)));
     x.push_str("</c:spPr>");
     if matches!(g, G::Line { .. } | G::Scatter { .. }) {
         // Styling a line must retain its marker-free default. Markers are opt-in on
@@ -3586,7 +3586,7 @@ fn stock_picture_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, sink
         x.push_str("<a:prstDash val=\"dash\"/>");
     }
     x.push_str("</a:ln>");
-    x.push_str(&effects_xml(&spec.effects));
+    x.push_str(&effects_xml(&spec.effects, spec.fill_color.or(spec.line_color)));
     x.push_str("</c:spPr>");
     x
 }
@@ -3840,7 +3840,7 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
             }
         }
     }
-    inner.push_str(&effects_xml(&style.effects));
+    inner.push_str(&effects_xml(&style.effects, style.color));
     // DrawingML requires `a:latin` after the effect list in `a:rPr`/`a:defRPr`.
     if let Some(name) = style.name.as_deref().filter(|name| !name.is_empty()) {
         let _ = write!(inner, "<a:latin typeface=\"{}\"/>", esc_attr(name));

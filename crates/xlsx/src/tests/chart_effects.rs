@@ -308,3 +308,16 @@ fn an_automatic_effect_exports_its_required_colour_child() {
     let glow = back.format.chart_area.effects.glow.expect("round-tripped glow");
     assert_eq!(glow.color, Some([89, 89, 89, 255]), "the automatic glow keeps its default colour");
 }
+
+#[test]
+fn an_automatic_glow_uses_each_elements_colour() {
+    let glow = ChartEffects { glow: Some(ChartGlow { radius: Some(4.0), ..Default::default() }), ..Default::default() };
+    let mut ch = chart();
+    ch.format.chart_area = ChartSurface { fill: Some([255, 0, 0, 255]), effects: glow.clone(), ..Default::default() };
+    ch.format.series.insert(0, ChartSeriesFormat { fill_color: Some([0, 0, 255, 255]), effects: glow.clone(), ..Default::default() });
+    ch.format.text.insert("title".into(), ChartTextFormat { color: Some([0, 255, 0, 255]), effects: glow, ..Default::default() });
+    let xml = write(&ch);
+    assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="FF0000"/></a:glow>"#), "chart area glow: {xml}");
+    assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="0000FF"/></a:glow>"#), "series glow: {xml}");
+    assert!(xml.contains(r#"<a:glow rad="50800"><a:srgbClr val="00FF00"/></a:glow>"#), "title glow: {xml}");
+}
