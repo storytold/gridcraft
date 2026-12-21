@@ -209,6 +209,8 @@ pub struct FunctionCall {
     pub id: u64,
     /// The function page.
     pub key: String,
+    /// The workbook that asked for the command; a page may only run it there.
+    pub doc: Option<u64>,
     pub plugin: String,
     pub function: String,
     /// The manifest's control id (`event.source.id`).
@@ -292,7 +294,16 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
     }
     app.office.next_call = app.office.next_call.wrapping_add(1);
     let id = app.office.next_call;
-    app.office.calls.push(FunctionCall { id, key: k, plugin, function, control, asked_ms: crate::monotonic_ms(), sent_ms: None });
+    app.office.calls.push(FunctionCall {
+        id,
+        key: k,
+        doc: app.session.active().map(|d| d.uid),
+        plugin,
+        function,
+        control,
+        asked_ms: crate::monotonic_ms(),
+        sent_ms: None,
+    });
     send_calls(app);
 }
 
@@ -300,8 +311,17 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
 fn send_calls(app: &mut SheetApp) {
     let Some(host) = app.services.office.as_mut() else { return };
     let now = crate::monotonic_ms();
-    for c in
-        app.office.calls.iter_mut().filter(|c| c.sent_ms.is_none() && app.office.ready.contains(&c.key) && now - c.asked_ms <= FUNCTION_TIMEOUT_MS)
+    let active = app.session.active().map(|d| d.uid);
+    if let Some(c) = app.office.calls.iter().find(|c| c.sent_ms.is_none() && c.doc != active) {
+        let name = gridcraft_engine::plugin::get(&c.plugin).map(|p| p.manifest.name.clone()).unwrap_or_else(|| c.plugin.clone());
+        app.toast = Some((format!("{name}: {} can't run because its workbook is no longer active", c.function), crate::now_ms()));
+    }
+    app.office.calls.retain(|c| !(c.sent_ms.is_none() && c.doc != active));
+    for c in app
+        .office
+        .calls
+        .iter_mut()
+        .filter(|c| c.sent_ms.is_none() && c.doc == active && app.office.ready.contains(&c.key) && now - c.asked_ms <= FUNCTION_TIMEOUT_MS)
     {
         let call = json!({"call": c.id, "name": c.function, "control": c.control}).to_string();
         host.call(&c.key, "__craftOfficeRunFunction", &call);
