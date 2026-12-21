@@ -2790,20 +2790,19 @@ fn rollup_level_states(subtotal_count: usize, subtotal_groups: &[Vec<usize>], ha
     let groups: Vec<Vec<usize>> = if subtotal_groups.is_empty() { vec![(0..subtotal_count).collect()] } else { subtotal_groups.to_vec() };
     let mut states: Vec<Vec<bool>> = vec![vec![false; subtotal_count]];
     for group in &groups {
-        if states.len().saturating_mul(group.len() + 1) > MAX_GROUP_ROWS {
+        // Each surviving state is the unrolled state plus one state per present flag column cut;
+        // count those survivors before reserving so missing flag columns do not trip the cap.
+        let cuts: Vec<usize> = (0..group.len()).filter(|position| has_flag.get(group[*position]).copied().unwrap_or(false)).collect();
+        if states.len().saturating_mul(cuts.len() + 1) > MAX_GROUP_ROWS {
             return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
         }
-        let mut next = Vec::new();
+        let mut next = Vec::with_capacity(states.len().saturating_mul(cuts.len() + 1));
         for state in &states {
-            for rolled in 0..=group.len() {
+            next.push(state.clone());
+            for cut in &cuts {
                 let mut flags = state.clone();
                 for (position, entry) in group.iter().enumerate() {
-                    flags[*entry] = position >= group.len() - rolled;
-                }
-                let missing_rolled = group.iter().any(|entry| !has_flag.get(*entry).copied().unwrap_or(false) && flags[*entry]);
-                let present_rolled = group.iter().any(|entry| has_flag.get(*entry).copied().unwrap_or(false) && flags[*entry]);
-                if missing_rolled && !present_rolled {
-                    continue;
+                    flags[*entry] = position >= *cut;
                 }
                 next.push(flags);
             }
@@ -3136,5 +3135,11 @@ mod tests {
     fn rolling_an_outer_level_blanks_an_inner_level_without_a_flag_column() {
         let states = rollup_level_states(2, &[vec![0, 1]], &[true, false]).expect("levels");
         assert_eq!(states, vec![vec![false, false], vec![true, true]]);
+    }
+
+    #[test]
+    fn a_missing_inner_flag_never_rolls_on_its_own() {
+        let states = rollup_level_states(2, &[vec![0, 1]], &[false, true]).expect("levels");
+        assert_eq!(states, vec![vec![false, false], vec![false, true]]);
     }
 }
