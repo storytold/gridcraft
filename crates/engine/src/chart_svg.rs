@@ -148,7 +148,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 let crop = source.and_then(full_crop);
                 // A degenerate polygon would clip everything away; drop it as the chart crate does.
                 let clip: Option<&[[f32; 2]]> =
-                    clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                    clip.as_ref().map(|c| c.as_slice()).filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
                 // The full picture is scaled so that its crop lands on the box, then clipped
                 // to the box: the part outside the crop is never shown.
                 let (ix, iy, iw, ih) = match crop {
@@ -636,7 +636,7 @@ mod tests {
             mime: "image/png".into(),
             alpha: 1.0,
             source: None,
-            clip: Some(clip),
+            clip: Some(std::sync::Arc::new(clip)),
             fallback: None,
             fallback_clip: None,
             decorative: false,
@@ -665,7 +665,7 @@ mod tests {
             mime: "image/jpeg".into(),
             alpha: 1.0,
             source: Some([0.25, 0.0, 0.75, 0.5]),
-            clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
+            clip: Some(std::sync::Arc::new(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]])),
             fallback: None,
             fallback_clip: None,
             decorative: false,
@@ -696,7 +696,7 @@ mod tests {
             mime: "image/png".into(),
             alpha: 1.0,
             source: None,
-            clip: Some(vec![[0.0, 0.0], [1.0, 1.0]]),
+            clip: Some(std::sync::Arc::new(vec![[0.0, 0.0], [1.0, 1.0]])),
             fallback: None,
             fallback_clip: None,
             decorative: false,

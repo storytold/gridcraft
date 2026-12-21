@@ -980,11 +980,11 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         if !pts_ok(&pts) {
                             return None;
                         }
-                        let mut pts: Vec<[f32; 2]> = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                        let mut pts: Vec<[f32; 2]> = pts.iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
                         if pts.first() == pts.last() {
                             pts.pop();
                         }
-                        (pts.len() >= 3).then_some(pts)
+                        (pts.len() >= 3).then_some(std::sync::Arc::new(pts))
                     });
                     Some(Prim::Image {
                         x: x0,
@@ -1079,7 +1079,7 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
                 *x += dx;
                 *y += dy;
                 if let Some(clip) = clip {
-                    for point in clip {
+                    for point in std::sync::Arc::make_mut(clip) {
                         point[0] += dx;
                         point[1] += dy;
                     }

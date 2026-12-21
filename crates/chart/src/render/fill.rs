@@ -380,7 +380,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         mime: picture.mime.clone(),
         alpha,
         source,
-        clip,
+        clip: clip.map(std::sync::Arc::new),
         fallback: None,
         fallback_clip: None,
         decorative: false,

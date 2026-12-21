@@ -476,7 +476,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                     image
                 });
                 if let Some(image) = decoded.as_ref() {
-                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_deref());
+                    draw_picture(&mut cv, *x, *y, *w, *h, image, *alpha, *source, clip.as_ref().map(|c| c.as_slice()));
                 }
             }
             Prim::Text { .. } => {}

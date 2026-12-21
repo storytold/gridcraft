@@ -118,7 +118,7 @@ fn raster_masks_a_picture_by_its_clip_polygon() {
         mime: "image/png".into(),
         alpha: 1.0,
         source: None,
-        clip: Some(clip),
+        clip: Some(std::sync::Arc::new(clip)),
         fallback: None,
         fallback_clip: None,
         decorative: false,

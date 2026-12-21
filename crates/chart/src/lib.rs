@@ -113,7 +113,7 @@ pub enum Prim {
         alpha: f32,
         source: Option<[f32; 4]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        clip: Option<Vec<[f32; 2]>>,
+        clip: Option<std::sync::Arc<Vec<[f32; 2]>>>,
         /// Solid colour to use when the PDF image budget refuses a replacement-filter image.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fallback: Option<Rgba>,

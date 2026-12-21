@@ -2259,7 +2259,7 @@ mod chart_image_tests {
             mime: "image/png".into(),
             alpha,
             source,
-            clip,
+            clip: clip.map(std::sync::Arc::new),
             fallback: None,
             fallback_clip: None,
             decorative: false,

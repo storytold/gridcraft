@@ -160,7 +160,7 @@ pub(super) fn filtered_fill(
                 .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
         {
             if let Prim::Image { clip, fallback_clip, .. } = &mut prim {
-                *clip = Some(points.clone());
+                *clip = Some(std::sync::Arc::new(points.clone()));
                 *fallback_clip = Some(points.clone());
             }
             *soft_edge_applied = true;
@@ -190,7 +190,7 @@ pub(super) fn filtered_fill(
             // Carry the original outline: the PDF fallback fills exactly this shape when the
             // image budget refuses the raster, instead of the padded image rectangle.
             if let Prim::Image { clip, fallback_clip, .. } = &mut prim {
-                *clip = Some(points.clone());
+                *clip = Some(std::sync::Arc::new(points.clone()));
                 *fallback_clip = Some(points.clone());
             }
             *soft_edge_applied = true;
