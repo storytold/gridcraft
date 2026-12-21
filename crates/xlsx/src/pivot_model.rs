@@ -1157,6 +1157,24 @@ fn report_label(value: Option<&Value>) -> Option<String> {
     value.to_text().ok().map(|text| text.trim().to_string())
 }
 
+/// Removes the renderer's ` | <measure>` suffix from a column header when several measures make it
+/// part of the physical header rather than a literal member name.
+fn strip_measure_suffix(label: &str, values: &[ModelPivotValue]) -> String {
+    if values.len() <= 1 {
+        return label.to_string();
+    }
+    let best = values
+        .iter()
+        .flat_map(|value| [value.caption.trim(), value.measure.trim()])
+        .filter(|suffix| !suffix.is_empty())
+        .filter_map(|suffix| {
+            let suffix = format!(" | {suffix}");
+            label.strip_suffix(&suffix).map(|prefix| (suffix.len(), prefix))
+        })
+        .max_by_key(|(length, _)| *length);
+    best.map_or_else(|| label.to_string(), |(_, prefix)| prefix.trim_end().to_string())
+}
+
 /// Data-field index of each physical column header when the values pseudo-field is on the axis.
 fn column_data_field_indices(headers: usize, values: usize, on_columns: bool) -> Vec<usize> {
     if !on_columns {
@@ -1412,8 +1430,10 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
                 header
                     .iter()
                     .skip(offsets.data_col)
-                    .filter_map(|value| report_label(Some(value)))
-                    .map(|label| vec![Some(label); col_x.len()])
+                    .map(|value| {
+                        let label = report_label(Some(value)).map(|label| strip_measure_suffix(&label, &spec.values));
+                        vec![label; col_x.len()]
+                    })
                     .collect()
             })
             .unwrap_or_default()

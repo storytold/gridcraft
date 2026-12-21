@@ -897,6 +897,59 @@ fn a_whole_label_matches_before_a_separator_part() {
 }
 
 #[test]
+fn a_column_measure_suffix_is_not_part_of_the_member_label() {
+    let mut spec = spec();
+    spec.measures.push(ModelPivotMeasure {
+        table: "Sales".into(),
+        name: "Total Quantity".into(),
+        formula: "SUM(Sales[Amount])".into(),
+        number_format: None,
+    });
+    spec.values.push(ModelPivotValue { measure: "Total Quantity".into(), caption: "Quantity".into(), number_format: None });
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.column_fields = vec![field("Products", "Category")];
+    spec.column_members = vec![vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Hardware | Amount".into())]];
+    spec.filters.clear();
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Hardware | Amount"), Value::text("Hardware | Quantity")],
+        vec![Value::text("East"), Value::number(10.0), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<colItems count=\"2\">").nth(1).expect("two column items").split("</colItems>").next().expect("col items end");
+    assert!(body.contains("<i i=\"0\"><x/></i>"), "Hardware | Amount names member Hardware: {body}");
+    assert!(body.contains("<i i=\"1\"><x v=\"0\"/></i>"), "Hardware | Quantity names member Hardware: {body}");
+}
+
+#[test]
+fn an_empty_column_header_keeps_its_physical_position() {
+    let mut spec = spec();
+    spec.measures.push(ModelPivotMeasure {
+        table: "Sales".into(),
+        name: "Total Quantity".into(),
+        formula: "SUM(Sales[Amount])".into(),
+        number_format: None,
+    });
+    spec.values.push(ModelPivotValue { measure: "Total Quantity".into(), caption: "Quantity".into(), number_format: None });
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.grand_totals = false;
+    let report =
+        vec![vec![Value::text("Region"), Value::Empty, Value::text("Quantity")], vec![Value::text("East"), Value::number(10.0), Value::number(20.0)]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body =
+        table.split("<colItems count=\"2\">").nth(1).expect("two physical measure columns").split("</colItems>").next().expect("col items end");
+    assert!(body.contains("<i i=\"0\"/>"), "the first measure item remains: {body}");
+    assert!(body.contains("<i i=\"1\"/>"), "the second measure item remains: {body}");
+}
+
+#[test]
 fn outline_does_not_inherit_for_a_deepest_empty_text_leaf() {
     let mut spec = spec();
     spec.row_fields = vec![field("Sales", "Region")];
