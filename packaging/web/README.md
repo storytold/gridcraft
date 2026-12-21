@@ -186,8 +186,10 @@ Then point craft-live at the folder holding `index.html`: `apps.gridcraft = "/sr
 in its TOML, or `CRAFT_LIVE_APP_GRIDCRAFT`. The zip holds a top-level `gridcraft-web-<version>/`
 directory: unzip it and copy that directory's *contents* into the configured folder (or point the
 setting at the extracted versioned directory). Copying `dist/web/` directly works too.
-craft-live serves it at `/apps/gridcraft/` from its own origin, which the app's
-WebSocket and uploads need; nothing else is configured on GridCraft's side. `craft-live check`
+craft-live must be served over HTTPS (and its session WebSocket over WSS, including for local
+testing): GridCraft rejects a `ws://` session URL. It serves the app at `/apps/gridcraft/` from its
+own origin, which the app's WebSocket and uploads need; nothing else is configured on GridCraft's
+side. `craft-live check`
 says whether it finds `index.html`. A build older than this support makes craft-live's page say
 that the build can't edit live yet.
 

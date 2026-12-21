@@ -27,7 +27,15 @@ impl SheetApp {
         } else {
             self.session.active().map(|d| d.uid)
         };
-        if matches!(id, "file.close" | "window.close")
+        let closes_document = match id {
+            "file.close" => {
+                params.get("document").and_then(Json::as_bool).unwrap_or(false)
+                    || close_uid.is_some_and(|uid| self.session.windows().iter().filter(|w| w.doc_uid == uid).count() == 1)
+            }
+            "window.close" => close_uid.is_some_and(|uid| self.session.windows().iter().filter(|w| w.doc_uid == uid).count() == 1),
+            _ => false,
+        };
+        if closes_document
             && let Some(uid) = close_uid
             && developer_ui::workbook_has_drafts(self, uid)
         {

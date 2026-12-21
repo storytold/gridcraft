@@ -512,11 +512,9 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             if ui.add_enabled(can, egui::Button::new(label).min_size(vec2(send_w, 26.0))).clicked() || enter {
                 submit(app);
                 if enter {
-                    for e in after_enter {
-                        if let egui::Event::Text(t) = e {
-                            app.chat_composer.draft.push_str(&t);
-                        }
-                    }
+                    // Every event after Enter belongs to the next editor pass, not just text:
+                    // paste, Backspace and arrows must reach the composer too.
+                    ui.input_mut(|i| i.events.extend(after_enter));
                 }
                 ui.memory_mut(|m| m.request_focus(input_id));
             }

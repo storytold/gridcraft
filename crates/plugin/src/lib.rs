@@ -1490,6 +1490,12 @@ pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
         return Ok(false);
     }
     if on {
+        if let Some((f, owner)) = plugin.manifest.functions.iter().find_map(|f| {
+            let taken = list().into_iter().find(|p| p.manifest.id != id && p.enabled() && p.manifest.functions.iter().any(|g| g.name == f.name));
+            taken.map(|p| (f, p))
+        }) {
+            return Err(format!("can't turn {id} on: function {} is now provided by plugin {}", f.name, owner.manifest.id));
+        }
         if let Some(f) = plugin.manifest.functions.iter().find(|f| gridcraft_calc::is_known_function(&f.name)) {
             return Err(format!("can't turn {id} on: function {} is now provided by something else", f.name));
         }
