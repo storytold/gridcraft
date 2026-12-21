@@ -624,8 +624,13 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             truncated |= r.count() > budget as u64;
             for c in r.iter().take(budget) {
                 budget -= 1;
-                // A formula's displayed/evaluated value is what validation checks, not its source.
-                let text = sh.value(c).display();
+                // A formula's evaluated value is what validation checks, not its source. Text is
+                // marked so typed parsing cannot turn a text result into a number.
+                let value = sh.value(c);
+                let text = match &value {
+                    gridcraft_core::Value::Text(text) => format!("'{text}"),
+                    other => other.display(),
+                };
                 if !text.is_empty() && check_validation_rule(&d.wb, sheet, c, &text, false).is_some() {
                     bad_cells.push(c.a1());
                 }
