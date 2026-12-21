@@ -1187,6 +1187,9 @@ impl Session {
         self.record_dax(changes);
         if let Some(marker) = self.dax_writes.model_marker() {
             self.dax_writes.hold_child_stamps(marker, child_stamps);
+            if self.dax_writes.marker_is_permanent(marker) {
+                self.dax_writes.release_parked(marker);
+            }
         }
     }
 

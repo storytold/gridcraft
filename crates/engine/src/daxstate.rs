@@ -313,6 +313,22 @@ impl Writes {
         }
     }
 
+    /// Whether this marker was already a permanent (ungrouped) write when it was recorded.
+    pub(crate) fn marker_is_permanent(&self, marker: u64) -> bool {
+        self.permanent.contains(&marker)
+    }
+
+    /// Releases stamps parked under a marker that can never be rolled back.
+    pub(crate) fn release_parked(&mut self, marker: u64) {
+        if let Some(stamps) = self.layout_children.remove(&marker) {
+            for (_, id) in stamps {
+                self.blocked.remove(&id);
+                self.deferred.remove(&id);
+                self.history.remove(&id);
+            }
+        }
+    }
+
     /// Every view key any live or historical write touched, plus both toggles. A load resets the
     /// whole view and must claim these keys even when their current value is already `None`
     /// (CodeRabbit, #3412).
