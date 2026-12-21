@@ -811,6 +811,76 @@ fn location_inference_includes_a_leading_top_subtotal() {
 }
 
 #[test]
+fn tabular_empty_text_member_resolves_to_its_shared_item() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![vec![Value::text("Region"), Value::text("Total Amount")], vec![Value::text(""), Value::number(10.0)]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"1\">").nth(1).expect("one body row").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<i><x/></i>"), "the empty-text member resolves to shared item 0: {body}");
+}
+
+#[test]
+fn outline_omitted_ancestor_inherits_the_preceding_leaf_index() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Sales", "Product")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Widget".into()), ModelPivotScalar::Text("Gadget".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Outline;
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Product"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+        vec![Value::text(""), Value::text("Gadget"), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("two body rows").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<i><x v=\"0\"/><x v=\"1\"/></i>"), "the blank outer cell inherits East: {body}");
+    assert!(!body.contains("4294967295"), "no UNKNOWN_ITEM sentinel is written: {body}");
+}
+
+#[test]
+fn outline_subtotal_leading_blank_keeps_later_member_position() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Sales", "Product")];
+    spec.row_members = vec![
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        vec![ModelPivotScalar::Text("Widget".into()), ModelPivotScalar::Text("Gadget".into())],
+    ];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Outline;
+    spec.row_subtotals = true;
+    spec.subtotal_top = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Product"), Value::text("Total Amount")],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+        vec![Value::text(""), Value::text("Widget Total"), Value::number(30.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("two body rows").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<i t=\"default\"><x v=\"1048832\"/><x v=\"0\"/></i>"), "the leading position is kept for the later field: {body}");
+    assert!(!body.contains("4294967295"), "no UNKNOWN_ITEM sentinel is written: {body}");
+}
+
+#[test]
 fn an_unresolved_label_path_member_is_refused() {
     let mut spec = spec();
     spec.column_fields.clear();

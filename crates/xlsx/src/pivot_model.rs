@@ -910,6 +910,8 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
 
 /// Index Excel uses for an item the report does not name (a subtotal level or an unknown member).
 const UNKNOWN_ITEM: u32 = u32::MAX;
+/// Positional placeholder for a subtotal row whose leading axis field is omitted.
+const NO_ITEM: u32 = 1_048_832;
 
 /// The shared-item index a structured member names. The typed value is compared as it is: `Blank`
 /// and `Text("(blank)")` are different shared items even though both render `(blank)`.
@@ -932,7 +934,7 @@ fn total_prefix(label: &str) -> Option<&str> {
 /// member per `|`-separated part: matching the whole label as a substring picks `US` for `USA`
 /// instead of the member the header actually shows (CodeRabbit, #3422).
 fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
-    let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) else {
+    let Some(label) = label.map(str::trim) else {
         return UNKNOWN_ITEM;
     };
     let parts: Vec<&str> = label.split('|').map(str::trim).filter(|part| !part.is_empty()).collect();
@@ -964,6 +966,7 @@ fn axis_item_cache(
     kinds: Option<&[ModelPivotRowKind]>,
     data_fields: Option<&[usize]>,
     totals: (bool, bool),
+    layout: ModelPivotLayout,
 ) -> Result<String, IoError> {
     if field_indices.is_empty() {
         // A values-only axis has no grouping field, but its physical measure columns still need an
@@ -990,6 +993,7 @@ fn axis_item_cache(
     let mut out = String::new();
     let mut count = 0usize;
     let mut grand_written = false;
+    let mut previous_leaf: Option<Vec<u32>> = None;
     let push = |kind: Option<&str>, indexes: &[u32], data_field: Option<usize>, out: &mut String, count: &mut usize| {
         let attribute = kind.map(|kind| format!(" t=\"{kind}\"")).unwrap_or_default();
         let data = data_field.map(|field| format!(" i=\"{field}\"")).unwrap_or_default();
@@ -1070,19 +1074,35 @@ fn axis_item_cache(
                 indexes.push(index);
                 continue;
             }
-            let label = row.get(field).and_then(Option::as_deref).map(str::trim).filter(|label| !label.is_empty());
-            // A generated subtotal names only the member prefix it summarizes; following fields
-            // are blank and their indexes are omitted instead of writing the UNKNOWN_ITEM sentinel.
-            if subtotal && label.is_none() {
+            let label = row.get(field).and_then(Option::as_deref).map(str::trim);
+            let blank = label.is_none_or(|label| label.is_empty());
+            // A generated subtotal names only the member prefix it summarizes; leading blank fields
+            // need a positional placeholder so later fields keep their index, while trailing
+            // placeholders are dropped below.
+            if subtotal && blank {
+                indexes.push(NO_ITEM);
                 continue;
             }
-            let index = label.map_or(UNKNOWN_ITEM, |label| {
+            // Outline leaves a repeated ancestor cell blank; recover the preceding leaf's index.
+            if !subtotal
+                && blank
+                && layout == ModelPivotLayout::Outline
+                && let Some(previous) = previous_leaf.as_ref().and_then(|leaf| leaf.get(field))
+            {
+                indexes.push(*previous);
+                continue;
+            }
+            let index = if subtotal {
+                let label = label.unwrap_or("");
                 let exact = member_index(list.unwrap_or(&[]), Some(label));
-                if exact != UNKNOWN_ITEM || !subtotal {
-                    return exact;
+                if exact != UNKNOWN_ITEM {
+                    exact
+                } else {
+                    total_prefix(label).map_or(UNKNOWN_ITEM, |prefix| member_index(list.unwrap_or(&[]), Some(prefix)))
                 }
-                total_prefix(label).map_or(UNKNOWN_ITEM, |prefix| member_index(list.unwrap_or(&[]), Some(prefix)))
-            });
+            } else {
+                member_index(list.unwrap_or(&[]), label)
+            };
             if index == UNKNOWN_ITEM {
                 let message = if subtotal {
                     "the report's subtotal names a member that is not among the pivot field's shared items"
@@ -1093,7 +1113,15 @@ fn axis_item_cache(
             }
             indexes.push(index);
         }
+        if subtotal {
+            while indexes.last() == Some(&NO_ITEM) {
+                indexes.pop();
+            }
+        }
         push(if subtotal { Some("default") } else { None }, &indexes, data_field, &mut out, &mut count);
+        if !subtotal && layout == ModelPivotLayout::Outline {
+            previous_leaf = Some(indexes);
+        }
     }
     if grand_totals && !grand_written {
         let zeros = vec![0u32; field_indices.len()];
@@ -1113,9 +1141,10 @@ fn axis_item_cache(
     Ok(format!("<{tag} count=\"{count}\">{out}</{tag}>"))
 }
 
-/// A report cell's label, trimmed; blank cells do not name a member.
+/// A report cell's label, trimmed; an empty text cell keeps its empty label so it can resolve a
+/// declared empty-text member, while a missing cell has no label.
 fn report_label(value: Option<&Value>) -> Option<String> {
-    value.and_then(|value| value.to_text().ok()).map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+    value.and_then(|value| value.to_text().ok()).map(|text| text.trim().to_string())
 }
 
 /// Data-field index of each physical column header when the values pseudo-field is on the axis.
@@ -1409,6 +1438,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         row_kinds.as_deref(),
         None,
         (spec.grand_totals, spec.row_subtotals),
+        spec.layout,
     )?);
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
     // The renderer lays headers out as one physical column per member/measure pair: the data field
@@ -1424,6 +1454,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         col_kinds.as_deref(),
         Some(&column_data_fields),
         (spec.grand_totals, spec.column_subtotals),
+        spec.layout,
     )?);
 
     if !spec.filters.is_empty() {
