@@ -206,6 +206,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             }
             cx.wb.names.extend(copies);
             cx.wb.sheets.insert(at, Arc::new(sh));
+            gridcraft_xlsx::register_copied_pending_owners(&mut cx.wb, at);
             cx.wb.set_active_sheet(at);
         } else {
             let sh = cx.wb.sheets.remove(i);

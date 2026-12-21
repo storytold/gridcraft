@@ -804,6 +804,39 @@ fn a_renamed_owner_sheet_keeps_its_deferred_record() {
 }
 
 #[test]
+fn a_copied_sheet_registers_its_deferred_owner() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let image = |id| Image { id, anchor, data: Arc::new(png_payload(4, 1, 1)), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    Arc::make_mut(&mut wb.sheets[0]).images.push(image(1));
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("deferred");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    let mut copy = (*wb.sheets[0]).clone();
+    copy.uid = gridcraft_model::SheetUid::fresh();
+    copy.name = "Copy".into();
+    copy.images[0].id = 2;
+    wb.sheets.push(Arc::new(copy));
+    crate::ink_sheet::register_copied_pending_owners(&mut wb, 1);
+    wb.sheets.remove(0);
+    let bytes = write_xlsx(&wb).expect("writes");
+    let (back, _) = read_xlsx(&bytes).expect("reads");
+    assert_eq!(back.sheets.len(), 1);
+    assert_eq!(back.sheets[0].shapes.len(), 1, "the copied picture keeps the deferred recovery record");
+    assert!(back.sheets[0].images.is_empty());
+}
+
+#[test]
 fn a_deferred_record_survives_while_one_owner_picture_remains() {
     let key = "{11111111-2222-3333-4444-555555555555}";
     let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };

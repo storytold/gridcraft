@@ -240,6 +240,36 @@ struct PendingOwner {
     fingerprint: u64,
 }
 
+/// Registers every fallback picture on a copied sheet as an owner of the existing deferred
+/// record for its stroke key, so deleting the original sheet does not drop the copy's data.
+pub fn register_copied_pending_owners(wb: &mut Workbook, sheet_index: usize) {
+    let Some(pending) = wb.ink_pending.as_deref() else { return };
+    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return };
+    let Some(sheet) = wb.sheets.get(sheet_index) else { return };
+    let mut changed = false;
+    for image in &sheet.images {
+        let Some(key) = fallback_key(&image.alt) else { continue };
+        let Some(owners) = deferred.owners.get_mut(&key) else { continue };
+        if owners.iter().any(|owner| owner.uid == sheet.uid.get() && owner.id == image.id) {
+            continue;
+        }
+        owners.push(PendingOwner {
+            sheet: sheet.name.clone(),
+            uid: sheet.uid.get(),
+            file_id: sheet.file_id,
+            id: image.id,
+            alt: image.alt.clone(),
+            mime: image.mime.clone(),
+            data_len: image.data.len(),
+            fingerprint: image_fingerprint(image),
+        });
+        changed = true;
+    }
+    if changed && let Ok(json) = serde_json::to_string(&deferred) {
+        wb.ink_pending = Some(std::sync::Arc::from(json));
+    }
+}
+
 /// Updates deferred owner descriptors when an existing sheet is renamed, so a rename followed
 /// by a native JSON reload still finds the owner by its updated name.
 pub fn rename_pending_owner_sheet(wb: &mut Workbook, old: &str, new: &str) {
@@ -795,12 +825,22 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
         let pictures: std::collections::HashSet<String> =
             wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
         let DeferredInk { traces, ink, mut pressure, owners } = deferred;
-        let sheets: Vec<(&Sheet, std::collections::HashMap<u32, &Image>)> =
-            wb.sheets.iter().map(|sheet| (sheet.as_ref(), sheet.images.iter().map(|img| (img.id, img)).collect())).collect();
+        let sheets: Vec<(&Sheet, std::collections::HashMap<u32, Vec<&Image>>)> = wb
+            .sheets
+            .iter()
+            .map(|sheet| {
+                let mut images: std::collections::HashMap<u32, Vec<&Image>> = std::collections::HashMap::new();
+                for img in &sheet.images {
+                    images.entry(img.id).or_default().push(img);
+                }
+                (sheet.as_ref(), images)
+            })
+            .collect();
         let owner_present = |key: &str| match owners.get(key) {
             Some(owners) => owners.iter().any(|owner| {
                 sheets.iter().any(|(sheet, images)| {
-                    owner_sheet_matches(owner, sheet) && images.get(&owner.id).is_some_and(|img| owner_image_matches(owner, img))
+                    owner_sheet_matches(owner, sheet)
+                        && images.get(&owner.id).is_some_and(|imgs| imgs.iter().any(|img| owner_image_matches(owner, img)))
                 })
             }),
             None => pictures.contains(key),
