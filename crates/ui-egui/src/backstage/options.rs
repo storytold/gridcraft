@@ -81,7 +81,7 @@ fn worksheet_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, picked: &m
         let heading = RichText::new(lang.tr("Display options for this worksheet")).font(theme::ui_bold(15.0)).color(t.text);
         let label = ui.label(heading);
         ui.add_space(8.0);
-        craft_ui::ComboBox::from_id_salt("backstage_options_sheet")
+        egui::ComboBox::from_id_salt("backstage_options_sheet")
             .width(160.0)
             .selected_text(sheet.name.as_str())
             .show_ui(ui, |ui| {
