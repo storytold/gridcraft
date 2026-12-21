@@ -516,7 +516,7 @@ mod tests {
     fn picture_preview_rows_keep_literal_equals_text() {
         let ex = r("B2:C5");
         let mut used = false;
-        let rows = json!({"rows": [["=SUM(B2:C3)", "Part"]]});
+        let rows = json!({"rows": [["=SUM(C3:C5)", "Part"]]});
         assert_eq!(relative(&rows, ex, "Sheet1", true, &mut used, None), rows, "preview text is not a formula");
         assert!(!used, "no input reference is consumed");
         let formula = json!({"formula": "=SUM(C3:C5)"});

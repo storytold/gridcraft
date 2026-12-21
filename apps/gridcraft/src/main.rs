@@ -150,6 +150,7 @@ impl LoopbackClient {
     fn agent() -> ureq::Agent {
         ureq::Agent::config_builder()
             .proxy(None)
+            .max_redirects(0)
             .timeout_connect(Some(std::time::Duration::from_secs(15)))
             .timeout_send_request(Some(std::time::Duration::from_secs(30)))
             .timeout_send_body(Some(std::time::Duration::from_secs(60)))
@@ -173,6 +174,9 @@ impl craft_ai_vlm::HttpClient for LoopbackClient {
             ureq::Error::StatusCode(code) => Error::new(format!("HTTP {code}")),
             other => Error::new(other.to_string()),
         })?;
+        if response.status().is_redirection() {
+            return Err(Error::new("the loopback server sent a redirect, which is not followed"));
+        }
         response
             .body_mut()
             .with_config()

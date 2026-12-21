@@ -551,6 +551,9 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
                     if bool_param(p, "approve") != Some(true) {
                         return Err(EngineError::Approve(format!("Run {id} from '{name}'? It {why}{}.", path_note(&params))));
                     }
+                    if id == "data.fromPicture" && crate::file_access::current().is_some() {
+                        return Err(EngineError::Approve("A confined caller cannot approve From Picture; ask the person to press it.".into()));
+                    }
                     s.macro_approvals.insert(key);
                 }
             }
