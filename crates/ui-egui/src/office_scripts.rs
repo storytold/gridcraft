@@ -135,7 +135,7 @@ fn select(app: &mut SheetApp, id: &str) {
     if let Some(record) = app.office_scripts.list.iter().find(|r| r.id == id).cloned() {
         let pane = &mut app.office_scripts;
         pane.selected = Some(record.id.clone());
-        pane.selected_modified = Some(record.modified);
+        pane.selected_modified = Some(record.revision);
         pane.name = record.name.clone();
         pane.code = record.code.clone();
         pane.dirty = false;
@@ -546,7 +546,7 @@ fn save(app: &mut SheetApp) {
             match serde_json::from_value::<ScriptRecord>(saved) {
                 Ok(record) => {
                     app.office_scripts.selected = Some(record.id.clone());
-                    app.office_scripts.selected_modified = Some(record.modified);
+                    app.office_scripts.selected_modified = Some(record.revision);
                     app.office_scripts.name = record.name.clone();
                     app.office_scripts.code = record.code.clone();
                     app.office_scripts.dirty = false;

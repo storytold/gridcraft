@@ -903,7 +903,7 @@ fn export(s: &mut Session, p: &Json) -> Result<Json> {
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.export", "missing `path`"))?;
     let record = read_store(s)?.load(id).map_err(|e| store_error("script.export", e))?;
     if let Some(modified) = revision_param(p, "script.export")?
-        && record.modified != modified
+        && record.revision.max(record.modified) != modified
     {
         return Err(bad("script.export", "the script changed after it was saved; reload it before exporting"));
     }

@@ -21,6 +21,10 @@ pub struct ScriptRecord {
     pub created: u64,
     /// Milliseconds since the Unix epoch.
     pub modified: u64,
+    /// The revision checks compare: the modified time for a JSON record, a content hash for an
+    /// interchange file. Zero on old records, which then use `modified`.
+    #[serde(default)]
+    pub revision: u64,
     /// The `.osts` fields (everything but the body), when the script came from or has been
     /// exported to an Office Scripts file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,7 +38,7 @@ pub struct ScriptRecord {
 impl ScriptRecord {
     /// A record for a new script.
     pub fn new(id: impl Into<String>, name: impl Into<String>, code: impl Into<String>, now: u64) -> Self {
-        ScriptRecord { id: id.into(), name: name.into(), code: code.into(), created: now, modified: now, osts: None, osts_file: false }
+        ScriptRecord { id: id.into(), name: name.into(), code: code.into(), created: now, modified: now, revision: now, osts: None, osts_file: false }
     }
 }
 
@@ -303,13 +307,19 @@ impl ScriptStore {
             // the read, so one byte over the limit is read and then refused.
             let mut bytes = Vec::new();
             let limit = crate::osts::MAX_OSTS_BYTES as u64 + 1;
-            let mut opened = match self.open_at(path) {
+            let opened = match self.open_at(path) {
                 Ok(file) => file,
                 Err(e) => {
                     log::warn!("ignoring unreadable .osts file: {} ({e})", self.root.join(path).display());
                     continue;
                 }
             };
+            let modified = opened
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
             let read = std::io::Read::read_to_end(&mut opened.take(limit), &mut bytes);
             if read.is_err() || bytes.len() > crate::osts::MAX_OSTS_BYTES {
                 log::warn!("ignoring oversized or unreadable .osts file: {}", self.root.join(path).display());
@@ -317,7 +327,7 @@ impl ScriptStore {
             }
             // The revision is a hash of the bytes that were read, so it always describes the body
             // the editor holds; a file changed after this read gets a different revision.
-            let stamp = {
+            let revision = {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 bytes.hash(&mut hasher);
@@ -335,8 +345,9 @@ impl ScriptStore {
                 id,
                 name,
                 code: file.code(),
-                created: stamp,
-                modified: stamp,
+                created: modified,
+                modified,
+                revision,
                 osts: Some(crate::osts::OstsMeta::from_file(&file)),
                 osts_file: true,
             });
@@ -441,7 +452,7 @@ impl ScriptStore {
                     return Err(StoreError::Invalid("the selected script no longer exists; save it under a new name".into()));
                 };
                 if let Some(modified) = expected_modified
-                    && loaded.modified != modified
+                    && loaded.revision.max(loaded.modified) != modified
                 {
                     return Err(StoreError::Invalid("the script changed in another window; reload it before saving".into()));
                 }
@@ -467,6 +478,7 @@ impl ScriptStore {
                 record.name = name.to_string();
                 record.code = code.to_string();
                 record.modified = now.max(record.modified.saturating_add(1));
+                record.revision = record.modified;
                 if meta.is_some() {
                     record.osts = meta;
                 }
@@ -486,6 +498,7 @@ impl ScriptStore {
                 record.name = name.to_string();
                 record.code = code.to_string();
                 record.modified = now.max(record.modified.saturating_add(1));
+                record.revision = record.modified;
                 if meta.is_some() {
                     record.osts = meta.clone();
                 }
@@ -823,7 +836,14 @@ fn open_regular_in(dir: &cap_std::fs::Dir, name: &Path) -> std::io::Result<std::
         options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
         dir.open_with(name, &options)?.into_std()
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let file = {
+        use cap_std::fs::OpenOptionsExt;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).custom_flags(0x0020_0000);
+        dir.open_with(name, &options)?.into_std()
+    };
+    #[cfg(all(not(unix), not(windows)))]
     let file = dir.open(name)?.into_std();
     if !file.metadata()?.file_type().is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
