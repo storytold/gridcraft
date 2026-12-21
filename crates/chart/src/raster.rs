@@ -338,6 +338,12 @@ fn draw_picture(
         if cv.work == 0 {
             return;
         }
+        // Half-open destination bounds: a pixel centre exactly on a shared tile edge belongs to
+        // the right/bottom tile only, so translucent tiles do not composite it twice.
+        let yc = py as f32 + 0.5;
+        if yc < y || yc >= y + h {
+            continue;
+        }
         let spans = if let Some(poly) = clip {
             // One edge test per clip point for this row, charged before any pixel is sampled.
             let cost = poly.len() as u64;
@@ -369,6 +375,10 @@ fn draw_picture(
                 }
             };
             if !inside {
+                continue;
+            }
+            let xc = px as f32 + 0.5;
+            if xc < x || xc >= x + w {
                 continue;
             }
             let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
