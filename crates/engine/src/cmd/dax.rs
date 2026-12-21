@@ -1214,7 +1214,7 @@ fn walk_names_scoped(expr: &Expr, scope: &mut Vec<String>, visit: &mut impl FnMu
                 // reference and stays in the scan.
                 if index == 2
                     && call.name.text.eq_ignore_ascii_case("DATEDIFF")
-                    && matches!(&argument.kind, ExprKind::Name(name) if name.table.is_none() && name.name.style != NameStyle::Bracketed)
+                    && matches!(&argument.kind, ExprKind::Name(name) if name.table.is_none() && name.name.style == NameStyle::Bare)
                 {
                     continue;
                 }
@@ -1427,9 +1427,10 @@ fn delete_measure(s: &mut Session, p: &Json) -> Result<Json> {
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
-    let dependent = dependents(&model, CMD, name)?;
+    let stored = model.measures[index].name.clone();
+    let dependent = dependents(&model, CMD, &stored)?;
     if !dependent.is_empty() {
-        return Err(dangling_reference_error(CMD, "delete", name, &dependent));
+        return Err(dangling_reference_error(CMD, "delete", &stored, &dependent));
     }
     model.measures.remove(index);
     commit(s, CMD, model)

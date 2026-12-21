@@ -724,7 +724,9 @@ impl Writes {
                     }
                     // The restored text must still resolve: another group may have deleted the
                     // table, column or measure it names.
-                    if gridcraft_dax::bind_formula(&candidate, formula).is_err() {
+                    if let Err(error) = gridcraft_dax::bind_formula(&candidate, formula)
+                        && !error.message.to_ascii_lowercase().contains("unknown function")
+                    {
                         let mut wait: Option<u64> = None;
                         for (key, id) in &self.current {
                             if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..)) {

@@ -2441,12 +2441,12 @@ fn read_table(
     // `<i>` per rendered tuple, whose `<x>` entries are the shared-item indexes of the axis fields in
     // the order those fields sit on the axis. Cache order is only the fallback for a pivot with no
     // item list; placeholders for items this cannot read are dropped once the indexes have resolved.
-    let pivot_item_x: Vec<Vec<u32>> = (0..cache.fields.len())
+    let pivot_item_x: Vec<Vec<Option<u32>>> = (0..cache.fields.len())
         .map(|index| {
             pivot_fields
                 .get(index)
                 .and_then(|field| field.child("items"))
-                .map(|items| items.kids("item").filter_map(|item| item.attr_u32("x")).collect())
+                .map(|items| items.kids("item").map(|item| item.attr_u32("x")).collect())
                 .unwrap_or_default()
         })
         .collect();
@@ -2461,7 +2461,7 @@ fn read_table(
                 let value = idx.attr_i64("v").unwrap_or(0).try_into().ok().and_then(|v: usize| {
                     let field = cache.fields.get(position)?;
                     let shared = match pivot_fields.get(position).and_then(|p| p.child("items")) {
-                        Some(_) => *pivot_item_x.get(position)?.get(v)? as usize,
+                        Some(_) => pivot_item_x.get(position)?.get(v).copied().flatten()? as usize,
                         None => v,
                     };
                     field.items.get(shared).cloned().flatten()
