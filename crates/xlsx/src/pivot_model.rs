@@ -2411,7 +2411,7 @@ fn read_table(
     }
     for h in cache.hierarchies.iter().flatten() {
         if h.measure {
-            spec.measures.push(ModelPivotMeasure { table: h.table.clone(), name: h.caption.clone(), formula: String::new(), number_format: None });
+            spec.measures.push(ModelPivotMeasure { table: h.table.clone(), name: h.name.clone(), formula: String::new(), number_format: None });
             continue;
         }
         let entry = tables.entry(h.table.clone()).or_insert_with(|| ModelPivotTable {

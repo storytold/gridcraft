@@ -418,10 +418,13 @@ impl Writes {
     }
 
     /// The blocker for a date mark that a candidate restoration would invalidate.
-    fn date_mark_blocker(&self, change: &Change) -> Blocker {
+    fn date_mark_blocker(&self, change: &Change, table: Option<&str>) -> Blocker {
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
-            if !matches!(key, Key::TableDate(_)) || *id <= change.write {
+            if !matches!(key, Key::TableDate(_))
+                || *id <= change.write
+                || table.is_some_and(|table| !matches!(key, Key::TableDate(name) if name.eq_ignore_ascii_case(table)))
+            {
                 continue;
             }
             if self.is_live(*id) {
@@ -470,7 +473,7 @@ impl Writes {
             let mut probe = model.clone();
             probe.tables[table].rows = rows.clone();
             if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
-                return Some(self.date_mark_blocker(change));
+                return Some(self.date_mark_blocker(change, Some(name)));
             }
         }
         if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
@@ -597,7 +600,7 @@ impl Writes {
                 if let Entity::Model(Some(candidate)) = &change.before
                     && crate::cmd::dax::validate_loaded_date_tables(candidate, metadata).is_err()
                 {
-                    return Some(self.date_mark_blocker(change));
+                    return Some(self.date_mark_blocker(change, None));
                 }
                 None
             }
@@ -608,7 +611,7 @@ impl Writes {
                     return Some(blocker);
                 }
                 if self.table_breaks_date_mark(change, model, metadata) {
-                    return Some(self.date_mark_blocker(change));
+                    return Some(self.date_mark_blocker(change, Some(name)));
                 }
                 self.table_dependency_blocker(change, name, model)
             }
