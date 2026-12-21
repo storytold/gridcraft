@@ -135,10 +135,10 @@ fn fixed_input_to_cell(
 }
 
 /// [`fixed_decimal_entry`] for a cell of `style`: `None` where the style's number format is Text
-/// or a percentage.
+/// or a percentage, by the parsed format, so `0%;-0%;0%;@` counts as a percentage too.
 fn fixed_decimal_for_style(wb: &gridcraft_model::Workbook, style: StyleId, input: &str, places: i32) -> Option<String> {
     let code = wb.styles.get(style).num_fmt.as_str();
-    if code == "@" || code.ends_with('%') {
+    if code == "@" || crate::display::parsed(code).is_percent() {
         return None;
     }
     gridcraft_core::parse::fixed_decimal(input, places)
