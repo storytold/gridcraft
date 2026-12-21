@@ -189,12 +189,15 @@ fn the_setting_is_on_by_default_and_undoes() {
     assert!(!s.doc().unwrap().wb.calc.recalculate_before_save);
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.doc().unwrap().wb.calc.recalculate_before_save);
-    // A GridCraft JSON workbook from before the setting existed opens with it on.
+    // On writes nothing to GridCraft JSON, so the file is the same as before the setting existed,
+    // and such a file opens with it on; off is written and read back.
     let bytes = io::save_bytes(&s.doc().unwrap().wb, "book.json").unwrap();
-    let mut text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("\"recalculate_before_save\": true"));
-    text = text.replace(",\n    \"recalculate_before_save\": true", "");
-    assert!(!text.contains("recalculate_before_save"));
-    let (wb, _) = io::open_bytes("book.json", text.as_bytes()).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("recalculate_before_save"));
+    let (wb, _) = io::open_bytes("book.json", &bytes).unwrap();
     assert!(wb.calc.recalculate_before_save);
+    s.execute("formulas.calculationOptions", json!({"recalculateBeforeSave": false})).unwrap();
+    let bytes = io::save_bytes(&s.doc().unwrap().wb, "book.json").unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("\"recalculate_before_save\": false"));
+    let (wb, _) = io::open_bytes("book.json", &bytes).unwrap();
+    assert!(!wb.calc.recalculate_before_save);
 }

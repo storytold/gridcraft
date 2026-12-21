@@ -66,6 +66,10 @@ fn yes() -> bool {
     true
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 fn default_tab_ratio() -> u32 {
     600
 }
@@ -114,8 +118,9 @@ pub struct CalcSettings {
     #[serde(default)]
     pub r1c1: bool,
     /// Recalculate workbook before saving (`<calcPr calcOnSave>`), on by default: in manual mode a
-    /// save recalculates first, so the file holds current results.
-    #[serde(default = "yes")]
+    /// save recalculates first, so the file holds current results. GridCraft JSON writes it only
+    /// when it is off, so a workbook with it on saves as before the setting existed.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub recalculate_before_save: bool,
     /// The separate LibreOffice reference-string setting. Absent in ordinary Excel workbooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
