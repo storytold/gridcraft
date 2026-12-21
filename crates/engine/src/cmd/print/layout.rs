@@ -231,7 +231,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         // that divided by k, and only the kinds it extrudes reserve it.
         let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
         let reach = depth * 1.1;
-        let (mut gx, mut gy, mut gw, mut gh) = (x0, y0, x1 - x0, y1 - y0);
+        let (gx, gy, gw, gh);
         // Unwrapped text paints past the anchor: the page must keep the measured box.
         if s.format.no_wrap && !s.text.is_empty() {
             let fm = &s.format;
@@ -281,9 +281,9 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         } else if depth > 0.0 && card_kind && !s.text.is_empty() {
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
             let (gdx, gdy) = rotate(depth * 0.35, depth);
-            // Fit-to-page can shrink the render scale, so reserve the rim's maximum (4 pt) rather
-            // than the configured scale's value.
-            let rim = 4.0 / k;
+            // Fit-to-page can shrink the render scale, so reserve the bevel rim's maximum (4 pt)
+            // rather than the configured scale's value; no bevel paints no rim.
+            let rim = if td.format.bevel_top.is_some() { 4.0 / k } else { 0.0 };
             let (rdx, rdy) = rotate(-rim, -1.2 * rim);
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
@@ -291,6 +291,12 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
             gy = py0;
             gw = px1 - px0;
             gh = py1 - py0;
+        } else {
+            // No extrusion reach: keep the measured text/flat bounds gathered above.
+            gx = x0;
+            gy = y0;
+            gw = x1 - x0;
+            gh = y1 - y0;
         }
         let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
         r = Some(r.map_or(ar, |u| u.union(&ar)));

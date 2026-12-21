@@ -291,8 +291,6 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     });
     // An empty WordArt has no run to carry the text-effect evidence; its display name is the
     // distinct marker this writer sets, which an ordinary rectangle does not claim.
-    let empty_text =
-        obj.path(&["txBody"]).is_none_or(|tb| !tb.kids("p").any(|p| p.kids("r").any(|r| r.child("t").is_some_and(|t| !t.text.trim().is_empty()))));
     let named_wordart = obj.path(&["nvSpPr", "cNvPr"]).and_then(|c| c.attr("name")).is_some_and(|n| n.starts_with("WordArt"));
     // Our WordArt marker is the `textNoShape` warp on a rectangle; a filled WordArt whose
     // `txBox` the writer omitted stays WordArt only with text-effect evidence (`a:rPr` outline or
@@ -300,7 +298,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     // with a no-warp warp and 3-D format stays a rectangle.
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
     let word_art = prst == "rect"
-        && ((no_warp && (tx_box_attr.is_some() || none_fill || (sp.child("sp3d").is_some() && (text_effect || (empty_text && named_wordart)))))
+        && ((no_warp && (tx_box_attr.is_some() || none_fill || named_wordart || (sp.child("sp3d").is_some() && text_effect)))
             // Excel's warp-less text effects: a run outline alone cannot tell a text box from
             // WordArt; Excel names the object, and this writer does too, so the display name is
             // the evidence. An ordinary outlined text box keeps its TextBox kind.
@@ -507,9 +505,13 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
     }
     let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
     let backdrop = el.child("backdrop")?;
-    // The schema needs anchor, norm and up: a partial backdrop is invalid, not an empty one.
-    if ["anchor", "norm", "up"].iter().any(|name| backdrop.child(name).is_none()) {
-        return None;
+    // The schema needs anchor, norm and up as leaf elements: a partial backdrop, or one whose
+    // required child would be dropped by the leaf filter, is invalid.
+    for name in ["anchor", "norm", "up"] {
+        match backdrop.child(name) {
+            Some(child) if child.children.is_empty() => {}
+            _ => return None,
+        }
     }
     // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on
     // emission; validate the normalized names, not just the raw text.
