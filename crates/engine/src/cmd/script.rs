@@ -304,7 +304,10 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "discard").unwrap_or(false) {
-        // Abandoning a capture is explicit and never publishes it.
+        // Abandoning a capture is explicit and never publishes it; only its owner may do it.
+        if is_confined() && !s.script_recording_confined {
+            return Err(bad("script.record", "this capture was started by another session; only its owner can discard it"));
+        }
         s.script_recording = None;
         s.script_recording_confined = false;
         return Ok(json!({"recording": false, "discarded": true}));

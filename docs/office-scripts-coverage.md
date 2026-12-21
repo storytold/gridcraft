@@ -4,7 +4,7 @@
 > (names extracted from Microsoft's public ExcelScript reference index, names only) and
 > `crates/script/data/implemented.txt`. Do not edit by hand; run the command.
 
-**155/1932 interface members implemented (8.0%)**, **18/168 interface types with any implemented member** (315 types including enums). 1175 enum values are `not-applicable` (they are type values, not operations). Every `not-yet` member of an interface object throws a typed `notSupported` error naming the class and member.
+**154/1932 interface members implemented (8.0%)**, **17/168 interface types with any implemented member** (315 types including enums). 1175 enum values are `not-applicable` (they are type values, not operations). Every `not-yet` member of an interface object throws a typed `notSupported` error naming the class and member.
 
 Status meanings: **implemented** = a real engine operation backs it; **not-yet** = in the reference, refused with a typed error; **not-applicable** = an enum value, not an operation. Members of the plain data objects the bridge returns (for example `DataValidationRule`) are read as data: a member the object does not carry reads as `undefined`, not as a thrown error.
 
@@ -12,9 +12,9 @@ Status meanings: **implemented** = a real engine operation backs it; **not-yet**
 |---|---|
 | Types in the reference | 315 |
 | Interface types (classes) | 168 |
-| Interface types with implemented members | 18 |
+| Interface types with implemented members | 17 |
 | Interface members | 1932 |
-| Interface members implemented | 155 |
+| Interface members implemented | 154 |
 | Enum values (not-applicable) | 1175 |
 
 ## AggregationFunction (0/0)
@@ -1641,11 +1641,11 @@ _Enum values: not-applicable._
 | `getId` | method | not-yet |
 | `refreshLinks` | method | not-yet |
 
-## ListDataValidation (1/2)
+## ListDataValidation (0/2)
 | Member | Kind | Status |
 |---|---|---|
 | `inCellDropDown` | method | not-yet |
-| `source` | method | implemented |
+| `source` | method | not-yet |
 
 ## LoadToType (0/0)
 _Enum values: not-applicable._

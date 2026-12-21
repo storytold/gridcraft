@@ -131,32 +131,8 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
         "range.setValues" => {
             let range = p.get("range").and_then(Json::as_str)?;
             let values = p.get("values")?.as_array()?;
-            // Captured text carries the recording encoding; `setValues` stores strings as text, so
-            // decode the marker here and emit values that already mean the stored text.
-            let decoded = if values.iter().all(Json::is_array) {
-                Json::Array(
-                    values
-                        .iter()
-                        .map(|row| {
-                            Json::Array(
-                                row.as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .map(|value| match value.as_str() {
-                                        Some(text) if text.starts_with("''") => Json::String(text[1..].to_string()),
-                                        _ => value.clone(),
-                                    })
-                                    .collect(),
-                            )
-                        })
-                        .collect(),
-                )
-            } else {
-                p.get("values")?.clone()
-            };
-            let values = decoded.as_array().unwrap_or(values);
             let literal = js_rows(values)?;
-            let mut call = range_call("Range.setValues", step, range, "values", decoded.clone());
+            let mut call = range_call("Range.setValues", step, range, "values", p.get("values")?.clone());
             // `range.setValues` parses typed text by default (`parse: false` opts out); the replay
             // must do the same, or a recorded "2.500" comes back as text.
             if let Json::Object(map) = &mut call.params {

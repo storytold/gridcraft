@@ -1331,7 +1331,7 @@ fn public_rule(rule: &Json) -> Json {
         _ => "none",
     };
     let section = match key {
-        "list" => json!({"source": rule["formula1"], "inCellDropdown": rule["inCellDropdown"]}),
+        "list" => json!({"source": rule["formula1"], "inCellDropDown": rule["inCellDropdown"]}),
         "custom" => json!({"formula": rule["formula1"]}),
         "none" => Json::Object(Map::new()),
         _ => json!({"operator": rule["operator"], "formula1": rule["formula1"], "formula2": rule["formula2"]}),
