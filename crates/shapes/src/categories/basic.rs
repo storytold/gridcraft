@@ -223,6 +223,20 @@ fn half_frame(w: f32, h: f32) -> Vec<Path> {
     polygon(vec![[0.0, 0.0], [w, 0.0], [w, t], [t, t], [t, h], [0.0, h]])
 }
 
+/// `plaque`: a rectangle whose corners are concave quarter-circle arcs.
+fn plaque(w: f32, h: f32) -> Vec<Path> {
+    let r = (0.16667 * w.min(h)).min(w / 2.0).min(h / 2.0);
+    let mut points = vec![[0.0, r]];
+    points.extend_from_slice(&arc_points(0.0, 0.0, r, r, FRAC_PI_2, 0.0, 8)[1..]);
+    points.push([w - r, 0.0]);
+    points.extend_from_slice(&arc_points(w, 0.0, r, r, PI, 1.5 * PI, 8)[1..]);
+    points.push([w, h - r]);
+    points.extend_from_slice(&arc_points(w, h, r, r, 1.5 * PI, PI, 8)[1..]);
+    points.push([r, h]);
+    points.extend_from_slice(&arc_points(0.0, h, r, r, 0.0, FRAC_PI_2, 8)[1..]);
+    polygon(points)
+}
+
 fn corner(w: f32, h: f32) -> Vec<Path> {
     let t = 0.5 * w.min(h);
     polygon(vec![[0.0, 0.0], [t, 0.0], [t, h - t], [w, h - t], [w, h], [0.0, h]])
@@ -613,7 +627,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::Corner => corner(w, h),
         ShapePreset::DiagStripe => diag_stripe(w, h),
         ShapePreset::Plus => plus(w, h, 0.25 * w.min(h)),
-        ShapePreset::Plaque => rounded_rect(w, h, 0.16667 * w.min(h)),
+        ShapePreset::Plaque => plaque(w, h),
         ShapePreset::PlaqueTabs => plaque_tabs(w, h),
         ShapePreset::SquareTabs => square_tabs(w, h),
         ShapePreset::CornerTabs => corner_tabs(w, h),
