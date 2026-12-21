@@ -240,6 +240,28 @@ struct PendingOwner {
     fingerprint: u64,
 }
 
+/// Updates deferred owner descriptors when an existing sheet is renamed, so a rename followed
+/// by a native JSON reload still finds the owner by its updated name.
+pub fn rename_pending_owner_sheet(wb: &mut Workbook, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    let Some(pending) = wb.ink_pending.as_deref() else { return };
+    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return };
+    let mut changed = false;
+    for owners in deferred.owners.values_mut() {
+        for owner in owners {
+            if owner.sheet == old {
+                owner.sheet = new.to_string();
+                changed = true;
+            }
+        }
+    }
+    if changed && let Ok(json) = serde_json::to_string(&deferred) {
+        wb.ink_pending = Some(std::sync::Arc::from(json));
+    }
+}
+
 fn image_fingerprint(image: &Image) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in image.data.iter() {
@@ -773,9 +795,13 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
         let pictures: std::collections::HashSet<String> =
             wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
         let DeferredInk { traces, ink, mut pressure, owners } = deferred;
+        let sheets: Vec<(&Sheet, std::collections::HashMap<u32, &Image>)> =
+            wb.sheets.iter().map(|sheet| (sheet.as_ref(), sheet.images.iter().map(|img| (img.id, img)).collect())).collect();
         let owner_present = |key: &str| match owners.get(key) {
             Some(owners) => owners.iter().any(|owner| {
-                wb.sheets.iter().any(|sheet| owner_sheet_matches(owner, sheet) && sheet.images.iter().any(|img| owner_image_matches(owner, img)))
+                sheets.iter().any(|(sheet, images)| {
+                    owner_sheet_matches(owner, sheet) && images.get(&owner.id).is_some_and(|img| owner_image_matches(owner, img))
+                })
             }),
             None => pictures.contains(key),
         };

@@ -530,7 +530,11 @@ fn set_first_sheet_name(wb: &mut Workbook, stem: &str) {
         && !clean.eq_ignore_ascii_case("History")
         && let Some(sh) = wb.sheet_mut(0)
     {
-        sh.name = clean;
+        let old = sh.name.clone();
+        sh.name = clean.clone();
+        if old != clean {
+            gridcraft_xlsx::rename_pending_owner_sheet(wb, &old, &clean);
+        }
     }
 }
 

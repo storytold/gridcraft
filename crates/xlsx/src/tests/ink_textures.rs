@@ -792,7 +792,11 @@ fn a_renamed_owner_sheet_keeps_its_deferred_record() {
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
     crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("deferred");
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    let old_name = wb.sheets[0].name.clone();
     Arc::make_mut(&mut wb.sheets[0]).name = "Renamed".into();
+    crate::ink_sheet::rename_pending_owner_sheet(&mut wb, &old_name, "Renamed");
+    let json = serde_json::to_string(&wb).expect("serialises");
+    let wb: Workbook = serde_json::from_str(&json).expect("reloads");
     let bytes = write_xlsx(&wb).expect("writes");
     let (back, _) = read_xlsx(&bytes).expect("reads");
     assert_eq!(back.sheets[0].shapes.len(), 1, "the deferred trace still recovers after a sheet rename");
