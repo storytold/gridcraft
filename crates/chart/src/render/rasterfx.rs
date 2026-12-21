@@ -297,6 +297,11 @@ pub(super) fn coverage(points: &[[f32; 2]], pad: f32) -> Option<Mask> {
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.saturating_mul(h) > MAX_PIXELS {
         return None;
     }
+    // The scan converter stops at its work cap and would return a partially covered mask; refuse
+    // the whole raster so the caller keeps the vector fallback or crisp fill.
+    if (h as u64).saturating_mul(points.len() as u64) > crate::raster::MAX_SCAN_WORK {
+        return None;
+    }
     let local: Vec<[f32; 2]> = points.iter().map(|p| [p[0] - x0, p[1] - y0]).collect();
     let prim = Prim::Polygon { pts: local, fill: [255, 255, 255, 255], stroke: None };
     let buf = crate::rasterize(std::slice::from_ref(&prim), w as u32, h as u32, [0, 0, 0, 0]);
@@ -371,6 +376,17 @@ mod tests {
         let mut alpha = vec![0.0; size * size];
         alpha[at * size + at] = 1.0;
         Mask { x: 0.0, y: 0.0, w: size, h: size, alpha }
+    }
+
+    #[test]
+    fn an_over_work_coverage_is_refused_instead_of_partial() {
+        let points: Vec<[f32; 2]> = (0..70_000)
+            .map(|i| {
+                let x = i as f32 / 70_000.0 * 4_000.0;
+                [x, if i % 2 == 0 { 0.0 } else { 4_000.0 }]
+            })
+            .collect();
+        assert!(coverage(&points, 0.0).is_none(), "a partial scan must not become a filter mask");
     }
 
     #[test]

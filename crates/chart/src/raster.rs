@@ -15,7 +15,7 @@ const SUB: usize = 4;
 /// caller can still pass enough geometry to keep the rasteriser busy for minutes on a small
 /// image; once the allowance is spent the remaining fills are skipped. 2^28 is about a second,
 /// far beyond any chart.
-const MAX_SCAN_WORK: u64 = 1 << 28;
+pub(crate) const MAX_SCAN_WORK: u64 = 1 << 28;
 /// Most points one filled path may have: more is skipped before any edge is built. Chart
 /// renderers cap and decimate their paths far below this; it only bounds direct callers.
 const MAX_FILL_POINTS: usize = 1 << 22;
