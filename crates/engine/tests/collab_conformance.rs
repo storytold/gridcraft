@@ -22,8 +22,56 @@ use gridcraft_engine::model::Workbook;
 use gridcraft_engine::plugin::push::{Incoming, Pushed};
 use gridcraft_engine::{Session, collab};
 use serde_json::{Value as Json, json};
+use sha2::Digest;
 
 const TRANSPORT: &str = "org.craft.conformance";
+/// The craft-collab revision these transcripts were taken from.
+const CORPUS_REV: &str = "f42608e598f2274055adcfdab43b4d660a3b7438";
+/// SHA-256 of each `gridcraft-1-*.jsonl` transcript at [`CORPUS_REV`].
+const CORPUS_SHA256: &[(&str, &str)] = &[
+    ("gridcraft-1-chat-share.jsonl", "33470bc5d98c57376ee83fb56cb14c74af126ad43482999ee90eb7b0b05d21ea"),
+    ("gridcraft-1-chat.jsonl", "1d97c5a22e49709c0a730a9f4a7bcff274ec2f55b3643e0777e4fc4977496072"),
+    ("gridcraft-1-encrypted.jsonl", "e3eb1b199b36603a5d999e8010f4505956c9c1f7ae4c9025615182fc8ecef470"),
+    ("gridcraft-1-join.jsonl", "32dd7836a226a2fa5aff32bb8e45a784e9409e833c701c59af6af0bcbc4e64f7"),
+    ("gridcraft-1-offline.jsonl", "4f0a808ca10cc41c1f2d47777856ab2322fb3264785af735af9d973cff21bbb4"),
+    ("gridcraft-1-robustness.jsonl", "11cc177fea96db23fce92d76a5afd3c396990402b85ca7463d3388213bdcde22"),
+    ("gridcraft-1-share.jsonl", "a7ad3f81d56ba77cdd7bd83637d2b37e0bf3d403ec2477c80e4895ab95b2fd59"),
+];
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The pinned corpus: same revision when its checkout has `.git`, and pinned file hashes
+/// always. An exported corpus without `.git` is judged by its transcript hashes alone.
+fn verify_corpus(dir: &PathBuf, files: &[PathBuf]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for file in files {
+        let name = file.file_name().and_then(|n| n.to_str()).ok_or("a conformance transcript has no name")?;
+        let want =
+            CORPUS_SHA256.iter().find(|(n, _)| *n == name).map(|(_, h)| *h).ok_or_else(|| format!("unpinned conformance transcript {name}"))?;
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let got = hex(&sha2::Sha256::digest(&bytes));
+        if got != want {
+            return Err(format!("{}: SHA-256 {got}, pinned {want} (corpus {CORPUS_REV})", file.display()));
+        }
+        seen.insert(name.to_string());
+    }
+    for (name, _) in CORPUS_SHA256 {
+        if !seen.contains(*name) {
+            return Err(format!("the pinned conformance transcript {name} is missing"));
+        }
+    }
+    let repo = dir.parent().unwrap_or(dir);
+    if repo.join(".git").exists() {
+        let out = std::process::Command::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output();
+        let rev = out.ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string());
+        if rev.as_deref() != Some(CORPUS_REV) {
+            return Err(format!("craft-collab is at {}, pinned {CORPUS_REV}", rev.unwrap_or_else(|| "an unknown revision".into())));
+        }
+    }
+    Ok(())
+}
 
 fn transcripts() -> Result<Option<Vec<PathBuf>>, String> {
     let explicit = std::env::var_os("CRAFT_COLLAB_DIR").is_some();
@@ -45,7 +93,11 @@ fn transcripts() -> Result<Option<Vec<PathBuf>>, String> {
     if explicit && files.is_empty() {
         return Err(format!("CRAFT_COLLAB_DIR selected {} but it has no conformance transcripts", dir.display()));
     }
-    Ok((!files.is_empty()).then_some(files))
+    if files.is_empty() {
+        return Ok(None);
+    }
+    verify_corpus(&dir, &files)?;
+    Ok(Some(files))
 }
 
 /// Pattern matching of `out` and `chat` lines: `$any`, `$b64`, `$int`, `$absent`, and any other
