@@ -310,6 +310,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         let _ = write_store(s)?;
         if s.script_recording.is_none() {
             s.script_recording = Some(s.journal.len());
+            s.script_recording_confined = is_confined();
         }
         return Ok(json!({"recording": true}));
     }
@@ -318,6 +319,9 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(start) = s.script_recording else {
         return Ok(json!({"recording": false}));
     };
+    if is_confined() && !s.script_recording_confined {
+        return Err(bad("script.record", "this capture was started by another session; only its owner can finish it"));
+    }
 
     let store = write_store(s)?;
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
@@ -398,6 +402,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         }
     };
     s.script_recording = None;
+    s.script_recording_confined = false;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
@@ -795,6 +800,17 @@ fn validation_info(s: &mut Session, p: &Json) -> Result<Json> {
     }))
 }
 
+fn is_confined() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::file_access::confined()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 fn folder(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(path) = super::str_param(p, "path") else {
         return Ok(json!({
@@ -814,9 +830,11 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
                     .map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
             }
         }
-        s.prefs.scripts_dir = None;
+        if !is_confined() {
+            s.prefs.scripts_dir = None;
+        }
         s.scripts_dir = s.scripts_dir_default.clone();
-        return Ok(json!({"folder": s.scripts_dir, "default": s.scripts_dir_default, "custom": false}));
+        return Ok(json!({"folder": s.scripts_dir, "default": s.scripts_dir_default, "custom": !is_confined() && s.prefs.scripts_dir.is_some()}));
     }
     let path = std::path::Path::new(path);
     if !path.is_absolute() {
@@ -830,7 +848,11 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
     // removed before returning, and a script's own save is the real write.
     crate::file_access::write_probe(path).map_err(|e| bad("script.folder", format!("the folder is not writable: {e}")))?;
     s.scripts_dir = Some(text.clone());
-    s.prefs.scripts_dir = Some(text.clone());
+    // A confined caller has authority inside its grant, not authority to persist a change to the
+    // local user's library preference.
+    if !is_confined() {
+        s.prefs.scripts_dir = Some(text.clone());
+    }
     Ok(json!({"folder": text, "default": s.scripts_dir_default, "custom": true}))
 }
 

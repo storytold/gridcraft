@@ -557,6 +557,9 @@ pub struct Session {
     pub scripts_dir_default: Option<String>,
     /// Journal position where `script.record` started recording into an Office Script.
     pub script_recording: Option<usize>,
+    /// Whether the live capture was started in a confined session, so another confined caller
+    /// cannot finish and publish the local user's recording.
+    pub script_recording_confined: bool,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a
     /// recording uses it so a later insert or delete cannot move the sheet a step means.
     pub(crate) sheet_names: Vec<Option<String>>,
