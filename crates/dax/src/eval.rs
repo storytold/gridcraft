@@ -905,10 +905,10 @@ impl<'a> Evaluator<'a> {
                 let after = self.parent_scratch_attempt_snapshot();
                 let rebuilt_maps = after.builds.saturating_sub(before.builds) as usize;
                 let reconstructions = after.reconstructions.saturating_sub(before.reconstructions) as usize;
+                if had_saved && saved_degraded && reconstructions > 0 {
+                    *retries = retries.saturating_add(reconstructions).min(limit);
+                }
                 if after.hits <= before.hits {
-                    if had_saved && saved_degraded && reconstructions > 0 {
-                        *retries = retries.saturating_add(reconstructions).min(limit);
-                    }
                     let recovered = attempt > 0 && outcome.is_ok();
                     let retain = recovered || (had_saved && rebuilt_maps > 0 && outcome.is_ok());
                     let touches = if retain { after.touches } else { Vec::new() };
@@ -922,9 +922,6 @@ impl<'a> Evaluator<'a> {
                     && after.refused == before.refused
                     && after.touches == saved_touches;
                 if attempt == 0 && had_saved && same_working_set && outcome.is_ok() {
-                    if saved_degraded && reconstructions > 0 {
-                        *retries = retries.saturating_add(reconstructions).min(limit);
-                    }
                     break 'eval (outcome, true, false, after.touches);
                 }
                 if before.clean {
@@ -934,11 +931,7 @@ impl<'a> Evaluator<'a> {
                     break 'eval (outcome, established, false, touches);
                 }
                 if *retries >= limit {
-                    let result = match outcome {
-                        Ok(_) => Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")),
-                        Err(error) => Err(error),
-                    };
-                    break 'eval (result, false, false, Vec::new());
+                    break 'eval (outcome, false, false, Vec::new());
                 }
                 *retries += 1;
                 self.reset_parent_scratch();
