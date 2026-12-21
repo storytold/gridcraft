@@ -382,6 +382,7 @@ fn check_inner(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     let mut fresh = cached.clone();
     let mut calc = Calc::new();
     let absolute = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+    gridcraft_engine::cmd::plugins::emit_opened_before_calc(&absolute, &absolute);
     let doc = gridcraft_engine::calc::external::CallingDocument {
         path: Some(absolute.clone()),
         name: std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string(),

@@ -367,6 +367,8 @@ struct Enc {
     style: Option<String>,
     /// A legacy array formula's bottom-right cell, `<rowId>:<colId>`.
     array: Option<String>,
+    /// A formula read from a file that marks it as a dynamic-array formula.
+    dynamic: bool,
 }
 
 fn key_of(r: &str, c: &str) -> String {
@@ -856,7 +858,7 @@ impl Replica {
                 && self.ensure_line(txn, &sheet.root, &sheet.cols_arr, &mut sheet.ids.cols, a.end.col, MAX_COLS);
             ok.then(|| Some(key_of(sheet.ids.rows.id(a.end.row)?, sheet.ids.cols.id(a.end.col)?))).flatten()
         });
-        Enc { input: input::encode(cell), style, array }
+        Enc { input: input::encode(cell), style, array, dynamic: cell.formula.as_ref().is_some_and(|f| f.dynamic) }
     }
 
     fn cached_style_key(&mut self, txn: &mut TransactionMut, wb: &Workbook, id: StyleId) -> Option<String> {
@@ -869,8 +871,13 @@ impl Replica {
     }
 
     /// The encoding of a cell without writing anything (comparison only): input and style.
-    fn compare_key<'a>(wb: &'a Workbook, cell: &Cell) -> (String, &'a Style, Option<RangeRef>) {
-        (input::encode(cell), wb.styles.get(cell.style), cell.formula.as_ref().and_then(|f| f.array))
+    fn compare_key<'a>(wb: &'a Workbook, cell: &Cell) -> (String, &'a Style, Option<RangeRef>, bool) {
+        (
+            input::encode(cell),
+            wb.styles.get(cell.style),
+            cell.formula.as_ref().and_then(|f| f.array),
+            cell.formula.as_ref().is_some_and(|f| f.dynamic),
+        )
     }
 
     fn write_cell(txn: &mut TransactionMut, cells: &MapRef, key: &str, enc: &Enc) {
@@ -890,6 +897,11 @@ impl Replica {
                     _ => {}
                 }
             }
+            if enc.dynamic {
+                m.insert(txn, "dynamic", true);
+            } else if m.contains_key(txn, "dynamic") {
+                m.remove(txn, "dynamic");
+            }
             return;
         }
         let mut fields: Vec<(&str, In)> = vec![("input", In::Any(Any::from(enc.input.as_str())))];
@@ -898,6 +910,9 @@ impl Replica {
         }
         if let Some(a) = &enc.array {
             fields.push(("array", In::Any(Any::from(a.as_str()))));
+        }
+        if enc.dynamic {
+            fields.push(("dynamic", In::Any(Any::from(true))));
         }
         cells.insert(txn, key, MapPrelim::from_iter(fields));
     }
@@ -1769,6 +1784,11 @@ impl Replica {
             Input::Value(v) => Cell { value: v, formula: None, style, py: None },
             Input::Formula(f) => Cell { value: gridcraft_core::Value::Empty, formula: Some(Arc::new(Formula::new(&f))), style, py: None },
         };
+        if matches!(m.get(txn, "dynamic"), Some(Out::Any(Any::Bool(true))))
+            && let Some(f) = cell.formula.as_mut()
+        {
+            Arc::make_mut(f).dynamic = true;
+        }
         if let Some(a) = out_str(m.get(txn, "array"))
             && let Some(f) = cell.formula.as_mut()
             && let Some((r, c)) = a.split_once(':')

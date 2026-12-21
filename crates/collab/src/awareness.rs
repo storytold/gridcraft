@@ -165,7 +165,8 @@ impl Awareness {
     pub fn prune(&mut self, now: u64) -> bool {
         let before = self.peers.len() + self.departures.len();
         self.peers.retain(|_, p| p.state.is_some() && now.saturating_sub(p.seen) < TIMEOUT_MS);
-        self.departures.retain(|_, (_, seen)| now.saturating_sub(*seen) < TIMEOUT_MS);
+        // A departure's clock is kept for good: a delayed older presence must never resurrect
+        // the peer. The map is bounded by the number of peers ever seen, not by time.
         before != self.peers.len() + self.departures.len()
     }
 
