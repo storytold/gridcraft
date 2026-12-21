@@ -747,6 +747,15 @@ pub(crate) fn from_dml_chart(
         (Some(root), Some(plot)) => read_format(root, plot, &series, pictures, &primary_axes, primary_kind),
         _ => Default::default(),
     };
+    // A point can enable its own label even when every group flag is off; the master switch must
+    // stay on so the reader keeps and the renderer draws that override.
+    let point_labels = format.data_label_options.as_ref().is_some_and(|options| {
+        options.points.values().any(|point| {
+            [point.show_value, point.show_series_name, point.show_category_name, point.show_percentage, point.show_legend_key]
+                .into_iter()
+                .any(|flag| flag == Some(true))
+        })
+    });
     let mut ch = Chart {
         id: 0,
         kind: first_kind,
@@ -754,7 +763,7 @@ pub(crate) fn from_dml_chart(
         title,
         series,
         legend,
-        data_labels: dc.data_labels || series_labels || plot.is_some_and(native_data_labels),
+        data_labels: dc.data_labels || series_labels || point_labels || plot.is_some_and(native_data_labels),
         data_table: dc.data_table.map(|t| ChartDataTable {
             show_keys: t.show_keys,
             horizontal_border: t.horizontal_border,

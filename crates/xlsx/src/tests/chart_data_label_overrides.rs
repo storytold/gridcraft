@@ -365,3 +365,14 @@ fn a_combo_group_point_label_stays_with_its_member_series() {
         "the group point deletion is not promoted to the chart-wide map"
     );
 }
+
+#[test]
+fn a_point_only_label_override_keeps_the_master_switch_on() {
+    let mut ch = chart();
+    ch.data_labels = false;
+    ch.format.data_label_options = Some(with_points(1, ChartPointLabels { show_value: Some(true), ..Default::default() }));
+    let xml = written(&ch);
+    let back = read(&xml);
+    assert!(back.data_labels, "the point override must keep the master switch on");
+    assert_eq!(back.format.data_label_options.and_then(|o| o.points.get(&1).and_then(|p| p.show_value)), Some(true));
+}
