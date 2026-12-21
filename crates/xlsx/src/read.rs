@@ -429,6 +429,13 @@ fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
     }
 }
 
+/// Header and footer pictures become the sheet's own (#1257).
+fn take_hf_pictures(cx: &mut Ctx<'_>, sheet: &mut Sheet, name: &str) {
+    if !crate::hf_pictures::take_into(sheet) {
+        cx.warn(format!("sheet \"{name}\": pictures in the header and footer could not be read; they are kept for saving as they are, but not shown, printed or edited"));
+    }
+}
+
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
@@ -570,6 +577,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
+        take_hf_pictures(&mut cx, &mut sheet, &name);
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         kept.charts(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
