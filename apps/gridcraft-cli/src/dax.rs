@@ -517,7 +517,8 @@ fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::f
 #[cfg(all(unix, not(target_os = "linux")))]
 fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::{Mode, OFlags, open};
-    Ok(open(directory, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
+    let flags = OFlags::from_bits_truncate((libc::O_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u32);
+    Ok(open(directory, flags, Mode::empty())?)
 }
 
 /// Creates and opens a private 0700 staging directory inside the pinned parent, returning
@@ -860,8 +861,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     }
     #[cfg(unix)]
     {
-        use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
-        use std::os::unix::fs::MetadataExt;
+        use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
         let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
         if existing.is_some() {
             return Err(format!(
@@ -892,7 +892,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
             discard();
             return Err(format!("can't write {path}: {error}"));
         }
-        let ours = file.metadata().map_err(|error| {
+        let ours = fstat(&file).map_err(|error| {
             discard();
             format!("can't write {path}: {error}")
         })?;
@@ -903,10 +903,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
                 return Err(format!("can't write {path}: {error}"));
             }
         };
-        if named.st_mode & 0o170000 != 0o100000
-            || u64::try_from(named.st_dev).ok() != Some(ours.dev())
-            || u64::try_from(named.st_ino).ok() != Some(ours.ino())
-        {
+        if named.st_mode & 0o170000 != 0o100000 || named.st_dev != ours.st_dev || named.st_ino != ours.st_ino {
             discard();
             return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
         }
@@ -1549,6 +1546,23 @@ mod tests {
         let path = directory.join("book.xlsx");
         std::fs::write(&path, b"old")?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300))?;
+        let result = write_atomically(path.to_str().ok_or("path is not UTF-8")?, b"new");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+        assert_eq!(result, Ok(()));
+        assert_eq!(std::fs::read(&path)?, b"new");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn fresh_output_in_a_write_only_parent_works_on_non_linux_unix() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-writeonly-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("book.xlsx");
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300))?;
         let result = write_atomically(path.to_str().ok_or("path is not UTF-8")?, b"new");
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;

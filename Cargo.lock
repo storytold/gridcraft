@@ -3021,6 +3021,7 @@ dependencies = [
  "gridcraft-mcp",
  "gridcraft-sandbox",
  "gridcraft-xlsx",
+ "libc",
  "log",
  "quick-xml 0.42.0",
  "rustix 1.1.6",
