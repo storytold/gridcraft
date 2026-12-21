@@ -380,7 +380,9 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             c.gridlines = v;
         }
         if let Some(v) = u32_param(p, "style") {
-            c.style = v.clamp(1, 16);
+            // Legacy XLSX chart style IDs extend through 48. Preserve an explicitly requested
+            // supported ID even though GridCraft does not render Excel's full style catalogue.
+            c.style = v.clamp(1, 48);
         }
         if let Some(v) = u32_param(p, "holeSize") {
             c.hole_size = v.clamp(10, 90) as u8;
