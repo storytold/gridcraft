@@ -977,7 +977,9 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         // model-derived columns filter the group, never a derived column that happens to share a
         // model column's name.
         let mut group_filters = ctx.filters.clone();
-        apply_table_values(ev, &table, &mut group_filters, None, false)?;
+        group_filters.mark_inherited();
+        let inherited = group_filters.clone();
+        apply_table_values(ev, &table, &mut group_filters, Some(&inherited), false)?;
         let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
@@ -1553,42 +1555,54 @@ impl LineageBase {
     fn matching(&self, sets: &[(usize, usize, BTreeSet<ScalarKey>)], tuple: Option<&Vec<crate::eval::TupleGroup>>) -> Vec<Vec<Scalar>> {
         // Probe the union of every bucket of one complete predicate (all keys of a set, or every
         // tuple value of one tuple column) and check the remaining predicates on those rows only.
-        // Probing a single key of a multi-key set would drop the rows matching its siblings.
-        let mut best: Option<Vec<usize>> = None;
-        let mut consider = |rows: Vec<usize>| {
-            if best.as_ref().is_none_or(|known| rows.len() < known.len()) {
-                best = Some(rows);
-            }
-        };
+        // Compare predicate sizes before copying any bucket, so a small predicate is not forced to
+        // copy a huge sibling predicate's rows first.
+        enum Probe<'a> {
+            Keys(usize, &'a BTreeSet<ScalarKey>),
+            Tuple(usize, BTreeSet<ScalarKey>),
+        }
+        let mut best: Option<(usize, Probe)> = None;
         for (_, column, keys) in sets.iter().filter(|(table, _, _)| *table == self.lineage) {
             let index = self.column_index(*column);
-            let mut rows = Vec::new();
-            for key in keys {
-                if let Some(bucket) = index.get(key) {
-                    rows.extend_from_slice(bucket);
-                }
+            let size: usize = keys.iter().map(|key| index.get(key).map_or(0, Vec::len)).sum();
+            if best.as_ref().is_none_or(|(known, _)| size < *known) {
+                best = Some((size, Probe::Keys(*column, keys)));
             }
-            consider(rows);
         }
         if let Some(groups) = tuple {
             for group in groups {
                 for (offset, &column) in group.columns.iter().enumerate() {
                     let allowed: BTreeSet<ScalarKey> = group.rows.iter().filter_map(|row| row.get(offset).cloned()).collect();
                     let index = self.column_index(column);
-                    let mut rows = Vec::new();
-                    for key in &allowed {
-                        if let Some(bucket) = index.get(key) {
-                            rows.extend_from_slice(bucket);
-                        }
+                    let size: usize = allowed.iter().map(|key| index.get(key).map_or(0, Vec::len)).sum();
+                    if best.as_ref().is_none_or(|(known, _)| size < *known) {
+                        best = Some((size, Probe::Tuple(column, allowed)));
                     }
-                    consider(rows);
                 }
             }
         }
         let candidates: Vec<usize> = match best {
-            Some(rows) => rows,
-            // A set on another table, or no value at all, leaves nothing to probe.
             None => (0..self.rows.rows.len()).collect(),
+            Some((_, Probe::Keys(column, keys))) => {
+                let index = self.column_index(column);
+                let mut rows = Vec::new();
+                for key in keys {
+                    if let Some(bucket) = index.get(key) {
+                        rows.extend_from_slice(bucket);
+                    }
+                }
+                rows
+            }
+            Some((_, Probe::Tuple(column, allowed))) => {
+                let index = self.column_index(column);
+                let mut rows = Vec::new();
+                for key in &allowed {
+                    if let Some(bucket) = index.get(key) {
+                        rows.extend_from_slice(bucket);
+                    }
+                }
+                rows
+            }
         };
         candidates
             .into_iter()
@@ -2976,5 +2990,27 @@ mod tests {
         let sets = vec![(0_usize, 0_usize, keys)];
         let matched = base.matching(&sets, None);
         assert_eq!(matched, vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]]);
+    }
+
+    #[test]
+    fn matching_selects_the_smallest_predicate_and_keeps_its_alternatives() {
+        let rows = TableValue::new(
+            vec![TableColumn { name: "A".into() }, TableColumn { name: "B".into() }],
+            vec![
+                vec![Scalar::Integer(1), Scalar::Integer(1)],
+                vec![Scalar::Integer(2), Scalar::Integer(2)],
+                vec![Scalar::Integer(3), Scalar::Integer(3)],
+            ],
+        );
+        let base = LineageBase { lineage: 0, rows, index: RefCell::new(BTreeMap::new()) };
+        let wide: BTreeSet<ScalarKey> = [1, 2, 3].into_iter().map(|value| folded_key(&ScalarKey::Integer(value))).collect();
+        let sets = vec![(0_usize, 0_usize, wide)];
+        let tuple = vec![crate::eval::TupleGroup {
+            columns: vec![1],
+            rows: std::sync::Arc::new(vec![vec![folded_key(&ScalarKey::Integer(2))], vec![folded_key(&ScalarKey::Integer(3))]].into_iter().collect()),
+            inherited: true,
+        }];
+        let matched = base.matching(&sets, Some(&tuple));
+        assert_eq!(matched, vec![vec![Scalar::Integer(2), Scalar::Integer(2)], vec![Scalar::Integer(3), Scalar::Integer(3)]]);
     }
 }

@@ -1438,7 +1438,20 @@ fn ln_one_plus_square_ratio(t: f64, freedom: f64) -> f64 {
 
 fn t_pdf(t: f64, freedom: f64) -> f64 {
     let log_ratio = ln_one_plus_square_ratio(t, freedom);
-    (ln_gamma((freedom + 1.0) / 2.0) - ln_gamma(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * log_ratio).exp()
+    (ln_gamma_half_ratio(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * log_ratio).exp()
+}
+
+/// `ln Γ(x + 1/2) - ln Γ(x)`, using the Stirling expansion for large `x` where subtracting two
+/// huge log-gamma values would lose the small difference.
+fn ln_gamma_half_ratio(x: f64) -> f64 {
+    if x >= 1.0e4 {
+        let inverse = 1.0 / x;
+        let squared = inverse * inverse;
+        let fourth = squared * squared;
+        0.5 * x.ln() - inverse / 8.0 + inverse * squared / 192.0 - inverse * fourth / 640.0 + 17.0 * inverse * fourth * squared / 14336.0
+    } else {
+        ln_gamma(x + 0.5) - ln_gamma(x)
+    }
 }
 
 /// Natural logarithm of `P(T > t)` for `t > 0`. When the tail itself underflows to zero, the

@@ -809,6 +809,14 @@ mod inner {
     }
 
     #[test]
+    fn aggregate_only_summarize_replaces_the_inherited_filter() {
+        let aggregate =
+            eval_table("CALCULATETABLE(SUMMARIZE(FILTER(ALL(Sales), Sales[Region] = \"West\"), \"N\", COUNTROWS(Sales)), Sales[Region] = \"East\")")
+                .expect("aggregate-only summarize");
+        assert_eq!(aggregate.rows, vec![vec![int(1)]]);
+    }
+
+    #[test]
     fn topnperlevel_validates_its_arguments() {
         assert!(scalar_error("TOPNPERLEVEL(2, Items, Levels, Nodes, Bounds)").contains("expects 6"));
         assert!(error("TOPNPERLEVEL(2, Items, Levels, Nodes, Bounds, \"Rank\")").contains("already exists"));

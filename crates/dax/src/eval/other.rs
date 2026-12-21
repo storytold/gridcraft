@@ -568,7 +568,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         // inside a measure `ctx.filters` pins the current row, and inside SUMMARIZECOLUMNS it holds
         // the group's own value, so ranking over it would answer 1 everywhere.
         let selection = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
-        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &spec.match_by, selection);
+        table = default_relation(ev, relation_table, &spec.order, &spec.partition, selection);
     }
 
     let mut order = spec.order;
@@ -683,7 +683,6 @@ fn default_relation<'a>(
     relation_table: usize,
     order: &[OrderKey<'a>],
     partition: &[&'a BoundExpr],
-    match_by: &[&'a BoundExpr],
     filters: &FilterContext,
 ) -> TableValue {
     let mut projected: Vec<usize> = Vec::new();
@@ -700,18 +699,6 @@ fn default_relation<'a>(
         }
     }
     for expr in partition {
-        match column_reference(expr) {
-            Some((table, column)) if table == relation_table => {
-                if !projected.contains(&column) {
-                    projected.push(column);
-                }
-            }
-            _ => return ev.table(relation_table, filters),
-        }
-    }
-    // A `MATCHBY` column identifies the current row, so the default relation keeps it: a
-    // relation without it could never identify the row and the rank would be blank.
-    for expr in match_by {
         match column_reference(expr) {
             Some((table, column)) if table == relation_table => {
                 if !projected.contains(&column) {
@@ -859,6 +846,7 @@ fn current_row_index(
     } else if relation_frame.is_some() {
         // Resolve each MATCHBY/PARTITIONBY column from the innermost frame that contains it, so
         // an inner mixed frame holding a different column of the relation hides no outer value.
+        let mut missing_match = false;
         for expr in match_by {
             let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
             if match_table != relation_table {
@@ -870,6 +858,9 @@ fn current_row_index(
                 .rev()
                 .find_map(|frame| frame.get_in(relation_table, column).cloned())
                 .ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+            if relation_model_position(ev, table, relation_table, column).is_none() {
+                missing_match = true;
+            }
             wanted.push((column, value));
         }
         for expr in partition {
@@ -887,6 +878,18 @@ fn current_row_index(
                 .find_map(|frame| frame.get_in(relation_table, column).cloned())
                 .ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
             wanted.push((column, value));
+        }
+        if missing_match {
+            // The default relation omits MATCHBY columns, so an absent match column cannot be
+            // compared against its rows: identify the current row by the relation's own columns.
+            wanted.clear();
+            if let Some(model_table) = ev.model().tables.get(relation_table) {
+                for column in 0..model_table.columns.len() {
+                    if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(relation_table, column).cloned()) {
+                        wanted.push((column, value));
+                    }
+                }
+            }
         }
     } else {
         for (&(table_index, column), values) in &ctx.filters.filters {
@@ -907,16 +910,7 @@ fn current_row_index(
     // translates by name.
     let wanted: Vec<(usize, Scalar)> = wanted
         .into_iter()
-        .filter_map(|(column, value)| {
-            if let Some(position) = (0..table.columns.len()).find(|position| table.column_origin(*position) == Some((relation_table, column))) {
-                return Some((position, value));
-            }
-            if table.lineage != Some(relation_table) {
-                return None;
-            }
-            let name = ev.model().tables.get(relation_table)?.columns.get(column)?.name.as_str();
-            table.column_index(name).map(|position| (position, value))
-        })
+        .filter_map(|(column, value)| relation_model_position(ev, table, relation_table, column).map(|position| (position, value)))
         .collect();
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);
@@ -930,6 +924,18 @@ fn current_row_index(
     let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
     let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();
     Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(first) })
+}
+
+/// The relation position of a model column, or `None` when the relation does not carry it.
+fn relation_model_position(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, column: usize) -> Option<usize> {
+    if let Some(position) = (0..table.columns.len()).find(|&position| table.column_origin(position) == Some((relation_table, column))) {
+        return Some(position);
+    }
+    if table.origins.iter().any(Option::is_some) || table.lineage != Some(relation_table) {
+        return None;
+    }
+    let name = ev.model().tables.get(relation_table)?.columns.get(column)?.name.as_str();
+    table.column_index(name)
 }
 
 /// Identity of a `MATCHBY`/`PARTITIONBY` value: the same exact folded key `compare_partition`

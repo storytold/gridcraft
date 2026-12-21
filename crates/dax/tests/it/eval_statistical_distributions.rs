@@ -254,6 +254,7 @@ mod inner {
         close(number("EXPON.DIST(0, 10, TRUE)"), 0.0);
         let density = number("EXPON.DIST(7.5e-298, 1e300, FALSE)");
         assert!(density.is_finite() && (density / 1.90168e-26 - 1.0).abs() < 1e-3, "density = {density}");
+        close(number("T.DIST(0, 1e16, FALSE)"), 0.398_942_280_401_432_7);
 
         close(number("POISSON.DIST(2, 5, TRUE)"), 0.124_652_019_483_081_08);
         close(number("POISSON.DIST(2, 5, FALSE)"), 0.084_224_337_488_568_32);

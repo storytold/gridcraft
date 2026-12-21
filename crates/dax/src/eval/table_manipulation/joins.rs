@@ -785,8 +785,10 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
         point_rows.push(Some(AxisPoint { row: row_index, axis, measure }));
     }
 
-    // Partition the points by the dynamic series, in first-seen order.
+    // Partition the points by the dynamic series, in first-seen order, with a key index so
+    // grouping is linear rather than scanning every earlier series for each point.
     let mut groups: Vec<(ScalarKey, Vec<AxisPoint>)> = Vec::new();
+    let mut group_positions: BTreeMap<ScalarKey, usize> = BTreeMap::new();
     for (row_index, point) in point_rows.into_iter().enumerate() {
         let Some(point) = point else { continue };
         let key = match dynamic_series {
@@ -795,9 +797,11 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
             }
             None => ScalarKey::Blank,
         };
-        match groups.iter_mut().find(|(candidate, _)| *candidate == key) {
-            Some((_, points)) => points.push(point),
-            None => groups.push((key, vec![point])),
+        if let Some(&position) = group_positions.get(&key) {
+            groups[position].1.push(point);
+        } else {
+            group_positions.insert(key.clone(), groups.len());
+            groups.push((key, vec![point]));
         }
     }
     if criteria == "ALPHABETICAL" {

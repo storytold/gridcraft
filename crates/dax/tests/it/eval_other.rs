@@ -982,6 +982,13 @@ mod inner {
     }
 
     #[test]
+    fn rank_matchby_does_not_widen_the_default_relation() {
+        // The default relation keeps the ORDERBY grain: amounts 10,20,30,40, so the two
+        // Amount=20 rows tie and Amount=40 gets SKIP rank 4, not 5 (sum 1+3+2+4+2 = 12).
+        assert_eq!(scalar("SUMX(Sales, RANK(SKIP, ORDERBY(Sales[Amount]), MATCHBY(Sales[Quantity])))"), Scalar::Decimal(12.0));
+    }
+
+    #[test]
     fn sampling_bounds_rejected_overlap_queries() {
         let mut model = model();
         let mut rows = vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Blank]];
