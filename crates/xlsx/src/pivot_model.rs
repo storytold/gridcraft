@@ -1288,7 +1288,7 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         .0;
     let name_end = text.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
     let name = text.get(open + 1..open + 1 + name_end)?.to_string();
-    if let Some(at) = text.rfind(&format!("</{name}>")) {
+    if let Some(at) = text.find(&format!("</{name}>")) {
         text.insert_str(at, addition);
         return Some(text);
     }
