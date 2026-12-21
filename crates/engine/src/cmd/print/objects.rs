@@ -34,7 +34,16 @@ pub(super) struct PicCache {
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
     /// so a workbook-controlled anchor over thousands of pages would multiply them without bound.
     pub(super) chart_prims: usize,
+    /// Raster fallbacks for charts whose vectors did not fit, reused by every page they touch.
+    fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
+    /// Bytes of pixels in `fallbacks`.
+    fallback_bytes: u64,
 }
+
+/// Document-level bounds for the raster chart fallback: at most sixteen bitmaps and 64 MiB, so a
+/// rejected chart cannot be re-rendered and re-rasterised without bound across pages.
+const MAX_CHART_FALLBACKS: usize = 16;
+const MAX_FALLBACK_BYTES: u64 = 64 * 1024 * 1024;
 
 impl PicCache {
     /// The decoded picture for `key`, running `decode` the first time. A failed decode is
@@ -58,6 +67,25 @@ impl PicCache {
     /// The chart's primitives for one more page, or `None` once they no longer fit
     /// [`MAX_CHART_PRIMS`](super::MAX_CHART_PRIMS). `render` runs at most once per chart; a chart
     /// that doesn't fit is dropped at once and remembered, so its vectors are never retained.
+    /// The first raster fallback for `key`, kept for later pages while the document allowance
+    /// holds; `None` once the fallback count or bytes run out.
+    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce() -> Decoded) -> Option<&Decoded> {
+        if self.fallbacks.contains_key(&key) {
+            return self.fallbacks.get(&key);
+        }
+        if self.fallbacks.len() >= MAX_CHART_FALLBACKS {
+            return None;
+        }
+        let decoded = make();
+        let size = decoded.0.len() as u64;
+        if self.fallback_bytes.saturating_add(size) > MAX_FALLBACK_BYTES {
+            return None;
+        }
+        self.fallback_bytes = self.fallback_bytes.saturating_add(size);
+        self.fallbacks.insert(key, decoded);
+        self.fallbacks.get(&key)
+    }
+
     pub(super) fn chart(&mut self, key: (usize, usize), render: impl FnOnce() -> Vec<gridcraft_chart::Prim>) -> Option<&[gridcraft_chart::Prim]> {
         if self.rejected_charts.contains(&key) {
             return None;
@@ -237,14 +265,18 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         } else {
             // The vector allowance is full. Preserve the chart as a bounded raster rather than
             // omitting it; `image_rgba_chart` still respects the worksheet-picture reserve.
-            let data = gridcraft_chart::resolve(wb, si, ch);
-            let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
-            let max_side = 1600.0_f64;
-            let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
-            let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
-            let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
-            let rgba = gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]);
-            let _ = pg.image_rgba_chart(Rect::new(x, y, r.2 as f32, r.3 as f32), &rgba, [wpx, hpx]);
+            let (ix, iy, iw, ih) = place(r);
+            if let Some((rgba, wpx, hpx)) = pics.chart_fallback((si, chi), || {
+                let data = gridcraft_chart::resolve(wb, si, ch);
+                let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
+                let max_side = 1600.0_f64;
+                let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
+                let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
+                let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
+                (gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]), wpx, hpx)
+            }) {
+                let _ = pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]);
+            }
         }
     }
     pg.restore();
