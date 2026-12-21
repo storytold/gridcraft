@@ -104,6 +104,8 @@ fn options_set_the_display_of_the_sheet_picked_in_the_list() {
     h.run_steps(2);
     assert_eq!(colors(&h), [Some(3), None]);
     assert!(h.query_by_role_and_label(Role::Button, "#FF0000").is_none(), "a pick closes the colours");
+    // The closed button tells a screen reader the colour it shows.
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Gridline color").value().as_deref(), Some("#FF0000"));
 
     // Another sheet from the list; its checkboxes and colour are its own.
     h.get_by_role_and_label(Role::ComboBox, "Display options for this worksheet").click();

@@ -129,10 +129,18 @@ fn gridline_color_picker(ui: &mut Ui, lang: Language, current: Option<(u8, [u8; 
     let hex = |[r, g, b]: [u8; 3]| format!("#{r:02X}{g:02X}{b:02X}");
     let shown = current.map_or_else(|| automatic.to_string(), |(_, rgb)| hex(rgb));
     let (rect, button) = ui.allocate_exact_size(vec2(118.0, 22.0), Sense::click());
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Gridline color")));
+    // Named by its label, with the colour it shows as its value.
+    button.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Gridline color"));
+        info.current_text_value = Some(shown.clone());
+        info
+    });
     let p = ui.painter();
     p.rect_filled(rect, 3.0, t.input_bg);
     p.rect_stroke(rect, 3.0, Stroke::new(1.0, if button.hovered() { t.accent } else { t.input_border }), StrokeKind::Inside);
+    if button.has_focus() {
+        p.rect_stroke(rect.expand(1.0), 4.0, Stroke::new(2.0, t.accent), StrokeKind::Outside);
+    }
     let swatch = Rect::from_min_size(rect.min + vec2(5.0, 5.0), vec2(22.0, rect.height() - 10.0));
     p.rect_filled(swatch, 1.0, current.map_or(t.gridline, |(_, [r, g, b])| Color32::from_rgb(r, g, b)));
     p.rect_stroke(swatch, 1.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
@@ -156,6 +164,10 @@ fn gridline_color_picker(ui: &mut Ui, lang: Language, current: Option<(u8, [u8; 
                 p.rect_stroke(rect, 1.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
                 if selected || swatch.hovered() {
                     p.rect_stroke(rect.expand(1.0), 1.0, Stroke::new(1.5, t.accent), StrokeKind::Outside);
+                }
+                // Keyboard focus: a wider ring outside the selection's, so the two read apart.
+                if swatch.has_focus() {
+                    p.rect_stroke(rect.expand(2.5), 2.0, Stroke::new(2.0, t.text), StrokeKind::Outside);
                 }
                 if swatch.on_hover_text(hex(rgb)).clicked() {
                     pick = Some(json!(index));
