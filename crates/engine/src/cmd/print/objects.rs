@@ -357,21 +357,23 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             }
         }
         _ => {
-            // A projected zero-depth card replaces the flat face; painting both leaves the flat
-            // one visible beside the projection. The configured outline still prints, on the
-            // projected boundary, and a text frame with no card keeps its flat face.
+            // A card (zero-depth or extruded) paints its own face later: painting the flat face
+            // here too leaves a duplicate under it. Its configured outline prints on the card
+            // boundary instead, after the face. A text frame with no card keeps its flat face.
             let rotation = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
-            let projected = rotation.is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
             let frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
-            let card = shp.format.three_d.is_some() && (fill.is_some() || !frame);
-            let replaced = projected && card && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
-            if replaced {
-                if let (Some(stroke), Some(rot)) = (line, rotation) {
-                    let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z))));
+            let card = shp.format.three_d.is_some() && (fill.is_some() || !frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+            let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            if card {
+                if let Some(stroke) = line {
+                    let pts = match rotation {
+                        Some(rot) => pts.map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z)))),
+                        None => pts.map(turn),
+                    };
                     projected_stroke = Some((pts.to_vec(), stroke));
                 }
             } else {
-                let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
+                let pts = pts.map(turn);
                 pg.polygon(&pts, fill, line);
             }
         }
@@ -628,7 +630,7 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
         // `no_wrap` still wraps at the renderer's 1,000,000 page points; in this function's sheet
         // units that limit is `k` larger. Measure the lines the renderer would draw, not just the
         // newline-delimited ones.
-        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0 * k, TextDirection::Auto);
+        let wrapped = wrap_lines(&shp.text, font, size, 1_000_000.0 / k, TextDirection::Auto);
         let mut widest = 0.0f32;
         for line in &wrapped {
             widest = widest.max(gridcraft_pdf::text_width_with_direction(font, size, &line.text, TextDirection::Auto));
