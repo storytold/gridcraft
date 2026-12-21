@@ -305,6 +305,11 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
 fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
     if on {
+        // The journal is shared by every participant: a confined caller recording it could
+        // collect the local user's edits. Recording is a local-session feature.
+        if is_confined() {
+            return Err(bad("script.record", "recording is unavailable in a confined session"));
+        }
         // Starting a capture is a write decision: it must have the recorder's write grant, not
         // merely mark the session so an authorized person can later publish it.
         let _ = write_store(s)?;
