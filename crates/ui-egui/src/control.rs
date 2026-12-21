@@ -606,6 +606,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
 pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
     // Evaluations answer from outside egui's input: drain them even when no control channel is
     // installed (the desktop server routes requests through `app.agents` instead).
+    // A hidden window still gets logic-only ticks: drain the Office page's answers here so an
+    // evaluation is not timed out because no paint came to run `office_pane::pump`.
+    crate::office_pane::pump(app);
     crate::office_pane::finish_evals(app, crate::now_ms());
     if app.office.evals.waiting() {
         ctx.request_repaint_after(std::time::Duration::from_millis(20));

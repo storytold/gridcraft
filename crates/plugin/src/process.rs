@@ -188,6 +188,7 @@ mod native {
             let in_request: std::sync::Arc<AtomicBool> = Default::default();
             let busy = in_request.clone();
             let reader_cancel = cancel.clone();
+            let reply_tx = to_plugin.clone();
             let reader = std::thread::Builder::new().name(format!("plugin-{id}-out")).spawn(move || {
                 let mut out = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -210,6 +211,19 @@ mod native {
                         Ok(_) => match serde_json::from_slice::<Json>(&line) {
                             Ok(msg) => {
                                 let method = msg.get("method").and_then(Json::as_str);
+                                // A busy macro's `host/log` request would wait for the main loop,
+                                // which is blocked by that macro. It needs no workbook state, so
+                                // answer it from here; a plain notification still goes on.
+                                if busy.load(Ordering::SeqCst) && method == Some("host/log") && msg.get("id").is_some() {
+                                    let text = msg.get("params").and_then(|p| p.get("text")).and_then(Json::as_str).unwrap_or("");
+                                    log::info!("plugin {rid}: {}", text.chars().take(4000).collect::<String>());
+                                    let answer =
+                                        serde_json::json!({"jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Json::Null), "result": {}});
+                                    if let Ok(bytes) = serde_json::to_vec(&answer) {
+                                        let _ = reply_tx.try_send(bytes);
+                                    }
+                                    continue;
+                                }
                                 // `host/log` is an anytime request even while an app request is in
                                 // flight: it belongs on the main loop, not in the active request's
                                 // reply inbox (protocol 1.1 calls stay). `host/message` belongs to
