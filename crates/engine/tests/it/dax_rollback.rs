@@ -166,6 +166,26 @@ fn a_layout_changing_load_invalidates_older_formula_inverses() {
     assert_eq!(measure(&status(&mut s), "Total")["formula"], json!("9"), "the replacement model's formula survived the older rollback");
 }
 
+/// Rolling an older group back before the layout load that parked its stamp keeps the request
+/// pending until the load is rolled back (CodeRabbit, #3412).
+#[test]
+fn an_older_rollback_waits_for_the_layout_load_that_parks_its_stamp() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "2"})).expect("A sets the formula");
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Extra","data_type":"String"}],"rows":[["East",10,"x"]]}],"relationships":[],"measures":[{"name":"Total","formula":"9","table":"Sales"}]}"#,
+    );
+    s.group_rollback(a).expect("roll back A while B's load is open");
+    s.group_rollback(b).expect("roll back B");
+    assert_eq!(measure(&status(&mut s), "Total")["formula"], json!("SUM(Sales[Amount])"), "both rollbacks restore the original formula");
+}
+
 /// A load's rollback does not delete a table a surviving relationship still references, and a
 /// later load of an equal model owns the model write (CodeRabbit, #3412).
 #[test]

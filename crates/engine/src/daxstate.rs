@@ -298,6 +298,14 @@ impl Writes {
         out
     }
 
+    /// The live load marker that currently parks `key`'s stamp, if any.
+    fn parked_marker(&self, key: &Key) -> Option<u64> {
+        self.layout_children
+            .iter()
+            .find(|(marker, stamps)| self.is_live(**marker) && stamps.iter().any(|(parked, _)| parked == key))
+            .map(|(marker, _)| *marker)
+    }
+
     /// Holds child stamps under the layout-changing load's marker write.
     pub(crate) fn hold_child_stamps(&mut self, marker: u64, stamps: Vec<(Key, u64)>) {
         if !stamps.is_empty() {
@@ -526,6 +534,20 @@ impl Writes {
         None
     }
 
+    /// The newest live write that can release a restored formula's missing reference or cycle.
+    fn formula_wait_blocker(&self, change: &Change) -> Blocker {
+        let mut wait: Option<u64> = None;
+        for (key, id) in &self.current {
+            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..)) {
+                continue;
+            }
+            if self.is_live(*id) {
+                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            }
+        }
+        wait.map_or(Blocker::Superseded, Blocker::Wait)
+    }
+
     /// Keeps a restored measure out when its formula would close a cycle with a later write.
     fn restored_measure_cycle_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>) -> Option<Blocker> {
         let (Entity::Measure(Some(measure)), Entity::Measure(None)) = (&change.before, &change.after) else { return None };
@@ -742,32 +764,17 @@ impl Writes {
                         measure.expr = expr.clone();
                     }
                     if crate::cmd::dax::introduces_measure_cycle(&candidate, name) {
-                        let mut wait: Option<u64> = None;
-                        for (key, id) in &self.current {
-                            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) {
-                                continue;
-                            }
-                            if self.is_live(*id) {
-                                wait = Some(wait.map_or(*id, |current| current.max(*id)));
-                            }
-                        }
-                        return Some(wait.map_or(Blocker::Superseded, Blocker::Wait));
+                        return Some(self.formula_wait_blocker(change));
                     }
                     // The restored text must still resolve: another group may have deleted the
                     // table, column or measure it names.
                     if let Err(error) = gridcraft_dax::bind_formula(&candidate, formula)
                         && !error.message.starts_with("unknown DAX function")
                     {
-                        let mut wait: Option<u64> = None;
-                        for (key, id) in &self.current {
-                            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_) | Key::Table(_) | Key::ColumnType(..)) {
-                                continue;
-                            }
-                            if self.is_live(*id) {
-                                wait = Some(wait.map_or(*id, |current| current.max(*id)));
-                            }
-                        }
-                        return Some(wait.map_or(Blocker::Superseded, Blocker::Wait));
+                        return Some(self.formula_wait_blocker(change));
+                    }
+                    if !crate::cmd::dax::formula_references_resolve(&candidate, formula) {
+                        return Some(self.formula_wait_blocker(change));
                     }
                 }
                 blocker
@@ -820,7 +827,7 @@ impl Writes {
             if current != change.write {
                 // A later write holds the entity: wait for it only when some live group can
                 // still take it back; a permanent write would never release this change.
-                if self.is_live(current) {
+                if self.is_live(current) || self.parked_marker(&change.key).is_some() {
                     self.blocked.entry(change.write).or_insert_with(|| change.clone());
                 } else {
                     // No live group can take the current write back, so this inverse can never run:
@@ -882,6 +889,9 @@ impl Writes {
             for (key, id) in stamps {
                 if self.history.contains_key(&id) {
                     self.current.insert(key, id);
+                    if let Some(waiting) = self.blocked.remove(&id) {
+                        queue.push(waiting);
+                    }
                 }
             }
         }

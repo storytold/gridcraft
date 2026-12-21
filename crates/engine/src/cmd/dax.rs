@@ -1159,6 +1159,28 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
         .ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
 }
 
+/// Whether every bracketed name in `formula` resolves in `model`; the binder leaves an
+/// unqualified bracketed name bound without proving the object exists.
+pub(crate) fn formula_references_resolve(model: &DataModel, formula: &str) -> bool {
+    let Ok(expr) = parse_expression(formula) else { return true };
+    let mut resolved = true;
+    walk_names_scoped(&expr, &mut Vec::new(), &mut |reference| {
+        if reference.name.style != NameStyle::Bracketed {
+            return;
+        }
+        let found = if let Some(table) = &reference.table {
+            model.table_index(&table.text).is_some_and(|index| model.column_index(index, &reference.name.text).is_some())
+        } else {
+            model.measure_index(&reference.name.text).is_some()
+                || model.tables.iter().any(|table| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text)))
+        };
+        if !found {
+            resolved = false;
+        }
+    });
+    resolved
+}
+
 /// Measures that reference `target` from their formulas. Renaming or deleting the target would
 /// leave those references pointing at an unknown name (which the binder would otherwise read as
 /// an unqualified column), so edits must be rejected while dependents exist.
