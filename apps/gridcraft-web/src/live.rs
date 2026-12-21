@@ -381,6 +381,11 @@ async fn fetch(r: HttpRequest) -> Result<HttpResponse, String> {
         .dyn_into()
         .map_err(|_| "not a response".to_string())?;
     let status = response.status();
+    // A PUT's answer is its status. Waiting for a stalled body would delay the save result even
+    // though the host already committed the upload.
+    if r.method == "PUT" {
+        return Ok(HttpResponse { status, body: Vec::new() });
+    }
     let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(js)?).await.map_err(js)?;
     Ok(HttpResponse { status, body: js_sys::Uint8Array::new(&buffer).to_vec() })
 }

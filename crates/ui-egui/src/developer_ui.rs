@@ -798,7 +798,9 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 ui.separator();
                 ui.add(egui::TextEdit::singleline(&mut e.new_module).hint_text("Module2").desired_width(120.0));
-                let valid = !e.new_module.trim().is_empty() && !e.modules.iter().any(|m| m.name.eq_ignore_ascii_case(e.new_module.trim()));
+                let valid = e.error.is_none()
+                    && !e.new_module.trim().is_empty()
+                    && !e.modules.iter().any(|m| m.name.eq_ignore_ascii_case(e.new_module.trim()));
                 if ui.add_enabled(valid && bound, egui::Button::new(&insert_module)).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");

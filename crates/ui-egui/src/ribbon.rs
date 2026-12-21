@@ -116,6 +116,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             let label = app.ui.language.tr_tab(tab);
                             let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
                             let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, &label));
                             if resp.hovered() && !active {
                                 ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
                             }
