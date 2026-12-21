@@ -987,12 +987,8 @@ impl<'a> Evaluator<'a> {
             }
             if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
                 state.clear_cycles();
-                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
-                    if state.map_count() > 1 {
-                        state.drop_maps();
-                    } else {
-                        state.forget_cycle_reconstruction();
-                    }
+                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES && state.map_count() > 1 {
+                    state.drop_maps();
                 }
             }
         }
@@ -1306,8 +1302,9 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
+                && let Some(value) = frame.get(column)
             {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+                return Ok(value.clone());
             }
         }
         let tables = self.model.tables_with_column(name);

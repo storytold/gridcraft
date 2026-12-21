@@ -257,12 +257,6 @@ impl ParentScratchState {
         });
         self.cycles_dropped.extend(dropped);
     }
-
-    /// A single oversized map is allowed to occupy the parked budget alone; classifications
-    /// dropped alongside that exception are rebuilt without charging the render retry budget.
-    pub(crate) fn forget_cycle_reconstruction(&mut self) {
-        self.cycles_dropped.clear();
-    }
 }
 
 /// One render-attempt observation of the scratch cache.
@@ -921,7 +915,5 @@ mod tests {
         assert!(!state.cycles.contains_key(&cycle_key));
         assert!(state.cycles_dropped.contains(&cycle_key));
         assert!(state.has_dropped_work());
-        state.forget_cycle_reconstruction();
-        assert!(!state.has_dropped_work());
     }
 }

@@ -147,17 +147,11 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let positioned = frame
         .position
         .filter(|position| {
-            frame.table_fingerprint == Some(fingerprint)
-                && frame.table_rows == Some(value.rows.len())
-                && value.rows.get(*position).is_some_and(matches)
+            frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some()
         })
         .or_else(|| {
             frame.source_axis.and_then(|(position, source_fingerprint, source_rows)| {
-                (source_fingerprint == fingerprint
-                    && source_rows == value.rows.len()
-                    && position < value.rows.len()
-                    && value.rows.get(position).is_some_and(matches))
-                .then_some(position)
+                (source_fingerprint == fingerprint && source_rows == value.rows.len() && position < value.rows.len()).then_some(position)
             })
         });
     let current = match positioned {

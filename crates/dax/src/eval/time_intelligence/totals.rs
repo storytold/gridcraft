@@ -94,11 +94,11 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // column intersects the window instead of being replaced by it.
     let window: BTreeSet<ScalarKey> = window.iter().map(|(_, value)| ScalarKey::from(value)).collect();
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&window).cloned().collect(),
+        Some(existing) => crate::value::fold_intersect(existing, &window),
         None => window.clone(),
     };
     filters.set(dates.table, dates.column, keys);
-    let selection = ctx.window_filters.clone();
+    let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &window)?)),
         None => None,
@@ -118,7 +118,7 @@ fn period_selection(
     let mut selected = date_table_filters(ev, source, dates);
     apply_filter_ops(ev, filter_ops, &mut selected)?;
     let keys = match selected.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(window).cloned().collect(),
+        Some(existing) => crate::value::fold_intersect(existing, window),
         None => window.clone(),
     };
     selected.set(dates.table, dates.column, keys);
@@ -182,11 +182,11 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
     let mut filters = date_table_filters(ev, &base, dates);
     apply_filter_ops(ev, &filter_ops, &mut filters)?;
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&boundary_keys).cloned().collect(),
+        Some(existing) => crate::value::fold_intersect(existing, &boundary_keys),
         None => boundary_keys.clone(),
     };
     filters.set(dates.table, dates.column, keys);
-    let selection = ctx.window_filters.clone();
+    let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let window_filters = match selection.as_deref() {
         Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, &filter_ops, &boundary_keys)?)),
         None => None,

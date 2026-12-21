@@ -567,14 +567,14 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             ev.model().table_index(keyword).ok_or_else(|| EvalError::new(format!("{name} expected a relation table, found `{keyword}`")))?;
         table = ev.table(relation_table, &ctx.filters);
     } else {
-        let (candidate, _) = spec
-            .order
-            .iter()
-            .find_map(|key| match key.source {
-                KeySource::Expr(expr) => column_reference(expr),
-                KeySource::Column(_) => None,
-            })
-            .ok_or_else(|| EvalError::new(format!("{name} needs a relation or an ORDERBY clause")))?;
+        let mut candidate = None;
+        for key in &spec.order {
+            if let KeySource::Expr(expr) = key.source {
+                candidate = Some(resolve_column_reference(ev, expr, ctx, name)?.0);
+                break;
+            }
+        }
+        let candidate = candidate.ok_or_else(|| EvalError::new(format!("{name} needs a relation or an ORDERBY clause")))?;
         if ev.model().tables.get(candidate).is_none() {
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
@@ -1139,7 +1139,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
             break;
         }
         let radius = radius.map(|value| value.max(min_radius)).unwrap_or(blank_radius);
-        let span = cell_span(radius / radius_scale, span_width, span_height, cells);
+        let span = cell_span(radius / radius_scale, span_width, span_height, cells).max(usize::from(radius > 0.0));
         let cell_x = grid_cell(*x, x_min, x_max, cells);
         let cell_y = grid_cell(*y, y_min, y_max, cells);
         let x_start = cell_x.saturating_sub(span);

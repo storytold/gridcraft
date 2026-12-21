@@ -1498,7 +1498,7 @@ impl RelatedLookup<'_> {
 /// Lookup ambiguity equality: exact type/value equality, with case-folded text and without the
 /// coercive cross-type comparison that treats BLANK and zero as the same result.
 fn lookup_results_equal(left: &Scalar, right: &Scalar) -> bool {
-    left.strict_eq(right) || matches!((left, right), (Scalar::String(left), Scalar::String(right)) if left.eq_ignore_ascii_case(right))
+    left.strict_eq(right) || matches!((left, right), (Scalar::String(left), Scalar::String(right)) if left.to_lowercase() == right.to_lowercase())
 }
 
 /// The equality a lookup search uses: text folds under the model collation, the numeric variants
@@ -1645,7 +1645,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // The filter tables are cross-joined first, and their values restrict the group domain before
     // the cross-join/auto-exist (GROUPCROSSAPPLYTABLE remarks); the group pin then follows so an
     // `ALL(Sales)` filter table cannot undo the grouping.
-    let base = filter_context(ev, ctx, &filter_tables)?;
+    let (base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
     // A filter table that spans several source tables keeps its rows together: the group domain
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
@@ -1670,7 +1670,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         // context so an empty result keeps the same columns, and their model origins, as a
         // non-empty one.
         for expression in &scans {
-            let schema = eval_table_without_rows(ev, expression, ctx, &base)?;
+            let schema = eval_table_without_rows(ev, expression, ctx, &base, window_selection.as_ref())?;
             scan_columns.push(schema.columns.clone());
             scan_origins.push(table_origins(ev, &schema));
         }
@@ -1689,7 +1689,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             // scan means the Cartesian product has no rows even when earlier scans exceed the cap.
             let mut scan_tables: Vec<TableValue> = Vec::with_capacity(scans.len());
             for expression in &scans {
-                scan_tables.push(eval_table_without_rows(ev, expression, ctx, &filters)?);
+                scan_tables.push(eval_table_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?);
             }
             for table in &scan_tables {
                 if scan_columns.len() < scans.len() {
@@ -1729,7 +1729,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             let mut values = Vec::with_capacity(expressions.len());
             let mut all_blank = true;
             for (_, expression) in &expressions {
-                let value = eval_without_rows(ev, expression, ctx, &filters)?;
+                let value = eval_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?;
                 all_blank &= value.is_blank();
                 values.push(value);
             }
@@ -1768,8 +1768,11 @@ fn eval_filter_tables(ev: &Evaluator<'_>, expressions: &[&BoundExpr], ctx: &mut 
         // ALLSELECTEDAPPLY starts hidden and only activates for ALLSELECTED inside CALCULATE; the
         // evaluator has no hidden-filter state, so treating it as an ordinary filter would return
         // wrong totals. Report the unsupported modifier instead.
-        if matches!(expression, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY")) {
-            return Err(EvalError::new("ALLSELECTEDAPPLY needs hidden-filter state, which this evaluator does not support in an apply filter table"));
+        if matches!(expression, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY") || spec.name.eq_ignore_ascii_case("SHADOWCLUSTER"))
+        {
+            return Err(EvalError::new(
+                "apply filter uses a hidden-filter modifier (ALLSELECTEDAPPLY/SHADOWCLUSTER), which this evaluator does not support",
+            ));
         }
         let table = support_eval_table(ev, expression, ctx)?;
         if !is_nonfilter(expression) {
@@ -1784,7 +1787,7 @@ fn is_nonfilter(expr: &BoundExpr) -> bool {
 }
 
 /// The outer context with every filter table cross-joined into it.
-fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> Result<FilterContext, EvalError> {
+fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> Result<(FilterContext, Option<FilterContext>), EvalError> {
     let mut filters = ev.transitioned_filters(ctx);
     let mut inherited = filters.clone();
     inherited.mark_inherited();
@@ -1792,28 +1795,52 @@ fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue
     for table in filter_tables {
         apply_table_filter(ev, table, &mut filters, &inherited)?;
     }
-    Ok(filters)
+    let window_selection = if let Some(source) = ctx.window_filters.as_deref() {
+        let mut selected = source.clone();
+        let mut selected_inherited = selected.clone();
+        selected_inherited.mark_inherited();
+        selected.mark_inherited();
+        for table in filter_tables {
+            apply_table_filter(ev, table, &mut selected, &selected_inherited)?;
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    Ok((filters, window_selection))
 }
 
-fn eval_without_rows(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, filters: &FilterContext) -> Result<Scalar, EvalError> {
+fn eval_without_rows(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    ctx: &Context,
+    filters: &FilterContext,
+    window_selection: Option<&FilterContext>,
+) -> Result<Scalar, EvalError> {
     let mut inner = Context {
         filters: filters.clone(),
         rows: Vec::new(),
         vars: ctx.vars.clone(),
         grouping_scope: ctx.grouping_scope.clone(),
-        window_filters: ctx.window_filters.clone(),
+        window_filters: window_selection.cloned().map(std::rc::Rc::new).or_else(|| ctx.window_filters.clone()),
         depth: ctx.depth,
     };
     ev.eval(expr, &mut inner)
 }
 
-fn eval_table_without_rows(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
+fn eval_table_without_rows(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    ctx: &Context,
+    filters: &FilterContext,
+    window_selection: Option<&FilterContext>,
+) -> Result<TableValue, EvalError> {
     let mut inner = Context {
         filters: filters.clone(),
         rows: Vec::new(),
         vars: ctx.vars.clone(),
         grouping_scope: ctx.grouping_scope.clone(),
-        window_filters: ctx.window_filters.clone(),
+        window_filters: window_selection.cloned().map(std::rc::Rc::new).or_else(|| ctx.window_filters.clone()),
         depth: ctx.depth,
     };
     ev.eval_table(expr, &mut inner)
@@ -1981,7 +2008,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // The filter tables gate the group domain, and every scan runs in their context. The scans
     // are then natural-joined and grouped, so a group is returned once when the join has a row,
     // and the scan payload never reaches the result (FILTERCLUSTER return value).
-    let base = filter_context(ev, ctx, &filter_tables)?;
+    let (base, window_selection) = filter_context(ev, ctx, &filter_tables)?;
     // A filter table that spans several source tables keeps its rows together: the group domain
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
@@ -1999,7 +2026,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         for correlation in &correlations {
             correlation.restrict_group(&split.groups, group, &mut filters)?;
         }
-        if !join_scans(ev, &scans, ctx, &filters)?.rows.is_empty() {
+        if !join_scans(ev, &scans, ctx, &filters, window_selection.as_ref())?.rows.is_empty() {
             rows.push(group.clone());
         }
     }
@@ -2014,10 +2041,16 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
 /// Evaluates the FILTERCLUSTER scans under `filters` and natural-joins them: rows pair when every
 /// common column holds an equal value, and different payload columns are carried rather than
 /// rejected.
-fn join_scans(ev: &Evaluator<'_>, scans: &[BoundExpr], ctx: &mut Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
+fn join_scans(
+    ev: &Evaluator<'_>,
+    scans: &[BoundExpr],
+    ctx: &mut Context,
+    filters: &FilterContext,
+    window_selection: Option<&FilterContext>,
+) -> Result<TableValue, EvalError> {
     let mut joined: Option<TableValue> = None;
     for scan in scans {
-        let table = eval_table_with(ev, scan, ctx, filters)?;
+        let table = eval_table_with(ev, scan, ctx, filters, window_selection)?;
         joined = Some(match joined {
             None => table,
             Some(prefix) => natural_join(prefix, table)?,
@@ -2234,10 +2267,21 @@ fn filter_correlations(ev: &Evaluator<'_>, tables: &[TableValue]) -> Vec<FilterC
     correlations
 }
 
-fn eval_table_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
+fn eval_table_with(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    ctx: &mut Context,
+    filters: &FilterContext,
+    window_selection: Option<&FilterContext>,
+) -> Result<TableValue, EvalError> {
     let saved = std::mem::replace(&mut ctx.filters, filters.clone());
+    let saved_window = ctx.window_filters.clone();
+    if let Some(selected) = window_selection {
+        ctx.window_filters = Some(std::rc::Rc::new(selected.clone()));
+    }
     let result = support_eval_table(ev, expr, ctx);
     ctx.filters = saved;
+    ctx.window_filters = saved_window;
     result
 }
 

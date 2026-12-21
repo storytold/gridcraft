@@ -153,7 +153,20 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta) - log_scale).exp()
+        let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
+            let sum = alpha + beta;
+            let p = alpha / sum;
+            let q = beta / sum;
+            let log_center = alpha * ((z - p) / p).ln_1p() + beta * (((1.0 - z) - q) / q).ln_1p();
+            let inv_a = 1.0 / alpha;
+            let inv_b = 1.0 / beta;
+            let inv_s = 1.0 / sum;
+            log_center - z.ln() - (-z).ln_1p() - 0.5 * (2.0 * PI).ln() - 0.5 * (sum.ln() - alpha.ln() - beta.ln()) - (inv_a + inv_b - inv_s) / 12.0
+                + (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0
+        } else {
+            (alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta)
+        };
+        (log_density - log_scale).exp()
     };
     decimal("BETA.DIST", value)
 }
@@ -775,6 +788,15 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     if xs.iter().any(|column| column.len() != n) {
         return Err(domain("LINEST", "the X and Y values have different lengths"));
     }
+    // Center around an observation origin before averaging: large common offsets otherwise round
+    // the predictor mean and corrupt every centered cross-product. Fall back to zero origin for
+    // an axis whose subtraction would overflow.
+    let x_origin: Vec<f64> = if constant { xs.iter().map(|column| observation_origin(column)).collect() } else { vec![0.0; k] };
+    let y_origin = if constant { observation_origin(y) } else { 0.0 };
+    let shifted_xs: Vec<Vec<f64>> = xs.iter().zip(&x_origin).map(|(column, origin)| column.iter().map(|value| value - origin).collect()).collect();
+    let shifted_y: Vec<f64> = y.iter().map(|value| value - y_origin).collect();
+    let xs = shifted_xs.as_slice();
+    let y = shifted_y.as_slice();
     let nf = n as f64;
     let x_bar: Vec<f64> = if constant { xs.iter().map(|column| mean_without_overflow(column, nf)).collect() } else { vec![0.0; k] };
     let y_bar = if constant { mean_without_overflow(y, nf) } else { 0.0 };
@@ -907,7 +929,14 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         .collect();
     let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
-    let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
+    let intercept_shifted =
+        if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
+    let intercept = if constant {
+        let offset = x_origin.iter().zip(&slopes).map(|(origin, slope)| slope * origin).sum::<f64>();
+        intercept_shifted + y_origin - offset
+    } else {
+        0.0
+    };
     // Accumulate a scaled residual norm: squaring residuals around 1e-200 underflows to zero even
     // though the standard error is representable, so keep the scale separate from the normalized
     // sum and rebuild the standard error from both.
@@ -918,7 +947,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let mut total_scale = 0.0_f64;
     let mut total_scaled = 0.0_f64;
     for (index, y_value) in y.iter().enumerate() {
-        let predicted = intercept + xs.iter().zip(&slopes).map(|(column, slope)| slope * column.get(index).copied().unwrap_or(0.0)).sum::<f64>();
+        let predicted =
+            intercept_shifted + xs.iter().zip(&slopes).map(|(column, slope)| slope * column.get(index).copied().unwrap_or(0.0)).sum::<f64>();
         add_scaled_square(&mut residual_scale, &mut residual_scaled, y_value - predicted);
         let regression_term = if constant { predicted - y_bar } else { predicted };
         add_scaled_square(&mut regression_scale, &mut regression_scaled, regression_term);
@@ -979,12 +1009,15 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         })
         .collect();
     let intercept_se = if constant {
+        // The standard error belongs to the original intercept at X=0, so use the means before the
+        // observation-origin shift.
+        let original_means: Vec<f64> = x_bar.iter().zip(&x_origin).zip(&scales).map(|((mean, origin), scale)| (mean + origin) / scale).collect();
         let mut quadratic = 0.0;
-        for (i, left) in scaled_means.iter().enumerate() {
+        for (i, left) in original_means.iter().enumerate() {
             if dropped.get(i).copied().unwrap_or(true) {
                 continue;
             }
-            for (j, right) in scaled_means.iter().enumerate() {
+            for (j, right) in original_means.iter().enumerate() {
                 if dropped.get(j).copied().unwrap_or(true) {
                     continue;
                 }
@@ -1127,6 +1160,12 @@ fn ln_gamma(x: f64) -> f64 {
 fn ln_beta(a: f64, b: f64) -> f64 {
     // `a + b` rounds to the larger shape for extreme values, so the two log-gamma terms cancel
     // to zero. The beta identities B(1, b) = 1/b and B(a, 1) = 1/a are exact and avoid that.
+    if a == 0.5 {
+        return 0.5 * PI.ln() - ln_gamma_half_ratio(b);
+    }
+    if b == 0.5 {
+        return 0.5 * PI.ln() - ln_gamma_half_ratio(a);
+    }
     if a == 1.0 {
         return -b.ln();
     }
@@ -1412,6 +1451,20 @@ fn norm_inv(p: f64) -> f64 {
         x = next;
     }
     x
+}
+
+/// A central observation origin: the column median, falling back to zero when subtracting it
+/// would overflow. Unlike the first observation, the median of a symmetric mixed-magnitude axis
+/// is zero, so tiny observations are not erased by subtracting a huge endpoint.
+fn observation_origin(values: &[f64]) -> f64 {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|value| value.is_finite()).collect();
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted.sort_by(|left, right| left.total_cmp(right));
+    let middle = sorted.len() / 2;
+    let origin = if sorted.len() % 2 == 1 { sorted[middle] } else { sorted[middle - 1] * 0.5 + sorted[middle] * 0.5 };
+    if origin.is_finite() && values.iter().all(|value| (value - origin).is_finite()) { origin } else { 0.0 }
 }
 
 /// Splits a finite nonzero `f64` into a signed mantissa in `[1, 2)` and a binary exponent. Subnormal

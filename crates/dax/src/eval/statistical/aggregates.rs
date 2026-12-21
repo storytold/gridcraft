@@ -362,16 +362,22 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             // subtraction overflows (opposite extreme observations), normalize the observations
             // first and restore the scale after the spread is computed.
             let origin = numbers[0];
-            let centered: Vec<f64> = numbers.iter().map(|number| number - origin).collect();
-            let (scale, unit): (f64, Vec<f64>) = if centered.iter().all(|value| value.is_finite()) {
-                (1.0, centered)
-            } else {
-                let scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
-                (scale, numbers.iter().map(|number| number / scale).collect())
-            };
+            let mut scale = 1.0;
+            let mut unit: Vec<f64> = numbers.iter().map(|number| number - origin).collect();
+            if !unit.iter().all(|value| value.is_finite()) {
+                scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
+                unit = numbers.iter().map(|number| number / scale).collect();
+            }
             let sum = unit.iter().sum::<f64>();
             let mean = if sum.is_finite() { sum / count } else { unit.iter().map(|value| value / count).sum::<f64>() };
-            let deviations: Vec<f64> = unit.iter().map(|value| value - mean).collect();
+            let mut deviations: Vec<f64> = unit.iter().map(|value| value - mean).collect();
+            if deviations.iter().any(|value| !value.is_finite()) {
+                scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
+                unit = numbers.iter().map(|number| number / scale).collect();
+                let sum = unit.iter().sum::<f64>();
+                let fallback_mean = if sum.is_finite() { sum / count } else { unit.iter().map(|value| value / count).sum::<f64>() };
+                deviations = unit.iter().map(|value| value - fallback_mean).collect();
+            }
             let denominator = if statistic.sample() { count - 1.0 } else { count };
             let magnitude = deviations.iter().map(|value| value.abs()).fold(0.0, f64::max);
             // Scale the deviations before squaring: tiny units underflow their squares to zero

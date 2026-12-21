@@ -838,17 +838,14 @@ fn prepare_group(
             Some(lineage) => column.table == lineage,
             None => group.source.columns.iter().any(|candidate| candidate.name.eq_ignore_ascii_case(&column.name)),
         };
-        if value.is_blank() && !on_source {
-            continue;
-        }
         let keys: BTreeSet<ScalarKey> = std::iter::once(folded_key(&ScalarKey::from(value))).collect();
         // A related column's value propagates through every relationship chain to the source
-        // table. With multiple eligible chains, stop a filter on the related table from
-        // propagating backward into the source rows along any chain; the related filter itself is
-        // still installed so extension expressions over the related table see the group's value.
+        // table. A blank related group must install its BLANK restriction for extension
+        // expressions while the source rows (including orphans) stay governed by the group's row
+        // filter; multiple eligible chains also need propagation blocked to keep the group exact.
         if !on_source && rows_filter_installed {
             let chains = related_links(ev, group.source, column.table, column.column, &filters);
-            if chains.len() > 1 {
+            if value.is_blank() || chains.len() > 1 {
                 for link in &chains {
                     for hop in &link.hops {
                         if hop.reverse {
@@ -1659,8 +1656,13 @@ impl LineageBase {
 /// visible key that matches no physical row of this dimension table.
 fn table_has_virtual_blank(ev: &Evaluator<'_>, table: usize, filters: &FilterContext) -> bool {
     let model = ev.model();
-    for relationship in &model.relationships {
-        if relationship.inactive {
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        let flow = filters
+            .relationships
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| crate::eval::RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+        if flow == crate::eval::RelationshipFlow::NONE {
             continue;
         }
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
@@ -2754,9 +2756,9 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             order_positions = definition.visible.iter().filter_map(|name| table.column_index(name)).collect();
         }
         let matches = |row: &[Scalar]| {
-            criteria
-                .iter()
-                .all(|(position, values)| row.get(*position).is_some_and(|value| values.iter().any(|candidate| candidate.strict_eq(value))))
+            criteria.iter().all(|(position, values)| {
+                row.get(*position).is_some_and(|value| values.iter().any(|candidate| values_equal_for_relationship(candidate, value)))
+            })
         };
         let mut candidates: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();
         let mut matching: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::new();
