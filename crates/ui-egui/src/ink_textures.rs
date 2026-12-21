@@ -481,11 +481,28 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
     for i in 0..pts.len() {
         let prev = if i > 0 { pts[i] - pts[i - 1] } else { pts[i + 1] - pts[i] };
         let next = if i + 1 < pts.len() { pts[i + 1] - pts[i] } else { pts[i] - pts[i - 1] };
-        let unit = |v: egui::Vec2| {
+        let unit = |v: egui::Vec2| -> Option<egui::Vec2> {
             let len = v.length();
-            if len.is_finite() && len > 1e-6 { v / len } else { egui::Vec2::X }
+            (len.is_finite() && len > 1e-6).then(|| v / len)
         };
-        let (a, b) = (unit(prev), unit(next));
+        let mut a = unit(prev);
+        let mut b = unit(next);
+        if a.is_none() || b.is_none() {
+            // A stationary drag can repeat a point; use the nearest distinct neighbour instead of
+            // substituting a fixed direction that would cancel the real tangent.
+            let backward = (0..i).rev().find_map(|j| unit(pts[i] - pts[j]));
+            let forward = (i + 1..pts.len()).find_map(|j| unit(pts[j] - pts[i]));
+            if a.is_none() {
+                a = backward.or(forward);
+            }
+            if b.is_none() {
+                b = forward.or(backward);
+            }
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            normals.push(egui::Vec2::ZERO);
+            continue;
+        };
         let sum = a + b;
         let len = sum.length();
         // A stroke that doubles back — exactly or almost — cancels its two directions: the
@@ -572,9 +589,9 @@ pub(crate) fn gallery(ui: &mut egui::Ui, textures: &[InkTexture], selected: Opti
                 }
                 let is_selected = selected == Some(tile.id.as_str());
                 if is_selected {
-                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Inside);
+                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(2.0, tokens.sel_border), egui::StrokeKind::Inside);
                 } else if resp.hovered() {
-                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
+                    painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.0, tokens.sel_border), egui::StrokeKind::Inside);
                 }
                 if resp.has_focus() {
                     painter.rect_stroke(rect.expand(1.0), 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Outside);

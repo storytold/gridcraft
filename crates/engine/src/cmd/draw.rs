@@ -369,7 +369,8 @@ fn stroke_color(color: Option<&str>, effect: Option<InkEffect>, fallback: &str, 
 /// a rejected call leaves the pen exactly as it was.
 fn pen(s: &mut Session, p: &Json) -> Result<Json> {
     s.ensure_draw_pens();
-    let selecting = ["brush", "kind", "color", "width", "effect", "texture", "textureScale", "pen"].iter().any(|k| p.get(*k).is_some());
+    let has_value = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let selecting = ["brush", "kind", "color", "width", "effect", "texture", "textureScale", "pen"].iter().any(|k| has_value(k));
     let on = flag(p, "on", "draw.pen")?.unwrap_or(selecting || s.draw_tool != "pen");
 
     // Validate everything before touching the session.
@@ -418,7 +419,7 @@ fn pen(s: &mut Session, p: &Json) -> Result<Json> {
     s.draw_tool = if on { "pen".into() } else { String::new() };
     // The pen in hand is the gallery pen it was taken from, unless the call configures a pen by
     // hand: a pen of one's own is no gallery pen's business.
-    let configured_by_hand = ["brush", "kind", "color", "width", "effect", "texture", "textureScale"].iter().any(|k| p.get(*k).is_some());
+    let configured_by_hand = ["brush", "kind", "color", "width", "effect", "texture", "textureScale"].iter().any(|k| has_value(k));
     if configured_by_hand {
         s.draw_pen_id = None;
     } else if let Some(pen) = &chosen {
@@ -755,10 +756,12 @@ fn texture_remove(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if s.draw_texture == id {
         s.draw_texture.clear();
+        s.draw_effect.clear();
     }
     for pen in &mut s.draw_pens {
         if pen.texture.as_deref() == Some(id.as_str()) {
             pen.texture = None;
+            pen.effect = None;
         }
     }
     edit(s, |cx| {

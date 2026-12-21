@@ -1034,7 +1034,6 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize, taper: Op
         // Preserve sampler bends and pressure extrema; make room for shoulders by dropping the
         // least significant kept samples that are neither a corner nor a pressure deviation.
         let mut out = kept;
-        let total = pts.len();
         for at in shoulders.iter().copied() {
             if out.contains(&at) {
                 continue;
@@ -1043,20 +1042,8 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize, taper: Op
                 let mut drop_at: Option<(usize, usize)> = None;
                 for pos in 1..out.len().saturating_sub(1) {
                     let idx = out[pos];
-                    if essential.contains(&idx) || centers.contains(&idx) {
+                    if essential.contains(&idx) || centers.contains(&idx) || pressure_essential(pts, taper, &out, pos) {
                         continue;
-                    }
-                    if let Some((pressure, width)) = taper {
-                        let w0 = (ink_pressure(pressure, out[pos - 1], total) * width).max(1.0);
-                        let w1 = (ink_pressure(pressure, idx, total) * width).max(1.0);
-                        let w2 = (ink_pressure(pressure, out[pos + 1], total) * width).max(1.0);
-                        let (p0, p1, p2) = (pts[out[pos - 1]], pts[idx], pts[out[pos + 1]]);
-                        let ab = p2 - p0;
-                        let ab2 = ab.length_sq();
-                        let t = if ab2 > 0.0 { ((p1 - p0).dot(ab) / ab2).clamp(0.0, 1.0) } else { 0.0 };
-                        if (w1 - (w0 + (w2 - w0) * t)).abs() > PAINT_TOLERANCE {
-                            continue;
-                        }
                     }
                     let span = out[pos + 1].saturating_sub(out[pos - 1]);
                     if drop_at.is_none_or(|(_, s)| span < s) {
@@ -1079,7 +1066,7 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize, taper: Op
     while out.len() > max {
         let mut drop_at: Option<(usize, usize)> = None;
         for pos in 1..out.len() - 1 {
-            if essential.contains(&out[pos]) {
+            if essential.contains(&out[pos]) || pressure_essential(pts, taper, &out, pos) {
                 continue;
             }
             let span = out[pos + 1].saturating_sub(out[pos - 1]);
@@ -1144,10 +1131,27 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
         p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), color));
     }
 }
-/// The distance along an effect stroke before its first band: the phase follows the stroke's
-/// InkML anchor, so it is a property of the ink, not of the frame.
-fn effect_phase(anchor: [f32; 2], z: f32) -> f32 {
-    (anchor[0] + anchor[1]) * 0.05 * z
+/// Whether the sample at `out[pos]` carries a painted-width deviation from its neighbours that the
+/// sampler kept; shoulder eviction may not discard it.
+fn pressure_essential(pts: &[Pos2], taper: Option<(&[u16], f32)>, out: &[usize], pos: usize) -> bool {
+    let Some((pressure, width)) = taper else { return false };
+    let total = pts.len();
+    let w0 = (ink_pressure(pressure, out[pos - 1], total) * width).max(1.0);
+    let w1 = (ink_pressure(pressure, out[pos], total) * width).max(1.0);
+    let w2 = (ink_pressure(pressure, out[pos + 1], total) * width).max(1.0);
+    let (p0, p1, p2) = (pts[out[pos - 1]], pts[out[pos]], pts[out[pos + 1]]);
+    let ab = p2 - p0;
+    let ab2 = ab.length_sq();
+    let t = if ab2 > 0.0 { ((p1 - p0).dot(ab) / ab2).clamp(0.0, 1.0) } else { 0.0 };
+    (w1 - (w0 + (w2 - w0) * t)).abs() > PAINT_TOLERANCE
+}
+
+/// The phase follows the stroke's InkML anchor, normalized modulo the palette cycle in f64 so a
+/// huge finite anchor cannot stall segment walking.
+fn effect_phase(anchor: [f32; 2], z: f32, period: f64, bands: usize) -> f64 {
+    let cycle = period * bands as f64;
+    let phase = (f64::from(anchor[0]) + f64::from(anchor[1])) * 0.05 * f64::from(z);
+    if cycle.is_finite() && cycle > 0.0 && phase.is_finite() { phase.rem_euclid(cycle) } else { 0.0 }
 }
 
 /// The length along the stroke of one effect band.
@@ -1216,7 +1220,7 @@ fn paint_tapered_texture(
     let (idx, pts, travel) = effect_samples(pts, Some((pressure, width)));
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
     let period = f64::from(effect_period(width));
-    let phase = f64::from(effect_phase(anchor, z));
+    let phase = effect_phase(anchor, z, period, bands.len());
     let mut budget = MAX_EFFECT_SEGMENTS;
     for (i, pair) in pts.windows(2).enumerate() {
         let delta = pair[1] - pair[0];
@@ -1255,7 +1259,7 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
     };
     let (_, pts, travel) = effect_samples(pts, None);
     let period = f64::from(effect_period(width));
-    let phase = f64::from(effect_phase(anchor, z));
+    let phase = effect_phase(anchor, z, period, bands.len());
     let mut budget = MAX_EFFECT_SEGMENTS;
     // Consecutive pieces of one band are drawn as one path, so a stroke costs one shape per
     // colour run instead of one per piece.

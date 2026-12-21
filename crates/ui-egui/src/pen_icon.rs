@@ -359,12 +359,14 @@ pub fn pen_tile(ui: &mut Ui, tile: PenTile<'_>) -> (Response, Response) {
     if chevron.is_pointer_button_down_on() {
         ui.painter().rect_filled(arrow, 5.0, t.pressed);
     }
+    let visible = ui.is_rect_visible(rect);
     let p = ui.painter();
     paint_tip(p, Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), vec2(28.0, 28.0)), tile.tool, tile.color, tile.effect);
     paint_swatch(p, Rect::from_center_size(pos2(rect.center().x, rect.top() + 40.0), vec2(28.0, 12.0)), tile.tool, tile.color, tile.effect);
     // An imported texture wins over any built-in effect in the stroke, so show the image on the
     // tile too; the name below keeps textured pens distinguishable to a screen reader.
-    if let Some(ink) = tile.texture
+    if visible
+        && let Some(ink) = tile.texture
         && let Some(handle) = crate::ink_textures::thumbnail(ui.ctx(), ink)
     {
         let swatch = Rect::from_center_size(pos2(rect.center().x, rect.top() + 40.0), vec2(28.0, 12.0));
@@ -387,6 +389,12 @@ pub fn pen_tile(ui: &mut Ui, tile: PenTile<'_>) -> (Response, Response) {
     }
     main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_str()));
     chevron.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{label} options")));
+    if main.gained_focus() {
+        main.scroll_to_me(None);
+    }
+    if chevron.gained_focus() {
+        chevron.scroll_to_me(None);
+    }
     let tip = label;
     (main.on_hover_text(tip.clone()), chevron.on_hover_text(tip))
 }

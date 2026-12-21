@@ -441,6 +441,7 @@ mod contrast_tests {
             add(&format!("sheet reference {i}"), *c, t.grid_bg, TEXT);
         }
         add("selection border on sheet", t.sel_border, t.grid_bg, GLYPH);
+        add("texture tile border on white", t.sel_border, t.grid_bg, GLYPH);
         add("sheet control text", t.sheet_control_text, t.sheet_control_bg, TEXT);
         add("sheet control border on sheet", t.sheet_control_border, t.grid_bg, GLYPH);
         add("slider thumb on track", t.sheet_thumb, t.sheet_track, GLYPH);
