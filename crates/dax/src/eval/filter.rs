@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use crate::ast::Literal;
 use crate::value::{distinct_key, folded_key, relationship_key};
 
-use super::support::{eval_table as support_eval_table, frame_for, total_order};
+use super::support::{eval_table as support_eval_table, folded_order, frame_for, total_order};
 use super::*;
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -650,13 +650,16 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Vec<Option<ScalarKe
     clause
         .partitions
         .iter()
-        .map(|(table, column)| match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if keys.len() == 1 => keys.iter().next().cloned(),
-            // Several outer values for this column leave it open.
-            Some(_) => None,
-            // No outer value: the current row of that table is the outer value, the same frame
-            // `current_entry` reads for the row position. Without one the column stays open.
-            None => ctx.rows.iter().rev().find(|frame| frame.lineage == Some(*table)).and_then(|frame| frame.get(*column)).map(ScalarKey::from),
+        .map(|(table, column)| {
+            // A row frame of the partition table is the most specific current-row partition; an
+            // outer single-value filter is the fallback when no frame cell supplies it.
+            if let Some(value) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(*table)).and_then(|frame| frame.get(*column)) {
+                return Some(ScalarKey::from(value));
+            }
+            match ctx.filters.filters.get(&(*table, *column)) {
+                Some(keys) if keys.len() == 1 => keys.iter().next().cloned(),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -714,7 +717,7 @@ fn compare_window_values(left: Option<&Scalar>, right: Option<&Scalar>, desc: bo
         // FIRST/LAST pin blanks regardless of the sort direction.
         return ordering;
     }
-    let ordering = left.zip(right).map_or(Ordering::Equal, |(left, right)| total_order(left, right));
+    let ordering = left.zip(right).map_or(Ordering::Equal, |(left, right)| folded_order(left, right));
     if desc { ordering.reverse() } else { ordering }
 }
 
@@ -736,16 +739,7 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
 /// relation's table lineage second. A derived table with recorded origins keeps them even when
 /// it has no table-wide lineage.
 fn relation_column_origins(ev: &Evaluator<'_>, relation: &TableValue) -> Vec<Option<(usize, usize)>> {
-    relation
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(position, column)| {
-            relation.column_origin(position).or_else(|| {
-                relation.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
-            })
-        })
-        .collect()
+    (0..relation.columns.len()).map(|position| recorded_column_origin(ev, relation, position)).collect()
 }
 
 /// The model columns that identify the current row of `relation` without a row frame: the
@@ -1112,8 +1106,10 @@ fn current_entry(
             None => ctx.rows.last(),
         };
         let Some(frame) = frame else { return Ok(None) };
-        for column in &relation.columns {
-            let value = if let Some(lineage) = relation.lineage
+        for (position, column) in relation.columns.iter().enumerate() {
+            let value = if let Some((origin_table, origin_column)) = relation.column_origin(position) {
+                frame.get_in(origin_table, origin_column).cloned()
+            } else if let Some(lineage) = relation.lineage
                 && frame.lineage == Some(lineage)
                 && let Some(model_column) = ev.model().column_index(lineage, &column.name)
             {
@@ -1514,6 +1510,8 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         return Err(EvalError::new("DEPENDON needs a table expression and at least one column"));
     }
     let table = support_eval_table(ev, &args[0], ctx)?;
+    let effective_origins: Vec<Option<(usize, usize)>> =
+        (0..table.columns.len()).map(|position| recorded_column_origin(ev, &table, position)).collect();
     let mut needle = Vec::with_capacity(args.len() - 1);
     for arg in &args[1..] {
         needle.push(ev.eval(arg, ctx)?);
@@ -1538,12 +1536,9 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             rows.push(row[width..].to_vec());
         }
     }
-    let origins = if table.origins.len() == table.columns.len() {
-        table.origins.iter().skip(width).copied().collect()
-    } else {
-        vec![None; table.columns.len() - width]
-    };
-    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage).with_column_origins(origins))
+    let origins: Vec<Option<(usize, usize)>> = effective_origins.into_iter().skip(width).collect();
+    let lineage = if origins.iter().any(Option::is_some) { table.lineage } else { None };
+    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(lineage).with_column_origins(origins))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,
@@ -1635,11 +1630,12 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
+    let tuple_probes = group_tuple_probes(&base, &split.groups);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false)?
         .into_iter()
         .filter(|group| {
             correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group))
-                && group_respects_base_tuples(&base, &split.groups, group)
+                && group_respects_tuple_probes(&tuple_probes, group)
         })
         .collect();
 
@@ -1654,7 +1650,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         // context so an empty result keeps the same columns, and their model origins, as a
         // non-empty one.
         for expression in &scans {
-            let schema = eval_table_with(ev, expression, ctx, &base)?;
+            let schema = eval_table_without_rows(ev, expression, ctx, &base)?;
             scan_columns.push(schema.columns.clone());
             scan_origins.push(table_origins(ev, &schema));
         }
@@ -1669,14 +1665,26 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         }
 
         if table_mode {
-            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+            // Evaluate every scan once before charging or multiplying the product: a later empty
+            // scan means the Cartesian product has no rows even when earlier scans exceed the cap.
+            let mut scan_tables: Vec<TableValue> = Vec::with_capacity(scans.len());
             for expression in &scans {
-                let table = eval_table_with(ev, expression, ctx, &filters)?;
-                // Every scan table is cross-joined into the row, so every scan contributes its
-                // columns to the header (not just the first one).
+                scan_tables.push(eval_table_without_rows(ev, expression, ctx, &filters)?);
+            }
+            for table in &scan_tables {
                 if scan_columns.len() < scans.len() {
                     scan_columns.push(table.columns.clone());
-                    scan_origins.push(table_origins(ev, &table));
+                    scan_origins.push(table_origins(ev, table));
+                }
+            }
+            if scan_tables.iter().any(|table| table.rows.is_empty()) {
+                continue;
+            }
+            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+            for table in &scan_tables {
+                if table.rows.is_empty() {
+                    combinations.clear();
+                    break;
                 }
                 let size = combinations.len().saturating_mul(table.rows.len());
                 if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
@@ -1701,7 +1709,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             let mut values = Vec::with_capacity(expressions.len());
             let mut all_blank = true;
             for (_, expression) in &expressions {
-                let value = eval_with(ev, expression, ctx, &filters)?;
+                let value = eval_without_rows(ev, expression, ctx, &filters)?;
                 all_blank &= value.is_blank();
                 values.push(value);
             }
@@ -1757,14 +1765,38 @@ fn is_nonfilter(expr: &BoundExpr) -> bool {
 
 /// The outer context with every filter table cross-joined into it.
 fn filter_context(ev: &Evaluator<'_>, ctx: &Context, filter_tables: &[TableValue]) -> Result<FilterContext, EvalError> {
-    let mut filters = ctx.filters.clone();
-    let mut inherited = ctx.filters.clone();
+    let mut filters = ev.transitioned_filters(ctx);
+    let mut inherited = filters.clone();
     inherited.mark_inherited();
     filters.mark_inherited();
     for table in filter_tables {
         apply_table_filter(ev, table, &mut filters, &inherited)?;
     }
     Ok(filters)
+}
+
+fn eval_without_rows(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, filters: &FilterContext) -> Result<Scalar, EvalError> {
+    let mut inner = Context {
+        filters: filters.clone(),
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: ctx.grouping_scope.clone(),
+        window_filters: ctx.window_filters.clone(),
+        depth: ctx.depth,
+    };
+    ev.eval(expr, &mut inner)
+}
+
+fn eval_table_without_rows(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
+    let mut inner = Context {
+        filters: filters.clone(),
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: ctx.grouping_scope.clone(),
+        window_filters: ctx.window_filters.clone(),
+        depth: ctx.depth,
+    };
+    ev.eval_table(expr, &mut inner)
 }
 
 /// The distinct group tuples of an apply call: when `auto_exist` is set, each source table
@@ -1817,29 +1849,46 @@ fn group_domain(
 /// Whether a candidate group agrees with every explicit tuple filter already in `filters` that
 /// constrains one of the grouping columns. Independent per-column domains use this to preserve the
 /// correlation an explicit or inherited tuple filter carries without restoring implicit auto-exist.
-fn group_respects_base_tuples(filters: &FilterContext, groups: &[(usize, usize)], group: &[Scalar]) -> bool {
+struct GroupTupleProbe {
+    pairs: Vec<(usize, usize)>,
+    keys: BTreeSet<Vec<ScalarKey>>,
+}
+
+fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec<GroupTupleProbe> {
+    let mut probes = Vec::new();
     for (table, tuple_groups) in &filters.tuples {
         for tuple in tuple_groups {
-            let overlaps: Vec<(usize, usize)> = tuple
+            let pairs: Vec<(usize, usize)> = tuple
                 .columns
                 .iter()
                 .enumerate()
                 .filter_map(|(offset, column)| groups.iter().position(|pair| pair == &(*table, *column)).map(|position| (offset, position)))
                 .collect();
-            if overlaps.is_empty() {
+            if pairs.is_empty() {
                 continue;
             }
-            let matched = tuple.rows.iter().any(|row| {
-                overlaps.iter().all(|(offset, position)| {
-                    row.get(*offset).is_some_and(|value| folded_key(value) == folded_key(&ScalarKey::from(&group[*position])))
+            let keys: BTreeSet<Vec<ScalarKey>> = tuple
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let mut key = Vec::with_capacity(pairs.len());
+                    for (offset, _) in &pairs {
+                        key.push(folded_key(row.get(*offset)?));
+                    }
+                    Some(key)
                 })
-            });
-            if !matched {
-                return false;
-            }
+                .collect();
+            probes.push(GroupTupleProbe { pairs, keys });
         }
     }
-    true
+    probes
+}
+
+fn group_respects_tuple_probes(probes: &[GroupTupleProbe], group: &[Scalar]) -> bool {
+    probes.iter().all(|probe| {
+        let key: Vec<ScalarKey> = probe.pairs.iter().map(|(_, position)| folded_key(&ScalarKey::from(&group[*position]))).collect();
+        probe.keys.contains(&key)
+    })
 }
 
 /// The source tables of the group-by columns, with the positions of their columns in the group
@@ -2033,14 +2082,22 @@ fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
 
 /// The model column each output column of a filter table came from: the recorded origin first,
 /// the table's lineage second, and the name of the column last.
+fn recorded_column_origin(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
+    if let Some(origin) = table.column_origin(position) {
+        return Some(origin);
+    }
+    if table.origins.iter().any(Option::is_some) {
+        return None;
+    }
+    let column = table.columns.get(position)?;
+    let lineage = table.lineage?;
+    ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))
+}
+
 fn filter_table_origins(ev: &Evaluator<'_>, table: &TableValue) -> Vec<(usize, usize, usize)> {
     let mut resolved: Vec<(usize, usize, usize)> = Vec::new();
-    for (position, column) in table.columns.iter().enumerate() {
-        let origin = table.column_origin(position).or_else(|| {
-            let lineage = table.lineage?;
-            ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))
-        });
-        if let Some((source, model_column)) = origin {
+    for position in 0..table.columns.len() {
+        if let Some((source, model_column)) = recorded_column_origin(ev, table, position) {
             resolved.push((position, source, model_column));
         }
     }
@@ -2050,16 +2107,7 @@ fn filter_table_origins(ev: &Evaluator<'_>, table: &TableValue) -> Vec<(usize, u
 /// The model origin of each output column of a derived table, for result tables that keep the
 /// source column identities.
 fn table_origins(ev: &Evaluator<'_>, table: &TableValue) -> Vec<Option<(usize, usize)>> {
-    table
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(position, column)| {
-            table.column_origin(position).or_else(|| {
-                table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
-            })
-        })
-        .collect()
+    (0..table.columns.len()).map(|position| recorded_column_origin(ev, table, position)).collect()
 }
 
 /// A filter table whose columns come from more than one source table: its rows are correlated
@@ -2158,13 +2206,6 @@ fn filter_correlations(ev: &Evaluator<'_>, tables: &[TableValue]) -> Vec<FilterC
         correlations.push(FilterCorrelation { columns, rows });
     }
     correlations
-}
-
-fn eval_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<Scalar, EvalError> {
-    let saved = std::mem::replace(&mut ctx.filters, filters.clone());
-    let result = ev.eval(expr, ctx);
-    ctx.filters = saved;
-    result
 }
 
 fn eval_table_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<TableValue, EvalError> {

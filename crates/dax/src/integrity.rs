@@ -592,7 +592,7 @@ fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<Scala
         // The exact-key map visits spellings in key order, and a bucket can hold `MAX_REPORTED_ROWS`
         // ids; merging a bucket and truncating immediately keeps `occurrence.rows` at most
         // `MAX_REPORTED_ROWS` long, so the duplicate check never scans a growing vector.
-        occurrence.rows.extend(row_ids.iter().copied());
+        occurrence.rows.extend(row_ids.iter().copied().take(MAX_REPORTED_ROWS));
         occurrence.rows.sort_unstable();
         occurrence.rows.dedup();
         occurrence.rows.truncate(MAX_REPORTED_ROWS);

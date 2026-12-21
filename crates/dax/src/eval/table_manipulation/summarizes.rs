@@ -816,7 +816,9 @@ fn prepare_group(
         let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec())
             .with_lineage_if(group.source.lineage)
             .with_column_origins(group.source.origins.clone());
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters, None, false)?);
+        filters.mark_inherited();
+        let inherited = filters.clone();
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, Some(&inherited), false)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {

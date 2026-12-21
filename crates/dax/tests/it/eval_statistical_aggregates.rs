@@ -660,5 +660,10 @@ mod inner {
         assert_eq!(eval("PERCENTILEX.INC({-1e308, 1e308}, [Value], 0.5)"), Ok(Scalar::Decimal(0.0)));
         assert_eq!(eval("PERCENTILEX.INC({-5e-324, 1e-323}, [Value], 0.25)"), Ok(Scalar::Decimal(0.0)));
         assert_eq!(eval("PERCENTILEX.INC({5e-324, 2e-323}, [Value], 0.5)"), Ok(Scalar::Decimal(1e-323)));
+        assert_eq!(eval("PERCENTILEX.INC({-5e-324, 2.5e-323}, [Value], 0.25)"), Ok(Scalar::Decimal(0.0)));
+        match eval("PERCENTILEX.INC({-1e16, 2}, [Value], 0.9999999999999999)").expect("interpolation") {
+            Scalar::Decimal(value) => assert!((value - 0.889_776_975_374_843_2).abs() < 1e-9, "{value}"),
+            other => panic!("expected decimal, got {other:?}"),
+        }
     }
 }

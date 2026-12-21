@@ -2636,6 +2636,39 @@ mod inner {
         );
         assert_eq!(run("GROUPCROSSAPPLYTABLE(T[A], T[B], FILTER(T, T[A] = T[B]), \"\", ROW(\"Mark\", 1))").rows.len(), 2);
         assert_eq!(run("CALCULATETABLE(GROUPCROSSAPPLY(T[A], T[B], \"Mark\", 1), FILTER(T, T[A] = T[B]))").rows.len(), 2);
+        assert_eq!(run("GROUPCROSSAPPLY(T[A], ADDCOLUMNS(ALL(T[A]), \"B\", 0), \"Mark\", 1)").rows.len(), 2);
+    }
+
+    #[test]
+    fn groupcrossapply_measures_ignore_caller_row_frames() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            }],
+            relationships: Vec::new(),
+            measures: vec![Measure { name: "Total".into(), formula: "SUM(T[V])".into(), table: Some("T".into()), format: None, expr: None }],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "ADDCOLUMNS(VALUES(T[K]), \"Pick\", SUMX(GROUPCROSSAPPLY(T[K], ALL(T), \"M\", [Total]), [M]))";
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(column(&table, "Pick"), vec![Scalar::Decimal(30.0), Scalar::Decimal(30.0)]);
+    }
+
+    #[test]
+    fn groupcrossapplytable_checks_late_empty_scans_before_the_formula_limit() {
+        let table = eval_table(
+            "GROUPCROSSAPPLYTABLE(Sales[Region], \"\", GENERATESERIES(1, 1001), \"\", GENERATESERIES(1, 1000), \"\", FILTER(GENERATESERIES(1, 1), FALSE()))",
+        )
+        .expect("empty late scan");
+        assert!(table.rows.is_empty());
     }
 
     #[test]

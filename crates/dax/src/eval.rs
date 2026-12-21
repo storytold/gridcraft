@@ -590,8 +590,9 @@ pub(crate) struct RowFrame {
     /// only when the table it came from is the axis itself, and a reordered table (a `TOPN` over
     /// the axis) holds the same rows in another order.
     pub(crate) table_fingerprint: Option<u64>,
-    /// The original model row index when the iterated table carries a RANGE row-position map.
-    pub(crate) source_position: Option<usize>,
+    /// The original model row index plus source-axis fingerprint and row count when the iterated
+    /// table carries a RANGE row-position map.
+    pub(crate) source_axis: Option<(usize, u64, usize)>,
 }
 
 impl RowFrame {
@@ -1240,11 +1241,13 @@ impl<'a> Evaluator<'a> {
         // older single-lineage frame, so each frame's lineage and recorded origins are checked
         // together instead of searching all frames for a lineage first.
         for frame in ctx.rows.iter().rev() {
-            if frame.lineage == Some(table) {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+            if let Some(value) = frame.get_in(table, column).cloned() {
+                return Ok(value);
             }
-            if let Some(value) = frame.get_in(table, column) {
-                return Ok(value.clone());
+            if frame.lineage == Some(table)
+                && let Some(value) = frame.get(column).cloned()
+            {
+                return Ok(value);
             }
         }
         // Without a row frame the answer must be a genuine singleton of the *visible* column, with
@@ -2335,7 +2338,8 @@ impl<'a> Evaluator<'a> {
                 let mut result =
                     TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins);
                 if let Some(positions) = table.row_positions.clone() {
-                    result = result.with_row_positions(positions);
+                    result.row_positions = Some(positions);
+                    result.row_position_axis = table.row_position_axis;
                 }
                 Ok(result)
             }

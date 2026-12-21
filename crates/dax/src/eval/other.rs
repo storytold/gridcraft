@@ -172,10 +172,11 @@ fn resolve_column_reference(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context,
         BoundExpr::Column { table, column } => Ok((*table, *column)),
         BoundExpr::UnqualifiedColumn { name: column_name } => {
             for frame in ctx.rows.iter().rev() {
-                if let Some(table) = frame.lineage
-                    && let Some(column) = ev.model().column_index(table, column_name)
-                {
-                    return Ok((table, column));
+                if let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(column_name)) {
+                    if let Some(origin) = frame.model_columns.get(position).copied().flatten() {
+                        return Ok(origin);
+                    }
+                    return Err(EvalError::new(format!("{name} column `[{column_name}]` is derived and has no model identity")));
                 }
             }
             let tables = ev.model().tables_with_column(column_name);
@@ -322,15 +323,21 @@ fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError>
     // otherwise scan the whole text once per pattern character and exhaust its work budget on a
     // long literal match.
     if !pattern.contains(['*', '?']) {
-        let folded_text: String = text.chars().flat_map(char::to_lowercase).collect();
-        let folded_pattern: String = pattern.chars().flat_map(char::to_lowercase).collect();
+        let folded_text: String = text.chars().flat_map(char::to_lowercase).map(normalize_sigma).collect();
+        let folded_pattern: String = pattern.chars().flat_map(char::to_lowercase).map(normalize_sigma).collect();
         return Ok(folded_text.contains(&folded_pattern));
     }
     // KEYWORDMATCH treats every character except `*` and `?` literally; `wildcard_text_position`
-    // uses `~` as its escape, so double any literal tilde before wrapping the pattern.
-    let escaped = pattern.replace('~', "~~");
+    // uses `~` as its escape, so double any literal tilde before wrapping the pattern. Keep the
+    // original characters for the wildcard path so `?` still consumes one original character.
+    let normalized_text = text.replace('ς', "σ");
+    let escaped = pattern.replace('ς', "σ").replace('~', "~~");
     let wrapped = format!("*{escaped}*");
-    Ok(super::wildcard_text_position(text, &wrapped, 0)?.is_some())
+    Ok(super::wildcard_text_position(&normalized_text, &wrapped, 0)?.is_some())
+}
+
+fn normalize_sigma(character: char) -> char {
+    if character == 'ς' { 'σ' } else { character }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -605,7 +612,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                 position: None,
                 table_rows: None,
                 table_fingerprint: None,
-                source_position: None,
+                source_axis: None,
             }
         } else {
             frame_for(ev, &table, row)
@@ -1242,13 +1249,13 @@ fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     if !radius.is_finite() {
         return cells;
     }
-    let cell_size = extent / cells.max(1) as f64;
-    if !cell_size.is_finite() || cell_size <= 0.0 {
-        return 0;
+    // Compute `radius / (extent / cells)` as `(radius / extent) * cells` so a subnormal extent
+    // does not underflow its cell size to zero before the radius is divided by it.
+    let ratio = radius / extent;
+    if !ratio.is_finite() {
+        return cells;
     }
-    // The grid edges bound the coverage: the cell range is clamped to them below, so a large
-    // radius reaches the edge of the grid instead of a fixed number of cells.
-    let span = (radius / cell_size).ceil().max(0.0);
+    let span = (ratio * cells as f64).ceil().max(0.0);
     if span.is_finite() { (span as usize).min(cells) } else { cells }
 }
 

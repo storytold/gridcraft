@@ -928,6 +928,7 @@ mod inner {
         assert_eq!(scalar("KEYWORDMATCH(\"a~b\", \"a~b\")"), Scalar::Boolean(true));
         assert_eq!(scalar("KEYWORDMATCH(REPT(\"a\", 1500), REPT(\"a\", 1500))"), Scalar::Boolean(true));
         assert_eq!(scalar("KEYWORDMATCH(\"οσ\", \"ΟΣ\")"), Scalar::Boolean(true));
+        assert_eq!(scalar("KEYWORDMATCH(\"ΟΣ\", \"ος\")"), Scalar::Boolean(true));
     }
 
     #[test]

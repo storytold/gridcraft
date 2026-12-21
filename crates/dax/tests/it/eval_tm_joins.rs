@@ -769,6 +769,15 @@ mod inner {
     }
 
     #[test]
+    fn generate_keeps_the_right_schema_when_the_left_table_is_empty() {
+        let result = table("GENERATE(FILTER(Sales, FALSE()), ROW(\"Tag\", Sales[Region]))");
+        assert_eq!(names(&result), vec!["Region", "Amount", "ProductKey", "Tag"]);
+        assert!(result.rows.is_empty());
+        let all = table("GENERATEALL(FILTER(Sales, FALSE()), ROW(\"Tag\", Sales[Region]))");
+        assert_eq!(names(&all), vec!["Region", "Amount", "ProductKey", "Tag"]);
+    }
+
+    #[test]
     fn generate_drops_empty_right_schemas_and_keeps_one_schema() {
         let mut model = model();
         let columns: Vec<ModelColumn> = (0..1000).map(|index| ModelColumn { name: format!("C{index}"), data_type: Some("Double".into()) }).collect();

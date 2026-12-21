@@ -489,7 +489,7 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
                 // rounding in `low + (high - low) * 0.5`.
                 low.midpoint(high)
             } else if difference.is_finite() {
-                low + difference * fraction
+                fraction.mul_add(difference, low)
             } else {
                 low * (1.0 - fraction) + high * fraction
             };

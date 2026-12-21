@@ -218,7 +218,14 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     // An empty first table never evaluates the second one, so its schema would be lost and a later
     // reference to a right-hand column would fail. Probe it once without a row frame; a second
     // table that needs the left row cannot be probed, and the left schema stands.
-    let probe = if evaluated.is_empty() { ev.eval_table(second, ctx).ok() } else { None };
+    let probe = if evaluated.is_empty() {
+        ctx.rows.push(frame_for(ev, &left, &vec![Scalar::Blank; left.columns.len()]));
+        let probed = ev.eval_table(second, ctx).ok();
+        ctx.rows.pop();
+        probed
+    } else {
+        None
+    };
     if let Some(probe) = probe {
         extend_generate_schema(ev, &left, &probe, &mut schema)?;
     }

@@ -529,12 +529,14 @@ pub struct TableValue {
     /// For a table projected from a model axis in a different order, the model row index each
     /// output row came from. `None` for ordinary tables.
     pub row_positions: Option<Vec<usize>>,
+    /// The source axis fingerprint and row count for `row_positions`.
+    pub row_position_axis: Option<(u64, usize)>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage: None, origins, row_positions: None }
+        TableValue { columns, rows, lineage: None, origins, row_positions: None, row_position_axis: None }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -551,7 +553,7 @@ impl TableValue {
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage, origins, row_positions: None }
+        TableValue { columns, rows, lineage, origins, row_positions: None, row_position_axis: None }
     }
 
     /// Records the model column each output column came from (parallel to `columns`).
@@ -560,8 +562,9 @@ impl TableValue {
         self
     }
 
-    pub fn with_row_positions(mut self, positions: Vec<usize>) -> Self {
+    pub fn with_row_positions(mut self, positions: Vec<usize>, axis_fingerprint: u64, axis_rows: usize) -> Self {
         self.row_positions = Some(positions);
+        self.row_position_axis = Some((axis_fingerprint, axis_rows));
         self
     }
 
@@ -587,7 +590,14 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, origins: self.origins.clone(), row_positions: None }
+        TableValue {
+            columns: self.columns.clone(),
+            rows,
+            lineage: self.lineage,
+            origins: self.origins.clone(),
+            row_positions: None,
+            row_position_axis: None,
+        }
     }
 }
 

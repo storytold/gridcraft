@@ -84,6 +84,8 @@ struct Axis {
     /// The original model row index of each axis row; reordered by OrderBy clauses.
     source_positions: Vec<usize>,
     current: usize,
+    /// The fingerprint of the model-order axis before any OrderBy reordering.
+    model_fingerprint: u64,
     /// The fingerprint of `rows`, computed once when the axis is built: every position evaluated
     /// against this axis would otherwise re-hash every cell of it.
     fingerprint: u64,
@@ -113,7 +115,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     let fingerprint = super::support::table_fingerprint(&value.rows);
     if !locate {
         let source_positions = (0..value.rows.len()).collect();
-        return Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current: 0, fingerprint });
+        return Ok(Axis {
+            table,
+            columns: value.columns,
+            rows: value.rows,
+            source_positions,
+            current: 0,
+            model_fingerprint: fingerprint,
+            fingerprint,
+        });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
@@ -141,7 +151,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
                 && frame.table_rows == Some(value.rows.len())
                 && value.rows.get(*position).is_some_and(matches)
         })
-        .or_else(|| frame.source_position.filter(|position| *position < value.rows.len() && value.rows.get(*position).is_some_and(matches)));
+        .or_else(|| {
+            frame.source_axis.and_then(|(position, source_fingerprint, source_rows)| {
+                (source_fingerprint == fingerprint
+                    && source_rows == value.rows.len()
+                    && position < value.rows.len()
+                    && value.rows.get(position).is_some_and(matches))
+                .then_some(position)
+            })
+        });
     let current = match positioned {
         Some(position) => position,
         None => {
@@ -156,7 +174,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
         }
     };
     let source_positions = (0..value.rows.len()).collect();
-    Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current, fingerprint })
+    Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current, model_fingerprint: fingerprint, fingerprint })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
@@ -286,6 +304,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     frame.position = Some(position);
     frame.table_rows = Some(axis.rows.len());
     frame.table_fingerprint = Some(axis.fingerprint);
+    frame.source_axis = axis.source_positions.get(position).copied().map(|source| (source, axis.model_fingerprint, axis.rows.len()));
     ctx.rows.push(frame);
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
@@ -359,7 +378,6 @@ fn validate_reset_argument(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], p
             "NONE" => return Ok(()),
             _ => {}
         },
-        BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ORDERBY") => return Ok(()),
         BoundExpr::Unary { op, expr } if matches!(op, UnaryOp::Neg | UnaryOp::Plus) => match &**expr {
             BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
                 let sign = if matches!(op, UnaryOp::Neg) { "-" } else { "" };
@@ -387,6 +405,7 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
     let axis = axis(ev, ctx, name, false)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
+    validate_reset_argument(ev, name, args, 4, ctx)?;
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut blanks = BlanksOrder::Default;
     // The clause arguments after the expression: an `ORDERBY(...)` clause (sort keys with their
@@ -401,6 +420,9 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
     };
     for (offset, arg) in args.iter().skip(1).enumerate() {
         let position = offset + 1;
+        if position == 4 {
+            continue;
+        }
         match arg {
             BoundExpr::Call { spec, args: inner } if spec.name.eq_ignore_ascii_case("ORDERBY") => {
                 let mut index = 0usize;
@@ -575,7 +597,7 @@ fn axis_order(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrd
         };
         return if descending { ordering.reverse() } else { ordering };
     }
-    let ordering = total_order(left, right);
+    let ordering = super::support::folded_order(left, right);
     if descending { ordering.reverse() } else { ordering }
 }
 
@@ -690,7 +712,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
         let range = lowest as usize..=highest as usize;
         (axis.rows[range.clone()].to_vec(), axis.source_positions[range].to_vec())
     };
-    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(source_positions))
+    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(source_positions, axis.model_fingerprint, axis.rows.len()))
 }
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {

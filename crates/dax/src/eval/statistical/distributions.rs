@@ -138,21 +138,21 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let wide = !(hi - lo).is_finite();
     let scale = if wide { hi * 0.5 - lo * 0.5 } else { hi - lo };
     let z = if wide { (x * 0.5 - lo * 0.5) / scale } else { (x - lo) / scale };
-    let density = |value: f64| if wide { value / scale / 2.0 } else { value / scale };
+    let log_scale = if wide { scale.ln() + 2.0_f64.ln() } else { scale.ln() };
     let value = if cumulative {
         reg_inc_beta(z, alpha, beta)
     } else if z <= 0.0 {
         if alpha < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at A"));
         }
-        if alpha > 1.0 { 0.0 } else { density((-ln_beta(alpha, beta)).exp()) }
+        if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else if z >= 1.0 {
         if beta < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at B"));
         }
-        if beta > 1.0 { 0.0 } else { density((-ln_beta(alpha, beta)).exp()) }
+        if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
-        density(((alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta)).exp())
+        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta) - log_scale).exp()
     };
     decimal("BETA.DIST", value)
 }
@@ -201,7 +201,7 @@ fn chisq_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         return Err(domain("CHISQ.DIST", "Deg_freedom must be between 1 and 1E10"));
     }
     let value = if cumulative {
-        reg_gamma_p(freedom / 2.0, x / 2.0)
+        if freedom == 1.0 { erf(x.sqrt() / SQRT_2) } else { reg_gamma_p(freedom / 2.0, x / 2.0) }
     } else if x == 0.0 {
         if freedom < 2.0 {
             return Err(domain("CHISQ.DIST", "the density is unbounded at 0"));
@@ -458,7 +458,12 @@ fn poisson_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     } else if mean == 0.0 {
         if x == 0.0 { 1.0 } else { 0.0 }
     } else {
-        let density = (-mean + x * mean.ln() - ln_gamma(x + 1.0)).exp();
+        let density = if x >= 1.0e4 {
+            let log_pmf = x * (mean / x).ln() + (x - mean) - 0.5 * (2.0 * PI * x).ln() - 1.0 / (12.0 * x) + 1.0 / (360.0 * x * x * x);
+            log_pmf.exp()
+        } else {
+            (-mean + x * mean.ln() - ln_gamma(x + 1.0)).exp()
+        };
         if density.is_finite() { density } else { 0.0 }
     };
     decimal("POISSON.DIST", value)
@@ -1460,7 +1465,7 @@ fn ln_one_plus_square_ratio(t: f64, freedom: f64) -> f64 {
 
 fn t_pdf(t: f64, freedom: f64) -> f64 {
     let log_ratio = ln_one_plus_square_ratio(t, freedom);
-    (ln_gamma_half_ratio(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * log_ratio).exp()
+    (ln_gamma_half_ratio(freedom / 2.0) - 0.5 * (freedom.ln() + PI.ln()) - (freedom + 1.0) / 2.0 * log_ratio).exp()
 }
 
 /// `ln Γ(x + 1/2) - ln Γ(x)`, using the Stirling expansion for large `x` where subtracting two

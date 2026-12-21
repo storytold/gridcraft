@@ -816,6 +816,15 @@ mod inner {
     }
 
     #[test]
+    fn keyed_summarize_replaces_the_inherited_source_filter() {
+        let table = eval_table(
+            "CALCULATETABLE(SUMMARIZE(FILTER(ALL(Sales), Sales[Amount] = 20), Sales[Region], \"N\", COUNTROWS(Sales)), Sales[Amount] = 10)",
+        )
+        .expect("keyed summarize");
+        assert_eq!(table.rows, vec![vec![text("West"), int(1)]]);
+    }
+
+    #[test]
     fn aggregate_only_summarize_replaces_the_inherited_filter() {
         let aggregate =
             eval_table("CALCULATETABLE(SUMMARIZE(FILTER(ALL(Sales), Sales[Region] = \"West\"), \"N\", COUNTROWS(Sales)), Sales[Region] = \"East\")")
