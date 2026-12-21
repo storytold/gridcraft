@@ -136,6 +136,7 @@ fn reversed_category_order_keeps_data_table_labels_and_values_aligned() {
     assert!((x("Gamma") - x("33")).abs() < 0.01);
     assert!((x("Beta") - x("22")).abs() < 0.01);
     assert!((x("Alpha") - x("11")).abs() < 0.01);
+    assert!(x("Gamma") < x("Beta") && x("Beta") < x("Alpha"), "the reversed bars and table columns share their order");
 }
 
 #[test]

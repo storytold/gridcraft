@@ -1070,9 +1070,19 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
     let dy = (position[1] * ctx.size[1]).clamp(plot.y, (plot.bottom() - (hi[1] - lo[1])).max(plot.y)) - lo[1];
     for p in ctx.out.iter_mut().skip(start) {
         match p {
-            Prim::Rect { x, y, .. } | Prim::Text { x, y, .. } | Prim::Image { x, y, .. } => {
+            Prim::Rect { x, y, .. } | Prim::Text { x, y, .. } => {
                 *x += dx;
                 *y += dy;
+            }
+            Prim::Image { x, y, clip, .. } => {
+                *x += dx;
+                *y += dy;
+                if let Some(clip) = clip {
+                    for point in clip {
+                        point[0] += dx;
+                        point[1] += dy;
+                    }
+                }
             }
             Prim::Circle { cx, cy, .. } | Prim::Wedge { cx, cy, .. } => {
                 *cx += dx;

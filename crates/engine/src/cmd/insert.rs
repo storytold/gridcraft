@@ -311,6 +311,10 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
         return Err(bad(cmd, "Invalid axis/grid line width"));
     }
     if !width_ok(f.border_width)
+        || f.data_label_options
+            .as_ref()
+            .is_some_and(|options| !width_ok(options.fill.border_width) || options.points.values().any(|point| !width_ok(point.fill.border_width)))
+        || f.series.values().any(|style| style.label_points.values().any(|point| !width_ok(point.fill.border_width)))
         || [&f.chart_area, &f.plot_area].iter().any(|s| !width_ok(s.border_width))
         || f.gap_width.is_some_and(|n| !n.is_finite() || !(0.0..=500.0).contains(&n))
         || f.overlap.is_some_and(|n| !n.is_finite() || !(-100.0..=100.0).contains(&n))
