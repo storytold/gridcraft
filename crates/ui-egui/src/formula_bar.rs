@@ -763,9 +763,13 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             && !ed.python
             && !entry_shrank(chars_before, &ed.text)
             && ed.caret == ed.text.chars().count()
-            && let Some(sh) = app.session.active().and_then(|d| d.wb.sheet(ed.sheet))
+            && let Some((sh, text_cell)) = app.session.active().and_then(|d| {
+                let sh = d.wb.sheet(ed.sheet)?;
+                let text_cell = d.wb.styles.get(sh.style_id(ed.cell)).num_fmt.as_str() == "@";
+                Some((sh, text_cell))
+            })
         {
-            ed.completion = crate::editor::column_completion(sh, ed.cell, &ed.text, ed.locale);
+            ed.completion = crate::editor::column_completion(sh, ed.cell, &ed.text, ed.locale, text_cell);
         }
         ed.point = None;
         ed.point_anchor = None;

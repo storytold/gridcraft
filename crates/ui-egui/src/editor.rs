@@ -313,7 +313,12 @@ impl EditState {
                 // point mode. Read it with the locale's decimal separator replaced by `.`
                 // first, the same normalisation `formula_locale::canonical` applies.
                 let sep = self.locale.decimal_separator();
-                if sep == '.' {
+                // A grouped en-US number (`-1,234,567`) is a number in every locale:
+                // replacing its grouping commas with `.` would mangle it into
+                // `-1.234.567`, which no longer parses. Check the raw text first.
+                if gridcraft_engine::core::parse::parse_number_text(&self.text).is_some() {
+                    false
+                } else if sep == '.' {
                     gridcraft_engine::core::parse::starts_formula(&self.text)
                 } else {
                     gridcraft_engine::core::parse::starts_formula(&self.text.replace(sep, "."))
@@ -595,6 +600,7 @@ pub fn column_completion(
     at: CellRef,
     typed: &str,
     locale: gridcraft_engine::formula::FormulaLocale,
+    text_cell: bool,
 ) -> Option<String> {
     // Numeric detection must match what commit will accept, from both sides.
     // `parse_number_text` on the typed text itself catches the en-US forms the
@@ -604,7 +610,10 @@ pub fn column_completion(
     // number too, but only in the forms `formula_locale::canonical`
     // normalises: its number test is a plain f64 parse of the
     // separator-normalised text, so an accounting `(1,2)` stays text there
-    // and keeps its completion here.
+    // and keeps its completion here. A Text-formatted (`@`) target cell stores
+    // the typed text verbatim on commit, so the two locale/commit-based checks
+    // do not apply there: completion a text commit would use stays offered.
+    // (The digit/dot/minus check above predates this and applies everywhere.)
     let sep = locale.decimal_separator();
     let normalized;
     let typed_as_en = if sep == '.' {
@@ -620,8 +629,8 @@ pub fn column_completion(
     if typed.is_empty()
         || typed.starts_with(['=', '+'])
         || typed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-        || gridcraft_engine::core::parse::parse_number_text(typed).is_some()
-        || canonical_number
+        || (!text_cell && gridcraft_engine::core::parse::parse_number_text(typed).is_some())
+        || (!text_cell && canonical_number)
     {
         return None;
     }
@@ -938,7 +947,7 @@ mod tests {
         // Leading `+` never triggers column text AutoComplete.
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("+Total")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "+", gridcraft_engine::formula::FormulaLocale::En), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "+", gridcraft_engine::formula::FormulaLocale::En, false), None);
     }
 
     #[test]
@@ -960,18 +969,37 @@ mod tests {
     }
 
     #[test]
+    fn grouped_signed_numbers_do_not_enter_point_mode_in_a_decimal_comma_locale() {
+        // The commas of `-1,234,567` are en-US grouping, not the locale's decimal
+        // separator: commit stores the number as written (-1234567), so the entry is
+        // not a formula and must not point — not even with the caret immediately
+        // after a grouping comma, where a click would insert a reference into the
+        // middle of the number.
+        for num in ["-1,234,567", "-1,234", "1,234,567"] {
+            let mut s = EditState::new(1, 0, CellRef::new(0, 2), num.into(), true, false);
+            s.locale = gridcraft_engine::formula::FormulaLocale::Es;
+            assert!(!s.is_formula(), "{num}");
+            assert!(!s.can_point(), "{num}");
+        }
+        let mut s = EditState::new(1, 0, CellRef::new(0, 2), "-1,234,567".into(), true, false);
+        s.locale = gridcraft_engine::formula::FormulaLocale::Es;
+        s.caret = 3; // immediately after the first grouping comma
+        assert!(!s.can_point());
+    }
+
+    #[test]
     fn signed_numeric_entries_do_not_trigger_column_completion() {
         // `-$5` typed under a text `-$50` must commit as -5, not complete to -50; the
         // same for a signed percent prefix. Ordinary text still completes.
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-$50")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5", gridcraft_engine::formula::FormulaLocale::En), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5", gridcraft_engine::formula::FormulaLocale::En, false), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-.5% off")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-.5%", gridcraft_engine::formula::FormulaLocale::En), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-.5%", gridcraft_engine::formula::FormulaLocale::En, false), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("Apple")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "App", gridcraft_engine::formula::FormulaLocale::En), Some("Apple".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "App", gridcraft_engine::formula::FormulaLocale::En, false), Some("Apple".to_string()));
     }
 
     #[test]
@@ -982,10 +1010,10 @@ mod tests {
         let es = gridcraft_engine::formula::FormulaLocale::Es;
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-,55")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-,5", es), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-,5", es, false), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("Manzana")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "Man", es), Some("Manzana".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "Man", es, false), Some("Manzana".to_string()));
     }
 
     #[test]
@@ -999,9 +1027,44 @@ mod tests {
         let es = gridcraft_engine::formula::FormulaLocale::Es;
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("1,234,567,890")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "1,234,567", es), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "1,234,567", es, false), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("(1,2) coordinates")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "(1,2)", es), Some("(1,2) coordinates".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "(1,2)", es, false), Some("(1,2) coordinates".to_string()));
+    }
+    #[test]
+    fn grouped_signed_numbers_do_not_enter_point_mode() {
+        // `-1,234,567` is an en-US grouped number even in a decimal-comma locale:
+        // commit stores -1234567. Replacing its grouping commas with `.` would
+        // mangle it into `-1.234.567`, which no longer parses as a number, so
+        // point mode must not start — a click after a comma would insert a
+        // reference instead of committing the number.
+        let mut s = EditState::new(1, 0, CellRef::new(0, 2), "-1,234,567".into(), true, false);
+        s.locale = gridcraft_engine::formula::FormulaLocale::Es;
+        assert!(!s.is_formula());
+        s.caret = 3; // just after the first comma
+        s.anchor = 3;
+        assert!(!s.can_point());
+        // The unsigned grouped form and a signed decimal-comma expression behave as before.
+        let mut s = EditState::new(1, 0, CellRef::new(0, 2), "-5+".into(), true, false);
+        s.locale = gridcraft_engine::formula::FormulaLocale::Es;
+        assert!(s.is_formula() && s.can_point());
+    }
+
+    #[test]
+    fn text_formatted_cells_keep_numeric_column_completion() {
+        // In a Text-formatted (`@`) cell, commit stores the typed text verbatim,
+        // so numeric-looking input keeps the completion a text commit would use.
+        let en = gridcraft_engine::formula::FormulaLocale::En;
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-$50")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5", en, true), Some("-$50".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5", en, false), None);
+        // The same holds for the locale-canonical check in a decimal-comma locale.
+        let es = gridcraft_engine::formula::FormulaLocale::Es;
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-,55")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-,5", es, true), Some("-,55".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-,5", es, false), None);
     }
 }
