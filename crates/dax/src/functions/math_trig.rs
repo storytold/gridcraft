@@ -152,8 +152,8 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Any,
         standard(false),
         "Converts an expression to the requested data type. The type is an unquoted keyword: \
-         BOOLEAN/LOGICAL, CURRENCY/DECIMAL, DATETIME, DOUBLE, INTEGER/INT64 or STRING/TEXT. \
-         Numeric conversions follow the target type's precision, so CURRENCY/DECIMAL rounds to \
+         BOOLEAN/LOGICAL, CURRENCY/DECIMAL/FIXEDDECIMAL, DATETIME, DOUBLE, INTEGER/INT64 or STRING/TEXT. \
+         Numeric conversions follow the target type's precision, so CURRENCY/DECIMAL/FIXEDDECIMAL rounds to \
          four decimal places while DOUBLE keeps approximately 15 significant digits.",
         &["CONVERT ( \"123\", INTEGER )", "CONVERT ( 12345, DATETIME )"],
     ),
