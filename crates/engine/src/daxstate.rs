@@ -320,18 +320,20 @@ impl Writes {
 
     /// Releases stamps parked under a marker that can never be rolled back.
     pub(crate) fn release_parked(&mut self, marker: u64) {
-        let mut released = Vec::new();
+        let mut done = HashSet::new();
+        let mut queue = Vec::new();
         if let Some(stamps) = self.layout_children.remove(&marker) {
             for (_, id) in stamps {
-                self.blocked.remove(&id);
-                if let Some(waiting) = self.deferred.remove(&id) {
-                    released.extend(waiting);
+                if let Some(stamp) = self.history.get(&id).cloned() {
+                    queue.push(stamp);
+                } else {
+                    self.blocked.remove(&id);
+                    if let Some(waiting) = self.deferred.remove(&id) {
+                        queue.extend(waiting);
+                    }
                 }
-                self.history.remove(&id);
             }
         }
-        let mut done = HashSet::new();
-        let mut queue = released;
         while let Some(change) = queue.pop() {
             self.supersede(&change, &mut done, &mut queue);
         }
@@ -396,15 +398,19 @@ impl Writes {
     /// Marks writes that no open group can take back, so blocked rollbacks do not keep them alive.
     pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
         let mut released = Vec::new();
+        let mut retired = Vec::new();
         for change in writes {
             self.permanent.insert(change.write);
             if let Some(stamps) = self.layout_children.remove(&change.write) {
                 for (_, id) in stamps {
-                    self.blocked.remove(&id);
-                    if let Some(waiting) = self.deferred.remove(&id) {
-                        released.extend(waiting);
+                    if let Some(stamp) = self.history.get(&id).cloned() {
+                        retired.push(stamp);
+                    } else {
+                        self.blocked.remove(&id);
+                        if let Some(waiting) = self.deferred.remove(&id) {
+                            released.extend(waiting);
+                        }
                     }
-                    self.history.remove(&id);
                 }
             }
             // Permanent writes can never be rolled back, so their payloads are no longer needed.
@@ -417,6 +423,7 @@ impl Writes {
         // Waiters cannot follow a permanent write; retire them instead of dropping the entries.
         let mut done = HashSet::new();
         let mut queue = released;
+        queue.extend(retired);
         while let Some(change) = queue.pop() {
             self.supersede(&change, &mut done, &mut queue);
         }
@@ -973,11 +980,14 @@ impl Writes {
         done.insert(change.write);
         if let Some(stamps) = self.layout_children.remove(&change.write) {
             for (_, id) in stamps {
-                self.blocked.remove(&id);
-                if let Some(waiting) = self.deferred.remove(&id) {
-                    queue.extend(waiting);
+                if let Some(stamp) = self.history.get(&id).cloned() {
+                    queue.push(stamp);
+                } else {
+                    self.blocked.remove(&id);
+                    if let Some(waiting) = self.deferred.remove(&id) {
+                        queue.extend(waiting);
+                    }
                 }
-                self.history.remove(&id);
             }
         }
         if self.current.get(&change.key) == Some(&change.write) {
