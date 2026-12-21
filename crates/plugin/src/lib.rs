@@ -1245,6 +1245,7 @@ pub fn read_manifest(path: &Path) -> Result<(Manifest, PathBuf), String> {
 
 /// Installs a parsed manifest (tests and [`load`]).
 pub fn install(manifest: Manifest, dir: PathBuf) -> Result<Arc<Plugin>, String> {
+    let _one = lock(&REFRESH_LOCK);
     let previous = get(&manifest.id);
     for f in &manifest.functions {
         let ours = previous.as_ref().is_some_and(|p| p.manifest.functions.iter().any(|g| g.name == f.name));
@@ -1257,14 +1258,14 @@ pub fn install(manifest: Manifest, dir: PathBuf) -> Result<Arc<Plugin>, String> 
         }
     }
     if previous.is_some() {
-        remove(&manifest.id);
+        remove_unlocked(&manifest.id);
     }
     let plugin = Arc::new(Plugin::new(manifest, dir));
     lock(loaded()).push(plugin.clone());
     log::info!("plugin {} {} loaded from {}", plugin.manifest.id, plugin.manifest.version, plugin.dir.display());
     // Its requirements, and those of the add-ins that need it, are resolved again; that registers
     // its functions unless it's blocked.
-    refresh();
+    refresh_locked();
     Ok(plugin)
 }
 
@@ -1335,11 +1336,15 @@ fn node_of(p: &Plugin) -> requires::Node {
 /// Resolves every loaded plugin's requirements together and applies the outcome: blocked
 /// plugins lose their functions (and their process stops), unblocked ones get them back. Runs
 /// whenever plugins arrive, leave or turn on or off, and when one fails for good.
+static REFRESH_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn refresh() -> requires::Resolution {
-    // One resolution at a time, from snapshot to applying it: two threads refreshing at once would
-    // otherwise let the older snapshot win.
-    static REFRESHING: Mutex<()> = Mutex::new(());
-    let _one = lock(&REFRESHING);
+    let _one = lock(&REFRESH_LOCK);
+    refresh_locked()
+}
+
+/// One resolution at a time, from snapshot to applying it, serialized with install/remove.
+fn refresh_locked() -> requires::Resolution {
     let plugins = list();
     let nodes: Vec<requires::Node> = plugins.iter().map(|p| node_of(p)).collect();
     let r = requires::resolve(&nodes, &host_info());
@@ -1479,6 +1484,7 @@ pub fn requirements(id: &str) -> Result<Json, String> {
 /// is stopped. Turning it on fails when another plugin has taken one of its function names since.
 /// Returns whether anything changed.
 pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
+    let _one = lock(&REFRESH_LOCK);
     let plugin = get(id).ok_or_else(|| format!("no plugin `{id}` is loaded"))?;
     if plugin.enabled() == on {
         return Ok(false);
@@ -1501,23 +1507,29 @@ pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
     }
     log::info!("plugin {id} turned {}", if on { "on" } else { "off" });
     // Registers or unregisters its functions, and blocks or unblocks the plugins that need it.
-    refresh();
+    refresh_locked();
     Ok(true)
 }
 
 /// Unloads a plugin: its functions disappear (formulas using them show `#NAME?` after the next
 /// recalculation) and its process is asked to exit. True when it was loaded.
 pub fn unload(id: &str) -> bool {
-    let removed = remove(id);
+    let _one = lock(&REFRESH_LOCK);
+    let removed = remove_unlocked(id);
     if removed {
         // The plugins that needed it are blocked now.
-        refresh();
+        refresh_locked();
     }
     removed
 }
 
 /// Takes a plugin out of the list, unregisters its functions and stops it (no resolution).
 fn remove(id: &str) -> bool {
+    let _one = lock(&REFRESH_LOCK);
+    remove_unlocked(id)
+}
+
+fn remove_unlocked(id: &str) -> bool {
     let plugin = {
         let mut all = lock(loaded());
         let Some(i) = all.iter().position(|p| p.manifest.id == id) else { return false };
