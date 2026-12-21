@@ -192,6 +192,20 @@ fn a_grouped_action_that_closes_its_document_succeeds() {
 }
 
 #[test]
+fn reclaim_keeps_a_group_when_recording_started_inside_it() {
+    let mut s = s();
+    let token = s.group_begin("Starts recording").unwrap();
+    s.start_recording();
+    set(&mut s, "A1", "step");
+    s.close_document(s.active_index());
+    assert_eq!(s.reclaim_closed_groups(), 0, "the recorder holds a step on the closed group's document");
+    assert!(s.group_is_open(&token));
+    assert!(s.accept_closed_group(token.id));
+    let recording = s.stop_recording().expect("recording");
+    assert!(recording.steps.iter().any(|step| step.id == "cell.set"));
+}
+
+#[test]
 fn reclaim_keeps_recorded_closed_groups_until_accepted() {
     let mut s = s();
     s.start_recording();

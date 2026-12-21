@@ -598,7 +598,11 @@ fn same_directory_entry(input: &str, output: &str) -> bool {
     }
     #[cfg(not(unix))]
     {
-        false
+        match (std::fs::canonicalize(input), std::fs::canonicalize(output)) {
+            (Ok(left), Ok(right)) => left == right,
+            (Err(_), _) => true,
+            (Ok(_), Err(error)) => error.kind() != std::io::ErrorKind::NotFound,
+        }
     }
 }
 
@@ -1391,9 +1395,20 @@ mod tests {
 
     #[cfg(not(unix))]
     #[test]
-    fn same_directory_entry_matches_only_exact_strings() {
-        assert!(same_directory_entry("book.xlsx", "book.xlsx"));
-        assert!(!same_directory_entry("book.xlsx", ".\\book.xlsx"));
+    fn same_directory_entry_detects_aliases_and_missing_output() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let book = directory.join("book.xlsx");
+        let alias = directory.join(".").join("book.xlsx");
+        let other = directory.join("other.xlsx");
+        std::fs::write(&book, b"book")?;
+        std::fs::write(&other, b"other")?;
+        assert!(same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, alias.to_str().ok_or("path is not UTF-8")?));
+        assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, other.to_str().ok_or("path is not UTF-8")?));
+        assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, directory.join("new.xlsx").to_str().ok_or("path is not UTF-8")?));
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

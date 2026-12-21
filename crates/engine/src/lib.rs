@@ -1158,7 +1158,8 @@ impl Session {
     /// `automate.stopAction {group}` consumes them.
     pub fn reclaim_closed_groups(&mut self) -> usize {
         let before = self.closed_groups.len();
-        self.closed_groups.retain(|g| g.dax_changed || g.recorded.is_some());
+        let recorder = self.recorder.as_ref();
+        self.closed_groups.retain(|g| g.dax_changed || g.recorded.is_some() || recorder.is_some_and(|rec| rec.has_steps_for(g.doc)));
         before - self.closed_groups.len()
     }
 

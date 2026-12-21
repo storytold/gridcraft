@@ -95,6 +95,11 @@ pub(crate) fn with_toggle_state(id: &str, mut params: Json, result: &Json) -> Js
 }
 
 impl Recorder {
+    /// Whether any recorded step belongs to document `doc`.
+    pub fn has_steps_for(&self, doc: u64) -> bool {
+        self.steps.iter().any(|step| step.doc == doc)
+    }
+
     /// Adds a step, or counts it as dropped once the buffer is full; `true` when it was kept.
     pub fn push(&mut self, step: RecordedStep) -> bool {
         // Once a step has been dropped, or the step count is full, the rest are counted without
