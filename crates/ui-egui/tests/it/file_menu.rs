@@ -573,7 +573,7 @@ fn options_show_page_breaks_switches_the_active_sheet() {
     h.state_mut().run("file.options", serde_json::json!({})).unwrap();
     h.run_steps(3);
     assert!(on(&h));
-    // The page scrolls, and the worksheet's options sit below the editing and formula options.
+    // The page is taller than the window: bring the checkbox into view, as scrolling would.
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").scroll_to_me();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
