@@ -91,6 +91,7 @@ fn effect_bands_follow_the_brush_shape() {
             .iter()
             .filter_map(|s| match &s.shape {
                 Shape::Path(p) if p.points.len() == 2 && (p.points[0].y - p.points[1].y).abs() < 3.0 && p.stroke.width > 1.5 => Some(p.stroke.width),
+                Shape::LineSegment { points, stroke } if (points[0].y - points[1].y).abs() < 3.0 && stroke.width > 1.5 => Some(stroke.width),
                 _ => None,
             })
             .collect();

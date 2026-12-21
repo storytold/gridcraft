@@ -133,10 +133,19 @@ fn a_removed_texture_falls_back_to_a_plain_stroke() {
     assert!(has_plain_ink);
 }
 
-/// The vertical extent of each textured mesh in the last frame, smallest first.
-fn textured_mesh_extents(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<f32> {
-    let mut extents: Vec<f32> = h
-        .output()
+/// The vertical extent of the one textured mesh drawn by a single textured stroke.
+fn textured_mesh_extent(brush: &str, width: u32) -> f32 {
+    let mut h = harness();
+    let id = h
+        .state_mut()
+        .run("draw.textureImport", json!({"name": "tiles.png", "base64": gridcraft_engine::io::base64_encode(&png(16, 16))}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.state_mut().run("draw.stroke", json!({"points": [[80, 80], [280, 80]], "texture": id, "width": width, "brush": brush})).unwrap();
+    h.run_steps(4);
+    h.output()
         .shapes
         .iter()
         .filter_map(|s| match &s.shape {
@@ -146,9 +155,8 @@ fn textured_mesh_extents(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<f3
             }
             _ => None,
         })
-        .collect();
-    extents.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    extents
+        .next()
+        .expect("the brush paints one textured mesh")
 }
 
 /// A textured highlighter commits as wide as its preview, not at the narrower pen width.
@@ -156,20 +164,9 @@ fn textured_mesh_extents(h: &egui_kittest::Harness<'static, SheetApp>) -> Vec<f3
 fn a_textured_highlighter_commits_as_wide_as_its_preview() {
     // The preview measures a highlighter at its height (twice the pen width); the committed
     // textured branch measured every tool at its pen width, so the image narrowed on release.
-    let mut h = harness();
-    let id = h
-        .state_mut()
-        .run("draw.textureImport", json!({"name": "tiles.png", "base64": gridcraft_engine::io::base64_encode(&png(16, 16))}))
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    h.state_mut().run("draw.stroke", json!({"points": [[80, 80], [280, 80]], "texture": id, "width": 6, "brush": "pen"})).unwrap();
-    h.state_mut().run("draw.stroke", json!({"points": [[80, 160], [280, 160]], "texture": id, "width": 6, "brush": "highlighter"})).unwrap();
-    h.run_steps(4);
-    let extents = textured_mesh_extents(&h);
-    assert_eq!(extents.len(), 2, "both strokes are painted as textured meshes");
-    assert!((extents[1] / extents[0] - 2.0).abs() < 0.01, "a highlighter paints at its height, twice the pen width: {extents:?}");
+    let pen = textured_mesh_extent("pen", 6);
+    let highlighter = textured_mesh_extent("highlighter", 6);
+    assert!((highlighter / pen - 2.0).abs() < 0.01, "a highlighter paints at its height, twice the pen width: pen={pen}, highlighter={highlighter}");
 }
 
 /// A textured pencil commits as narrow as its preview, not at the full pen width.
@@ -177,20 +174,9 @@ fn a_textured_highlighter_commits_as_wide_as_its_preview() {
 fn a_textured_pencil_commits_as_narrow_as_its_preview() {
     // The preview measures a pencil at 0.8 of its width; the committed textured branch must use
     // the same across width, or the image widens on release.
-    let mut h = harness();
-    let id = h
-        .state_mut()
-        .run("draw.textureImport", json!({"name": "tiles.png", "base64": gridcraft_engine::io::base64_encode(&png(16, 16))}))
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    h.state_mut().run("draw.stroke", json!({"points": [[80, 80], [280, 80]], "texture": id, "width": 10, "brush": "pen"})).unwrap();
-    h.state_mut().run("draw.stroke", json!({"points": [[80, 160], [280, 160]], "texture": id, "width": 10, "brush": "pencil"})).unwrap();
-    h.run_steps(4);
-    let extents = textured_mesh_extents(&h);
-    assert_eq!(extents.len(), 2, "both strokes are painted as textured meshes");
-    assert!((extents[0] / extents[1] - 0.8).abs() < 0.01, "a pencil paints at 0.8 of the pen width: {extents:?}");
+    let pen = textured_mesh_extent("pen", 10);
+    let pencil = textured_mesh_extent("pencil", 10);
+    assert!((pencil / pen - 0.8).abs() < 0.01, "a pencil paints at 0.8 of the pen width: pen={pen}, pencil={pencil}");
 }
 
 /// The stroke width at every mesh point: the two vertices of each pair are the two sides of the

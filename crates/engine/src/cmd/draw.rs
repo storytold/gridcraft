@@ -862,7 +862,8 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     // effect either.
     let named = text(p, "texture", "draw.stroke")?;
     let no_texture = named.is_some_and(|id| id.trim().is_empty());
-    let effect = match text(p, "effect", "draw.stroke")? {
+    let explicit_effect = text(p, "effect", "draw.stroke")?;
+    let mut effect = match explicit_effect {
         Some(e) => {
             let parsed = parse_effect(e);
             if parsed.is_none() && !is_no_effect(e) {
@@ -932,8 +933,12 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         if !from_session {
             return Err(bad("draw.stroke", "no imported texture has that id"));
         }
-        // The pen's texture is not in this workbook (undone, or another workbook): paint plainly.
+        // The pen's texture is not in this workbook (undone, or another workbook): paint plainly,
+        // and do not let an inherited effect take over the stroke when the user asked for none.
         texture = None;
+        if explicit_effect.is_none() {
+            effect = None;
+        }
     }
     // The colour the stroke commits: an imported texture wins over a built-in effect in the
     // renderer, so a stroke painted with an image keeps the colour it was given.

@@ -1005,11 +1005,15 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
         (l.is_finite() && l > 1e-6).then(|| v / l)
     };
     let mut shoulders = Vec::new();
+    let mut centers = Vec::new();
     for q in 1..kept.len().saturating_sub(1) {
         let (prev, mid, next) = (pts[kept[q - 1]], pts[kept[q]], pts[kept[q + 1]]);
         let (Some(a), Some(b)) = (unit(mid - prev), unit(next - mid)) else { continue };
-        if (a + b).length() <= 0.2 {
+        // Any visible corner — a reversal or an ordinary turn — gets its immediate neighbours
+        // back so the ribbon's join normal changes locally rather than across the whole leg.
+        if a.dot(b) < 0.996 {
             let at = kept[q];
+            centers.push(at);
             shoulders.push(at);
             if at > 0 {
                 shoulders.push(at - 1);
@@ -1027,15 +1031,28 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
     essential.sort_unstable();
     essential.dedup();
     if essential.len() > max {
-        // Keep every bend the sampler selected, then spend the remaining budget on shoulders.
+        // Preserve the sampler's bends, but drop the least significant unneeded kept samples so
+        // the reversal and corner shoulders still fit inside the paint budget.
         let mut out = kept;
-        for at in shoulders {
+        for at in shoulders.iter().copied() {
+            if out.contains(&at) {
+                continue;
+            }
             if out.len() >= max {
-                break;
+                let mut drop_at: Option<(usize, usize)> = None;
+                for pos in 1..out.len().saturating_sub(1) {
+                    if essential.contains(&out[pos]) || centers.contains(&out[pos]) {
+                        continue;
+                    }
+                    let span = out[pos + 1].saturating_sub(out[pos - 1]);
+                    if drop_at.is_none_or(|(_, s)| span < s) {
+                        drop_at = Some((pos, span));
+                    }
+                }
+                let Some((pos, _)) = drop_at else { continue };
+                out.remove(pos);
             }
-            if !out.contains(&at) {
-                out.push(at);
-            }
+            out.push(at);
         }
         out.sort_unstable();
         out.dedup();
