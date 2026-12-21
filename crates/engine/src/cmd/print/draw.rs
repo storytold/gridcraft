@@ -5,6 +5,7 @@ use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rect, Rgb, Sheet, Style, StyleId, Underline, Value,
     Workbook, split_sheet,
 };
+use image::GenericImageView;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -250,7 +251,16 @@ fn decode_chart_picture(data: &[u8], mime: &str, format: Option<image::ImageForm
     limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
     reader.limits(limits);
     match reader.decode() {
-        Ok(image) => Some(image.to_rgba8()),
+        Ok(image) => {
+            // `to_rgba8` allocates a second buffer beside the decoded image; the shared picture
+            // pixel limit bounds the conversion (and the peak) as the chart renderers do.
+            let (w, h) = image.dimensions();
+            if u64::from(w) * u64::from(h) > gridcraft_chart::MAX_PICTURE_PIXELS {
+                log::warn!("chart picture {mime} has more pixels than a chart can render; leaving it out");
+                return None;
+            }
+            Some(image.to_rgba8())
+        }
         Err(err) => {
             log::warn!("chart picture {mime} could not be decoded for the PDF export ({err}); leaving it out");
             None
