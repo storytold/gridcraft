@@ -143,7 +143,12 @@ fn main() -> ExitCode {
     };
     // Plugins that asked to hear of opens and saves get them before the process ends (each event
     // has its own timeout; this waits only while one is on its way).
-    gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
+    // Each delivery may take its own 30 s event timeout; keep draining until the queue is
+    // empty, with a bounded total so a misbehaving plugin cannot hang the CLI forever.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while gridcraft_engine::plugin::events::pending() > 0 && std::time::Instant::now() < deadline {
+        let _ = gridcraft_engine::plugin::events::wait_idle(std::time::Duration::from_secs(35));
+    }
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

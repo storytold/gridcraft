@@ -381,7 +381,12 @@ fn check_inner(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     report.warnings = warnings;
     let mut fresh = cached.clone();
     let mut calc = Calc::new();
-    calc.recalc_all(&mut fresh);
+    let doc = gridcraft_engine::calc::external::CallingDocument {
+        path: Some(path.to_string()),
+        name: std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string(),
+        id: path.to_string(),
+    };
+    gridcraft_engine::calc::external::with_document(Some(doc), || calc.recalc_all(&mut fresh));
     let trust_cache = !full_calc_on_load(bytes);
     report.calc = oracle(&cached, &fresh, &calc, trust_cache, opts);
     report.round_trip = round_trip(&fresh, bytes, opts);
