@@ -1394,7 +1394,21 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
                 // it, but the workbook has not been refreshed yet. Export the same revision.
                 let wb = s.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone()).unwrap_or_default();
                 match r.replica.refresh(&wb) {
-                    Ok(Some(refreshed)) => apply_refreshed(s, r.doc, refreshed, Some(&mut r)),
+                    Ok(Some(refreshed)) => {
+                        let was_joining = r.joining;
+                        r.joining = false;
+                        let uid = r.doc;
+                        apply_refreshed(s, uid, refreshed, Some(&mut r));
+                        if was_joining {
+                            if let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid) {
+                                d.saved = d.wb.clone();
+                                if let Some(t) = r.replica.title() {
+                                    d.title = t;
+                                }
+                            }
+                            r.last_awareness = None;
+                        }
+                    }
                     Ok(None) => {}
                     Err(e) => {
                         if matches!(&e, CollabError::Mismatch { .. }) {

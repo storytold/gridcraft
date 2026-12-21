@@ -1563,7 +1563,8 @@ pub fn yields_plugins(root: &Path) -> bool {
             e.ok().is_some_and(|e| {
                 let p = e.path();
                 discoverable_plugin(&p)
-                    || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".replaced-")) && discoverable_plugin(&p)
+                    || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".replaced-"))
+                        && (p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file())
             })
         })
     })
