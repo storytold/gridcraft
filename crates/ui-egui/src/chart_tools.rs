@@ -246,6 +246,15 @@ mod tests {
     use gridcraft_engine::model::{ChartEffects, ChartPointLabels, ChartShadow};
 
     #[test]
+    fn data_label_text_colour_targets_the_effective_label_slot() {
+        let mut format = ChartFormat::default();
+        format.data_label_options = Some(Default::default());
+        assert!(set_text_color(&mut format, ChartElement::DataLabels, [4, 5, 6, 255]));
+        assert_eq!(format.text.get("data_labels").and_then(|t| t.color), Some([4, 5, 6, 255]));
+        assert_eq!(format.data_label_options.as_ref().and_then(|o| o.text.color), Some([4, 5, 6, 255]));
+    }
+
+    #[test]
     fn text_colour_clears_competing_text_fills() {
         let mut format = ChartFormat::default();
         let text = format.text.entry("title".to_owned()).or_default();
@@ -435,6 +444,16 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
     text.gradient = None;
     text.pattern = None;
     text.picture = None;
+    if element == ChartElement::DataLabels
+        && let Some(options) = &mut format.data_label_options
+    {
+        // The chart-wide label options override the `data_labels` role, so colour the effective
+        // slot too; point overrides stay untouched.
+        options.text.color = Some(color);
+        options.text.gradient = None;
+        options.text.pattern = None;
+        options.text.picture = None;
+    }
     true
 }
 
