@@ -690,6 +690,11 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         }
         let unhide: Vec<u32> = if let Some(sh) = wb.sheet(si) {
             let after_specs = collect_sheet_filters(sh);
+            let outline_hidden: HashSet<u32> = crate::outline::groups_with(&sh.rows, !sh.summary_below)
+                .into_iter()
+                .filter(|g| if g.has_summary() { sh.rows.get(&g.summary()).is_some_and(|s| s.collapsed) } else { g.collapsed })
+                .flat_map(|g| g.start..=g.end)
+                .collect();
             let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             sh.rows
@@ -697,6 +702,9 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
                 .filter(|(_, info)| info.hidden)
                 .map(|(&row, _)| row)
                 .filter(|&row| {
+                    if outline_hidden.contains(&row) {
+                        return false;
+                    }
                     let old_pass = old_prepared.iter().all(|f| f.row_passes(wb, sh, row, true));
                     let new_pass = new_prepared.iter().all(|f| f.row_passes(wb, sh, row, false));
                     !old_pass && new_pass
