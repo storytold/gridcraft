@@ -243,14 +243,17 @@ pub(crate) fn paint(
     let layer_origin = glyph_origin - vec2(border as f32 / scale, border as f32 / scale);
     let text_rect = Rect::from_min_size(glyph_origin, vec2(glyph.w as f32 / scale, glyph.h as f32 / scale));
 
-    let base = if let Some(blur) = &effects.blur {
-        mask.blurred(blur.radius * 0.5 * zoom * scale)
-    } else if let Some(soft) = &effects.soft_edge {
+    // Compose blur and soft edge instead of letting blur suppress the soft edge.
+    let (mask_w, mask_h) = (mask.w, mask.h);
+    let mut base = mask;
+    if let Some(blur) = &effects.blur {
+        base = base.blurred(blur.radius * 0.5 * zoom * scale);
+    }
+    if let Some(soft) = &effects.soft_edge {
         let sigma = soft.radius * 0.5 * zoom * scale;
-        mask.multiply(&mask.blurred(sigma))
-    } else {
-        Mask { w: mask.w, h: mask.h, alpha: mask.alpha.clone() }
-    };
+        let feathered = base.blurred(sigma);
+        base = base.multiply(&feathered);
+    }
 
     let shadow = effects.inner_shadow.as_ref().and_then(|s| {
         let (dx, dy) = shadow_xy(s, rotation);
@@ -264,7 +267,7 @@ pub(crate) fn paint(
     });
 
     let layer = Layer {
-        rect: Rect::from_min_size(layer_origin, vec2(mask.w as f32 / scale, mask.h as f32 / scale)),
+        rect: Rect::from_min_size(layer_origin, vec2(mask_w as f32 / scale, mask_h as f32 / scale)),
         image: base.rgba(color, shadow.as_ref().map(|(m, c, a)| (m, *c, *a))),
     };
     if layer.rect.width() <= 0.0 || layer.rect.height() <= 0.0 {
@@ -563,7 +566,8 @@ fn effect_work(effects: &ChartEffects, glyph_w: usize, glyph_h: usize, border: u
     let mut work = pixels.saturating_mul(3);
     if let Some(blur) = &effects.blur {
         work = work.saturating_add(blur_work(w, h, blur.radius * 0.5 * zoom * scale));
-    } else if let Some(soft) = &effects.soft_edge {
+    }
+    if let Some(soft) = &effects.soft_edge {
         work = work.saturating_add(blur_work(w, h, soft.radius * 0.5 * zoom * scale));
     }
     if let Some(shadow) = &effects.inner_shadow {
