@@ -326,6 +326,15 @@ fn editor(app: &mut SheetApp, ui: &mut Ui, open: &mut bool) {
         if ui.button(label).clicked() {
             toggle_recording(app);
         }
+        if app.script_recording && ui.button(lang.tr("Discard Recording")).clicked() {
+            match app.session.run("script.record", json!({"discard": true})) {
+                Ok(_) => {
+                    app.script_recording = false;
+                    app.office_scripts.status = Some(Status::ok("Recording discarded."));
+                }
+                Err(e) => app.office_scripts.status = Some(Status::failed(clean_error(&e))),
+            }
+        }
     });
 
     runtime_row(app, ui);
@@ -462,12 +471,16 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
                             app.office_scripts.status =
                                 Some(Status::ok("Script imported; it is in the list. The draft is unsaved, so the editor keeps it."));
                         } else {
-                            select(app, &id);
-                            let same = published.is_some_and(|record| {
-                                app.office_scripts.selected.as_deref() == Some(record.id.as_str())
-                                    && app.office_scripts.selected_modified == Some(record.revision_token())
+                            // Verify the refreshed record before selecting it: a mismatch must not
+                            // replace the editor with a different body.
+                            let matched = published.as_ref().is_some_and(|record| {
+                                app.office_scripts
+                                    .list
+                                    .iter()
+                                    .any(|listed| listed.id == record.id && listed.revision_token() == record.revision_token())
                             });
-                            if same {
+                            if matched {
+                                select(app, &id);
                                 app.office_scripts.status = Some(Status::ok("Script imported."));
                             } else {
                                 app.office_scripts.status = Some(Status::failed(

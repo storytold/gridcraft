@@ -303,6 +303,12 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn record(s: &mut Session, p: &Json) -> Result<Json> {
+    if bool_param(p, "discard").unwrap_or(false) {
+        // Abandoning a capture is explicit and never publishes it.
+        s.script_recording = None;
+        s.script_recording_confined = false;
+        return Ok(json!({"recording": false, "discarded": true}));
+    }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
     if on {
         // The journal is shared by every participant: a confined caller recording it could
