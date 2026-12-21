@@ -1309,10 +1309,16 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<(u32, Str
         // naming two connections leaves the cache pointing at whichever Excel reads first.
         let id = free_connection_id(&text, wanted)?;
         let patched = patch_connections_xml(text, &model_connection_xml(id))?;
+        if patched.len() as u64 > 64 * 1024 * 1024 {
+            return None;
+        }
         part.data = Arc::from(patched.into_bytes());
         return Some((id, part.name.clone()));
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
+    if xml.len() as u64 > 64 * 1024 * 1024 {
+        return None;
+    }
     p.parts.push(PreservedPart {
         name: name.clone(),
         content_type: CT_CONNECTIONS.to_string(),
@@ -1950,7 +1956,12 @@ fn stage_model_pivot(
     }
     add_pivot_cache(p, built.cache_id, &cache_rid)?;
     let resolved = resolve_connections(p, built);
-    set_data_model_ext(p, &resolved);
+    // Without replacement model bytes, keep a model extension the workbook already carries: the
+    // incoming report's spec need not repeat every table/relationship of other retained reports.
+    let has_model_ext = p.elements.iter().any(|element| element.slot == "ext" && element.xml.contains("x15:dataModel"));
+    if model_data.is_some() || !has_model_ext {
+        set_data_model_ext(p, &resolved);
+    }
     if updating {
         // A definition kept with the old sheet must move with the relationship; otherwise the
         // destination's relationship names a part its own preserved set cannot resolve.
