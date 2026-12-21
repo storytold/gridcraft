@@ -696,10 +696,14 @@ mod font_binding_tests {
             return;
         };
         let fallback = load_fallback(&mut FontDefinitions::default(), HanOrder::of(crate::i18n::Language::En));
+        // The expected fallback faces must exist; a check over only the faces that happen to be
+        // bound would pass with none.
+        assert!(!fallback.is_empty(), "no script fallback face was loaded, so the chain cannot be checked");
         let fonts = font_definitions_with(crate::i18n::Language::En, &[family.to_string()]);
         crate::fonts::set_bound(always_bound());
         let chain = &fonts.families[&FontFamily::Name(crate::fonts::role_key(family, false, false).into())];
-        for key in fallback.iter().filter(|k| fonts.font_data.contains_key(*k)) {
+        for key in &fallback {
+            assert!(fonts.font_data.contains_key(key), "the fallback {key} has no font data");
             assert!(chain.contains(key), "{family} lacks the fallback {key}: {chain:?}");
         }
     }
