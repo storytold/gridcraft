@@ -1531,6 +1531,40 @@ pub fn yields_plugins(root: &Path) -> bool {
     std::fs::read_dir(root).ok().is_some_and(|mut it| it.any(|e| e.ok().map(|e| discoverable_plugin(&e.path())).unwrap_or(false)))
 }
 
+/// The lock an install holds while it moves the predecessor aside and publishes the replacement.
+pub(crate) fn install_lock(root: &Path, id: &str) -> std::io::Result<std::fs::File> {
+    let path = root.join(format!(".install-{id}.lock"));
+    let file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+fn install_is_live(root: &Path, id: &str) -> bool {
+    let path = root.join(format!(".install-{id}.lock"));
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else { return false };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(_)) => false,
+    }
+}
+
+/// Restores `.replaced-<id>-<pid>` only when no install of that id is live. The install lock is
+/// held across the move/publish window; a crash releases it with the process.
+fn recover_replaced(root: &Path, entries: &[PathBuf]) {
+    for path in entries {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(rest) = name.strip_prefix(".replaced-") else { continue };
+        let Some((id, _pid)) = rest.rsplit_once('-') else { continue };
+        if !id.is_empty() && !root.join(id).exists() && !install_is_live(root, id) {
+            let _ = std::fs::rename(path, root.join(id));
+        }
+    }
+}
+
 /// Scans `roots` (and only `roots`) for plugin folders.
 pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -1541,17 +1575,7 @@ pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
         }
         let Ok(entries) = std::fs::read_dir(root) else { continue };
         let entries: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-        // An install interrupted after moving the old folder aside leaves `.replaced-<id>-<pid>`;
-        // restore it when the published folder is missing, so discovery still finds the last
-        // accepted plugin.
-        for path in &entries {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            let Some(rest) = name.strip_prefix(".replaced-") else { continue };
-            let Some((id, _pid)) = rest.rsplit_once('-') else { continue };
-            if !id.is_empty() && !root.join(id).exists() {
-                let _ = std::fs::rename(path, root.join(id));
-            }
-        }
+        recover_replaced(root, &entries);
         let mut dirs: Vec<PathBuf> = entries.iter().filter(|p| discoverable_plugin(p)).cloned().collect();
         dirs.sort();
         out.extend(dirs);

@@ -260,7 +260,9 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
         return Err(e);
     }
     // Swap it in for an earlier install of the same plugin, but keep the old files until the
-    // caller says the replacement loaded.
+    // caller says the replacement loaded. The lock covers the move/publish window so discovery
+    // does not mistake a live install for a crashed one.
+    let _install_lock = crate::install_lock(root, &manifest.id).map_err(|e| format!("{}: {e}", root.display()))?;
     let target = root.join(&manifest.id);
     let backup = root.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&backup);

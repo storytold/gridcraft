@@ -924,3 +924,19 @@ fn request_deadlines_include_time_spent_before_acquisition() {
     let started = std::time::Instant::now() - std::time::Duration::from_millis(4);
     assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_some());
 }
+
+#[test]
+fn recovery_does_not_move_a_live_installers_backup() {
+    let root = std::env::temp_dir().join(format!("gc-recover-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let backup = root.join(".replaced-org.test-42");
+    std::fs::create_dir_all(&backup).unwrap();
+    let lock = crate::install_lock(&root, "org.test").unwrap();
+    crate::recover_replaced(&root, std::slice::from_ref(&backup));
+    assert!(!root.join("org.test").exists(), "a live install's backup must stay put");
+    drop(lock);
+    crate::recover_replaced(&root, std::slice::from_ref(&backup));
+    assert!(root.join("org.test").exists(), "a released lock makes the backup recoverable");
+    let _ = std::fs::remove_dir_all(&root);
+}
