@@ -1698,10 +1698,22 @@ fn view_state_json(model: Option<&DataModel>, view: &ModelView, table: &str) -> 
         Some(model) => effective_sort(model, view, table).0,
         None => state.and_then(|state| state.sort.clone()),
     };
+    let filters = state.map(|state| state.filters.as_slice()).unwrap_or(&[]);
+    let live: Vec<ColumnFilter> = filters
+        .iter()
+        .filter(|filter| {
+            model.is_none_or(|model| {
+                model
+                    .table_index(table)
+                    .is_some_and(|index| model.tables[index].columns.iter().any(|column| column.name.eq_ignore_ascii_case(&filter.column)))
+            })
+        })
+        .cloned()
+        .collect();
     json!({
         "table": table,
         "sort": sort_json(sort.as_ref()),
-        "filters": filters_json(state.map(|state| state.filters.as_slice()).unwrap_or(&[])),
+        "filters": filters_json(&live),
         "view_state": true,
     })
 }

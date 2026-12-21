@@ -1886,8 +1886,9 @@ fn stage_model_pivot(
         .ok_or_else(|| IoError::Format("xl/connections.xml holds no </connections> tag for the data model connection".into()))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let table_xml = build_table_xml(built, location, if cols == 0 { 1 } else { rows }, cols.max(1));
-    if cache_xml.len() as u64 > crate::package::MAX_PART || table_xml.len() as u64 > crate::package::MAX_PART {
-        return Err(IoError::TooLarge("a generated PivotTable part is larger than 512 MB".into()));
+    const MAX_PRESERVED_PART: u64 = 64 * 1024 * 1024;
+    if cache_xml.len() as u64 > MAX_PRESERVED_PART || table_xml.len() as u64 > MAX_PRESERVED_PART {
+        return Err(IoError::TooLarge("a generated PivotTable part is larger than 64 MB".into()));
     }
     write_report(wb, sheet_index, location, report)?;
 
@@ -2460,8 +2461,9 @@ fn read_table(
                 let Some(value) = value else { continue };
                 // Membership is tracked apart from the output list, so each item is checked in
                 // constant instead of scanning the growing result (CodeRabbit, #3412).
-                if seen[k].insert(value.identity()) {
-                    out[k].push(value);
+                let Some(slot) = k.checked_add(offset).filter(|slot| *slot < seen.len()) else { continue };
+                if seen[slot].insert(value.identity()) {
+                    out[slot].push(value);
                 }
             }
         }
