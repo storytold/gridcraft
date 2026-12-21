@@ -114,6 +114,10 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         if resp.dragged() || resp.has_focus() {
             edit.active = true;
         }
+        if resp.changed() && !resp.has_focus() && !resp.dragged() {
+            // AccessKit Increment/Decrement/SetValue adjust the value without keyboard focus.
+            edit.commit = true;
+        }
         if resp.drag_stopped() {
             edit.commit = true;
         } else if resp.lost_focus() {
@@ -129,7 +133,7 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let t = Tokens::get(ui.ctx());
-    let draft = ui.scope_id().with(("ribbon_chart_size", id));
+    let draft = ui.scope_id().with(("ribbon_chart_size", app.ui_window(), id));
     let current = (chart.anchor.width, chart.anchor.height);
     let (mut width, mut height) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
     let range = |value: f32| 20.0..=value.max(4000.0);
