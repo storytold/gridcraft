@@ -101,8 +101,11 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
             let width = spec.and_then(|s| s.marker_border_width.or(s.border_width));
             let color = spec.and_then(|s| s.marker_border_color);
             match (color, width) {
-                (Some(c), w) => Some((c, w.unwrap_or(1.0))),
-                (None, Some(w)) => Some((DARK_TEXT, w)),
+                (Some(c), w) => {
+                    let width = w.unwrap_or(1.0);
+                    (width > 0.0).then_some((c, width))
+                }
+                (None, Some(w)) => (w > 0.0).then_some((DARK_TEXT, w)),
                 (None, None) if spec.is_some_and(|s| s.marker_no_fill) => Some((DARK_TEXT, 1.0)),
                 (None, None) => Some((WHITE, 0.75)),
             }
