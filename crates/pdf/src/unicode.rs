@@ -100,24 +100,48 @@ type CatalogFace = (Vec<String>, bool, bool, std::path::PathBuf);
 /// Load the first eligible family/style match in directory priority order.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_named(name: &str, bold: bool, italic: bool) -> Option<UnicodeFont> {
+    load_catalog_match(catalog(), name, bold, italic)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn catalog() -> &'static [CatalogFace] {
     static CATALOG: OnceLock<Vec<CatalogFace>> = OnceLock::new();
-    let catalog = CATALOG.get_or_init(|| scan_fonts(font_dirs()));
-    load_catalog_match(catalog, name, bold, italic)
+    CATALOG.get_or_init(|| scan_fonts(font_dirs()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn families(face: &ttf_parser::Face<'_>) -> Vec<String> {
+    face.names()
+        .into_iter()
+        .filter(|n| matches!(n.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::TYPOGRAPHIC_FAMILY))
+        .filter_map(|n| n.to_string())
+        .take(16)
+        .collect()
 }
 
 /// A stale or unreadable catalog entry must not hide a later eligible match.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_catalog_match(catalog: &[CatalogFace], name: &str, bold: bool, italic: bool) -> Option<UnicodeFont> {
-    for (names, b, i, path) in catalog {
-        if *b == bold && *i == italic && names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-            let Some(bytes) = read_font(path) else { continue };
-            let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-            if embeddable(&face) {
-                return Some(UnicodeFont::new(bytes));
-            }
+    catalog.iter().find_map(|entry| {
+        let (names, b, i, _) = entry;
+        let matches = |families: &[String]| families.iter().any(|n| n.eq_ignore_ascii_case(name));
+        if *b != bold || *i != italic || !matches(names) {
+            return None;
         }
+        read_candidate(entry, |face| matches(&families(face)))
+    })
+}
+
+/// Check the bytes we will embed, even when the catalog was populated much earlier.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_candidate(entry: &CatalogFace, accept: impl FnOnce(&ttf_parser::Face<'_>) -> bool) -> Option<UnicodeFont> {
+    let (_, bold, italic, path) = entry;
+    let bytes = read_font(path)?;
+    let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+    if !embeddable(&face) || face.is_bold() != *bold || face.is_italic() != *italic || !accept(&face) {
+        return None;
     }
-    None
+    Some(UnicodeFont::new(bytes))
 }
 
 /// Scan bounded directory trees, keeping earlier roots ahead of later roots.
@@ -140,7 +164,7 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
                 pending.push((path, depth + 1));
                 continue;
             }
-            if !kind.is_file() || !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) {
+            if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) || !(kind.is_file() || kind.is_symlink() && path.is_file()) {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
@@ -148,13 +172,7 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
             if !embeddable(&face) {
                 continue;
             }
-            let names = face
-                .names()
-                .into_iter()
-                .filter(|n| n.name_id == ttf_parser::name_id::FAMILY || n.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-                .filter_map(|n| n.to_string())
-                .take(16)
-                .collect();
+            let names = families(&face);
             catalog.push((names, face.is_bold(), face.is_italic(), path));
         }
     }
@@ -217,35 +235,37 @@ fn load() -> [Option<Arc<UnicodeFont>>; 4] {
 /// Find a permitted Unicode fallback for each weight/slant combination.
 #[cfg(not(target_arch = "wasm32"))]
 fn load() -> [Option<Arc<UnicodeFont>>; 4] {
-    let configured = std::env::var_os("GRIDCRAFT_PDF_FONT_DIR").map(std::path::PathBuf::from);
-    let mut dirs = configured.into_iter().collect::<Vec<_>>();
-    if let Some(root) = std::env::var_os("WINDIR") {
-        dirs.push(std::path::PathBuf::from(root).join("Fonts"));
-    }
-    dirs.extend([
-        std::path::PathBuf::from("/usr/share/fonts/truetype/liberation2"),
-        std::path::PathBuf::from("/usr/share/fonts/truetype/liberation"),
-        std::path::PathBuf::from("/Library/Fonts"),
-    ]);
     let names = [
-        ["arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf", "Helvetica.ttf"],
+        ["arial.ttf", "Arial Regular.ttf", "LiberationSans-Regular.ttf", "Helvetica.ttf"],
         ["arialbd.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf", "Helvetica-Bold.ttf"],
         ["ariali.ttf", "Arial Italic.ttf", "LiberationSans-Italic.ttf", "Helvetica-Oblique.ttf"],
         ["arialbi.ttf", "Arial Bold Italic.ttf", "LiberationSans-BoldItalic.ttf", "Helvetica-BoldOblique.ttf"],
     ];
     std::array::from_fn(|style| {
-        for dir in &dirs {
-            for name in names[style] {
-                let path = dir.join(name);
-                let Some(bytes) = read_font(&path) else { continue };
-                let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-                if embeddable(&face) && face.glyph_index('ă').is_some() {
-                    return Some(Arc::new(UnicodeFont::new(bytes)));
-                }
+        catalog().iter().find_map(|entry| {
+            let (families_at_scan, bold, italic, path) = entry;
+            if *bold != (style & 1 != 0)
+                || *italic != (style & 2 != 0)
+                || !names[style].iter().any(|name| path.file_name().is_some_and(|file| file.eq_ignore_ascii_case(name)))
+            {
+                return None;
             }
-        }
-        None
+            read_candidate(entry, |face| face.glyph_index('\u{103}').is_some() && families(face) == *families_at_scan).map(Arc::new)
+        })
     })
+}
+
+/// Escape delimiters without changing the decoded PostScript name.
+fn pdf_name(name: &str) -> String {
+    let mut result = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_graphic() && !b"#%()/<>[]{}".contains(&byte) {
+            result.push(char::from(byte));
+        } else {
+            let _ = write!(result, "#{byte:02X}");
+        }
+    }
+    result
 }
 
 impl UnicodeFont {
@@ -293,8 +313,8 @@ impl UnicodeFont {
             .into_iter()
             .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
             .and_then(|n| n.to_string())
-            .map(|n| n.chars().filter(char::is_ascii_alphanumeric).take(127).collect::<String>())
-            .filter(|n| !n.is_empty())
+            .filter(|n| !n.is_empty() && n.len() <= 127 && !n.contains('\0'))
+            .map(|n| pdf_name(&n))
             .unwrap_or_else(|| format!("GridCraftUnicode{id}"));
         let scale = 1000.0 / f32::from(face.units_per_em());
         let bbox = face.global_bounding_box();
@@ -343,36 +363,14 @@ impl UnicodeFont {
 }
 
 #[cfg(test)]
-/// Build a small original metrics-only face: space, NBSP and an astral character share glyph 1.
+#[path = "font_fixture.rs"]
+pub(super) mod fixture;
+
+#[cfg(test)]
+/// Build a small original face: space, NBSP and an astral character share glyph 1.
 /// No installed fonts or redistributed font fixtures are needed for the mapping regressions.
 pub(super) fn test_font(bold: bool, italic: bool) -> super::Font {
-    let mut head = vec![0; 54];
-    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
-    let mut hhea = vec![0; 36];
-    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
-    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
-    hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
-    let maxp = vec![0, 0, 0x50, 0, 0, 2];
-    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12];
-    cmap.extend_from_slice(&[0, 12, 0, 0]);
-    for n in [52u32, 0, 3, 32, 32, 1, 160, 160, 1, 0x1f600, 0x1f600, 1] {
-        cmap.extend_from_slice(&n.to_be_bytes());
-    }
-    let tables = [(b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", vec![0, 0, 0, 0, 1, 244, 0, 0]), (b"maxp", maxp)];
-    let mut bytes = vec![0; 12 + tables.len() * 16];
-    bytes[..4].copy_from_slice(&0x00010000u32.to_be_bytes());
-    bytes[4..6].copy_from_slice(&(tables.len() as u16).to_be_bytes());
-    for (i, (tag, data)) in tables.into_iter().enumerate() {
-        let start = 12 + i * 16;
-        bytes[start..start + 4].copy_from_slice(tag);
-        let offset = bytes.len() as u32;
-        bytes[start + 8..start + 12].copy_from_slice(&offset.to_be_bytes());
-        bytes[start + 12..start + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
-        bytes.extend(data);
-        while !bytes.len().is_multiple_of(4) {
-            bytes.push(0);
-        }
-    }
+    let bytes = fixture::font_bytes("Sparse", bold, italic, false);
     let face = Arc::new(UnicodeFont::new(bytes));
     assert_eq!(face.glyph(' '), Some((1, 500)));
     assert_eq!(face.glyph('\u{a0}'), Some((1, 500)));
@@ -387,6 +385,11 @@ pub(super) fn test_font(bold: bool, italic: bool) -> super::Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postscript_names_escape_pdf_delimiters() {
+        assert_eq!(pdf_name("Face#1-Bold/Alt"), "Face#231-Bold#2FAlt");
+    }
 
     #[test]
     fn blank_names_use_the_default_font_without_loading_a_face() {
@@ -438,27 +441,56 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn catalog_skips_unreadable_and_invalid_matches() -> std::io::Result<()> {
-        let Some(installed) = font(0) else { return Ok(()) };
         let root = std::env::temp_dir().join(format!("gridcraft-font-load-{}", std::process::id()));
-        std::fs::create_dir_all(&root)?;
-        let invalid = root.join("invalid.ttf");
-        let valid = root.join("valid.ttf");
-        std::fs::write(&invalid, b"invalid font")?;
-        std::fs::write(&valid, &installed.bytes)?;
-        let catalog = [root.join("missing.ttf"), invalid.clone(), valid.clone()].map(|path| (vec!["Test Family".into()], false, false, path));
-        let loaded = load_catalog_match(&catalog, "Test Family", false, false).unwrap();
-        assert_eq!(loaded.bytes, installed.bytes);
-        std::fs::remove_file(invalid)?;
-        std::fs::remove_file(valid)?;
-        std::fs::remove_dir(root)?;
+        std::fs::create_dir(&root)?;
+        let valid = fixture::font_bytes("Test", false, false, true);
+        let mut catalog = vec![(vec!["Test".into()], false, false, root.join("missing.ttf"))];
+        for (i, bytes) in [
+            b"invalid".to_vec(),
+            fixture::font_bytes("Other", false, false, true),
+            fixture::font_bytes("Test", true, false, true),
+            fixture::font_bytes("Test", false, true, true),
+            valid.clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = root.join(format!("{i}.ttf"));
+            std::fs::write(&path, bytes)?;
+            catalog.push((vec!["Test".into()], false, false, path));
+        }
+        let loaded = load_catalog_match(&catalog, "test", false, false).unwrap();
+        std::fs::remove_dir_all(root)?;
+        assert_eq!(loaded.bytes, valid);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_follows_font_links_but_not_directory_links() -> std::io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("gridcraft-link-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let dir = root.join("fonts");
+        std::fs::create_dir(&dir)?;
+        let file = root.join("face.ttf");
+        std::fs::write(&file, fixture::font_bytes("Test", false, false, true))?;
+        let link = dir.join("linked.ttf");
+        symlink(file, &link)?;
+        symlink(&root, dir.join("loop"))?;
+        let catalog = scan_fonts(vec![dir]);
+        let loaded = load_catalog_match(&catalog, "Test", false, false);
+        std::fs::remove_dir_all(root)?;
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].3, link);
+        assert!(loaded.is_some());
         Ok(())
     }
 
     /// Both successful metrics and missing glyphs are cached without unbounded growth.
     #[test]
     fn glyph_cache_reuses_metrics_and_caps_missing_entries() {
-        let Some(installed) = font(0) else { return };
-        let mut local = UnicodeFont::new(installed.bytes.clone());
+        let mut local = UnicodeFont::new(fixture::font_bytes("Test", false, false, true));
         let expected = local.uncached_glyph('A');
         assert!(expected.is_some());
         assert_eq!(local.glyph('A'), expected);
@@ -477,7 +509,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn catalog_visits_override_before_other_roots() -> std::io::Result<()> {
-        let Some(installed) = font(0) else { return Ok(()) };
+        let bytes = fixture::font_bytes("Test", false, false, true);
         let root = std::env::temp_dir().join(format!("gridcraft-font-priority-{}", std::process::id()));
         let first = root.join("override").join("nested");
         let second = root.join("system");
@@ -485,8 +517,8 @@ mod tests {
         std::fs::create_dir_all(&second)?;
         let preferred = first.join("face.ttf");
         let other = second.join("face.ttf");
-        std::fs::write(&preferred, &installed.bytes)?;
-        std::fs::write(&other, &installed.bytes)?;
+        std::fs::write(&preferred, &bytes)?;
+        std::fs::write(&other, &bytes)?;
         let catalog = scan_fonts(vec![root.join("override"), second]);
         let paths: Vec<_> = catalog.iter().map(|e| &e.3).collect();
         assert_eq!(paths, vec![&preferred, &other]);

@@ -2218,19 +2218,25 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../../pdf/src/font_fixture.rs"]
+mod fixture;
+
 /// Verify the exporter retains an installed workbook family and Unicode glyphs.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn pdf_export_embeds_the_installed_workbook_family() {
-    if !matches!(Font::named("Calibri", false, false), Font::Embedded(_)) {
-        return;
-    }
-    let mut session = Session::new();
-    session.new_workbook();
-    session.execute("cell.set", json!({"cell": "A1", "input": "Unicode \u{0103}\u{0219}\u{021b}"})).unwrap();
-    let (pdf, _) = pdf_of(&mut session, json!({}));
-    assert!(contains(&pdf, "/BaseFont /Calibri"));
-    assert!(contains(&pdf, "/FontFile2"));
-    for code in ["0103", "0219", "021B"] {
-        assert!(contains(&pdf, &format!("> <{code}>")));
-    }
+    fixture::with_fonts(|| {
+        let mut session = s();
+        let mut normal = Style::default();
+        normal.font.name = "GridSingle".into();
+        std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().wb).styles = gridcraft_model::StyleTable::with_default(normal);
+        session.execute("cell.set", json!({"cell": "A1", "input": "Unicode \u{0103}\u{0219}\u{021b}"})).unwrap();
+        let (pdf, _) = pdf_of(&mut session, json!({}));
+        assert!(contains(&pdf, "/BaseFont /GridSingle-Regular "));
+        assert!(contains(&pdf, "/FontFile2"));
+        for code in ["0103", "0219", "021B"] {
+            assert!(contains(&pdf, &format!("> <{code}>")));
+        }
+    });
 }

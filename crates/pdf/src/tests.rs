@@ -1056,6 +1056,7 @@ fn cjk_inside_arabic_text_uses_the_cid_font() {
         let mut uncovered = PdfDoc::new();
         uncovered.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], &text);
         assert!(!uncovered.missing_arabic_font());
+        let content = page_content(&uncovered).to_owned();
         let pdf = uncovered.finish().unwrap();
         check_xref(&pdf).unwrap();
         for c in sample.chars() {
@@ -1063,7 +1064,11 @@ fn cjk_inside_arabic_text_uses_the_cid_font() {
             if unicode::font(0).is_some_and(|font| font.glyph(c).is_some()) {
                 assert!(find(&pdf, format!("> <{code}>").as_bytes()).is_some(), "{c}: embedded fallback keeps the character");
             } else {
-                assert!(find(&pdf, code.as_bytes()).is_some(), "{c}: the CID fallback keeps the character code");
+                let prefix = format!("/F{} 20 Tf <", CID_FONT + 1);
+                assert!(
+                    content.lines().any(|line| line.strip_prefix(&prefix).and_then(|v| v.strip_suffix("> Tj")).is_some_and(|v| v.contains(&code))),
+                    "{c}: {content}"
+                );
             }
         }
         assert_eq!(utf16_entry(&pdf, "/ActualText").unwrap(), text);
@@ -1471,78 +1476,81 @@ fn latin_extended_letters_use_each_faces_own_resource() {
 }
 
 /// Verify Romanian fallback text embeds outlines and Unicode mappings.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn romanian_glyphs_embed_outlines_and_unicode_maps() -> Result<(), Box<dyn Error>> {
-    if super::unicode::font(0).is_none() || super::unicode::font(1).is_none() {
-        eprintln!("Romanian embedding test needs Arial or Liberation Sans installed");
-        return Ok(());
-    }
-    let mut doc = PdfDoc::new();
-    for font in [Font::Embedded(0), Font::Embedded(1)] {
-        doc.add_page(300.0, 100.0).text(10.0, 30.0, 12.0, font, [0, 0, 0], "ĂăȘșȚț ÂâÎî");
-        assert!(text_width(font, 10.0, "ă") < 10.0);
-    }
-    let pdf = doc.finish()?;
-    check_xref(&pdf)?;
-    assert!(find(&pdf, b"/FontFile2 ").is_some());
-    assert!(find(&pdf, b"/Encoding /Identity-H").is_some());
-    assert!(find(&pdf, b"/BaseFont /STSong-Light").is_none());
-    for code in ["0102", "0103", "0218", "0219", "021A", "021B"] {
-        assert!(find(&pdf, format!("> <{code}>").as_bytes()).is_some());
-    }
-    Ok(())
+fn romanian_glyphs_embed_outlines_and_unicode_maps() {
+    unicode::fixture::with_fonts(|| {
+        let mut doc = PdfDoc::new();
+        for font in [Font::Embedded(0), Font::Embedded(1)] {
+            doc.add_page(300.0, 100.0).text(10.0, 30.0, 12.0, font, [0, 0, 0], "ĂăȘșȚț ÂâÎî");
+            assert!(text_width(font, 10.0, "ă") < 10.0);
+        }
+        let pdf = doc.finish().unwrap();
+        check_xref(&pdf).unwrap();
+        for name in ["GridFixture-Regular", "GridFixture-Bold"] {
+            assert!(find(&pdf, format!("/BaseFont /{name} ").as_bytes()).is_some());
+        }
+        assert!(find(&pdf, b"/FontFile2 ").is_some());
+        assert!(find(&pdf, b"/Encoding /Identity-H").is_some());
+        assert!(find(&pdf, b"/BaseFont /STSong-Light").is_none());
+        for code in ["0102", "0103", "0218", "0219", "021A", "021B"] {
+            assert!(find(&pdf, format!("> <{code}>").as_bytes()).is_some());
+        }
+    });
 }
 
 /// Verify an installed workbook face supplies both ASCII and Unicode glyphs.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn named_installed_font_embeds_ascii_and_unicode() {
-    let font = Font::named("Calibri", false, false);
-    if !matches!(font, Font::Embedded(_)) {
-        return;
-    }
-    let bold = Font::named("Calibri", true, false);
-    assert!(matches!(bold, Font::Embedded(_)));
-    assert_ne!(font, bold);
-    assert_eq!(font, Font::named("calibri", false, false));
-    assert!(font.can_encode('\u{0103}'));
-    assert_ne!(font.char_width('0'), Font::Helvetica.char_width('0'));
-    let mut doc = PdfDoc::new();
-    let page = doc.add_page(200.0, 100.0);
-    page.text(10.0, 30.0, 12.0, font, [0, 0, 0], "Calibri 0123456789 \u{0102}\u{0103}\u{0218}\u{0219}\u{021A}\u{021B}");
-    let bytes = doc.finish().unwrap();
-    let pdf = String::from_utf8_lossy(&bytes);
-    assert!(pdf.contains("/BaseFont /Calibri"));
-    assert!(pdf.contains("/FontFile2"));
-    assert!(!pdf.contains("/BaseFont /Helvetica"));
-    assert!(!pdf.contains("STSong-Light"));
-    assert!(pdf.contains("<0219>"));
+    unicode::fixture::with_fonts(|| {
+        let font = Font::named("GridFixture", false, false);
+        assert!(matches!(font, Font::Embedded(_)));
+        let bold = Font::named("GridFixture", true, false);
+        assert!(matches!(bold, Font::Embedded(_)));
+        assert_ne!(font, bold);
+        assert_eq!(font, Font::named("gridfixture", false, false));
+        assert!(font.can_encode('\u{0103}'));
+        assert_ne!(font.char_width('0'), Font::Helvetica.char_width('0'));
+        let mut doc = PdfDoc::new();
+        let page = doc.add_page(200.0, 100.0);
+        page.text(10.0, 30.0, 12.0, font, [0, 0, 0], "GridFixture 0123456789 \u{0102}\u{0103}\u{0218}\u{0219}\u{021A}\u{021B}");
+        let bytes = doc.finish().unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.contains("/BaseFont /GridFixture-Regular "));
+        assert!(pdf.contains("/FontFile2"));
+        assert!(!pdf.contains("/BaseFont /Helvetica"));
+        assert!(!pdf.contains("STSong-Light"));
+        assert!(pdf.contains("<0219>"));
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn regular_only_family_uses_standard_bold() {
+    unicode::fixture::with_fonts(|| {
+        assert!(matches!(Font::named("GridSingle", false, false), Font::Embedded(_)));
+        assert_eq!(Font::named("GridSingle", true, false), Font::HelveticaBold);
+    });
 }
 
 /// Installed faces use their real bold/italic flags when choosing a missing-glyph fallback.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn named_fallback_style_is_independent_of_font_slot() {
-    for (bold, italic, style) in [(false, false, 0), (true, false, 1), (false, true, 2), (true, true, 3)] {
-        let selected = Font::named("Calibri", bold, italic);
-        if !matches!(selected, Font::Embedded(_)) {
-            continue;
+    unicode::fixture::with_fonts(|| {
+        for (bold, italic, style) in [(true, true, 3), (false, true, 2), (true, false, 1), (false, false, 0)] {
+            let selected = unicode::test_font(bold, italic);
+            assert_eq!(selected.fallback_style(), style);
+            let fallback = unicode::font(style).unwrap();
+            let c = '\u{219}';
+            assert!(!selected.can_encode(c));
+            assert_eq!(selected.char_width(c), fallback.glyph(c).unwrap().1);
+            let mut doc = PdfDoc::new();
+            doc.add_page(200.0, 100.0).text(10.0, 30.0, 12.0, selected, [0, 0, 0], &c.to_string());
+            assert!(page_content(&doc).contains(&format!("/F{} 12 Tf", UNICODE_FONT + style + 1)));
         }
-        assert_eq!(selected.fallback_style(), style);
-        let Some(fallback) = unicode::font(style) else { continue };
-        // Find a character present in the fallback but absent from the selected font.
-        let missing = (0x100..0x3000).filter_map(char::from_u32).find(|&c| {
-            let text = c.to_string();
-            run_kind(c) != Run::Ansi
-                && !arabic::needed(&text)
-                && arabic::latin_visual(&text, TextDirection::Auto).is_ok_and(|visual| visual == text)
-                && !selected.can_encode(c)
-                && fallback.glyph(c).is_some()
-        });
-        let Some(c) = missing else { continue };
-        assert_eq!(selected.char_width(c), fallback.glyph(c).unwrap().1);
-        let mut doc = PdfDoc::new();
-        doc.add_page(200.0, 100.0).text(10.0, 30.0, 12.0, selected, [0, 0, 0], &c.to_string());
-        assert!(page_content(&doc).contains(&format!("/F{} 12 Tf", UNICODE_FONT + style + 1)));
-    }
+    });
     for (font, style) in [(Font::Helvetica, 0), (Font::TimesBold, 1), (Font::CourierOblique, 2), (Font::HelveticaBoldOblique, 3)] {
         assert_eq!(font.fallback_style(), style);
     }
