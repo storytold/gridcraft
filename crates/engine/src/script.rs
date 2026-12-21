@@ -825,6 +825,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 return Ok(Json::Null);
             }
             Ok(match method {
+                "DataValidation.getRule" => public_rule(&rule),
                 "DataValidation.getType" => rule["type"].clone(),
                 "DataValidation.getIgnoreBlanks" => rule["allowBlank"].clone(),
                 "DataValidation.getErrorAlert" => json!({
@@ -1307,6 +1308,41 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
         }
     }
     Ok(Json::Null)
+}
+
+/// ExcelScript's `DataValidationRule`: the criterion lives in the section named after its type.
+fn public_rule(rule: &Json) -> Json {
+    let key = match rule["type"].as_str().unwrap_or("None") {
+        "WholeNumber" => "wholeNumber",
+        "Decimal" => "decimal",
+        "List" => "list",
+        "Date" => "date",
+        "Time" => "time",
+        "TextLength" => "textLength",
+        "Custom" => "custom",
+        _ => "none",
+    };
+    let section = match key {
+        "list" => json!({"source": rule["formula1"]}),
+        "custom" => json!({"formula": rule["formula1"]}),
+        "none" => Json::Object(Map::new()),
+        _ => json!({"operator": rule["operator"], "formula1": rule["formula1"], "formula2": rule["formula2"]}),
+    };
+    json!({
+        key: section,
+        "errorAlert": {
+            "message": rule["errorMessage"],
+            "showAlert": rule["showError"],
+            "style": rule["errorStyle"],
+            "title": rule["errorTitle"],
+        },
+        "prompt": {
+            "message": rule["inputMessage"],
+            "showPrompt": rule["showInput"],
+            "title": rule["inputTitle"],
+        },
+        "ignoreBlanks": rule["allowBlank"],
+    })
 }
 
 /// ExcelScript's `NamedItemType` for a name: a range reference, or the type of its value.

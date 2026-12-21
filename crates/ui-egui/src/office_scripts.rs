@@ -28,6 +28,8 @@ pub struct Pane {
     pub selected_modified: Option<u64>,
     /// An execution error to restore after the refresh that opening the pane performs.
     pub(crate) pending_error: Option<String>,
+    /// A successful status to restore after the refresh that opening the pane performs.
+    pub(crate) pending_ok: Option<String>,
     pub name: String,
     pub code: String,
     pub dirty: bool,
@@ -114,6 +116,8 @@ pub fn refresh(app: &mut SheetApp) {
     }
     if let Some(message) = pane.pending_error.take() {
         pane.status = Some(Status::failed(message));
+    } else if let Some(message) = pane.pending_ok.take() {
+        pane.status = Some(Status::ok(message));
     }
     // Initialization is done even when the read failed: the error is shown and the person can
     // retry, instead of every UI pass repeating Bun discovery and the list call.
