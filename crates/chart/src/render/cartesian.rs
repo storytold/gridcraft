@@ -3,8 +3,8 @@ use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{
-    base_without_point_segments, draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot,
-    style_series,
+    base_without_point_segments, draw_area_run, draw_base_markers, draw_clipped_runs, draw_clipped_units, draw_point_markers, draw_point_segments,
+    inside_plot, style_series,
 };
 use super::pattern;
 use super::points;
@@ -1026,8 +1026,20 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 || s.kind == ChartKind::ScatterLines
                 || spec.is_some_and(|s| s.line_width.is_some() && !s.no_line);
             if lines {
-                let base = if smooth { px.clone() } else { base_without_point_segments(chart, i, &px) };
-                draw_clipped_runs(ctx, &base, s.color, plot, smooth);
+                if smooth {
+                    let base = base_without_point_segments(chart, i, &px);
+                    draw_clipped_runs(ctx, &base, s.color, plot, true);
+                } else {
+                    // Keep raw fractions in f64 so a huge finite X value is clipped, not
+                    // narrowed to an infinite f32 and dropped.
+                    let units: Vec<Option<(f64, f64)>> = (0..s.values.len())
+                        .map(|j| {
+                            let x = s.x.as_ref().and_then(|xs| xs.get(j).copied().flatten()).unwrap_or((j + 1) as f64);
+                            s.values[j].map(|y| (xs.frac_raw_f64(x), 1.0 - ys.frac_raw_f64(y)))
+                        })
+                        .collect();
+                    draw_clipped_units(ctx, &units, s.color, plot, false);
+                }
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
                 draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));

@@ -84,6 +84,24 @@ impl Scale {
 
     /// Unclamped position of `v` on the axis. Use before geometric clipping so lines crossing
     /// manually bounded axes are clipped at the actual axis boundary, not at an arbitrary band.
+    /// Like [`Self::frac_raw`] but keeps the fraction in f64, for clipping extreme values before
+    /// they are narrowed to the renderer's f32 coordinates.
+    pub fn frac_raw_f64(&self, v: f64) -> f64 {
+        if self.logarithmic {
+            if !(v > 0.0 && self.min > 0.0 && self.max > self.min && v.is_finite()) {
+                return f64::NAN;
+            }
+            let f = (v.log10() - self.min.log10()) / (self.max.log10() - self.min.log10());
+            return if self.reversed { 1.0 - f } else { f };
+        }
+        let span = self.max - self.min;
+        if !(span.is_finite() && span > 0.0 && v.is_finite()) {
+            return f64::NAN;
+        }
+        let f = (v - self.min) / span;
+        if self.reversed { 1.0 - f } else { f }
+    }
+
     pub fn frac_raw(&self, v: f64) -> f32 {
         if self.logarithmic {
             if !(v > 0.0 && self.min > 0.0 && self.max > self.min && v.is_finite()) {

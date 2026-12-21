@@ -354,8 +354,14 @@ fn clip_segment(a: [f32; 2], b: [f32; 2], plot: Bx) -> Option<([f32; 2], [f32; 2
 /// Clips disconnected runs to the plot before drawing or smoothing them.
 pub(super) fn draw_clipped_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, plot: Bx, smooth: bool) {
     let units: Vec<_> = pts.iter().map(|p| p.map(|p| (((p[0] - plot.x) / plot.w) as f64, ((p[1] - plot.y) / plot.h) as f64))).collect();
-    let runs = clip_unit(&units);
-    let mut clipped = Vec::with_capacity(pts.len().min(MAX_LINE_PTS * 2));
+    draw_clipped_units(ctx, &units, color, plot, smooth);
+}
+
+/// [`draw_clipped_runs`] from plot fractions kept in f64, so an extreme but finite data value is
+/// clipped before it is narrowed to f32.
+pub(super) fn draw_clipped_units(ctx: &mut Ctx, units: &[Option<(f64, f64)>], color: Rgba, plot: Bx, smooth: bool) {
+    let runs = clip_unit(units);
+    let mut clipped = Vec::with_capacity(units.len().min(MAX_LINE_PTS * 2));
     for run in runs {
         clipped.extend(run.into_iter().map(|(x, y)| Some([plot.x + x as f32 * plot.w, plot.y + y as f32 * plot.h])));
         clipped.push(None);

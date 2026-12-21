@@ -477,3 +477,16 @@ fn an_outside_point_endpoint_keeps_its_styled_visible_segment() {
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == blue)), "the visible part of the segment keeps the point colour");
 }
+
+#[test]
+fn an_extreme_scatter_segment_is_clipped_before_narrowing() {
+    let mut c = plain(ChartKind::ScatterLines);
+    c.format.x_axis.minimum = Some(-1.0);
+    c.format.x_axis.maximum = Some(1.0);
+    c.format.y_axis.minimum = Some(0.0);
+    c.format.y_axis.maximum = Some(1.0);
+    let mut d = data(ChartKind::ScatterLines, &[0.0, 0.5]);
+    d.series[0].x = Some(vec![Some(-1e100), Some(1e100)]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == SERIES)), "the visible crossing survives f32 narrowing");
+}
