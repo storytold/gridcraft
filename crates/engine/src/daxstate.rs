@@ -566,7 +566,25 @@ impl Writes {
         None
     }
 
-    /// The newest live write that can release a restored formula's missing reference or cycle.
+    /// The newest live write to one of the removed references, not merely any newer write.
+    fn missing_reference_blocker(&self, change: &Change, missing: &[(String, String)]) -> Blocker {
+        let mut wait: Option<u64> = None;
+        for (table, name) in missing {
+            let table = table.to_ascii_lowercase();
+            let name = name.to_ascii_lowercase();
+            for key in [Key::Table(table.clone()), Key::ColumnType(table.clone(), name.clone()), Key::Measure(name.clone()), Key::Model] {
+                if let Some(&id) = self.current.get(&key)
+                    && id > change.write
+                    && self.is_live(id)
+                {
+                    wait = Some(wait.map_or(id, |current| current.max(id)));
+                }
+            }
+        }
+        wait.map_or(Blocker::Superseded, Blocker::Wait)
+    }
+
+    /// The newest live write that can release a restored formula's cycle or bind failure.
     fn formula_wait_blocker(&self, change: &Change) -> Blocker {
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
@@ -586,8 +604,9 @@ impl Writes {
         let model = model.as_ref()?;
         let mut candidate = model.clone();
         candidate.measures.insert(change.at.min(candidate.measures.len()), measure.clone());
-        if !crate::cmd::dax::formula_references_resolve(&candidate, &measure.formula) {
-            return Some(self.formula_wait_blocker(change));
+        let missing = crate::cmd::dax::formula_missing_references(&candidate, &measure.formula);
+        if !missing.is_empty() {
+            return Some(self.missing_reference_blocker(change, &missing));
         }
         if !crate::cmd::dax::introduces_measure_cycle(&candidate, name) {
             return None;
@@ -808,8 +827,9 @@ impl Writes {
                     {
                         return Some(self.formula_wait_blocker(change));
                     }
-                    if !crate::cmd::dax::formula_references_resolve(&candidate, formula) {
-                        return Some(self.formula_wait_blocker(change));
+                    let missing = crate::cmd::dax::formula_missing_references(&candidate, formula);
+                    if !missing.is_empty() {
+                        return Some(self.missing_reference_blocker(change, &missing));
                     }
                 }
                 blocker

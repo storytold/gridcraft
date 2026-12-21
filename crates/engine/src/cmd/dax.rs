@@ -1164,28 +1164,28 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
         .ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
 }
 
-/// Whether every table-qualified bracketed name in `formula` resolves in `model`; unqualified
-/// names may be derived row columns or were already unresolved when the model was loaded.
-pub(crate) fn formula_references_resolve(model: &DataModel, formula: &str) -> bool {
-    let Ok(expr) = parse_expression(formula) else { return true };
-    let mut resolved = true;
+/// The table-qualified bracketed references in `formula` that do not resolve in `model`;
+/// unqualified names may be derived row columns or were already unresolved at load time.
+pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Vec<(String, String)> {
+    let Ok(expr) = parse_expression(formula) else { return Vec::new() };
+    let mut missing = Vec::new();
     walk_names_scoped(&expr, &mut Vec::new(), &mut |reference| {
         if reference.name.style != NameStyle::Bracketed {
             return;
         }
-        if let Some(table) = &reference.table
-            && let Some(index) = model.table_index(&table.text)
-        {
-            let column = model.column_index(index, &reference.name.text).is_some();
-            let measure = model
-                .measure_index(&reference.name.text)
-                .is_some_and(|measure| model.measures[measure].table.as_deref().and_then(|home| model.table_index(home)) == Some(index));
-            if !column && !measure {
-                resolved = false;
+        if let Some(table) = &reference.table {
+            let found = model.table_index(&table.text).is_some_and(|index| {
+                model.column_index(index, &reference.name.text).is_some()
+                    || model
+                        .measure_index(&reference.name.text)
+                        .is_some_and(|measure| model.measures[measure].table.as_deref().and_then(|home| model.table_index(home)) == Some(index))
+            });
+            if !found {
+                missing.push((table.text.clone(), reference.name.text.clone()));
             }
         }
     });
-    resolved
+    missing
 }
 
 /// Measures that reference `target` from their formulas. Renaming or deleting the target would
