@@ -508,12 +508,11 @@ fn paint_textbox_3d(
     stroke: Stroke,
 ) -> Vec<egui::Shape> {
     let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, fill);
-    let Some(rot) = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref()) else {
-        return rim;
-    };
-    if rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0 {
-        rim.push(projected_frame(r, (rot.x, rot.y, rot.z), stroke));
-    }
+    // The card covers the flat border: queue the frame after it, projected when the camera turns
+    // (an unrotated frame keeps the border on the card's edge).
+    let rot = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
+    let rot = rot.map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
+    rim.push(projected_frame(r, rot, stroke));
     rim
 }
 

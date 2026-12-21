@@ -2436,9 +2436,8 @@ fn zero_depth_wordart_draws_the_projected_card_face() {
     let flat = zero_depth_page(None);
     let turned = zero_depth_page(Some(30.0));
     let fills = |page: &str| page.matches(" f\n").count();
-    // The projected card replaces the flat one; the front text's own fill differs once it is
-    // projected (the shear renders it as a different path), so only the card itself is compared.
-    assert!(fills(&flat) >= 1 && fills(&turned) >= 1, "the card is filled on both pages");
+    assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one, it is not added");
+    assert_eq!(fills(&turned), 1, "one card face");
     assert!(contains(flat.as_bytes(), "h f") && contains(turned.as_bytes(), "h f"), "both cards are filled paths");
     // Compare the card path itself: rotated text alone also changes the page stream.
     let card = |page: &str| page.split("h f").next().unwrap_or("").to_string();
