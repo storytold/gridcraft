@@ -150,15 +150,20 @@ fn lightning_bolt(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn sun(w: f32, h: f32) -> Vec<Path> {
-    // Eight rays: alternating tip and waist vertices.
-    let points = (0..16)
-        .map(|i| {
-            let angle = -FRAC_PI_2 + TAU * i as f32 / 16.0;
-            let radius = if i % 2 == 0 { 1.0 } else { 0.62 };
-            [w / 2.0 + w / 2.0 * radius * angle.cos(), h / 2.0 + h / 2.0 * radius * angle.sin()]
-        })
-        .collect();
-    polygon(points)
+    // Native sun: a circular body with eight detached triangular rays.
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let mut paths = vec![closed(ellipse_points(cx, cy, 0.55 * w / 2.0, 0.55 * h / 2.0, 32))];
+    for i in 0..8 {
+        let angle = -FRAC_PI_2 + TAU * i as f32 / 8.0;
+        let (sin, cos) = angle.sin_cos();
+        let (bs, bc) = (angle - 0.16).sin_cos();
+        let (es, ec) = (angle + 0.16).sin_cos();
+        let tip = [cx + w / 2.0 * cos, cy + h / 2.0 * sin];
+        let base_a = [cx + 0.62 * w / 2.0 * bc, cy + 0.62 * h / 2.0 * bs];
+        let base_b = [cx + 0.62 * w / 2.0 * ec, cy + 0.62 * h / 2.0 * es];
+        paths.extend(polygon(vec![base_a, tip, base_b]));
+    }
+    paths
 }
 
 fn moon(w: f32, h: f32) -> Vec<Path> {
@@ -745,8 +750,8 @@ mod tests {
         assert!(bolt[0].closed);
 
         let sun = path(ShapePreset::Sun, 100.0, 100.0);
-        assert_eq!(sun.len(), 1);
-        assert_eq!(sun[0].points.len(), 16);
+        assert_eq!(sun.len(), 9, "circular body plus eight detached rays");
+        assert!(sun.iter().all(|path| path.closed));
 
         let smiley = path(ShapePreset::SmileyFace, 100.0, 100.0);
         assert_eq!(smiley.len(), 4);
