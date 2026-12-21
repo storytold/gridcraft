@@ -542,12 +542,15 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
             let cross = prev_dir.x * dir.y - prev_dir.y * dir.x;
             if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
                 let h = (prev_h + half0) * 0.5;
-                let mut m = (prev_n + normal) / (1.0 + dot) * h;
-                let max_len = 0.5 * prev_len.min(len);
-                let m_len = m.length();
-                if m_len.is_finite() && m_len > max_len && max_len > 0.0 {
-                    m = m / m_len * max_len;
-                }
+                let m = (prev_n + normal) / (1.0 + dot) * h;
+                let along_prev = m.dot(prev_dir);
+                let limit = prev_len.min(len);
+                let m = if along_prev.abs() > limit && along_prev.abs() > 0.0 {
+                    // Clamp only the longitudinal extension; keep the full perpendicular offset.
+                    prev_dir * along_prev.signum() * limit + prev_n * h
+                } else {
+                    m
+                };
                 let inner = if cross > 0.0 { p0 + m } else { p0 - m };
                 let (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next) =
                     if cross > 0.0 { (prev_l, prev_r, base, base + 1) } else { (prev_r, prev_l, base + 1, base) };
