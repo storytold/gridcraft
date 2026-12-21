@@ -456,7 +456,6 @@ fn apply_filter_arg_with(
                 .collect();
             let targets: Vec<(usize, usize, usize)> =
                 resolved.iter().enumerate().filter_map(|(position, model_column)| model_column.map(|column| (position, index, column))).collect();
-            ev.record_tuple_filter(&targets, &table.rows, filters);
             for (position, model_column) in resolved.iter().enumerate() {
                 let Some(model_column) = *model_column else { continue };
                 let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
@@ -466,6 +465,7 @@ fn apply_filter_arg_with(
                 filters.set(index, model_column, keys.clone());
                 filters.restrict_tuple_proofs(index, model_column, &keys, intersection)?;
             }
+            ev.record_tuple_filter(&targets, &table.rows, filters);
             Ok(())
         }
     }

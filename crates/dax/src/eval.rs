@@ -190,12 +190,16 @@ pub struct FilterContext {
     pub tuple_filters: Vec<TupleFilter>,
     /// Monotonic CALCULATE scope used to distinguish inherited and sibling tuple proofs.
     pub tuple_scope: usize,
+    /// Columns already filtered by a sibling argument in the current CALCULATE; a second filter
+    /// on one of them intersects instead of replacing.
+    pub sibling_columns: BTreeSet<(usize, usize)>,
 }
 
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
         self.tuple_filters.clear();
+        self.sibling_columns.clear();
     }
 
     /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
@@ -1096,6 +1100,7 @@ impl<'a> Evaluator<'a> {
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
                 filters.tuple_scope += 1;
+                filters.sibling_columns.clear();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -1230,6 +1235,7 @@ impl<'a> Evaluator<'a> {
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
                 filters.tuple_scope += 1;
+                filters.sibling_columns.clear();
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -2031,6 +2037,15 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                let keys = if filters.sibling_columns.contains(&(table, column)) {
+                    match filters.filters.get(&(table, column)) {
+                        Some(existing) => fold_intersect(existing, &keys),
+                        None => keys,
+                    }
+                } else {
+                    keys
+                };
+                filters.sibling_columns.insert((table, column));
                 filters.set(table, column, keys.clone());
                 filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
                 Ok(())
@@ -2054,6 +2069,15 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                let keys = if filters.sibling_columns.contains(&(*table, *column)) {
+                    match filters.filters.get(&(*table, *column)) {
+                        Some(existing) => fold_intersect(existing, &keys),
+                        None => keys,
+                    }
+                } else {
+                    keys
+                };
+                filters.sibling_columns.insert((*table, *column));
                 filters.set(*table, *column, keys.clone());
                 filters.restrict_tuple_proofs(*table, *column, &keys, intersection)?;
                 Ok(())
@@ -2149,6 +2173,7 @@ impl<'a> Evaluator<'a> {
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = kept.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     filters.set(target_table, target_column, keys);
+                    filters.sibling_columns.insert((target_table, target_column));
                 }
                 Ok(())
             }
@@ -2303,6 +2328,7 @@ impl<'a> Evaluator<'a> {
                     let Some(model_column) = model_column else { continue };
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     filters.set(table_index, model_column, keys);
+                    filters.sibling_columns.insert((table_index, model_column));
                 }
                 Ok(())
             }
@@ -2731,9 +2757,25 @@ fn datatable_time_constant(expr: &BoundExpr) -> bool {
 fn contains_time_intelligence(expr: &BoundExpr) -> bool {
     match expr {
         BoundExpr::Call { spec, args } => {
-            (spec.category == crate::functions::FunctionCategory::TimeIntelligence
-                && matches!(spec.return_type, crate::functions::ReturnType::Table | crate::functions::ReturnType::DateTime))
-                || args.iter().any(contains_time_intelligence)
+            let name = spec.name.to_ascii_uppercase();
+            let date_window = [
+                "DATES",
+                "PREVIOUS",
+                "NEXT",
+                "STARTOF",
+                "ENDOF",
+                "SAMEPERIODLASTYEAR",
+                "PARALLELPERIOD",
+                "DATEADD",
+                "FIRSTDATE",
+                "LASTDATE",
+                "OPENINGBALANCE",
+                "CLOSINGBALANCE",
+                "TOTAL",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+            (spec.category == crate::functions::FunctionCategory::TimeIntelligence && date_window) || args.iter().any(contains_time_intelligence)
         }
         BoundExpr::Unary { expr, .. } => contains_time_intelligence(expr),
         BoundExpr::Binary { left, right, .. } => contains_time_intelligence(left) || contains_time_intelligence(right),
