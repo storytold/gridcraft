@@ -37,7 +37,28 @@ pub fn child(path: &[Json], step: Json) -> Path {
 }
 
 fn key(path: &[Json]) -> String {
-    serde_json::to_string(path).unwrap_or_default()
+    // The engine treats `getItem("Sales")` and `getItem("sales")` as the same table. Cache them
+    // under the same key so a rename through one spelling keeps the other proxy's loaded values.
+    let normalized: Vec<Json> = path
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let table_name =
+                i > 0 && path[i - 1].get("p").and_then(Json::as_str) == Some("tables") && step.get("m").and_then(Json::as_str) == Some("getItem");
+            if !table_name {
+                return step.clone();
+            }
+            let mut step = step.clone();
+            if let Some(name) = step.get_mut("a").and_then(Json::as_array_mut).and_then(|a| a.get_mut(0)).and_then(|v| v.as_str()) {
+                let lower = name.to_ascii_lowercase();
+                if let Some(a) = step.get_mut("a").and_then(Json::as_array_mut) {
+                    a[0] = json!(lower);
+                }
+            }
+            step
+        })
+        .collect();
+    serde_json::to_string(&normalized).unwrap_or_default()
 }
 
 /// An Office.js error (`OfficeExtension.Error`): its code, message and which action failed.

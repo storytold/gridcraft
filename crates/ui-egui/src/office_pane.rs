@@ -582,8 +582,11 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         app.office.calls.retain(|c| c.key != k);
         app.office.function_pages.retain(|(fk, _, _)| *fk != k);
     }
-    let covered =
-        app.backstage.is_some() || app.dialog.is_some() || app.message.is_some() || app.plugin_dialog.is_some() || crate::developer_ui::visible();
+    let covered = app.backstage.is_some()
+        || app.dialog.is_some()
+        || app.message.is_some()
+        || app.plugin_dialog.is_some()
+        || crate::developer_ui::windows_open(app);
     let current = app.office.open.get(app.office.current).cloned();
     let Some(pane) = current else {
         hide_shown(app);

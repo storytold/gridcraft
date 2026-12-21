@@ -117,8 +117,9 @@ pub fn write_diff(txn: &mut TransactionMut, base: &Chat, cur: &Chat) {
     // A clear is a timestamp change, or the removal of a message that was present before it.
     // The latter catches a second clear at the same millisecond and a clear followed by new
     // messages, where the timestamp alone would look unchanged.
+    let current_ids: std::collections::HashSet<&str> = cur.messages.iter().map(|m| m.id.as_str()).collect();
     let cleared =
-        cur.cleared_at.is_some() && (cur.cleared_at != base.cleared_at || base.messages.iter().any(|b| !cur.messages.iter().any(|c| c.id == b.id)));
+        cur.cleared_at.is_some() && (cur.cleared_at != base.cleared_at || base.messages.iter().any(|b| !current_ids.contains(b.id.as_str())));
     if cleared {
         if let Some(arr) = txn.get_array(ROOT) {
             let len = arr.len(txn);

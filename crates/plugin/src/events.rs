@@ -257,6 +257,11 @@ mod native {
                 later = true;
                 continue;
             }
+            if Instant::now() >= deadline {
+                // The attempt below still counts this recipient's timeout, but nothing was sent;
+                // queue it so a slow unrelated plugin cannot make this subscriber miss the event.
+                enqueue(event, params.clone(), vec![plugin.clone()]);
+            }
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deliver(&plugin, event, &params, wait, deadline)));
             if ok.is_err() {
                 log::warn!("plugin {}: events/{event} failed unexpectedly", plugin.manifest.id);

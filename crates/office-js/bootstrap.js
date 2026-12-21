@@ -213,9 +213,13 @@
     // it so later reads through the old reference (for example `office.context`) see the real
     // library object; the functions that queued calls stay as they are.
     if (name === "Office" && standIn.Office && value && typeof value === "object") {
+      var earlyInitialize = standIn.Office.initialize;
       Object.keys(value).forEach(function (key) {
         try { standIn.Office[key] = value[key]; } catch (e) { console.error(e); }
       });
+      // A page may have assigned `Office.initialize` before startup; the adopted object's
+      // accessor is initially undefined and must not erase that callback.
+      if (typeof earlyInitialize === "function") standIn.Office.initialize = earlyInitialize;
     }
   });
 

@@ -168,13 +168,14 @@ impl Host {
             inner.evals.fail(k, "the add-in's page was closed");
         }
         inner.views.retain(|_, v| !v.closed);
+        let wake = inner.wake.clone();
         let mut failed = Vec::new();
         for (key, view) in inner.views.iter_mut() {
             let bounds = view_bounds(view.rect, view.scale);
             if view.webview.is_none() {
                 let k = key.clone();
                 let inbox = inbox.clone();
-                let wake = inner.wake.clone();
+                let wake = wake.clone();
                 let nav_k = k.clone();
                 let nav_inbox = inbox.clone();
                 let origin = view.origin.clone();
@@ -405,10 +406,10 @@ pub fn service() -> Box<dyn OfficeHost> {
 }
 
 /// Once a frame, after the UI: the web views follow the panes.
-pub fn flush(window: &impl HasWindowHandle) {
+pub fn flush(window: &impl HasWindowHandle, ctx: &egui::Context) {
     HOST.with(|h| {
         if let Some(host) = h.borrow().as_ref() {
-            host.flush(window);
+            host.flush(window, ctx);
         }
     });
 }

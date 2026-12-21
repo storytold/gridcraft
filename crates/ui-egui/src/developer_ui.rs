@@ -163,6 +163,11 @@ fn editor_has_drafts(app: &SheetApp) -> bool {
     app.session.active().is_some_and(|d| workbook_has_drafts(app, d.uid))
 }
 
+/// Whether any Developer window is open.
+pub(crate) fn windows_open(app: &SheetApp) -> bool {
+    app.dev.editor.is_some() || app.dev.macros.is_some() || app.dev.buttons.is_some()
+}
+
 /// Whether `uid` has unsaved module text in its open or parked editor.
 pub(crate) fn workbook_has_drafts(app: &SheetApp, uid: u64) -> bool {
     app.dev.editor.as_ref().is_some_and(|e| e.doc == Some(uid) && e.has_drafts()) || app.dev.editors.get(&uid).is_some_and(Editor::has_drafts)
@@ -498,6 +503,11 @@ pub fn open_macros(app: &mut SheetApp) {
 pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str>) {
     let uid = app.session.active().map(|d| d.uid);
     let same_plugin = |e: &Editor| plugin.is_none_or(|p| e.plugin.as_deref() == Some(p));
+    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && e.has_drafts() && !same_plugin(e)) {
+        // Another add-in's drafts are in this workbook: keep them rather than taking (and
+        // then discarding) the editor for the requested plugin.
+        return;
+    }
     if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && e.has_drafts() && same_plugin(e)) {
         // Reopening the editor for the same workbook must not discard its drafts; selecting
         // another module keeps the current one's draft attached to it.

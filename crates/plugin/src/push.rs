@@ -111,22 +111,25 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
         q.bytes = q.items.iter().map(|m| m.bytes).sum();
     }
     let bytes = bytes_of(&incoming);
-    let mut overflowed = false;
+    let mut overflowed: Vec<(String, u64)> = Vec::new();
     // Full either by count or by bytes: the oldest *payload* goes first. Lifecycle records stay.
     while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
         let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
         let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);
         if matches!(&old.pushed.incoming, Incoming::Message(m) if m.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync2"))
+            && !overflowed.iter().any(|(p, g)| p == &old.pushed.plugin && *g == old.pushed.generation)
         {
-            overflowed = true;
+            overflowed.push((old.pushed.plugin.clone(), old.pushed.generation));
         }
         log::warn!("plugin {}: the app isn't taking pushed messages; the oldest was dropped", old.pushed.plugin);
     }
     q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
     q.bytes = q.bytes.saturating_add(bytes);
-    if overflowed {
-        q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming: Incoming::Overflow, generation }, bytes: 0 });
+    for (plugin, generation) in overflowed {
+        // One recovery notice per affected connection, replacing an older one.
+        q.items.retain(|m| !(matches!(m.pushed.incoming, Incoming::Overflow) && m.pushed.plugin == plugin && m.pushed.generation == generation));
+        q.items.push_back(Queued { pushed: Pushed { plugin, incoming: Incoming::Overflow, generation }, bytes: 0 });
     }
 }
 

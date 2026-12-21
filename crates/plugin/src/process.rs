@@ -219,7 +219,8 @@ mod native {
                                     log::info!("plugin {rid}: {}", text.chars().take(4000).collect::<String>());
                                     let answer =
                                         serde_json::json!({"jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Json::Null), "result": {}});
-                                    if let Ok(bytes) = serde_json::to_vec(&answer) {
+                                    if let Ok(mut bytes) = serde_json::to_vec(&answer) {
+                                        bytes.push(b'\n');
                                         let _ = reply_tx.try_send(bytes);
                                     }
                                     continue;

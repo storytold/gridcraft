@@ -133,8 +133,11 @@ impl ChatMessage {
 pub fn mention_spans(text: &str, names: &[&str]) -> Vec<(usize, usize)> {
     // Lower per character, exactly as `lowercased_prefix` does: a whole-string `to_lowercase`
     // can choose a context-sensitive form (Greek final sigma) that the text scan will not.
-    let mut sorted: Vec<String> =
-        names.iter().map(|n| n.trim().chars().flat_map(char::to_lowercase).collect()).filter(|n: &String| !n.is_empty()).collect();
+    let mut sorted: Vec<String> = names
+        .iter()
+        .map(|n| n.trim().chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect())
+        .filter(|n: &String| !n.is_empty())
+        .collect();
     sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out = Vec::new();
     for (at, _) in text.match_indices('@') {
@@ -164,6 +167,7 @@ fn lowercased_prefix(hay: &str, needle: &str) -> Option<usize> {
     for (i, ch) in hay.char_indices() {
         for lower in ch.to_lowercase() {
             let mut buf = [0; 4];
+            let lower = if lower == 'ς' { 'σ' } else { lower };
             let lower: &str = lower.encode_utf8(&mut buf);
             if !needle[matched..].starts_with(lower) {
                 return None;
