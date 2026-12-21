@@ -1163,3 +1163,31 @@ fn a_singleton_column_value_comes_from_the_visible_column() {
     filters.set(0, 0, [gridcraft_dax::ScalarKey::String("East".into()), gridcraft_dax::ScalarKey::String("east".into())]);
     assert_eq!(evaluate("SELECTEDVALUE(Sales[Region])", filters).expect("selected"), Scalar::String("East".into()));
 }
+
+#[test]
+fn selectedvalue_searches_outer_frames_for_a_derived_column() {
+    assert_eq!(eval("SUMX(ROW(\"OrderKey\", 99), SUMX(ROW(\"X\", 1), SELECTEDVALUE([OrderKey], -1)))"), Scalar::Decimal(99.0));
+}
+
+#[test]
+fn nested_addcolumns_keeps_derived_column_origins() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Items".into(),
+            columns: vec![
+                ModelColumn { name: "Item".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Rank".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![vec![Scalar::String("A".into()), Scalar::Integer(1)], vec![Scalar::String("B".into()), Scalar::Integer(2)]],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(ADDCOLUMNS(ALL(Items[Item]), \"Rank\", 99), \"Pick\", SELECTEDVALUE([Rank], -1))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+    let pick = table.column_index("Pick").expect("Pick column");
+    assert!(table.rows.iter().all(|row| row[pick] == Scalar::Integer(99)), "{:?}", table.rows);
+}

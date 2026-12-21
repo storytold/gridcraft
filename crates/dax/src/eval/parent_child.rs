@@ -35,8 +35,8 @@ const SEPARATOR: char = '|';
 /// an ID containing the separator, an ID with two different parents, a parent that is not an ID,
 /// and a cycle are all errors.
 fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let (id_table, id_column) = column_argument(name, args, 0)?;
-    let (parent_table, parent_column) = column_argument(name, args, 1)?;
+    let (id_table, id_column) = column_argument(ev, name, args, ctx, 0)?;
+    let (parent_table, parent_column) = column_argument(ev, name, args, ctx, 1)?;
     if id_table != parent_table {
         return Err(EvalError::new(format!("{name} needs two columns of the same table")));
     }
@@ -544,9 +544,26 @@ fn declared_hierarchy_type(table: &crate::model::ModelTable, column: usize) -> H
 }
 
 /// The table and column a `PATH` argument names; anything else is an error, as the catalog says.
-fn column_argument(name: &str, args: &[BoundExpr], index: usize) -> Result<(usize, usize), EvalError> {
+fn column_argument(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &Context, index: usize) -> Result<(usize, usize), EvalError> {
     match args.get(index) {
         Some(BoundExpr::Column { table, column }) => Ok((*table, *column)),
+        Some(BoundExpr::UnqualifiedColumn { name: column_name }) => {
+            for frame in ctx.rows.iter().rev() {
+                if let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(column_name))
+                    && let Some(origin) = frame.model_columns.get(position).copied().flatten()
+                {
+                    return Ok(origin);
+                }
+            }
+            let tables = ev.model().tables_with_column(column_name);
+            if tables.len() == 1 {
+                let table = tables[0];
+                if let Some(column) = ev.model().column_index(table, column_name) {
+                    return Ok((table, column));
+                }
+            }
+            Err(EvalError::new(format!("{name} could not resolve column `[{column_name}]`")))
+        }
         _ => Err(EvalError::new(format!("{name} arguments must be column references"))),
     }
 }

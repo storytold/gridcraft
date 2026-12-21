@@ -2555,4 +2555,42 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("evaluates");
         assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::String("Bikes".into())]]);
     }
+
+    #[test]
+    fn dependon_folds_text_keys_and_preserves_column_origins() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "J".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![ModelColumn { name: "Label".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("east".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let mut outer = FilterContext::default();
+        outer.set(0, 0, [ScalarKey::Integer(1)]);
+        let expr = parse_expression("CALCULATE(COUNTROWS(B), DEPENDON(TREATAS(ROW(\"x\", 1, \"y\", 10), A[K], B[J]), A[K]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate_with(&bound, outer).expect("evaluate"), Scalar::Integer(1));
+
+        let mut outer = FilterContext::default();
+        outer.set(2, 0, [ScalarKey::String("east".into())]);
+        let expr = parse_expression("COUNTROWS(DEPENDON(TREATAS(ROW(\"x\", \"East\"), T[Label]), T[Label]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate_with(&bound, outer).expect("evaluate"), Scalar::Integer(1));
+    }
 }

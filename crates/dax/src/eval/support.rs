@@ -100,12 +100,16 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     // A grouped or projected table records where each output column came from even when it has no
     // table-wide lineage. Use that identity first; only plain model tables fall back to a name
     // lookup within their lineage.
+    let recorded_origins = table.origins.iter().any(Option::is_some);
     let model_columns: Vec<Option<(usize, usize)>> = table
         .columns
         .iter()
         .enumerate()
         .map(|(index, column)| {
             table.column_origin(index).or_else(|| {
+                if recorded_origins {
+                    return None;
+                }
                 table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
             })
         })

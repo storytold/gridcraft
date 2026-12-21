@@ -1894,27 +1894,31 @@ impl<'a> Evaluator<'a> {
                 // alternate)`: the answer is the single value visible in the filter context, not
                 // the scalar a direct filter or row frame happens to expose.
                 let argument = args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?;
-                // An unqualified name carried by the current frame is that frame's column (a
-                // derived name shadows a unique model namesake); preserve its value before any
-                // model-column resolution.
-                if let BoundExpr::UnqualifiedColumn { name } = argument
-                    && let Some(frame) = ctx.rows.last()
-                    && let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name))
-                    && frame.model_columns.get(position).copied().flatten().is_none()
-                    && let Some(value) = frame.values.get(position)
-                {
-                    if !value.is_blank() {
-                        return Ok(value.clone());
+                // An unqualified name carried by any active frame is that frame's column (a
+                // derived name shadows a unique model namesake); search innermost-first so an
+                // inner frame without the name does not hide an outer derived value.
+                let mut frame_model_column = None;
+                if let BoundExpr::UnqualifiedColumn { name } = argument {
+                    for frame in ctx.rows.iter().rev() {
+                        let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)) else { continue };
+                        if let Some(origin) = frame.model_columns.get(position).copied().flatten() {
+                            frame_model_column = Some(origin);
+                        } else if let Some(value) = frame.values.get(position) {
+                            if !value.is_blank() {
+                                return Ok(value.clone());
+                            }
+                            return match args.get(1) {
+                                Some(alternative) => self.eval(alternative, ctx),
+                                None => Ok(Scalar::Blank),
+                            };
+                        }
+                        break;
                     }
-                    return match args.get(1) {
-                        Some(alternative) => self.eval(alternative, ctx),
-                        None => Ok(Scalar::Blank),
-                    };
                 }
                 // The binder defers an unqualified column to the row context, but the frame still
                 // names the model column it is: the visible values of that column decide the
                 // answer, not the frame's own scalar.
-                let resolved = self.resolve_column(argument).or_else(|| {
+                let resolved = frame_model_column.or_else(|| self.resolve_column(argument)).or_else(|| {
                     let BoundExpr::UnqualifiedColumn { name } = argument else { return None };
                     let frame = ctx.rows.last()?;
                     let table = frame.lineage?;

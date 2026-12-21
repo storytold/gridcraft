@@ -1513,12 +1513,19 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     }
     let mut rows = Vec::new();
     for row in &table.rows {
-        let matches = needle.iter().enumerate().all(|(index, value)| row.get(index).is_some_and(|candidate| candidate.strict_eq(value)));
+        let matches = needle.iter().enumerate().all(|(index, value)| {
+            row.get(index).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
+        });
         if matches {
             rows.push(row[width..].to_vec());
         }
     }
-    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage))
+    let origins = if table.origins.len() == table.columns.len() {
+        table.origins.iter().skip(width).copied().collect()
+    } else {
+        vec![None; table.columns.len() - width]
+    };
+    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage).with_column_origins(origins))
 }
 
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,

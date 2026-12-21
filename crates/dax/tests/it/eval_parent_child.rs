@@ -376,4 +376,25 @@ mod inner {
         let values: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
         assert_eq!(values, vec![Scalar::Integer(0), Scalar::Integer(0)]);
     }
+
+    #[test]
+    fn path_accepts_unqualified_row_context_columns() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Account".into(),
+                columns: vec![
+                    ModelColumn { name: "AccountKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ParentAccountKey".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SUMX(Account, LEN(PATH([AccountKey], [ParentAccountKey])))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Decimal(4.0));
+    }
 }
