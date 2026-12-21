@@ -214,7 +214,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             .map(|shp| {
                 let r = anchor_rect(sh, &shp.anchor);
                 // Only shapes the draw loop paints hold room; a culled shape never releases it.
-                if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+                if !visible(painted_bounds(shp, r, b.scale, b.k, sh.right_to_left), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
                     return 0;
                 }
                 required_text_room(shp, place(r).2, b.scale, b.k)
@@ -224,7 +224,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         let r = anchor_rect(sh, &shp.anchor);
         // A camera rotation moves the painted card away from the anchor: cull by the painted
         // bounds, the same rectangle the reserve uses.
-        if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+        if !visible(painted_bounds(shp, r, b.scale, b.k, sh.right_to_left), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -323,6 +323,19 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (dx, dy) = (px - cx, py - cy);
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
+    // A projected zero-depth card paints its own face: the flat fill would double it.
+    let pre_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
+    let pre_card = shp.format.three_d.is_some() && (fill.is_some() || !pre_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+    let pre_camera = shp
+        .format
+        .three_d
+        .as_ref()
+        .and_then(|td| td.scene.as_ref())
+        .and_then(|sc| sc.camera.rotation.as_ref())
+        .is_some_and(|r| r.x != 0.0 || r.y != 0.0 || r.z != 0.0);
+    let pre_bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some());
+    let pre_depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * b.scale;
+    let replaces_flat = pre_card && pre_camera && pre_depth <= 0.0 && !pre_bevel;
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
@@ -351,8 +364,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             }
         }
         _ => {
-            let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
-            pg.polygon(&pts, fill, line);
+            if !replaces_flat {
+                let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
+                pg.polygon(&pts, fill, line);
+            }
         }
     }
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
@@ -378,7 +393,19 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         // The extruder's faces are built after the camera projection; the shape's own rotation
         // applies to every emitted point, not only the outline.
-        draw_card_3d(pg, CardPaint { td, base, depth, rotated, outline: &outline, scale: b.scale, flat_face_painted: fill.is_some(), turn: &turn });
+        draw_card_3d(
+            pg,
+            CardPaint {
+                td,
+                base,
+                depth,
+                rotated,
+                outline: &outline,
+                scale: b.scale,
+                flat_face_painted: fill.is_some() && !replaces_flat,
+                turn: &turn,
+            },
+        );
     }
     if shp.text.is_empty() {
         return;
@@ -573,7 +600,7 @@ fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
 /// The page bytes a 3-D text shape's required passes take: the front run, its drop shadow and its
 /// outline copies on every wrapped line.
 fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) -> usize {
-    if !matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) || shp.text.is_empty() {
+    if shp.text.is_empty() {
         return 0;
     }
     let fm = &shp.format;
@@ -581,13 +608,15 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    let copies = reserved_copies(shp);
+    // Ordinary shapes and equations write their text too; only the text-effect copies belong to
+    // WordArt and text boxes.
+    let copies = if matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) { reserved_copies(shp) } else { 1 };
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
 
 /// The AABB a shape paints into: its anchor rectangle, the camera-projected card and the
 /// extrusion reach. Used to cull and to decide which shapes hold text room.
-fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32) -> (f64, f64, f64, f64) {
+fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32, rtl: bool) -> (f64, f64, f64, f64) {
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
     let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
     let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
@@ -628,6 +657,8 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let widest_page = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let widest = widest_page / k;
         let height = wrapped.len() as f32 * size * 1.2 / k;
+        let extra_pt = fm.text_shadow.map_or(0.0, |_| (size * 0.06).max(0.5)) + fm.text_outline.map_or(0.0, |(_, w)| w / 2.0);
+        let extra = extra_pt / k;
         let pad = 2.0;
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
@@ -642,9 +673,14 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
             ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
         };
-        for [px, py] in
-            [[left, top], [left + f64::from(widest), top], [left + f64::from(widest), top + f64::from(height)], [left, top + f64::from(height)]]
-        {
+        let (left, top) = (left - f64::from(extra), top - f64::from(extra));
+        let (widest, height) = (f64::from(widest) + f64::from(extra) * 2.0, f64::from(height) + f64::from(extra) * 2.0);
+        let mut corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]].to_vec();
+        if rtl {
+            // The mirrored anchor places the box on the other side of the anchor centre.
+            corners.extend(corners.clone().into_iter().map(|[px, py]| [2.0 * cx - px, py]));
+        }
+        for [px, py] in corners {
             let [qx, qy] = match camera {
                 Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
                 None => [px, py],

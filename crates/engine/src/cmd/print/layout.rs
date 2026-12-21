@@ -252,6 +252,9 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;
+            // The shadow and the outline sliver paint outside the front run.
+            let extra_pt = fm.text_shadow.map_or(0.0, |_| (size * 0.06).max(0.5)) + fm.text_outline.map_or(0.0, |(_, w)| w / 2.0);
+            let extra = f64::from(extra_pt) / k;
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
@@ -266,9 +269,14 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
                 gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
                 gridcraft_model::ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
             };
-            for [px, py] in
-                [[left, top], [left + f64::from(widest), top], [left + f64::from(widest), top + f64::from(height)], [left, top + f64::from(height)]]
-            {
+            let (left, top, widest, height) = (left - extra, top - extra, f64::from(widest) + extra * 2.0, f64::from(height) + extra * 2.0);
+            let mut corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]].to_vec();
+            if sh.right_to_left {
+                // The mirrored anchor places the box on the other side of the anchor centre.
+                let (cx0, _) = (cx, cy);
+                corners.extend(corners.clone().into_iter().map(|[px, py]| [2.0 * cx0 - px, py]));
+            }
+            for [px, py] in corners {
                 let [qx, qy] = match rot {
                     Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
                     None => [px, py],
@@ -292,7 +300,10 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             gh = (by1 + reach).max(y1) - gy;
         } else if depth > 0.0 && card_kind && !s.text.is_empty() {
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
-            let (gdx, gdy) = rotate(depth * 0.35, depth);
+            let (mut gdx, gdy) = rotate(depth * 0.35, depth);
+            if sh.right_to_left {
+                gdx = -gdx;
+            }
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
             // sheet pixels; reserve that worst case only when fitting, and the configured scale
             // otherwise. No bevel paints no rim.

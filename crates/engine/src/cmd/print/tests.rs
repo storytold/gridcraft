@@ -2497,5 +2497,5 @@ fn zero_depth_wordart_draws_the_projected_card_face() {
     let flat = zero_depth_page(None);
     let turned = zero_depth_page(Some(30.0));
     let fills = |page: &str| page.matches(" f\n").count();
-    assert_eq!(fills(&turned), fills(&flat) + 1, "zero depth still projects the face under the text:\n{turned}");
+    assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one:\n{turned}");
 }
