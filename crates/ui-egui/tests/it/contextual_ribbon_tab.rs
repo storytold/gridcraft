@@ -485,7 +485,7 @@ fn select_current_selection(h: &mut Harness, label: &str) {
         .expect("the Current Selection combo starts on the chart area")
         .click();
     h.run_steps(3);
-    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("Current Selection offers {label}")).click_accesskit();
+    h.get_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("Current Selection offers {label}")).click();
     h.run_steps(3);
 }
 
