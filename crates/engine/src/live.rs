@@ -445,6 +445,8 @@ pub struct LiveClient {
     loaded: bool,
     /// The room's unsaved state (control `modified`, `saved`, `seeded`).
     modified: Option<bool>,
+    /// The local workbook has edits the room has not received.
+    local_dirty: bool,
     /// The person (or Nextcloud) asked for a save: report its outcome to the shell.
     save_asked: bool,
     /// An upload is in flight.
@@ -506,6 +508,7 @@ impl LiveClient {
             seeding: false,
             loaded: false,
             modified: None,
+            local_dirty: false,
             save_asked: false,
             uploading: false,
             peers: Vec::new(),
@@ -1312,6 +1315,7 @@ impl LiveClient {
             }
             _ => {}
         }
+        self.local_dirty = matches!(self.phase, Phase::Live | Phase::Closing) && self.has_unsaved_changes(s);
         changed || !self.actions.is_empty()
     }
 
@@ -1325,6 +1329,7 @@ impl LiveClient {
             Phase::Closing => Some("Saving before closing…".into()),
             Phase::Loading => Some(format!("Loading {}…", self.cfg.name)),
             _ if self.uploading => Some("Saving…".into()),
+            _ if self.local_dirty => Some("Unsaved changes: Nextcloud gets them automatically".into()),
             _ if self.cfg.view_only => None,
             _ => match self.modified {
                 Some(true) => Some("Unsaved changes: Nextcloud gets them automatically".into()),
