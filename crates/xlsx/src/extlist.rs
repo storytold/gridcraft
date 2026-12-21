@@ -41,6 +41,7 @@ const NS_MX: &str = "http://schemas.microsoft.com/office/mac/excel/2008/main";
 /// Excel needs it, with `<fileVersion>`, to trust the saved values (#799).
 pub(crate) const CALC_FEATURES_URI: &str = "{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}";
 const NS_CALC_FEATURES: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures";
+const DATA_MODEL_URI: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
 
 /// Kept workbook extensions.
 const WORKBOOK: &[Allowed] = &[
@@ -116,6 +117,24 @@ fn calc_features(ext: &El) -> Option<String> {
     Some(x)
 }
 
+/// The data-model extension, rebuilt from its model tables and relationships so a save keeps the
+/// binder-facing metadata that the model part only references.
+fn data_model(ext: &El) -> Option<String> {
+    let model = ext.child("dataModel")?;
+    let attrs = |el: &El| -> String { el.attrs.iter().map(|(name, value)| format!(" {name}=\"{}\"", esc_attr(value))).collect() };
+    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel>");
+    for (group, item) in [("modelTables", "modelTable"), ("modelRelationships", "modelRelationship")] {
+        let Some(entries) = model.child(group) else { continue };
+        let _ = write!(x, "<x15:{group}>");
+        for entry in entries.children.iter().filter(|entry| entry.name == item) {
+            let _ = write!(x, "<x15:{item}{}/>", attrs(entry));
+        }
+        let _ = write!(x, "</x15:{group}>");
+    }
+    x.push_str("</x15:dataModel></ext>");
+    Some(x)
+}
+
 /// Adds `uri` to the dropped list once.
 fn dropped(list: &mut Vec<String>, uri: &str) {
     let u = if uri.is_empty() { "(no URI)".to_string() } else { uri.to_string() };
@@ -152,7 +171,13 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, p: &mut Pres
         if kept.iter().any(|k| k.eq_ignore_ascii_case(u)) {
             continue;
         }
-        let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) { calc_features(ext) } else { rebuild(ext, WORKBOOK) };
+        let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) {
+            calc_features(ext)
+        } else if u.eq_ignore_ascii_case(DATA_MODEL_URI) {
+            data_model(ext)
+        } else {
+            rebuild(ext, WORKBOOK)
+        };
         match x {
             Some(x) => {
                 kept.push(u.to_string());
@@ -253,9 +278,13 @@ mod tests {
             assert_eq!(rebuild(&ext(bad), WORKBOOK), None, "{bad}");
         }
         // Not allowlisted: the data model and slicer caches point at other parts.
-        for uri in ["{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}", "{BBE1A952-AA13-448e-AADC-164F8A28A991}", "GOOGLESHEETSCUSTOMDATAVERSION2"] {
+        for uri in ["{BBE1A952-AA13-448e-AADC-164F8A28A991}", "GOOGLESHEETSCUSTOMDATAVERSION2"] {
             assert_eq!(rebuild(&ext(&format!(r#"<ext uri="{uri}"><x:workbookPr/></ext>"#)), WORKBOOK), None);
         }
+        let dm = ext(
+            r#"<ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext>"#,
+        );
+        assert!(data_model(&dm).is_some_and(|x| x.contains("modelTable") && x.contains("connection=\"C\"")));
         // Sheet entries are not workbook entries.
         let plv = ext(r#"<ext uri="{64002731-A6B0-56B0-2670-7721B7C09600}"><mx:PLV Mode="1" OnePage="0" WScale="0"/></ext>"#);
         assert_eq!(rebuild(&plv, WORKBOOK), None);

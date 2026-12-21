@@ -851,7 +851,42 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
     Ok(s)
 }
 
-/// The `<dataFields>` element, including each value's own caption.
+/// A built-in number-format id for a common format code.
+fn builtin_num_fmt(code: &str) -> Option<u32> {
+    Some(match code.trim() {
+        "General" => 0,
+        "0" => 1,
+        "0.00" => 2,
+        "#,##0" => 3,
+        "#,##0.00" => 4,
+        "0%" => 9,
+        "0.00%" => 10,
+        "0.00E+00" => 11,
+        "mm-dd-yy" => 14,
+        "h:mm" => 20,
+        "h:mm:ss" => 21,
+        _ => return None,
+    })
+}
+
+fn builtin_num_fmt_code(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0 => "General",
+        1 => "0",
+        2 => "0.00",
+        3 => "#,##0",
+        4 => "#,##0.00",
+        9 => "0%",
+        10 => "0.00%",
+        11 => "0.00E+00",
+        14 => "mm-dd-yy",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        _ => return None,
+    })
+}
+
+/// The `<dataFields>` element, including each value's own caption and format.
 fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
     if spec.values.is_empty() {
         return String::new();
@@ -860,7 +895,9 @@ fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> O
     for value in &spec.values {
         if let Some(idx) = field_index("", &value.measure) {
             let caption = if value.caption.trim().is_empty() { value.measure.clone() } else { value.caption.clone() };
-            let _ = write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(&caption));
+            let format = value.number_format.as_deref().and_then(builtin_num_fmt).map(|id| format!(" numFmtId=\"{id}\"")).unwrap_or_default();
+            let _ =
+                write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"{format}/>", esc_attr(&caption));
         }
     }
     out.push_str("</dataFields>");
@@ -2526,7 +2563,8 @@ fn read_table(
             // The data field's own `name` is its caption; two values over one measure keep their
             // separate captions this way (CodeRabbit, #3412).
             let caption = f.attr("name").filter(|caption| !caption.trim().is_empty()).map(str::to_string).unwrap_or_else(|| cf.caption.clone());
-            spec.values.push(ModelPivotValue { measure: name, caption, number_format: None });
+            let number_format = f.attr_u32("numFmtId").and_then(builtin_num_fmt_code).map(str::to_string);
+            spec.values.push(ModelPivotValue { measure: name, caption, number_format });
         }
     }
     Some((loc.start, spec))
