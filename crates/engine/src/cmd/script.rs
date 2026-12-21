@@ -1307,13 +1307,16 @@ mod tests {
         let saved = s.execute("script.save", json!({"name": "Setter", "code": SCRIPT})).unwrap();
         assert_eq!(saved["id"], "setter");
         let revision = saved["modified"].as_u64().unwrap();
-        let error =
-            s.execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision + 1})).unwrap_err().to_string();
+        let error = s
+            .execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision + 1_000_000}))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("changed in another window"), "{error}");
-        s.execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision})).unwrap();
+        let current = s.execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision})).unwrap();
+        let revision = current["modified"].as_u64().unwrap();
         let exported = std::env::temp_dir().join(format!("gridcraft-revision-{}.osts", std::process::id()));
         let error = s
-            .execute("script.export", json!({"id": "setter", "path": exported.display().to_string(), "modified": revision + 1}))
+            .execute("script.export", json!({"id": "setter", "path": exported.display().to_string(), "modified": revision + 1_000_000}))
             .unwrap_err()
             .to_string();
         assert!(error.contains("changed after it was saved"), "{error}");
@@ -1937,10 +1940,9 @@ mod tests {
     fn a_failed_recording_save_leaves_the_recording_off() {
         let mut s = Session::new();
         s.scripts_dir = None;
-        assert!(s.execute("script.record", json!({"on": true})).is_ok());
-        let error = s.execute("script.record", json!({"on": false})).unwrap_err().to_string();
+        let error = s.execute("script.record", json!({"on": true})).unwrap_err().to_string();
         assert!(error.contains("scripts folder"), "{error}");
-        assert!(s.script_recording.is_none());
+        assert!(s.script_recording.is_none(), "a refused start leaves no capture");
     }
 
     #[test]
