@@ -293,28 +293,33 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
 
 /// Restores a replaced installation after its replacement failed to load.
 pub fn restore_old(target: &Path, old: Option<&Path>) {
-    if let Some(id) = target.file_name().and_then(|n| n.to_str()) {
-        crate::release_install_lease(id);
-    }
+    let id = target.file_name().and_then(|n| n.to_str());
+    let _lock = id.and_then(|id| target.parent().map(|root| (root, id))).and_then(|(root, id)| crate::install_lock(root, id).ok());
     let _ = std::fs::remove_dir_all(target);
     if let Some(old) = old {
         let _ = std::fs::rename(old, target);
+    }
+    // Keep ownership through the filesystem transition: another installer must not publish
+    // between the cleanup and the lease release.
+    if let Some(id) = id {
+        crate::release_install_lease(&id);
     }
 }
 
 /// Disposes of a backup once the replacement has loaded.
 pub fn commit_old(old: Option<PathBuf>) {
-    if let Some(id) = old
+    let id = old
         .as_ref()
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix(".replaced-"))
-        .map(|r| r.rsplit_once('-').map(|(id, _)| id).unwrap_or(r))
-    {
-        crate::release_install_lease(id);
-    }
+        .map(|r| r.rsplit_once('-').map(|(id, _)| id).unwrap_or(r).to_string());
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
+    }
+    // Released after the backup is gone, never before its final filesystem transition.
+    if let Some(id) = id {
+        crate::release_install_lease(&id);
     }
 }
 
