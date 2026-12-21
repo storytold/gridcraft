@@ -92,6 +92,8 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
+    /// The identifier that ended before `word`.
+    prev_word: String,
     /// `word` follows a `.`, so it is a property name and never an expression keyword.
     word_property: bool,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -110,8 +112,9 @@ struct Scan {
     /// The current word started after a newline, and whether the token before it ended an value.
     word_newline: bool,
     word_ends_expression: bool,
-    /// How many `for` headers are open.
+    /// How many `for` headers are open, and the stack index of the innermost.
     for_headers: usize,
+    for_open: Vec<usize>,
     /// The next word starts a statement (start of input, or after `;`/a block).
     statement_start: bool,
     saw_code: bool,
@@ -152,6 +155,8 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         word_newline: false,
         word_ends_expression: false,
         for_headers: 0,
+        for_open: Vec::new(),
+        prev_word: String::new(),
         statement_start: true,
         saw_code: false,
     };
@@ -182,15 +187,20 @@ impl Scan {
         if word == "function" && !self.word_property {
             self.pending_function = Some(self.statement_start || (self.word_newline && self.word_ends_expression));
         }
+        let binding_of = word == "of" && matches!(self.prev_word.as_str(), "const" | "let" | "var");
         if !self.word_property
+            && !binding_of
             && matches!(word.as_str(), "in" | "of")
-            && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header && !o.for_assign && !o.for_separator)
+            && let Some(open) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
+            && !open.for_assign
+            && !open.for_separator
         {
             open.for_separator = true;
         }
         if !matches!(word.as_str(), "export" | "default" | "async") {
             self.statement_start = false;
         }
+        self.prev_word = word;
     }
 
     fn note(&mut self, c: char) {
@@ -212,7 +222,7 @@ impl Scan {
         let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
-        self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '`' | '\'' | '"' | '/') || doubled;
+        self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '}' | '`' | '\'' | '"' | '/') || doubled;
         self.postfix = doubled;
         self.previous = Some(c);
         if c != ')' {
@@ -391,7 +401,8 @@ impl Scan {
             ) =>
             {
                 if self.word == "of"
-                    && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header && !o.for_assign)
+                    && let Some(open) = self.for_open.last().and_then(|i| self.open.get_mut(*i))
+                    && !open.for_assign
                 {
                     open.for_separator = true;
                 }
@@ -426,6 +437,7 @@ impl Scan {
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
                 if for_header {
                     self.for_headers += 1;
+                    self.for_open.push(self.open.len());
                 }
                 self.open.push(Open {
                     ch: c,
@@ -487,6 +499,7 @@ impl Scan {
         }
         if top.for_header {
             self.for_headers = self.for_headers.saturating_sub(1);
+            self.for_open.pop();
         }
         self.after_function = if c == ')' { top.function_decl } else { None };
         if c == '}' {
@@ -608,6 +621,10 @@ mod tests {
         assert!(check("function main(){ for (const x of [of / 2]) {} }").is_ok());
         // A newline between `=` and a named function keeps it an expression.
         assert!(check("function main(){ const f =\nfunction g() {} / 2; }").is_ok());
+        // A binding named `of` is not the separator; the second `of` is.
+        assert!(check("function main(){ for (const of of /\"/.exec(\"x\") || []) {} }").is_ok());
+        // An object initializer closes an expression, so the next line's function is a declaration.
+        assert!(check("const x = {}\nfunction main() {}\n/\"/.test(\"x\");").is_ok());
     }
 
     #[test]
