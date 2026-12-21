@@ -1132,6 +1132,15 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+    write_file_inner(path, bytes, true)
+}
+
+/// Writes a file that must not replace one published since the caller's check.
+pub fn write_file_new(path: &str, bytes: &[u8]) -> Result<()> {
+    write_file_inner(path, bytes, false)
+}
+
+fn write_file_inner(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
     let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
@@ -1144,7 +1153,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
             Err(err)
         }
     });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    atomic_write(&dir, &name, bytes, metadata, replace).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
@@ -1155,6 +1164,7 @@ fn atomic_write(
     name: &std::ffi::OsStr,
     bytes: &[u8],
     metadata: std::io::Result<cap_std::fs::Metadata>,
+    replace: bool,
 ) -> std::io::Result<()> {
     use std::io::Write;
     let prior_meta = match metadata {
@@ -1169,6 +1179,9 @@ fn atomic_write(
         },
         Err(e) => return Err(e),
     };
+    if !replace && prior_meta.is_some() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the save target appeared while saving"));
+    }
     #[cfg(not(unix))]
     let prior = prior_meta.as_ref().map(|m| m.permissions());
     let mut opts = cap_std::fs::OpenOptions::new();

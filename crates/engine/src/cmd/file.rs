@@ -165,11 +165,14 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let asked = path.clone();
     let path = crate::io::macro_enabled_path(&s.doc()?.wb, &asked).unwrap_or(path);
     let redirected = path != asked;
+    let mut redirected_new = false;
     if redirected {
         // The redirected target may be an unrelated file the user never named: never replace it
         // silently.
         let own = s.active().and_then(|d| d.path.clone());
-        if std::path::Path::new(&path).exists() && !own.as_deref().is_some_and(|own| same_file(own, &path)) {
+        let exists = std::path::Path::new(&path).exists();
+        redirected_new = !exists;
+        if exists && !own.as_deref().is_some_and(|own| same_file(own, &path)) {
             let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
             return Err(bad("file.save", format!("{name} already exists. Save As to another file, or delete it first.")));
         }
@@ -183,7 +186,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
     };
-    crate::io::write_file(&path, &bytes)?;
+    if redirected_new {
+        // The target was absent at the check: create it exclusively, so a file published in the
+        // meantime is not silently replaced.
+        crate::io::write_file_new(&path, &bytes)?;
+    } else {
+        crate::io::write_file(&path, &bytes)?;
+    }
     // Capture what we need from `d` before releasing the borrow.
     let distinct_disclosed = d.distinct_disclosed.clone();
     // Only a field the user was not told about yet raises the notice: a known path is no proof,

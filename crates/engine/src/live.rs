@@ -754,6 +754,12 @@ impl LiveClient {
 
     /// The room has no document and this client holds the lease: load the file and seed it.
     fn reseed(&mut self, s: &mut Session) {
+        if self.has_unsaved_changes(s) {
+            // The room would be replaced by the saved file. Refuse and keep the local edits
+            // recoverable instead of dropping them.
+            self.fail("this workbook has edits that aren't in Nextcloud yet; reconnect without reseeding to keep them");
+            return;
+        }
         self.disconnect(1000, "seeding");
         self.drop_room(s);
         self.loaded = false;
