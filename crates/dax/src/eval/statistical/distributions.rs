@@ -155,9 +155,17 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     } else {
         let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
             let sum = alpha + beta;
-            // Compute each logarithmic ratio without subtracting rounded complements:
-            // ln(z/p) = ln z + ln(s/a), ln((1-z)/q) = ln1p(-z) + ln(s/b).
-            let log_center = alpha * (z.ln() + (sum / alpha).ln()) + beta * ((-z).ln_1p() + (sum / beta).ln());
+            let p = alpha / sum;
+            let q = beta / sum;
+            let displacement = (z - p) / p;
+            // Near the mean, expand both log ratios around the shared displacement so their
+            // leading terms cancel exactly. Away from the mean, form each ratio from ln z and
+            // ln1p(-z) plus the shape ratio so a rounded complement cannot leave the domain.
+            let log_center = if p > 1.0e-3 && q > 1.0e-3 && displacement.abs() < 0.25 {
+                alpha * displacement.ln_1p() + beta * (-displacement * p / q).ln_1p()
+            } else {
+                alpha * (z.ln() + (sum / alpha).ln()) + beta * ((-z).ln_1p() + (sum / beta).ln())
+            };
             let inv_a = 1.0 / alpha;
             let inv_b = 1.0 / beta;
             let inv_s = 1.0 / sum;

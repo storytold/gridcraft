@@ -2801,7 +2801,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             output_row.push(indicator);
             output.push(output_row);
         }
-        if output.len() >= MAX_GROUP_ROWS {
+        if output.len() > MAX_GROUP_ROWS {
             return Err(EvalError::new("TOPNPERLEVEL produced too many rows"));
         }
     }
