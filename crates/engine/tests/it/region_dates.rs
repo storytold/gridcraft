@@ -24,6 +24,32 @@ fn clean_workbook() -> Session {
 }
 
 #[test]
+/// A workbook read and calculated on another thread uses the session's region from its first
+/// calculation, so joining the session does not calculate it again on the window's thread.
+fn a_workbook_prepared_in_the_background_calculates_in_the_session_region() {
+    let mut source = Session::new();
+    source.new_workbook();
+    source.execute("cell.set", json!({"cell": "A1", "input": "=DAY(DATEVALUE(\"02/01/2026\"))"})).unwrap();
+    let saved = source.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("gridcraft-region-prepared-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dates.xlsx");
+    let text = path.to_string_lossy().into_owned();
+    std::fs::write(&path, gridcraft_engine::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    s.set_region("it-IT").unwrap();
+    let prepared = gridcraft_engine::cmd::file::prepare_open(&json!({"path": text}), s.region(), &Default::default()).unwrap();
+    s.offer_prepared_open(text.clone(), prepared);
+    s.execute("file.open", json!({"path": text})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(value(&s, "A1"), Value::Number(2.0), "02/01 is the 2nd of January in it-IT");
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.revision, 1, "not calculated again for the region");
+    assert!(!doc.is_dirty());
+}
+
+#[test]
 /// Accept canonical region aliases and reject unknown tags without changing existing values.
 fn region_command_validates_tags_and_works_before_a_document_is_created() {
     let mut s = Session::new();
