@@ -248,12 +248,14 @@ fn plugin_menu_items(app: &mut SheetApp, ui: &mut egui::Ui, close: &mut bool, ki
     if !items.is_empty() {
         ui.separator();
     }
-    for item in &items {
-        if ui.add(egui::Button::new(item.label.as_str()).frame(false).min_size(vec2(width, 20.0))).on_hover_text(&item.tooltip).clicked() {
-            *close = true;
-            crate::plugin_ui::run(app, item, json!({}));
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        for item in &items {
+            if ui.add(egui::Button::new(item.label.as_str()).frame(false).min_size(vec2(width, 20.0))).on_hover_text(&item.tooltip).clicked() {
+                *close = true;
+                crate::plugin_ui::run(app, item, json!({}));
+            }
         }
-    }
+    });
 }
 
 /// Whether the cell menu offers Show Details (Excel's right-click › Show Details): the active cell

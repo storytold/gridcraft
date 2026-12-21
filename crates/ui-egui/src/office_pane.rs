@@ -300,7 +300,9 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
 fn send_calls(app: &mut SheetApp) {
     let Some(host) = app.services.office.as_mut() else { return };
     let now = crate::now_ms();
-    for c in app.office.calls.iter_mut().filter(|c| c.sent_ms.is_none() && app.office.ready.contains(&c.key)) {
+    for c in
+        app.office.calls.iter_mut().filter(|c| c.sent_ms.is_none() && app.office.ready.contains(&c.key) && now - c.asked_ms <= FUNCTION_TIMEOUT_MS)
+    {
         let call = json!({"call": c.id, "name": c.function, "control": c.control}).to_string();
         host.call(&c.key, "__craftOfficeRunFunction", &call);
         c.sent_ms = Some(now);
@@ -586,6 +588,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         || app.dialog.is_some()
         || app.message.is_some()
         || app.plugin_dialog.is_some()
+        || app.macros.question.is_some()
+        || app.chat.confirm_clear
         || crate::developer_ui::windows_open(app);
     let current = app.office.open.get(app.office.current).cloned();
     let Some(pane) = current else {

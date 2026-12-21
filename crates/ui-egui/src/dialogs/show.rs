@@ -298,7 +298,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             let version = plugin.get("version").and_then(Json::as_str).unwrap_or("");
                             ui.horizontal(|ui| {
                                 ui.strong(format!("{name} {version}"));
-                                if ui.button("Unload").clicked()
+                                if ui.button(app.ui.language.tr("Unload")).clicked()
                                     && let Some(id) = plugin.get("id").and_then(Json::as_str)
                                 {
                                     let deps = gridcraft_engine::plugin::dependents(id);
@@ -345,13 +345,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.separator();
                         ui.add(egui::Label::new(format!("{who} needs {id}. Turn them off too?")).wrap());
                         ui.horizontal(|ui| {
-                            if ui.button("Turn Both Off").clicked() {
+                            if ui.button(app.ui.language.tr("Turn Both Off")).clicked() {
                                 d.values.remove("pendingUnload");
                                 d.values.insert("id".into(), json!(id));
                                 d.command = Some("plugins.unload");
                                 confirm = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(app.ui.language.tr("Cancel")).clicked() {
                                 d.values.remove("pendingUnload");
                             }
                         });
