@@ -1297,27 +1297,27 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     Some(text)
 }
 
-fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<(u32, String)> {
+fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, String), &'static str> {
     let wanted = connection_id.max(1);
     let name = connections_part(p).unwrap_or_else(|| CONNECTIONS_PART.to_string());
     if let Some(part) = p.parts.iter_mut().find(|q| crate::package::normalize(&q.name) == crate::package::normalize(&name)) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
-            return Some((id, part.name.clone()));
+            return Ok((id, part.name.clone()));
         }
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
-        let id = free_connection_id(&text, wanted)?;
-        let patched = patch_connections_xml(text, &model_connection_xml(id))?;
+        let id = free_connection_id(&text, wanted).ok_or("no free connection id")?;
+        let patched = patch_connections_xml(text, &model_connection_xml(id)).ok_or("xl/connections.xml holds no </connections> closing tag")?;
         if patched.len() as u64 > 64 * 1024 * 1024 {
-            return None;
+            return Err("the connections part would exceed the 64 MiB preservation limit");
         }
         part.data = Arc::from(patched.into_bytes());
-        return Some((id, part.name.clone()));
+        return Ok((id, part.name.clone()));
     }
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
     if xml.len() as u64 > 64 * 1024 * 1024 {
-        return None;
+        return Err("the connections part would exceed the 64 MiB preservation limit");
     }
     p.parts.push(PreservedPart {
         name: name.clone(),
@@ -1325,7 +1325,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<(u32, Str
         data: Arc::from(xml.into_bytes()),
         ..Default::default()
     });
-    Some((wanted, name))
+    Ok((wanted, name))
 }
 
 /// Fills the tables without a connection name from the workbook's kept `xl/connections.xml`: Excel
@@ -1888,8 +1888,8 @@ fn stage_model_pivot(
     // What can still be refused is built before a single cell or part is touched. A kept
     // connections part with no `</connections>` tag cannot carry the model connection, and the
     // cache must not point at an id the part never declares (eliets2, #3412).
-    let (connection_id, connections_name) = ensure_connections(preserved(wb), built.connection_id)
-        .ok_or_else(|| IoError::Format("xl/connections.xml holds no </connections> tag for the data model connection".into()))?;
+    let (connection_id, connections_name) =
+        ensure_connections(preserved(wb), built.connection_id).map_err(|why| IoError::Format(format!("data model connection: {why}")))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let table_xml = build_table_xml(built, location, if cols == 0 { 1 } else { rows }, cols.max(1));
     const MAX_PRESERVED_PART: u64 = 64 * 1024 * 1024;
