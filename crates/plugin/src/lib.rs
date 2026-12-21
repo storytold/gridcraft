@@ -1651,9 +1651,22 @@ pub fn autoload(extra: &[PathBuf]) -> Vec<(PathBuf, Result<String, String>)> {
 
 /// [`autoload`] with the add-ins the user turned off before this process started: they load, but
 /// their functions are unregistered before the next add-in is considered.
+fn manifest_id(dir: &Path) -> Option<String> {
+    let office = dir.join(office::MANIFEST_FILE);
+    let (file, is_office) = if !dir.join(MANIFEST).is_file() && office.is_file() { (office, true) } else { (dir.join(MANIFEST), false) };
+    let text = std::fs::read_to_string(file).ok()?;
+    if is_office { office::parse_manifest(&text, HOST_ID).ok().map(|m| m.id) } else { Manifest::parse(&text).ok().map(|m| m.id) }
+}
+
 pub fn autoload_disabled(extra: &[PathBuf], disabled: &[String]) -> Vec<(PathBuf, Result<String, String>)> {
-    discover(extra)
-        .into_iter()
+    let mut dirs = discover(extra);
+    // A plugin the user turned off must be loaded (and turned off) before an enabled plugin
+    // claiming the same function names, or install would reject it as a duplicate.
+    dirs.sort_by_key(|dir| {
+        let off = manifest_id(dir).is_some_and(|id| disabled.iter().any(|d| d.eq_ignore_ascii_case(&id)));
+        !off
+    });
+    dirs.into_iter()
         .map(|dir| {
             let r = load(&dir).map(|p| {
                 let id = p.manifest.id.clone();
