@@ -154,16 +154,18 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_scale).exp() }
     } else {
         let log_density = if alpha >= 1.0e4 && beta >= 1.0e4 && (alpha + beta).is_finite() {
-            let sum = alpha + beta;
-            // Compensate the rounded sum and quotient when forming the distance to the exact mean.
-            let sum_tail = sum - alpha;
-            let sum_error = (alpha - (sum - sum_tail)) + (beta - sum_tail);
-            let p_hi = alpha / sum;
-            let product_error = p_hi.mul_add(sum, -alpha);
-            let mean_shift = (-product_error - p_hi * sum_error) / sum;
-            let displacement = (z - p_hi) - mean_shift;
-            let ratio_a = displacement * sum / alpha;
-            let ratio_b = -displacement * sum / beta;
+            let (sum_hi, sum_lo) = two_sum(alpha, beta);
+            let sum = sum_hi + sum_lo;
+            let total_sum = sum;
+            let product_hi = z * sum_hi;
+            let product_lo = z.mul_add(sum_hi, -product_hi);
+            let correction_hi = z * sum_lo;
+            let correction_lo = z.mul_add(sum_lo, -correction_hi);
+            let (product_hi, product_lo) = double_double_sum(product_hi, product_lo, correction_hi, correction_lo);
+            let (residual_hi, residual_lo) = double_double_sum(product_hi, product_lo, -alpha, 0.0);
+            let displacement = (residual_hi + residual_lo) / total_sum;
+            let ratio_a = displacement * total_sum / alpha;
+            let ratio_b = -displacement * total_sum / beta;
             // Near the mean, use f(x)=ln(1+x)-x for both ratios; the linear terms cancel
             // analytically so only the stable quadratic (and higher) terms are multiplied by the
             // large shapes. Away from the mean use ln z/ln1p(-z) plus the shape ratio.
@@ -1465,6 +1467,21 @@ fn norm_inv(p: f64) -> f64 {
         x = next;
     }
     x
+}
+
+/// Error-free `a + b` pair.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let tail = sum - a;
+    let error = (a - (sum - tail)) + (b - tail);
+    (sum, error)
+}
+
+/// Adds two double-double pairs, retaining the low component through error-free sums.
+fn double_double_sum(a_hi: f64, a_lo: f64, b_hi: f64, b_lo: f64) -> (f64, f64) {
+    let (sum, error) = two_sum(a_hi, b_hi);
+    let low = error + a_lo + b_lo;
+    two_sum(sum, low)
 }
 
 /// `ln(1+x) - x`, evaluated by its alternating series when `|x|` is small so the quadratic term
