@@ -241,7 +241,7 @@ fn measures(args: &[String]) -> Result<(), String> {
     if parsed.opt("write").is_none() && parsed.opt("out").is_some() {
         return Err("dax measures --out needs --write".into());
     }
-    let bytes = read_file_bounded(path)?;
+    let (bytes, identity) = read_file_bounded_identity(path)?;
     // Bind to the part the workbook's `powerPivotData` relationship names, not a hard-coded
     // canonical entry: a package can hold `xl/model/item.data` while its declared model is another
     // retained part, and editing the canonical entry would leave the workbook's model unchanged.
@@ -268,7 +268,7 @@ fn measures(args: &[String]) -> Result<(), String> {
     // output may grow the model past the reader's kept-part/keep-budget limits and push other
     // preserved content over them. Check the exact output bytes before replacing any copy.
     gridcraft_xlsx::check_rewrite_preservation(&bytes, &package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
-    write_atomically(out, &package)?;
+    write_atomically_bound(out, &package, (out == path).then_some(identity))?;
     outln!("{}", serde_json::to_string_pretty(&measures).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -276,6 +276,8 @@ fn measures(args: &[String]) -> Result<(), String> {
 /// The access policy of an existing output file that an in-place rewrite must preserve.
 #[cfg(unix)]
 struct ExistingAccess {
+    dev: u64,
+    ino: u64,
     uid: u32,
     gid: u32,
     mode: u32,
@@ -308,7 +310,7 @@ fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option
 /// a policy change made by a concurrent writer between this check and the rename is still
 /// overwritten. Closing that window would require coordinating with every writer of the
 /// destination's policy.
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn verify_destination_policy(target: &std::path::Path, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
     let now = existing_access(target)?;
     same_destination_policy(existing, now.as_ref())
@@ -346,7 +348,7 @@ fn verify_destination_policy_at(
 /// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL from one
 /// descriptor, or `None` when the destination does not exist. A non-regular destination
 /// (including a symlink) is refused: replacing it would not preserve the file it named.
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingAccess>> {
     #[cfg(target_os = "linux")]
     {
@@ -367,7 +369,14 @@ fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingA
                 "the output path is not a regular file; refusing in-place publication",
             ));
         }
-        Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl: None }))
+        Ok(Some(ExistingAccess {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            mode: metadata.mode() & 0o7777,
+            acl: None,
+        }))
     }
 }
 
@@ -376,13 +385,24 @@ fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingA
 #[cfg(target_os = "linux")]
 fn existing_access_from_file(file: std::fs::File) -> std::io::Result<ExistingAccess> {
     use std::os::unix::fs::MetadataExt;
-    use xattr::FileExt;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output path is not a regular file; refusing in-place publication"));
     }
-    let acl = file.get_xattr("system.posix_acl_access")?;
-    Ok(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl })
+    let acl = read_destination_acl(&file)?;
+    Ok(ExistingAccess { dev: metadata.dev(), ino: metadata.ino(), uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl })
+}
+
+/// Reads the destination's Linux POSIX access ACL, treating a filesystem without xattr/ACL support
+/// (`EOPNOTSUPP`, 95) as having no ACL to preserve.
+#[cfg(target_os = "linux")]
+fn read_destination_acl(file: &std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+    use xattr::FileExt;
+    match file.get_xattr("system.posix_acl_access") {
+        Ok(acl) => Ok(acl),
+        Err(error) if error.raw_os_error() == Some(95) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Opens the destination relative to the pinned parent without following symlinks or blocking on
@@ -433,7 +453,7 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
     #[cfg(target_os = "linux")]
     {
         use xattr::FileExt;
-        if file.get_xattr("system.posix_acl_access")? != existing.acl {
+        if read_destination_acl(file)? != existing.acl {
             match &existing.acl {
                 Some(acl) => file.set_xattr("system.posix_acl_access", acl)?,
                 None => {
@@ -444,7 +464,7 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
                     }
                 }
             }
-            if file.get_xattr("system.posix_acl_access")? != existing.acl {
+            if read_destination_acl(file)? != existing.acl {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "cannot preserve the destination's access ACL; refusing in-place publication",
@@ -455,8 +475,7 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
     file.set_permissions(std::fs::Permissions::from_mode(existing.mode))?;
     #[cfg(target_os = "linux")]
     {
-        use xattr::FileExt;
-        if file.get_xattr("system.posix_acl_access")? != existing.acl {
+        if read_destination_acl(file)? != existing.acl {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "cannot preserve the destination's access ACL; refusing in-place publication",
@@ -535,13 +554,41 @@ fn discard_private_temporary(staging: &std::os::fd::OwnedFd, parent: &std::os::f
     remove_private_staging(parent, name, staging);
 }
 
+/// Identity of the source workbook opened for an in-place rewrite.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    #[cfg(unix)]
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self { dev: metadata.dev(), ino: metadata.ino() }
+    }
+
+    #[cfg(not(unix))]
+    fn of(_metadata: &std::fs::Metadata) -> Self {
+        Self { dev: 0, ino: 0 }
+    }
+}
+
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
 ///
 /// `--out` may name the workbook `--file` read, and an interrupted or full-disk write would then
 /// leave no complete copy: the temporary file is flushed to disk before the rename, so the rename
 /// never publishes bytes the filesystem has not stored.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
+    write_atomically_bound(path, bytes, None)
+}
+
+/// [`write_atomically`] that, when `expected` is given for an in-place rewrite, verifies the
+/// destination entry is the same inode as the workbook read for editing before publishing.
+#[cfg(target_os = "linux")]
+fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, statat};
     use std::os::unix::fs::MetadataExt;
     let target = std::path::Path::new(path);
@@ -549,6 +596,12 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
     let parent = open_output_parent(directory).map_err(|e| format!("can't write {path}: {e}"))?;
     let existing = existing_access_at(&parent, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    if let Some(expected) = expected {
+        let same = existing.as_ref().is_some_and(|actual| actual.dev == expected.dev && actual.ino == expected.ino);
+        if !same {
+            return Err(format!("can't write {path}: the destination is no longer the workbook that was read"));
+        }
+    }
     let (staging, staging_name) = create_private_staging(&parent, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
     let discard = || discard_private_temporary(&staging, &parent, &staging_name);
     let temp_fd = match openat(
@@ -609,13 +662,27 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// `--out` may name the workbook `--file` read, and an interrupted or full-disk write would then
 /// leave no complete copy: the temporary file is flushed to disk before the rename, so the rename
 /// never publishes bytes the filesystem has not stored.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), test))]
 fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
+    write_atomically_bound(path, bytes, None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
     let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    if expected.is_some() {
+        return Err(format!("can't write {path}: refusing in-place publication on this platform because the source identity cannot be verified"));
+    }
     #[cfg(unix)]
     let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
+    #[cfg(unix)]
+    if existing.is_some() {
+        return Err(format!(
+            "can't write {path}: refusing in-place publication on this platform because the destination's access ACL cannot be preserved"
+        ));
+    }
     // The name is unpredictable and the file is created exclusively: the process id alone is
     // guessable, and `File::create` would truncate a link another user placed under that name
     // before the rename. The counter is process-local (each process draws a distinct sequence)
@@ -713,25 +780,46 @@ fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::
     }
 }
 
-/// Reads a regular file of at most [`MAX_INPUT_BYTES`]: the metadata check refuses an oversized
-/// file before a byte is read, and the bounded read stops a growing file or a device that lies
-/// about its size.
-fn read_file_bounded(path: &str) -> Result<Vec<u8>, String> {
-    let metadata = std::fs::metadata(path).map_err(|e| format!("can't read {path}: {e}"))?;
-    if !metadata.is_file() {
+/// Opens an input path without blocking if it resolves to a FIFO or another special file, so the
+/// type check below is made on the opened object rather than a racy pathname stat.
+#[cfg(unix)]
+fn open_input(path: &str) -> Result<std::fs::File, String> {
+    use rustix::fs::{Mode, OFlags, open};
+    let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| format!("can't read {path}: {}", std::io::Error::from(e)))?;
+    Ok(std::fs::File::from(fd))
+}
+
+#[cfg(not(unix))]
+fn open_input(path: &str) -> Result<std::fs::File, String> {
+    std::fs::File::open(path).map_err(|e| format!("can't read {path}: {e}"))
+}
+
+/// Reads a regular file of at most [`MAX_INPUT_BYTES`] together with its inode identity: the opened
+/// descriptor's metadata check refuses a non-regular file before any byte is read, and the
+/// bounded read stops a growing file or a device that lies about its size.
+fn read_file_bounded_identity(path: &str) -> Result<(Vec<u8>, FileIdentity), String> {
+    let file = open_input(path)?;
+    let metadata = file.metadata().map_err(|e| format!("can't read {path}: {e}"))?;
+    if !metadata.file_type().is_file() {
         return Err(format!("can't read {path}: only a regular file can be read"));
     }
     if metadata.len() > MAX_INPUT_BYTES {
         return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
     }
-    let file = std::fs::File::open(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let identity = FileIdentity::of(&metadata);
     let mut bytes = Vec::new();
     let mut limited = (&file).take(MAX_INPUT_BYTES + 1);
     limited.read_to_end(&mut bytes).map_err(|e| format!("can't read {path}: {e}"))?;
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
     }
-    Ok(bytes)
+    Ok((bytes, identity))
+}
+
+/// [`read_file_bounded_identity`] without the destination identity.
+fn read_file_bounded(path: &str) -> Result<Vec<u8>, String> {
+    read_file_bounded_identity(path).map(|(bytes, _)| bytes)
 }
 
 /// [`read_file_bounded`] decoded as UTF-8 text.
@@ -1143,6 +1231,35 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn publishing_in_place_refuses_after_the_parent_path_is_redirected() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("gridcraft-dax-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        std::fs::create_dir_all(&real)?;
+        let source = real.join("book.xlsx");
+        std::fs::write(&source, b"source")?;
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600))?;
+        let (_bytes, identity) = read_file_bounded_identity(source.to_str().ok_or("path is not UTF-8")?)?;
+        let moved = root.join("moved");
+        std::fs::rename(&real, &moved)?;
+        std::fs::create_dir_all(&real)?;
+        let victim = real.join("book.xlsx");
+        std::fs::write(&victim, b"victim")?;
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600))?;
+        let error = write_atomically_bound(victim.to_str().ok_or("path is not UTF-8")?, b"edited", Some(identity))
+            .expect_err("a redirected destination with the same policy is not the workbook that was read");
+        assert!(error.contains("no longer the workbook that was read"), "{error}");
+        assert_eq!(std::fs::read(&victim)?, b"victim", "the newly resolved workbook is untouched");
+        let real_source = moved.join("book.xlsx");
+        write_atomically_bound(real_source.to_str().ok_or("path is not UTF-8")?, b"edited", Some(identity))?;
+        assert_eq!(std::fs::read(&real_source)?, b"edited", "the original workbook is replaced in place");
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn publishing_in_a_write_only_parent_does_not_need_read_permission() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let directory = std::env::temp_dir().join(format!("gridcraft-dax-writeonly-{}", std::process::id()));
@@ -1156,6 +1273,23 @@ mod tests {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
         assert_eq!(result, Ok(()));
         assert_eq!(std::fs::read(&path)?, b"new");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_fifo_input_is_refused_without_blocking() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::FileTypeExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-fifo-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let fifo = directory.join("input.json");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(status.success(), "mkfifo failed to create the FIFO fixture");
+        let error = read_file_bounded(fifo.to_str().ok_or("FIFO path is not UTF-8")?).expect_err("a FIFO input is refused");
+        assert!(error.contains("only a regular file"), "{error}");
+        assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo(), "the FIFO is untouched");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }

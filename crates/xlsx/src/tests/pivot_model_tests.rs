@@ -2442,12 +2442,12 @@ fn repairing_a_stale_pivot_keeps_a_cache_registration_shared_by_a_live_pivot() {
             },
             cache(kept_cache),
         ],
-        rels: vec![PreservedRel {
-            id: "rId1".into(),
-            rel_type: cache_uri.into(),
-            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
-            external: false,
-        }],
+        rels: vec![
+            // An earlier relationship to the same cache has no registration: the registered one
+            // must still be found instead of stopping at the first relationship.
+            PreservedRel { id: "rId0".into(), rel_type: cache_uri.into(), target: "xl/pivotCache/pivotCacheDefinition1.xml".into(), external: false },
+            PreservedRel { id: "rId1".into(), rel_type: cache_uri.into(), target: "xl/pivotCache/pivotCacheDefinition1.xml".into(), external: false },
+        ],
         elements: vec![pivot_cache_registration(1, "rId1")],
         ..Default::default()
     }));
@@ -2490,6 +2490,79 @@ fn repairing_a_stale_pivot_keeps_a_cache_registration_shared_by_a_live_pivot() {
     let (pivots, _) = read_model_pivots(&bytes).unwrap();
     assert!(pivots.iter().any(|pivot| pivot.spec.name == "Other"), "the live pivot still reads");
     assert!(pivots.iter().any(|pivot| pivot.spec.name == "ModelPivot"), "the repaired pivot is attached");
+}
+
+#[test]
+fn repairing_a_stale_pivot_reuses_a_free_requested_cache_id_when_the_highest_is_saturated() {
+    let mut wb = workbook();
+    let cache_uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let table_uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
+    let max = u32::MAX;
+    let cache_xml =
+        br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(br#"<pivotTableDefinition name="ModelPivot"><location ref="A3:B4"/></pivotTableDefinition>"#.as_slice()),
+                rels: vec![PreservedRel {
+                    id: "rId1".into(),
+                    rel_type: cache_uri.into(),
+                    target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                    external: false,
+                }],
+                ..Default::default()
+            },
+            PreservedPart {
+                name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+                data: Arc::from(cache_xml.as_slice()),
+                ..Default::default()
+            },
+        ],
+        rels: vec![PreservedRel {
+            id: "rId1".into(),
+            rel_type: cache_uri.into(),
+            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            external: false,
+        }],
+        elements: vec![pivot_cache_registration(max, "rId1")],
+        ..Default::default()
+    }));
+    if let Some(data) = wb.sheet_mut(0) {
+        data.preserved = Some(Arc::new(Preserved {
+            parts: vec![PreservedPart {
+                name: "xl/pivotTables/pivotTable2.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(
+                    format!(
+                        r#"<pivotTableDefinition name="Other" cacheId="{max}"><location ref="A1:B2" firstHeaderRow="0" firstDataRow="1" firstDataCol="0"/></pivotTableDefinition>"#
+                    )
+                    .into_bytes(),
+                ),
+                ..Default::default()
+            }],
+            rels: vec![PreservedRel {
+                id: "rId1".into(),
+                rel_type: table_uri.into(),
+                target: "xl/pivotTables/pivotTable2.xml".into(),
+                external: false,
+            }],
+            ..Default::default()
+        }));
+    }
+    let mut requested = spec();
+    requested.cache_id = 2;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &requested, &report(), None).expect("use the free requested cache id");
+    let preserved = wb.preserved.as_deref().expect("workbook preserved parts");
+    assert!(
+        preserved.elements.iter().any(|element| element.xml.contains(&format!("cacheId=\"{max}\""))),
+        "the live pivot's saturated cache registration stays"
+    );
+    assert!(preserved.elements.iter().any(|element| element.xml.contains("cacheId=\"2\"")), "the repaired pivot takes the free requested cache id");
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_package_is_consistent(&bytes);
 }
 
 #[test]

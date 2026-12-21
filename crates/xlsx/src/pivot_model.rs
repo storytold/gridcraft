@@ -1863,10 +1863,13 @@ fn cache_shared(wb: &Workbook, table_part: &str, cache_part: &str, cache_id: Opt
     })
 }
 
-/// The `cacheId` registered for a workbook cache part through its relationship, when both resolve.
+/// The first `cacheId` registered for a workbook cache part through one of its relationships.
 fn registered_cache_id(p: &Preserved, cache_part: &str) -> Option<u32> {
-    let rel = p.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE) && r.target.eq_ignore_ascii_case(cache_part))?;
-    pivot_cache_registrations(p).into_iter().find(|(_, rid)| rid == &rel.id).map(|(id, _)| id)
+    let registrations = pivot_cache_registrations(p);
+    p.rels
+        .iter()
+        .filter(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE) && r.target.eq_ignore_ascii_case(cache_part))
+        .find_map(|rel| registrations.iter().find(|(_, rid)| rid == &rel.id).map(|(id, _)| *id))
 }
 
 /// The cache part a stale definition names, with its registered `cacheId` when one exists.
@@ -1878,10 +1881,24 @@ fn stale_pivot_cache(wb: &Workbook, table_part: &str) -> Option<(String, Option<
     Some((cache_part, cache_id))
 }
 
-/// A `cacheId` no registration uses.
-fn free_cache_id(p: Option<&Preserved>) -> Result<u32, IoError> {
-    let highest = p.map(|p| pivot_cache_registrations(p).into_iter().map(|(id, _)| id).max().unwrap_or(0)).unwrap_or(0);
-    highest.checked_add(1).ok_or_else(|| IoError::Format("no free pivot cache id".into()))
+/// A `cacheId` no registration uses: the preferred id when free, otherwise the highest id plus one,
+/// or any lower free id when the highest id is saturated.
+fn allocate_cache_id(p: Option<&Preserved>, preferred: u32) -> Result<u32, IoError> {
+    let used: std::collections::HashSet<u32> = p.map(|p| pivot_cache_registrations(p).into_iter().map(|(id, _)| id).collect()).unwrap_or_default();
+    let preferred = preferred.max(1);
+    if !used.contains(&preferred) {
+        return Ok(preferred);
+    }
+    if let Some(next) = used.iter().copied().max().and_then(|highest| highest.checked_add(1)) {
+        return Ok(next);
+    }
+    let mut candidate = 1u32;
+    loop {
+        if !used.contains(&candidate) {
+            return Ok(candidate);
+        }
+        candidate = candidate.checked_add(1).ok_or_else(|| IoError::Format("no free pivot cache id".into()))?;
+    }
 }
 
 /// Every PivotTable definition the workbook or one of its sheets keeps. A save puts definitions
@@ -2235,9 +2252,9 @@ fn attach_model_pivot_inner(
     // shared), so it keeps matching its `<pivotCaches>` entry.
     let mut built = spec.clone();
     if let Some((_, _, cache_id)) = &reused {
-        built.cache_id = if shared { free_cache_id(wb.preserved.as_deref())? } else { *cache_id };
+        built.cache_id = if shared { allocate_cache_id(wb.preserved.as_deref(), spec.cache_id)? } else { *cache_id };
     } else if shared {
-        built.cache_id = free_cache_id(wb.preserved.as_deref())?;
+        built.cache_id = allocate_cache_id(wb.preserved.as_deref(), spec.cache_id)?;
     }
     let built = &built;
     let table_xml = build_table_xml(built, location, report)?;
