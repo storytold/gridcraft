@@ -259,7 +259,15 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
     append_arc(&mut curl, ch2, ch2, 0.0, 90.0, 8);
     append_arc(&mut curl, ch4, ch4, 90.0, 180.0, 8);
 
-    vec![Path { points: outer, closed: true, hole: false }, Path { points: curl, closed: true, hole: false }]
+    // The preset's stroke-only roll boundaries: a horizontal line across each roll.
+    let top_roll = vec![[3.0 * ch2, ch], [right - ch, ch]];
+    let bottom_roll = vec![[3.0 * ch2, y4], [right - ch, y4]];
+    vec![
+        Path { points: outer, closed: true, hole: false },
+        Path { points: curl, closed: true, hole: false },
+        Path { points: top_roll, closed: false, hole: false },
+        Path { points: bottom_roll, closed: false, hole: false },
+    ]
 }
 
 /// Horizontal scroll: the vertical scroll rotated a quarter turn clockwise.
