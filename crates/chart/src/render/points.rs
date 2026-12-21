@@ -63,7 +63,7 @@ pub(super) fn hides_marker(chart: &Chart, si: usize, j: usize) -> bool {
 
 /// Whether the series itself draws markers, so a colour-only point override has a marker to tint.
 fn inherits_marker(chart: &Chart, si: usize) -> bool {
-    matches!(chart.kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
+    matches!(chart.series_kind(si), ChartKind::LineMarkers | ChartKind::LineStacked100Markers | ChartKind::Scatter)
         || chart.format.series.get(&si).is_some_and(|style| style.marker.is_some() || style.marker_size.is_some())
 }
 
@@ -136,13 +136,13 @@ pub(super) fn draw_mark(ctx: &mut super::Ctx, p: [f32; 2], m: &Mark) {
         "diamond" => ctx.out.push(poly(vec![[x, y - r], [x + r, y], [x, y + r], [x - r, y]])),
         "triangle" => ctx.out.push(poly(vec![[x, y - r], [x + r, y + r], [x - r, y + r]])),
         "cross" => {
-            let color = if m.stroke_explicit { m.stroke.map(|(c, _)| c) } else { m.fill.or_else(|| m.stroke.map(|(c, _)| c)) }.unwrap_or(WHITE);
+            let color = m.stroke.filter(|_| m.stroke_explicit).map(|(c, _)| c).or(m.fill).or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y - r], [x + r, y + r]], color, width);
             ctx.line(vec![[x - r, y + r], [x + r, y - r]], color, width);
         }
         "plus" | "dash" => {
-            let color = if m.stroke_explicit { m.stroke.map(|(c, _)| c) } else { m.fill.or_else(|| m.stroke.map(|(c, _)| c)) }.unwrap_or(WHITE);
+            let color = m.stroke.filter(|_| m.stroke_explicit).map(|(c, _)| c).or(m.fill).or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y], [x + r, y]], color, width);
             if m.symbol == "plus" {

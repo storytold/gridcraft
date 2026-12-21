@@ -1,7 +1,9 @@
 //! Cartesian data-label placement regressions: stacked inside positions, imported `bottom`
 //! positions on line/scatter points, and left/right on horizontal bars.
 
-use gridcraft_model::{ChartBlur, ChartDataLabels, ChartEffects, ChartGlow, ChartSeriesFormat, ChartSoftEdge, ChartSurface, ChartTextFormat};
+use gridcraft_model::{
+    ChartBlur, ChartDataLabels, ChartEffects, ChartGlow, ChartPointFormat, ChartSeriesFormat, ChartSoftEdge, ChartSurface, ChartTextFormat,
+};
 
 use crate::render::TEXT;
 
@@ -387,4 +389,43 @@ fn logarithmic_line_bounds_come_from_the_plotted_values() {
     let numeric: Vec<f64> = ticks.iter().filter_map(|t| t.replace(',', "").parse().ok()).collect();
     assert!(!numeric.is_empty(), "the axis labels its decades: {ticks:?}");
     assert!(numeric.iter().copied().fold(f64::INFINITY, f64::min) <= 1.0, "no decade above the data starts the axis: {numeric:?}");
+}
+
+#[test]
+fn a_scatter_point_fill_override_tints_its_marker() {
+    let mut c = plain(ChartKind::Scatter);
+    let blue = Rgba::from([0, 0, 255, 255]);
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            points: [(0u16, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let d = data(ChartKind::Scatter, &[1.0, 2.0, 3.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Circle { fill: Some(fill), .. } if *fill == blue)),
+        "a colour-only point override reaches a scatter marker"
+    );
+}
+
+#[test]
+fn a_plus_point_colour_survives_a_zero_width_explicit_border() {
+    let mut c = plain(ChartKind::LineMarkers);
+    let blue = Rgba::from([0, 0, 255, 255]);
+    let red = Rgba::from([255, 0, 0, 255]);
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            marker: Some("plus".into()),
+            marker_border_color: Some(red),
+            marker_border_width: Some(0.0),
+            points: [(0u16, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let d = data(ChartKind::LineMarkers, &[1.0, 2.0, 3.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == blue)), "the fill fallback paints a plus marker");
 }
