@@ -763,33 +763,11 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
-/// Re-evaluates every active filter on the sheet for `rows` only, after another command changed
-/// them: exclusions are combined first, and manually or Advanced-Filter owned rows keep their
-/// state. Rows outside `rows` are not touched.
-pub(crate) fn reapply_filter_rows(wb: &mut Workbook, sheet: usize, rows: &[u32]) {
-    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
-    if specs.is_empty() || rows.is_empty() {
-        return;
-    }
-    let Some(hide) =
-        wb.sheet(sheet).map(|sh| specs.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, rows)).collect::<HashSet<u32>>())
-    else {
-        return;
-    };
-    let Some(sh) = wb.sheet_mut(sheet) else { return };
-    for &row in rows {
-        if hide.contains(&row) {
-            let e = sh.rows.entry(row).or_default();
-            e.hidden = true;
-            e.filtered = true;
-        } else if let Some(info) = sh.rows.get_mut(&row) {
-            if info.manual || info.advanced {
-                continue;
-            }
-            info.hidden = false;
-            info.filtered = false;
-        }
-    }
+/// The subset of `rows` that any active sheet or table filter excludes right now.
+pub(crate) fn filter_excluded_rows(wb: &Workbook, sheet: usize, rows: &[u32]) -> HashSet<u32> {
+    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return HashSet::new() };
+    let Some(sh) = wb.sheet(sheet) else { return HashSet::new() };
+    specs.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, rows)).collect()
 }
 
 /// Re-evaluates the filters an inserted row block moved (columns `c0..=c1`, rows at or below

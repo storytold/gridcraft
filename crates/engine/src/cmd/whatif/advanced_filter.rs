@@ -229,9 +229,15 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
             .sheet(si)
             .map(|sh| keep.iter().filter(|(row, _)| sh.rows.get(row).is_some_and(|i| i.filtered)).map(|(row, _)| *row).collect())
             .unwrap_or_default();
+        // A retained filter's exclusions are judged before this run changes visibility (an Icon
+        // criterion depends on the hidden bit), and such a row is not this run's to reveal.
+        let pre_excluded = crate::cmd::data::filter_excluded_rows(&cx.wb, si, &pre_filtered);
         let shm = cx.sheet_mut(si)?;
         for (row, k) in &keep {
             if *k {
+                if pre_excluded.contains(row) {
+                    continue;
+                }
                 if let Some(e) = shm.rows.get_mut(row) {
                     // This filter's own hide is released; a row the user hid by hand stays hidden.
                     if e.advanced {
@@ -255,9 +261,6 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 e.advanced = true;
             }
         }
-        // A row that was already hidden may still be excluded by an active sheet or table filter;
-        // a row that was visible before this run is not re-evaluated (no pending edit replay).
-        crate::cmd::data::reapply_filter_rows(&mut cx.wb, si, &pre_filtered);
         cx.structural = true;
         Ok(())
     })?;
