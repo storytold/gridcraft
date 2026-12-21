@@ -286,10 +286,11 @@ pub(super) fn base_without_point_segments(chart: &Chart, si: usize, pts: &[Optio
     }
     let mut out = Vec::with_capacity(pts.len());
     for (j, p) in pts.iter().enumerate() {
-        if j > 0 && points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some()) {
-            if out.last().is_some_and(Option::is_some) {
-                out.push(None);
-            }
+        if j > 0
+            && points::point(chart, si, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some())
+            && out.last().is_some_and(Option::is_some)
+        {
+            out.push(None);
         }
         out.push(*p);
     }

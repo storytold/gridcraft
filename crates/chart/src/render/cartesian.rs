@@ -159,6 +159,7 @@ struct BarSink {
 
 impl BarSink {
     /// Creates a bar emitter for series slot `k` of `nslots`.
+    #[allow(clippy::too_many_arguments)]
     fn new(bw: f32, horizontal: bool, color: Rgba, stroke: Option<(Rgba, f32)>, nslots: f32, group_width: f32, separation: f32, k: f32) -> Self {
         BarSink { run: None, bw, horizontal, color, stroke, nslots, group_width, separation, k }
     }
@@ -637,6 +638,7 @@ struct BarOpts {
 /// with data labels placed inside or beside the bar. Point formats override the fill and border
 /// of their own bar; such a series is never merged per pixel column, since the bars differ.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::cognitive_complexity)]
 fn draw_bar_series(
     ctx: &mut Ctx,
     chart: &Chart,
