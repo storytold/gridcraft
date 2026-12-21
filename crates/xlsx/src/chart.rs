@@ -1653,9 +1653,15 @@ fn read_pattern(fill: &El) -> Option<ChartPattern> {
 /// One `a:gs` gradient stop: its position in permille, colour, and optional 0–100 opacity.
 fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let pos = gs.attr_u32("pos")?;
-    let color = gs.child("srgbClr")?;
-    let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
-    let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
+    // Accept every DrawingML colour form, including theme references, so a gradient is not
+    // dropped merely because its stops are scheme colours.
+    let rgb = dml_color(gs)?.resolve(&Default::default())?;
+    let alpha = ["srgbClr", "schemeClr", "sysClr"]
+        .iter()
+        .find_map(|tag| gs.child(tag))
+        .and_then(|color| color.child_val("alpha"))
+        .and_then(|value| value.parse::<f32>().ok())
+        .map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
     // `a:gs@pos` is in 1000ths of a percent, within 0..=100000; the model keeps permille.
     // Clamp to the native range before adding the rounding offset so a hostile value cannot
     // overflow `u32`.
