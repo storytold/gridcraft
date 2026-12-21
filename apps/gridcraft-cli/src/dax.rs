@@ -579,15 +579,8 @@ fn same_directory_entry(input: &str, output: &str) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let entry = |path: &str| -> Option<((u64, u64), std::ffi::OsString)> {
-            let path = std::path::Path::new(path);
-            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-            let name = path.file_name()?.to_os_string();
-            let metadata = std::fs::metadata(parent).ok()?;
-            Some(((metadata.dev(), metadata.ino()), name))
-        };
-        match (entry(input), entry(output)) {
-            (Some(left), Some(right)) => left == right,
+        match (std::fs::metadata(input), std::fs::metadata(output)) {
+            (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
             _ => false,
         }
     }
@@ -686,7 +679,8 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
     }
-    if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref(), expected) {
+    let expected_identity = expected.or_else(|| existing.as_ref().map(|sampled| FileIdentity { dev: sampled.dev, ino: sampled.ino }));
+    if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref(), expected_identity) {
         discard();
         return Err(format!("can't write {path}: {error}"));
     }
@@ -1365,6 +1359,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn same_directory_entry_matches_spelled_aliases() -> Result<(), Box<dyn std::error::Error>> {
         let directory = std::env::temp_dir().join(format!("gridcraft-dax-alias-{}", std::process::id()));
@@ -1373,11 +1368,20 @@ mod tests {
         let book = directory.join("book.xlsx");
         let alias = directory.join(".").join("book.xlsx");
         let other = directory.join("sub").join("book.xlsx");
+        std::fs::write(&book, b"book")?;
+        std::fs::write(&other, b"other")?;
         assert!(same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, alias.to_str().ok_or("path is not UTF-8")?));
         assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, other.to_str().ok_or("path is not UTF-8")?));
         assert!(!same_directory_entry(book.to_str().ok_or("path is not UTF-8")?, directory.join("other.xlsx").to_str().ok_or("path is not UTF-8")?));
         std::fs::remove_dir_all(&directory)?;
         Ok(())
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn same_directory_entry_matches_only_exact_strings() {
+        assert!(same_directory_entry("book.xlsx", "book.xlsx"));
+        assert!(!same_directory_entry("book.xlsx", ".\\book.xlsx"));
     }
 
     #[cfg(target_os = "linux")]

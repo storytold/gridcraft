@@ -192,6 +192,23 @@ fn a_grouped_action_that_closes_its_document_succeeds() {
 }
 
 #[test]
+fn closing_a_document_releases_workbook_state_and_reclaims_non_model_groups() {
+    let mut s = s();
+    let start = s.doc().unwrap().wb.clone();
+    let token = s.group_begin("Plain").unwrap();
+    set(&mut s, "A1", "changed");
+    s.close_document(s.active_index());
+    assert!(s.group_is_open(&token));
+    let group = s.closed_groups.first().expect("retained closed group");
+    assert!(!std::sync::Arc::ptr_eq(&group.wb, &start), "the closed group releases its workbook snapshot");
+    assert!(group.redo.is_empty() && group.selection == crate::Selection::default());
+    assert_eq!(s.reclaim_closed_groups(), 1);
+    assert!(!s.group_is_open(&token));
+    assert!(s.group_end(token).is_err(), "a reclaimed group's token has ended");
+    assert!(!s.has_retained_groups());
+}
+
+#[test]
 fn closing_a_document_keeps_its_group_token_until_consumed() {
     let mut s = s();
     let token = s.group_begin("Debug Macro").unwrap();

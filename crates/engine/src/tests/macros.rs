@@ -322,6 +322,23 @@ fn shifting_makes_room_and_is_checked_again() {
 }
 
 #[test]
+fn stopping_a_nested_group_keeps_the_debugger_running() {
+    let mut s = s();
+    stepper(&mut s);
+    s.execute("macro.debug", json!({"action": "start", "name": "Walk", "inputs": "B2:C5"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let nested = s.group_begin("Nested").expect("nested group");
+    let stopped = s.execute("automate.stopAction", json!({"group": nested.id})).unwrap();
+    assert_eq!(stopped["stopped"], json!(true));
+    assert!(s.macro_debug.is_some(), "stopping a nested group must not end the debugger");
+    let state = s.execute("macro.debug", json!({"action": "state"})).unwrap();
+    assert_eq!(state["state"], "paused", "{state}");
+    let stopped = s.execute("automate.stopAction", json!({})).unwrap();
+    assert_eq!(stopped["macro"].as_str(), Some("Walk"), "{stopped}");
+    assert!(s.macro_debug.is_none());
+}
+
+#[test]
 fn stop_action_stops_a_macro_being_debugged() {
     // Stop Action rolls back the open undo groups, the debugger's among them; the run ends with
     // its group, and the answer says so.

@@ -666,12 +666,24 @@ impl Session {
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
-            // The groups on the closed document keep their snapshots until their tokens are
-            // consumed: rolling back restores the Data Model snapshot, a normal end discards it.
+            // The groups on the closed document keep only the state needed after close: the Data
+            // Model snapshot when they changed it, and recorder bounds when recording. Their
+            // workbook/redo/selection snapshots cannot be applied to a closed document and would
+            // otherwise keep that workbook data alive until the token is consumed or reclaimed.
             let mut closed = Vec::new();
             self.groups.retain(|g| {
                 if g.doc == d.uid {
-                    closed.push(g.clone());
+                    let mut group = g.clone();
+                    group.wb = Arc::new(Workbook::default());
+                    group.selection = Selection::default();
+                    group.redo.clear();
+                    group.start = 0;
+                    if !group.dax_changed {
+                        group.dax_model = None;
+                        group.dax_metadata = Default::default();
+                        group.dax_view = Default::default();
+                    }
+                    closed.push(group);
                     false
                 } else {
                     true
@@ -1115,6 +1127,21 @@ impl Session {
         let Some(id) = self.groups.iter().filter(|g| g.doc == doc).map(|g| g.id).min() else { return false };
         // Rolling back the outermost group ends the ones opened inside it.
         self.group_rollback(GroupToken { id, doc }).is_ok()
+    }
+
+    /// Whether any closed-document undo group is retained for rollback/completion.
+    pub fn has_retained_groups(&self) -> bool {
+        !self.closed_groups.is_empty()
+    }
+
+    /// Releases retained closed-document groups that did not change the session Data Model; they
+    /// have no remaining effect. Returns how many were reclaimed. Groups that changed the Data
+    /// Model remain until their token, [`Session::abort_group`] or `automate.stopAction {group}`
+    /// consumes them.
+    pub fn reclaim_closed_groups(&mut self) -> usize {
+        let before = self.closed_groups.len();
+        self.closed_groups.retain(|g| g.dax_changed);
+        before - self.closed_groups.len()
     }
 
     /// Rolls back the specific undo group numbered `id`, whether it is open or retained after its

@@ -162,6 +162,12 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"ran": n}))
 }
 
+/// Enables Stop Action while an active workbook has an action or a retained closed group can be
+/// stopped by id without an open workbook. The no-`group` branch still checks for a document.
+pub(super) fn can_stop_action(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some() || s.has_retained_groups() { Ok(()) } else { Err("no workbook open".into()) }
+}
+
 /// Redo work there again. A macro being debugged on that workbook is stopped with them.
 pub(super) fn stop_action(s: &mut Session, p: &Json) -> Result<Json> {
     // Inside another command the open groups are that command's own (an action in progress):

@@ -173,7 +173,8 @@ pub(crate) fn drop_if_ended(s: &mut Session) -> Option<String> {
 /// After Stop Action rolled back the undo groups of the workbook with uid `doc`: ends the
 /// debugger if its run was there. Returns the macro's name and the files the run wrote, which stay.
 pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Vec<String>)> {
-    if !s.macro_debug.as_ref().is_some_and(|d| d.doc == doc && !d.stepping()) {
+    let d = s.macro_debug.as_ref()?;
+    if d.doc != doc || d.stepping() || d.token.as_ref().is_some_and(|token| s.group_is_open(token)) {
         return None;
     }
     let d = s.macro_debug.take()?;

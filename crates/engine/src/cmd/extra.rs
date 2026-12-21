@@ -26,7 +26,7 @@ use chart::{add_element, change_colors, format_series, move_chart, quick_layout,
 use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::has_scripts;
-use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
+use scripts::{all_scripts, can_stop_action, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
 pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
 
@@ -267,7 +267,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{group?: undo-group id} → {stopped: bool}: stops an action left running on the active workbook (an open undo group, such as a debugger's), or the specific undo group named by `group` including one retained after its workbook closed, and puts back the workbook and its undo history as they were when it began",
-            has_doc,
+            can_stop_action,
             stop_action
         ),
         // Cell controls, themes, borders, styles

@@ -2102,6 +2102,25 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_group_can_be_stopped_after_the_last_workbook_closes() {
+        let (path, dir) = fixture("closed-last-stop");
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let token = s.group_begin("Closed Macro").expect("group");
+        let group = token.id;
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.close_document(s.active_index());
+        assert!(s.documents().is_empty());
+        assert_eq!(s.reclaim_closed_groups(), 0, "a group holding model changes stays retained");
+        let stopped = s.execute("automate.stopAction", json!({"group": group})).expect("stop with no open workbook");
+        assert_eq!(stopped["stopped"], json!(true));
+        assert_eq!(s.dax_model, before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_closed_group_holding_the_data_model_can_be_stopped_by_group_id() {
         let (path, dir) = fixture("closed-group-stop");
         let mut s = Session::new();
