@@ -579,6 +579,18 @@ fn same_directory_entry(input: &str, output: &str) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let entry = |path: &str| -> Option<((u64, u64), std::ffi::OsString)> {
+            let path = std::path::Path::new(path);
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+            let name = path.file_name()?.to_os_string();
+            let metadata = std::fs::metadata(parent).ok()?;
+            Some(((metadata.dev(), metadata.ino()), name))
+        };
+        if let (Some(left), Some(right)) = (entry(input), entry(output))
+            && left == right
+        {
+            return true;
+        }
         match (std::fs::metadata(input), std::fs::metadata(output)) {
             (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
             _ => false,

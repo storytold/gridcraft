@@ -192,6 +192,35 @@ fn a_grouped_action_that_closes_its_document_succeeds() {
 }
 
 #[test]
+fn reclaim_keeps_recorded_closed_groups_until_accepted() {
+    let mut s = s();
+    s.start_recording();
+    let token = s.group_begin("Recorded").unwrap();
+    set(&mut s, "A1", "step");
+    s.close_document(s.active_index());
+    assert_eq!(s.reclaim_closed_groups(), 0, "a group with recorder bounds has reversible steps");
+    assert!(s.group_is_open(&token));
+    assert!(s.accept_closed_group(token.id));
+    assert!(!s.group_is_open(&token));
+    let recording = s.stop_recording().expect("recording");
+    assert!(recording.steps.iter().any(|step| step.id == "cell.set"), "accepting keeps the recorded step");
+}
+
+#[test]
+fn stop_action_group_rejects_a_live_group_on_another_workbook() {
+    let mut s = s();
+    let first = s.doc().unwrap().uid;
+    let token = s.group_begin("First action").unwrap();
+    s.new_workbook();
+    let error = s.execute("automate.stopAction", json!({"group": token.id})).unwrap_err().to_string();
+    assert!(error.contains("different live workbook"), "{error}");
+    assert!(s.in_group(first), "the other workbook's action still runs");
+    s.set_active(0);
+    assert_eq!(s.execute("automate.stopAction", json!({"group": token.id})).unwrap()["stopped"], json!(true));
+    assert!(!s.in_group(first));
+}
+
+#[test]
 fn closing_a_document_releases_workbook_state_and_reclaims_non_model_groups() {
     let mut s = s();
     let start = s.doc().unwrap().wb.clone();

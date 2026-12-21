@@ -594,16 +594,17 @@ pub struct Session {
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
     /// Data Model loaded from a JSON model file (Power Pivot prototype). Application state, not
-    /// saved in the workbook.
-    pub dax_model: Option<gridcraft_dax::DataModel>,
+    /// saved in the workbook. Hosts read it through [`Session::dax_model`] and change it through
+    /// `dataModel.*` commands so group ownership and rollback snapshots stay consistent.
+    pub(crate) dax_model: Option<gridcraft_dax::DataModel>,
     /// Power Pivot window view state: the Data View's sorts, per-column filters and the Show
     /// Hidden / Show Implicit Measures toggles. Application state, not workbook data; the derived
     /// `Default` starts it empty and `dataModel.load` resets it.
-    pub dax_view: cmd::dax::ModelView,
+    pub(crate) dax_view: cmd::dax::ModelView,
     /// The model metadata read from the model JSON (hidden columns, date tables, default
     /// summarization). Metadata, not view state: it belongs to the model document and travels in
     /// it, but the session holds it because `dax_model` does.
-    pub dax_metadata: gridcraft_dax::model::ModelMetadata,
+    pub(crate) dax_metadata: gridcraft_dax::model::ModelMetadata,
 }
 
 impl Session {
@@ -1129,19 +1130,53 @@ impl Session {
         self.group_rollback(GroupToken { id, doc }).is_ok()
     }
 
+    /// The loaded Data Model, read-only for hosts; write it through `dataModel.*` commands so
+    /// group ownership and rollback snapshots stay consistent.
+    pub fn dax_model(&self) -> Option<&gridcraft_dax::DataModel> {
+        self.dax_model.as_ref()
+    }
+
+    /// The loaded model metadata, read-only for hosts.
+    pub fn dax_metadata(&self) -> &gridcraft_dax::model::ModelMetadata {
+        &self.dax_metadata
+    }
+
+    /// The Data View state, read-only for hosts.
+    pub fn dax_view(&self) -> &cmd::dax::ModelView {
+        &self.dax_view
+    }
+
     /// Whether any closed-document undo group is retained for rollback/completion.
     pub fn has_retained_groups(&self) -> bool {
         !self.closed_groups.is_empty()
     }
 
-    /// Releases retained closed-document groups that did not change the session Data Model; they
-    /// have no remaining effect. Returns how many were reclaimed. Groups that changed the Data
-    /// Model remain until their token, [`Session::abort_group`] or `automate.stopAction {group}`
-    /// consumes them.
+    /// Releases retained closed-document groups that changed neither the session Data Model nor
+    /// have recorder bounds; those are inert. Groups with recorder bounds stay until their steps
+    /// are rolled back or explicitly accepted through [`Session::accept_closed_group`], and groups
+    /// that changed the Data Model stay until their token, [`Session::abort_group`] or
+    /// `automate.stopAction {group}` consumes them.
     pub fn reclaim_closed_groups(&mut self) -> usize {
         let before = self.closed_groups.len();
-        self.closed_groups.retain(|g| g.dax_changed);
+        self.closed_groups.retain(|g| g.dax_changed || g.recorded.is_some());
         before - self.closed_groups.len()
+    }
+
+    /// Consumes retained closed-document group `id` without rolling it back, accepting its
+    /// recorded steps (the post-close equivalent of [`Session::group_end`] for a lost token).
+    pub fn accept_closed_group(&mut self, id: u64) -> bool {
+        let Some(at) = self.closed_groups.iter().position(|g| g.id == id) else { return false };
+        let doc = self.closed_groups[at].doc;
+        let mut later = self.closed_groups.split_off(at).into_iter();
+        let _ = later.next();
+        self.closed_groups.extend(later.filter(|other| other.doc != doc));
+        true
+    }
+
+    /// The document uid of live (still open) group `id`, or `None` for a group that is not open
+    /// or is retained from a closed document.
+    pub fn live_group_doc(&self, id: u64) -> Option<u64> {
+        self.groups.iter().find(|g| g.id == id).map(|g| g.doc)
     }
 
     /// Rolls back the specific undo group numbered `id`, whether it is open or retained after its

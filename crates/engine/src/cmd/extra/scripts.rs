@@ -177,6 +177,11 @@ pub(super) fn stop_action(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if let Some(requested) = p.get("group") {
         let group = requested.as_u64().ok_or_else(|| bad("automate.stopAction", "`group` must be an undo-group id"))?;
+        if let Some(owner) = s.live_group_doc(group)
+            && s.active().is_some_and(|active| active.uid != owner)
+        {
+            return Err(bad("automate.stopAction", "that undo group belongs to a different live workbook"));
+        }
         let mut out = json!({"stopped": false});
         if let Some(doc) = s.abort_group(group) {
             out["stopped"] = json!(true);

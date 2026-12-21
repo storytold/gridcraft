@@ -13,7 +13,8 @@
 //! gridcraft-cli dax bind [FORMULA] --model PATH [--measure NAME]
 //! gridcraft-cli dax eval [FORMULA] --model PATH [--table | --measure NAME]
 //! gridcraft-cli dax pivot --model PATH --measure NAME --rows 'T[A],…' [--columns 'T[B],…']
-//! gridcraft-cli dax measures --file BOOK.xlsx [--write JSON --out BOOK.xlsx]
+//! gridcraft-cli dax measures --file BOOK.xlsx [--write JSON --out OUT.xlsx]
+//!     (on Linux OUT.xlsx may name BOOK.xlsx for an in-place rewrite; other platforms need a fresh path)
 //! gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
 //! gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME]
 //!                   [--automation-read-root DIR] [--automation-write-root DIR]
@@ -64,7 +65,8 @@ const USAGE: &str = "usage:
                                                           evaluate a formula or a model measure
   gridcraft-cli dax pivot --model PATH --measure NAME --rows 'T[A],…' [--columns 'T[B],…']
                                                           group a measure by row (and column) fields
-  gridcraft-cli dax measures --file BOOK.xlsx [--write JSON --out BOOK.xlsx]
+  gridcraft-cli dax measures --file BOOK.xlsx [--write JSON --out OUT.xlsx]
+      (in-place OUT.xlsx = BOOK.xlsx is supported on Linux; other platforms need a fresh path)
                                                           read or rewrite Power Pivot measures
   gridcraft-cli mcp [--connect PORT] [--in FILE | --sample NAME]
   gridcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--in FILE | --sample NAME]
