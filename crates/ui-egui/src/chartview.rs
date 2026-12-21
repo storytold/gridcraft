@@ -1036,26 +1036,18 @@ fn is_convex(v: &[Pos2]) -> bool {
     true
 }
 
-/// Area charts produce "mountain" polygons whose bottom edge is a straight baseline: fill them
-/// as vertical strips (exact for such shapes, acceptable for others).
+/// Fills a closed area/shape polygon (area mountains, clipped annular bands) by ear-clipping
+/// its actual outline; pairing top and bottom vertices would cover a doughnut hole.
 fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
-    let n = v.len();
-    if n < 3 {
+    if v.len() < 3 {
         return mesh;
     }
-    let half = n / 2;
-    for i in 0..half.saturating_sub(1) {
-        let a = v[i];
-        let b = v[i + 1];
-        let c = v[n - 2 - i];
-        let d = v[n - 1 - i];
-        let base = mesh.vertices.len() as u32;
-        for q in [a, b, c, d] {
-            mesh.colored_vertex(q, col);
-        }
-        mesh.add_triangle(base, base + 1, base + 2);
-        mesh.add_triangle(base, base + 2, base + 3);
+    let outline: Vec<[f32; 2]> = v.iter().map(|p| [p.x, p.y]).collect();
+    let indices = gridcraft_shapes::triangulate::region_indices(&outline, &[]);
+    mesh.vertices.extend(v.iter().map(|p| egui::epaint::Vertex { pos: *p, uv: egui::epaint::WHITE_UV, color: col }));
+    for [a, b, c] in indices {
+        mesh.add_triangle(a, b, c);
     }
     mesh
 }
