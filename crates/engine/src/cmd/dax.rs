@@ -1151,7 +1151,12 @@ fn known_column(model: &DataModel, cmd: &str, table: &str, column: &str) -> Resu
 
 /// The index of measure `name`, or the command's unknown-measure error.
 fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
-    model.measure_index(name).ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
+    // A loaded name may carry surrounding spaces; commands trim their argument, so match the
+    // original identifier by its trimmed spelling before failing the lookup.
+    model
+        .measure_index(name)
+        .or_else(|| model.measures.iter().position(|measure| measure.name.trim().eq_ignore_ascii_case(name)))
+        .ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
 }
 
 /// Measures that reference `target` from their formulas. Renaming or deleting the target would
