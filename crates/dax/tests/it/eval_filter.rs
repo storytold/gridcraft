@@ -2603,6 +2603,13 @@ mod inner {
     }
 
     #[test]
+    fn allselectedapply_filter_state_is_explicitly_unsupported() {
+        let error = eval_table("GROUPCROSSAPPLY(Sales[Region], ALLSELECTEDAPPLY(FILTER(Sales, Sales[ProductKey] = 1)), \"Amount\", [Total Amount])")
+            .expect_err("hidden state is unsupported");
+        assert!(error.contains("ALLSELECTEDAPPLY") && error.contains("not support"), "{error}");
+    }
+
+    #[test]
     fn lookup_coordinate_overrides_iterator_row_transition() {
         for function in ["LOOKUP", "LOOKUPWITHTOTALS"] {
             let source = format!("ADDCOLUMNS(VALUES(Sales[ProductKey]), \"Pick\", {function}([Total Amount], Sales[ProductKey], 3))");

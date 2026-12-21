@@ -167,6 +167,94 @@ fn keyword_text(expr: &BoundExpr) -> Option<String> {
     }
 }
 
+/// Parses the optional OrderBy and Blanks slots of a visual navigation/window call, then sorts
+/// the axis by those keys and maps the current row to its ordered position.
+fn apply_visual_order(
+    ev: &Evaluator<'_>,
+    name: &str,
+    args: &[BoundExpr],
+    order_index: usize,
+    blanks_index: usize,
+    ctx: &mut Context,
+    axis: &mut Axis,
+) -> Result<(), EvalError> {
+    let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
+    if let Some(order) = args.get(order_index) {
+        match order {
+            BoundExpr::Call { spec, args: inner } if spec.name.eq_ignore_ascii_case("ORDERBY") => {
+                let mut index = 0usize;
+                while index < inner.len() {
+                    let key = &inner[index];
+                    index += 1;
+                    if let Some(text) = keyword_text(key)
+                        && let Some(direction) = direction_desc(&text)
+                    {
+                        match keys.last_mut() {
+                            Some(entry) => entry.1 = direction,
+                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                        }
+                        continue;
+                    }
+                    let explicit = inner.get(index).and_then(scalar_direction);
+                    if explicit.is_some() {
+                        index += 1;
+                    }
+                    keys.push((key, explicit.unwrap_or(false)));
+                }
+            }
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
+                "KEEP" | "NONE" => {}
+                _ => return Err(EvalError::new(format!("{name} does not support ordering clause `{word}`"))),
+            },
+            other => keys.push((other, false)),
+        }
+    }
+    let mut blanks = BlanksOrder::Default;
+    if let Some(blanks_arg) = args.get(blanks_index) {
+        match blanks_arg {
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
+                "DEFAULT" => blanks = BlanksOrder::Default,
+                "FIRST" => blanks = BlanksOrder::First,
+                "LAST" => blanks = BlanksOrder::Last,
+                "KEEP" | "NONE" => {}
+                _ => return Err(EvalError::new(format!("{name} does not support blanks clause `{word}`"))),
+            },
+            _ => return Err(EvalError::new(format!("{name} Blanks must be DEFAULT, FIRST or LAST"))),
+        }
+    }
+    if keys.is_empty() || axis.rows.is_empty() {
+        return Ok(());
+    }
+    charge(name, axis.rows.len().saturating_mul(keys.len()))?;
+    let mut ranked: Vec<(usize, Vec<Scalar>)> = Vec::with_capacity(axis.rows.len());
+    for position in 0..axis.rows.len() {
+        let mut values = Vec::with_capacity(keys.len());
+        for (key, _) in &keys {
+            values.push(eval_at(ev, key, ctx, axis, position)?);
+        }
+        ranked.push((position, values));
+    }
+    ranked.sort_by(|(_, left), (_, right)| {
+        keys.iter()
+            .enumerate()
+            .map(|(index, (_, descending))| match (left.get(index), right.get(index)) {
+                (Some(left), Some(right)) => axis_order(left, right, *descending, blanks),
+                _ => Ordering::Equal,
+            })
+            .find(|ordering| *ordering != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+    let mut new_position = vec![0usize; axis.rows.len()];
+    for (sorted_position, (original_position, _)) in ranked.iter().enumerate() {
+        new_position[*original_position] = sorted_position;
+    }
+    let rows: Vec<Vec<Scalar>> = ranked.iter().map(|(original_position, _)| axis.rows[*original_position].clone()).collect();
+    axis.current = new_position.get(axis.current).copied().unwrap_or(axis.current);
+    axis.rows = rows;
+    axis.fingerprint = super::support::table_fingerprint(&axis.rows);
+    Ok(())
+}
+
 /// DAX equality for locating a row: blanks only equal blanks; everything else uses `compare`
 /// so that `Integer`/`Decimal` keys and case-insensitive strings still match.
 fn same_value(left: &Scalar, right: &Scalar) -> bool {
@@ -483,11 +571,12 @@ fn axis_order(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrd
 /// `PREVIOUS`/`NEXT`: the expression `steps` rows before/after the current row. Rows outside the
 /// axis return BLANK, matching the documented visual-calculation navigation behavior.
 fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx, name, true)?;
+    let mut axis = axis(ev, ctx, name, true)?;
     let expr = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     charge(name, 1)?;
     let steps = positive_count(ev, args, ctx, 1, "Steps")?;
     validate_reset_argument(ev, name, args, 5, ctx)?;
+    apply_visual_order(ev, name, args, 3, 4, ctx, &mut axis)?;
     let position = if name.eq_ignore_ascii_case("PREVIOUS") { axis.current.checked_sub(steps) } else { axis.current.checked_add(steps) };
     match position {
         Some(position) => eval_at(ev, expr, ctx, &axis, position),
@@ -497,11 +586,12 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 
 /// `RUNNINGSUM`: the cumulative sum from the first axis row through the current row.
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
-    let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
+    let mut axis = axis(ev, ctx, "RUNNINGSUM", true)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
     // A hierarchy reset needs a column hierarchy the flat axis does not model; the Reset slot is
     // the fifth argument (Column, Axis, OrderBy, Blanks, Reset).
     validate_reset_argument(ev, "RUNNINGSUM", args, 4, ctx)?;
+    apply_visual_order(ev, "RUNNINGSUM", args, 2, 3, ctx, &mut axis)?;
     // The window is the axis prefix through the current row.
     charge("RUNNINGSUM", axis.current.saturating_add(1))?;
     let values = window(ev, expr, ctx, &axis, 0, axis.current)?;
@@ -523,7 +613,8 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // materializing or scanning the axis at all. The axis materialization is charged after it is
     // known.
     charge("MOVINGAVERAGE", window_size)?;
-    let axis = axis(ev, ctx, "MOVINGAVERAGE", true)?;
+    let mut axis = axis(ev, ctx, "MOVINGAVERAGE", true)?;
+    apply_visual_order(ev, "MOVINGAVERAGE", args, 4, 5, ctx, &mut axis)?;
     let end = if include_current {
         axis.current
     } else {
@@ -547,13 +638,13 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     }
 }
 
-/// `COLLAPSE`, `COLLAPSEALL`, `EXPAND`, `EXPANDALL`: layout hints that keep the current axis.
-/// Without a visual shape there is no axis to collapse or expand, so they error; with one they
-/// return their first argument unchanged (the row-layout does not alter values in this model).
-fn layout(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
+/// `COLLAPSE`, `COLLAPSEALL`, `EXPAND`, `EXPANDALL`: changing the visual context to a higher or
+/// lower hierarchy level cannot be represented by this flat-axis evaluator, so with a visual
+/// frame they report the unsupported operation instead of returning the unchanged current value.
+fn layout(_ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     frame_table(ctx)?;
-    let first = args.first().ok_or_else(|| EvalError::new(format!("{name} needs an expression or an axis")))?;
-    ev.eval(first, ctx)
+    let _ = args.first().ok_or_else(|| EvalError::new(format!("{name} needs an expression or an axis")))?;
+    Err(EvalError::new(format!("{name} needs a visual hierarchy to change the context, which this flat-axis evaluator does not support")))
 }
 
 /// `RANGE`: the axis rows relative to the current row. A negative step selects the `-step` rows
@@ -561,7 +652,7 @@ fn layout(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context)
 /// defaults to TRUE, so `RANGE(-5, ...)` is the current row plus the previous five. See
 /// <https://learn.microsoft.com/dax/range-function-dax>.
 fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
-    let axis = axis(ev, ctx, "RANGE", true)?;
+    let mut axis = axis(ev, ctx, "RANGE", true)?;
     let step_expr = args.first().ok_or_else(|| EvalError::new("RANGE needs a step"))?;
     let step_value = ev.eval(step_expr, ctx)?;
     let number = step_value.to_number().ok_or_else(|| EvalError::new("RANGE step must be a number"))?;
@@ -571,6 +662,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let step = number.trunc().clamp(-(i64::MAX as f64), i64::MAX as f64) as i64;
     let include_current = boolean_arg(ev, args, ctx, 1, true)?;
     validate_reset_argument(ev, "RANGE", args, 5, ctx)?;
+    apply_visual_order(ev, "RANGE", args, 3, 4, ctx, &mut axis)?;
     let current = axis.current as i64;
     let (start, end) = if step < 0 {
         let end = if include_current { current } else { current.saturating_sub(1) };

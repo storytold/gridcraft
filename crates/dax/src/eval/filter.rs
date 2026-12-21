@@ -1727,6 +1727,12 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
 fn eval_filter_tables(ev: &Evaluator<'_>, expressions: &[&BoundExpr], ctx: &mut Context) -> Result<Vec<TableValue>, EvalError> {
     let mut tables = Vec::with_capacity(expressions.len());
     for expression in expressions {
+        // ALLSELECTEDAPPLY starts hidden and only activates for ALLSELECTED inside CALCULATE; the
+        // evaluator has no hidden-filter state, so treating it as an ordinary filter would return
+        // wrong totals. Report the unsupported modifier instead.
+        if matches!(expression, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY")) {
+            return Err(EvalError::new("ALLSELECTEDAPPLY needs hidden-filter state, which this evaluator does not support in an apply filter table"));
+        }
         let table = support_eval_table(ev, expression, ctx)?;
         if !is_nonfilter(expression) {
             tables.push(table);

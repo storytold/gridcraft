@@ -313,7 +313,7 @@ mod inner {
     }
 
     #[test]
-    fn collapse_and_expand_are_identity_layout_hints() {
+    fn collapse_and_expand_reject_unsupported_context_changes() {
         for expression in [
             "COLLAPSE(Sales[Amount])",
             "COLLAPSE(Sales[Amount], ROWS)",
@@ -327,17 +327,17 @@ mod inner {
             "EXPANDALL(Sales[Amount])",
             "EXPANDALL(Sales[Amount], COLUMNS)",
         ] {
-            assert_eq!(visual_column(expression), vec![Some(10.0), Some(20.0), Some(30.0)], "{expression}");
+            let error = eval_table(&format!("ADDCOLUMNS(Sales, \"Result\", {expression})")).expect_err("unsupported layout");
+            assert!(error.contains("does not support"), "{expression}: {error}");
         }
     }
 
     #[test]
-    fn collapse_and_expand_navigation_only_calls_keep_the_axis_keyword() {
-        assert_eq!(visual_scalars("COLLAPSE(ROWS, 1)"), vec![Scalar::String("ROWS".into()); 3]);
-        assert_eq!(visual_scalars("COLLAPSE(COLUMNS)"), vec![Scalar::String("COLUMNS".into()); 3]);
-        assert_eq!(visual_scalars("EXPAND(ROWS, 2)"), vec![Scalar::String("ROWS".into()); 3]);
-        assert_eq!(visual_scalars("COLLAPSEALL(ROWS)"), vec![Scalar::String("ROWS".into()); 3]);
-        assert_eq!(visual_scalars("EXPANDALL(COLUMNS)"), vec![Scalar::String("COLUMNS".into()); 3]);
+    fn collapse_and_expand_navigation_only_calls_reject_unsupported_context_changes() {
+        for expression in ["COLLAPSE(ROWS, 1)", "COLLAPSE(COLUMNS)", "EXPAND(ROWS, 2)", "COLLAPSEALL(ROWS)", "EXPANDALL(COLUMNS)"] {
+            let error = eval_table(&format!("ADDCOLUMNS(Sales, \"Result\", {expression})")).expect_err("unsupported layout");
+            assert!(error.contains("does not support"), "{expression}: {error}");
+        }
     }
 
     #[test]
@@ -376,19 +376,32 @@ mod inner {
     #[test]
     fn orderby_column_is_not_validated_as_a_reset() {
         // The bare OrderBy column precedes the Reset slot: it must not be evaluated as a reset,
-        // while a nonzero Reset in that slot is still rejected.
+        // while a nonzero Reset in that slot is still rejected. Ordering by Month sorts
+        // Feb, Jan, Mar, so the model-order rows see shifted window positions.
         assert_eq!(
             visual_column("MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS, Sales[Month], DEFAULT, NONE)"),
-            vec![Some(10.0), Some(15.0), Some(25.0)]
+            vec![Some(15.0), Some(20.0), Some(20.0)]
         );
-        assert_eq!(visual_column("PREVIOUS(Sales[Amount], 1, ROWS, Sales[Month], DEFAULT, NONE)"), vec![None, Some(10.0), Some(20.0)]);
+        assert_eq!(visual_column("PREVIOUS(Sales[Amount], 1, ROWS, Sales[Month], DEFAULT, NONE)"), vec![Some(20.0), None, Some(10.0)]);
         assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS, Sales[Month], DEFAULT, 1))").is_err());
     }
 
     #[test]
+    fn visual_navigation_and_windows_follow_explicit_ordering() {
+        assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, Sales[Month], DEFAULT, NONE)"), vec![Some(30.0), Some(20.0), Some(60.0)]);
+        assert_eq!(visual_column("COUNTROWS(RANGE(-1, TRUE, ROWS, Sales[Month], DEFAULT, NONE))"), vec![Some(2.0), Some(1.0), Some(2.0)]);
+        // Descending Month is Mar, Jan, Feb, so Jan's previous is Mar=30, Feb's is Jan=10 and
+        // Mar is first.
+        assert_eq!(visual_column("PREVIOUS(Sales[Amount], 1, ROWS, ORDERBY(Sales[Month], DESC), DEFAULT, NONE)"), vec![Some(30.0), Some(10.0), None]);
+        let error = eval_table("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount], 1, ROWS, Sales[Month], \"MIDDLE\", NONE))")
+            .expect_err("unsupported blanks clause");
+        assert!(error.contains("blanks"), "{error}");
+    }
+
+    #[test]
     fn collapse_and_expand_keep_a_measure_value() {
-        assert_eq!(visual_column("COLLAPSE([Total Amount])"), vec![Some(10.0), Some(20.0), Some(30.0)]);
-        assert_eq!(visual_column("EXPANDALL([Total Amount])"), vec![Some(10.0), Some(20.0), Some(30.0)]);
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", COLLAPSE([Total Amount]))").is_err());
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", EXPANDALL([Total Amount]))").is_err());
     }
 
     #[test]
