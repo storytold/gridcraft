@@ -7938,6 +7938,30 @@ fn table_header_off_needs_the_filtering_permission_on_a_protected_sheet() {
     assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
 }
 
+/// Even with Filtering ticked, Header Row off must not erase locked header cells on a protected
+/// sheet: the cell-lock check is a separate permission.
+#[test]
+fn table_header_off_refuses_locked_header_cells_on_a_protected_sheet() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        if let Some(p) = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()) {
+            p.autofilter = true;
+        }
+    }
+    let err = s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap_err().to_string();
+    assert!(err.contains("locked") || err.contains("protected"), "{err}");
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(sh.tables[0].header_row, "the header row stays");
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::text("H"), "the locked header cell is not erased");
+}
+
 #[test]
 fn convert_to_number_turns_numbers_stored_as_text_into_numbers() {
     let mut s = s();
