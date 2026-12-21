@@ -123,7 +123,7 @@ pub(super) fn display_text(
         && let Value::Number(n) = v
     {
         let max_chars = ((width_px - 4.0) / char_w).floor().max(1.0) as usize;
-        return match gridcraft_engine::numfmt::format_general_fit(*n, max_chars.min(11)) {
+        return match gridcraft_engine::numfmt::format_general_fit_in(*n, max_chars.min(11), wb.region) {
             Some(t) => (t, None, true, None),
             None => ("#".repeat(max_chars.max(1)), None, true, None),
         };
@@ -286,16 +286,30 @@ pub(crate) fn crisp_line(p: &Painter, a: Pos2, b: Pos2, pixels: f32, col: Color3
     true
 }
 
+/// Worksheet edges use a tighter double line. Keep the center distance in whole pixels so
+/// egui's snapping preserves it as the cell edge moves between pixels.
+pub(super) fn paint_worksheet_edge(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32) {
+    if style == BorderStyle::Double {
+        let pixels_per_point = p.ctx().pixels_per_point();
+        let center_distance_px = (2.0 * pixels_per_point).round().max(2.0);
+        paint_double_border(p, pts, 0.5 * center_distance_px / pixels_per_point, col);
+    } else {
+        paint_border(p, pts, style, col);
+    }
+}
+
+fn paint_double_border(p: &Painter, [a, b]: [Pos2; 2], offset: f32, col: Color32) {
+    let horiz = (a.y - b.y).abs() < 0.5;
+    let off = if horiz { vec2(0.0, offset) } else { vec2(offset, 0.0) };
+    p.line_segment([a - off, b - off], Stroke::new(1.0, col));
+    p.line_segment([a + off, b + off], Stroke::new(1.0, col));
+}
+
 pub(crate) fn paint_border(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32) {
     let w = style.width();
     let (a, b) = (pts[0], pts[1]);
     match style {
-        BorderStyle::Double => {
-            let horiz = (a.y - b.y).abs() < 0.5;
-            let off = if horiz { vec2(0.0, 1.5) } else { vec2(1.5, 0.0) };
-            p.line_segment([a - off, b - off], Stroke::new(1.0, col));
-            p.line_segment([a + off, b + off], Stroke::new(1.0, col));
-        }
+        BorderStyle::Double => paint_double_border(p, pts, 1.5, col),
         BorderStyle::Dashed
         | BorderStyle::MediumDashed
         | BorderStyle::DashDot
