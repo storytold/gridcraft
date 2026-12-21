@@ -38,6 +38,8 @@ pub(super) struct PicCache {
     fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
     /// Bytes of pixels in `fallbacks`.
     fallback_bytes: u64,
+    /// Charts whose fallback was rejected by the document allowance; never tried again.
+    rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
     /// Encoded image payloads retained by `charts`, charged when a drawing is cached.
     chart_image_bytes: u64,
 }
@@ -77,12 +79,17 @@ impl PicCache {
         if self.fallbacks.contains_key(&key) {
             return self.fallbacks.get(&key);
         }
+        if self.rejected_fallbacks.contains(&key) {
+            return None;
+        }
         if self.fallbacks.len() >= MAX_CHART_FALLBACKS {
+            self.rejected_fallbacks.insert(key);
             return None;
         }
         let decoded = make();
         let size = decoded.0.len() as u64;
         if self.fallback_bytes.saturating_add(size) > MAX_FALLBACK_BYTES {
+            self.rejected_fallbacks.insert(key);
             return None;
         }
         self.fallback_bytes = self.fallback_bytes.saturating_add(size);
