@@ -241,9 +241,22 @@ impl ParentScratchState {
     }
 
     /// Drops cycle classifications while keeping the hierarchy maps and refusal memory they index.
+    /// Empty classifications weigh nothing, so they are kept instead of forcing a charged rebuild.
     pub(crate) fn clear_cycles(&mut self) {
-        self.cycles_dropped.extend(self.cycles.keys().copied());
-        self.cycles.clear();
+        let mut dropped = Vec::new();
+        self.cycles.retain(|key, cycles| {
+            cycles.is_empty() || {
+                dropped.push(*key);
+                false
+            }
+        });
+        self.cycles_dropped.extend(dropped);
+    }
+
+    /// A single oversized map is allowed to occupy the parked budget alone; classifications
+    /// dropped alongside that exception are rebuilt without charging the render retry budget.
+    pub(crate) fn forget_cycle_reconstruction(&mut self) {
+        self.cycles_dropped.clear();
     }
 }
 
@@ -886,5 +899,21 @@ mod tests {
         assert_eq!(builds, 3, "each hierarchy is built once in the evaluation, not once per row");
         assert_eq!(retained.lock().expect("retained lock").len(), 1, "the retained cache stays within its budget");
         assert_eq!(scratch.lock().expect("scratch lock").entries.len(), 3, "the evaluation scratch keeps the whole working set");
+    }
+
+    #[test]
+    fn clearing_cycles_keeps_empty_sets_and_marks_only_dropped_work() {
+        let empty_key = (0, 0, 1);
+        let cycle_key = (0, 1, 2);
+        let mut state = ParentScratchState::default();
+        state.cycles.insert(empty_key, Arc::new(BTreeSet::new()));
+        state.cycles.insert(cycle_key, Arc::new(BTreeSet::from([ScalarKey::Integer(1)])));
+        state.clear_cycles();
+        assert!(state.cycles.contains_key(&empty_key), "empty classifications occupy no weight");
+        assert!(!state.cycles.contains_key(&cycle_key));
+        assert!(state.cycles_dropped.contains(&cycle_key));
+        assert!(state.has_dropped_work());
+        state.forget_cycle_reconstruction();
+        assert!(!state.has_dropped_work());
     }
 }

@@ -987,8 +987,12 @@ impl<'a> Evaluator<'a> {
             }
             if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
                 state.clear_cycles();
-                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES && state.map_count() > 1 {
-                    state.drop_maps();
+                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
+                    if state.map_count() > 1 {
+                        state.drop_maps();
+                    } else {
+                        state.forget_cycle_reconstruction();
+                    }
                 }
             }
         }
