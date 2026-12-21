@@ -1,7 +1,7 @@
 //! Home › Cell Styles: New Cell Style… and Merge Styles….
 
 use super::show::ok_cancel;
-use super::{Dialog, Field, Json, SheetApp, json};
+use super::{Dialog, Field, Json, Map, SheetApp, json};
 
 /// New Cell Style…: a name for a style that takes the active cell's formats (`home.newCellStyle`).
 /// It starts on the first free "Style N".
@@ -10,6 +10,20 @@ pub(super) fn open_new_cell_style(app: &SheetApp) -> Dialog {
     let taken = |name: &str| styles.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
     let name = (1..=styles.len().saturating_add(1)).map(|n| format!("Style {n}")).find(|n| !taken(n)).unwrap_or_default();
     Dialog::form("newCellStyle", "Style", "home.newCellStyle", vec![Field::Text { key: "name", label: "Style name:" }], json!({"name": name}))
+}
+
+/// The parameters Merge Styles… sends: the workbook (by name, or by id when another open one has
+/// the same name) and the answer about styles with the same names.
+pub(super) fn merge_styles_params(d: &Dialog) -> Json {
+    let mut m = Map::new();
+    if let Some(from) = d.values.get("source").filter(|x| !x.is_null()).or(d.values.get("from")) {
+        m.insert("from".into(), from.clone());
+    }
+    // Any value set goes through: the command refuses one that isn't replace or keep.
+    if let Some(answer) = d.values.get("sameNames").filter(|x| !x.is_null()) {
+        m.insert("sameNames".into(), answer.clone());
+    }
+    Json::Object(m)
 }
 
 /// The open workbooks other than the active one (id, name), in the order they were opened.

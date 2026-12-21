@@ -12,7 +12,7 @@ use super::names::{name_manager, paste_name};
 use super::paste::{paste_special, paste_special_shortcuts};
 use super::ref_edit::{RefLabel, SHEET_DELETED, end_pick, home_sheet_deleted, place_window, ref_edit, window_shown};
 use super::spelling::spelling;
-use super::styles::merge_styles;
+use super::styles::{merge_styles, merge_styles_params};
 use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
@@ -131,19 +131,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 m.remove("stop");
             }
         }
-        // The workbook (by name, or by id when another open one has the same name) and the answer
-        // about styles with the same names.
-        "mergeStyles" => {
-            let mut m = Map::new();
-            if let Some(from) = d.values.get("source").filter(|x| !x.is_null()).or(d.values.get("from")) {
-                m.insert("from".into(), from.clone());
-            }
-            // Any value set goes through: the command refuses one that isn't replace or keep.
-            if let Some(answer) = d.values.get("sameNames").filter(|x| !x.is_null()) {
-                m.insert("sameNames".into(), answer.clone());
-            }
-            v = Json::Object(m);
-        }
+        "mergeStyles" => v = merge_styles_params(d),
         "defineName" => {
             if let Some(m) = v.as_object_mut() {
                 for key in ["scope", "oldScope"] {
