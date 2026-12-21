@@ -58,6 +58,12 @@ pub(crate) fn craft_error(e: craft_xlsx::Error) -> IoError {
 }
 
 impl<'a> Package<'a> {
+    /// A separate lazy package for an optional pre-scan: its decompression budget is independent
+    /// from the workbook reader's, so a damaged part cannot make required reads fail.
+    pub fn open_optional_scan(bytes: &'a [u8]) -> Option<craft_opc::LazyPackage<'a>> {
+        craft_opc::LazyPackage::open(bytes, &LIMITS).ok()
+    }
+
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
         let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;

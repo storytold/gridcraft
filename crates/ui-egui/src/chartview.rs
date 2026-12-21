@@ -995,7 +995,7 @@ fn cumulative_travel(pts: &[Pos2]) -> Vec<f64> {
 /// from zero to full width across the whole leg; the shoulder makes that pinch local as it is in
 /// the full recorded path. Non-essential points are dropped only if the added shoulders would
 /// pass the paint budget.
-fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<usize> {
+fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize, taper: Option<(&[u16], f32)>) -> Vec<usize> {
     let len = pts.len();
     if kept.len() >= len || max < 3 {
         return kept;
@@ -1031,9 +1031,10 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
     essential.sort_unstable();
     essential.dedup();
     if essential.len() > max {
-        // Preserve the sampler's bends, but drop the least significant unneeded kept samples so
-        // the reversal and corner shoulders still fit inside the paint budget.
+        // Preserve sampler bends and pressure extrema; make room for shoulders by dropping the
+        // least significant kept samples that are neither a corner nor a pressure deviation.
         let mut out = kept;
+        let total = pts.len();
         for at in shoulders.iter().copied() {
             if out.contains(&at) {
                 continue;
@@ -1041,8 +1042,18 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
             if out.len() >= max {
                 let mut drop_at: Option<(usize, usize)> = None;
                 for pos in 1..out.len().saturating_sub(1) {
-                    if essential.contains(&out[pos]) || centers.contains(&out[pos]) {
+                    let idx = out[pos];
+                    if essential.contains(&idx) || centers.contains(&idx) {
                         continue;
+                    }
+                    if let Some((pressure, width)) = taper {
+                        let w0 = ink_pressure(pressure, out[pos - 1], total) * width;
+                        let w1 = ink_pressure(pressure, idx, total) * width;
+                        let w2 = ink_pressure(pressure, out[pos + 1], total) * width;
+                        let t = (idx.saturating_sub(out[pos - 1])) as f32 / (out[pos + 1].saturating_sub(out[pos - 1])) as f32;
+                        if (w1 - (w0 + (w2 - w0) * t)).abs() > PAINT_TOLERANCE {
+                            continue;
+                        }
                     }
                     let span = out[pos + 1].saturating_sub(out[pos - 1]);
                     if drop_at.is_none_or(|(_, s)| span < s) {
@@ -1083,7 +1094,7 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
 /// phase boundaries the textured mesh keeps so bands follow the full recorded path.
 fn effect_samples(pts: &[Pos2], taper: Option<(&[u16], f32)>) -> (Vec<usize>, Vec<Pos2>, Vec<f64>) {
     let travel = cumulative_travel(pts);
-    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
+    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS, taper);
     let kept_travel: Vec<f64> = idx.iter().map(|i| travel[*i]).collect();
     let kept_pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     (idx, kept_pts, kept_travel)
@@ -1102,7 +1113,7 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
         matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
     let total = pts.len();
     let travel = cumulative_travel(pts);
-    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
+    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS, taper);
     let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i] as f32).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let texture = crate::ink_textures::MeshTexture { id: texture, aspect, tile };
@@ -1492,7 +1503,7 @@ pub(crate) mod tests {
         let mut kept = vec![0, 50, 100, 150];
         kept.extend(200..452);
         kept.sort_unstable();
-        let out = with_reversal_shoulders(&pts, kept, MAX_PAINT_POINTS);
+        let out = with_reversal_shoulders(&pts, kept, MAX_PAINT_POINTS, None);
         assert_eq!(out.len(), MAX_PAINT_POINTS);
         for i in [99, 100, 101] {
             assert!(out.contains(&i), "reversal point {i} must stay with its shoulders: {:?}", out.windows(2).min());

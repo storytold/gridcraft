@@ -460,16 +460,18 @@ pub(crate) fn extras_record_bytes(extras: &InkExtras) -> usize {
     serde_json::to_string(extras).map_or(usize::MAX, |s| s.len()).saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)))
 }
 
-/// One trace record as the writer will measure it after the InkML round trip.
+/// One trace record as the writer stores it and as it will measure after the InkML round trip.
 pub(crate) fn trace_record_bytes(trace: &InkTrace) -> usize {
-    match crate::drawing::restored_text(&trace.text) {
+    let raw = serde_json::to_vec(trace).map_or(usize::MAX, |v| v.len());
+    let restored = match crate::drawing::restored_text(&trace.text) {
         Some(text) => {
-            let mut restored = trace.clone();
-            restored.text = text;
-            serde_json::to_vec(&restored).map_or(usize::MAX, |v| v.len())
+            let mut copy = trace.clone();
+            copy.text = text;
+            serde_json::to_vec(&copy).map_or(usize::MAX, |v| v.len())
         }
-        None => serde_json::to_vec(trace).map_or(usize::MAX, |v| v.len()),
-    }
+        None => raw,
+    };
+    raw.max(restored)
 }
 
 /// The bytes the writer's hidden sheet will hold for `data` under the reader's record budget.

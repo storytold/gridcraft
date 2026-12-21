@@ -162,10 +162,11 @@ pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> R
             parts.push(drawing.target);
         }
     }
+    let Some(mut scan) = crate::package::Package::open_optional_scan(cx.source) else { return Ok(()) };
     for part in parts {
-        // An optional pre-scan must not end the package's decompression budget on a damaged or
-        // oversized part: charge the failed part alone and let the worksheet reader report it.
-        let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&part, crate::package::MAX_PART) else { continue };
+        // The optional scan has its own decompression budget, so a damaged or oversized drawing
+        // part cannot make the required reads later in the workbook fail.
+        let Ok(Some(bytes)) = scan.read_optional_limited(&part, crate::package::MAX_PART) else { continue };
         let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
             max_input: crate::package::MAX_PART as usize,
             max_depth: crate::xml::MAX_DEPTH,

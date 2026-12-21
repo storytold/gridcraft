@@ -1259,6 +1259,7 @@ mod tests {
     fn ctx(pkg: crate::package::Package<'_>) -> Ctx<'_> {
         Ctx {
             pkg,
+            source: b"",
             report: Default::default(),
             sst: vec![],
             long_strings: Default::default(),

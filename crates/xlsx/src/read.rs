@@ -16,6 +16,8 @@ use crate::{IoError, ReadReport};
 /// State shared while reading one package.
 pub struct Ctx<'a> {
     pub pkg: Package<'a>,
+    /// The workbook bytes, for an optional scan whose read budget must stay separate.
+    pub source: &'a [u8],
     pub report: ReadReport,
     /// The shared strings by index, `None` for a string that lost all its text at the element cap:
     /// a cell using it reads as one naming a string the table doesn't hold.
@@ -442,7 +444,7 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
 /// describe the same stroke cannot silently change its brush. Combining the sheets' textures past
 /// the store's caps is refused: the later sheet is consumed, so skipping a texture would lose it
 /// on the next save.
-fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
+fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, record_bytes: &mut usize, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
     let mut bytes: usize = into.textures.iter().map(|t| t.data.len()).sum();
     for texture in from.textures {
         if into.textures.iter().any(|t| t.id == texture.id) {
@@ -460,7 +462,7 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
         bytes = bytes.saturating_add(texture.data.len());
         into.textures.push(texture);
     }
-    let mut records = crate::ink_sheet::records_bytes(into);
+    let mut records = *record_bytes;
     for (key, extras) in from.ink {
         match into.ink.get_mut(&key) {
             None => {
@@ -525,6 +527,7 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
         records = records.saturating_add(cost);
         into.traces.insert(key, trace);
     }
+    *record_bytes = records;
     Ok(())
 }
 
@@ -555,11 +558,14 @@ fn sheet_visibility(se: &El) -> Visibility {
 /// version cannot read stays an ordinary sheet (so a save never deletes it). A later readable
 /// sheet whose textures would exceed the workbook's store limits refuses the open instead of
 /// being consumed with those textures dropped.
-fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<crate::ink_sheet::InkSheetData>) -> Result<bool, IoError> {
+fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<(crate::ink_sheet::InkSheetData, usize)>) -> Result<bool, IoError> {
     let Some(Some(data)) = read_ink_sheet(cx, sheet) else { return Ok(false) };
     match ink_data {
-        Some(merged) => merge_ink_data(merged, data)?,
-        None => *ink_data = Some(data),
+        Some((merged, records)) => merge_ink_data(merged, records, data)?,
+        None => {
+            let records = crate::ink_sheet::records_bytes(&data);
+            *ink_data = Some((data, records));
+        }
     }
     Ok(true)
 }
@@ -570,6 +576,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let pkg = Package::open(bytes)?;
     let mut cx = Ctx {
         pkg,
+        source: bytes,
         report: ReadReport::default(),
         sst: vec![],
         long_strings: Default::default(),
@@ -652,7 +659,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     let mut names = SheetNames::default();
-    let mut ink_data: Option<crate::ink_sheet::InkSheetData> = None;
+    let mut ink_data: Option<(crate::ink_sheet::InkSheetData, usize)> = None;
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -718,7 +725,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
-    if let Some(data) = ink_data {
+    if let Some((data, _)) = ink_data {
         for warning in crate::ink_sheet::apply_to_workbook(&mut wb, data)?.warnings {
             cx.warn(warning);
         }
@@ -899,7 +906,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let err = merge_ink_data(&mut into, from).expect_err("the fifth texture is past the store byte budget");
+        let mut records = crate::ink_sheet::records_bytes(&into);
+        let err = merge_ink_data(&mut into, &mut records, from).expect_err("the fifth texture is past the store byte budget");
         assert!(matches!(err, IoError::TooLarge(_)), "{err}");
         assert!(err.to_string().contains(&gridcraft_model::ink::MAX_INK_TEXTURE_STORE_BYTES.to_string()), "{err}");
     }
