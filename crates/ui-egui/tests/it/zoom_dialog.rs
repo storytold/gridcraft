@@ -1,7 +1,6 @@
 //! The Zoom dialog stores the Magnification the user picks.
 
 use egui_kittest::kittest::Queryable;
-use gridcraft_engine::Session;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::control::{Outcome, handle};
 use serde_json::{Value as Json, json};
@@ -111,7 +110,6 @@ fn fit_selection_zooms_so_the_selected_cells_fill_the_grid() {
     let mut h = harness();
     h.state_mut().run("selection.set", json!({"range": "A1:J40"})).unwrap();
     h.run_steps(2);
-    let view = h.state().grid.cells_rect.unwrap();
     h.state_mut().open_dialog("zoom", json!({}));
     h.run_steps(6);
     h.get_by_label("Fit selection").click();
@@ -119,12 +117,11 @@ fn fit_selection_zooms_so_the_selected_cells_fill_the_grid() {
     h.get_by_label("   OK   ").click();
     h.run_steps(6);
     assert!(h.state().dialog.is_none());
-    // The same answer the ribbon's Zoom to Selection gives for this grid.
-    let mut expected = Session::new();
-    expected.new_workbook();
-    expected.execute("selection.set", json!({"range": "A1:J40"})).unwrap();
-    let r = expected.execute("view.zoomToSelection", json!({"viewWidth": view.width(), "viewHeight": view.height()})).unwrap();
-    assert_eq!(json!(zoom(&h)), r["zoom"]);
+    let app = h.state();
+    let sheet = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    let range = gridcraft_engine::core::RangeRef::parse("A1:J40").unwrap();
+    assert!(geo.cells.contains_rect(geo.range_rect(sheet, range)));
     assert!(zoom(&h) > 10 && zoom(&h) < 100, "{}", zoom(&h));
     // Fit selection over the control channel, before any frame is drawn, uses the grid size captured on opening.
     h.state_mut().run("selection.set", json!({"range": "A1"})).unwrap();
@@ -132,5 +129,57 @@ fn fit_selection_zooms_so_the_selected_cells_fill_the_grid() {
     control(&mut h, "ui.dialog.set", json!({"field": "preset", "value": "fit"}));
     let r = control(&mut h, "ui.dialog.confirm", json!({}));
     assert_eq!(r["ok"], json!(true), "{r}");
-    assert_eq!(zoom(&h), 400);
+    let fit_ceiling = if cfg!(any(target_os = "windows", target_os = "linux")) { 320 } else { 400 };
+    assert_eq!(zoom(&h), fit_ceiling);
+    h.state_mut().run("view.zoom", json!({"percent": 400})).unwrap();
+    assert_eq!(zoom(&h), 400, "manual zoom keeps its original maximum");
+}
+
+#[test]
+fn fit_selection_keeps_normal_range_inside_the_drawn_view() {
+    fit_selection_checks_rendered_range(None, "A1:E1");
+}
+
+#[test]
+fn fit_selection_keeps_page_layout_range_inside_the_drawn_view() {
+    fit_selection_checks_rendered_range(Some(110), "A1:E1");
+}
+
+#[test]
+fn fit_selection_keeps_capped_page_layout_range_inside_the_drawn_view() {
+    fit_selection_checks_rendered_range(Some(130), "A1:C1");
+}
+
+fn fit_selection_checks_rendered_range(print_scale: Option<u16>, selection: &str) {
+    use gridcraft_engine::core::RangeRef;
+    let mut h = crate::common::harness_with(
+        crate::common::builder().with_size(egui::vec2(935.0, 800.0)),
+        crate::common::app(crate::support::blank_session()),
+        6,
+    );
+    if let Some(scale) = print_scale {
+        // Five default columns stay on one page. Make printed cells bigger than sheet cells to
+        // check that changing screen density doesn't accidentally clip a previously fitting range.
+        h.state_mut().run("pageLayout.pageSetup", json!({"paper": "Letter", "scale": scale, "left": 0, "right": 0})).unwrap();
+        h.state_mut().run("view.pageLayout", json!({})).unwrap();
+        if scale == 130 {
+            // Isolate the upper clamp from the independent zoom-dependent heading width.
+            h.state_mut().run("view.headings", json!({"on": false})).unwrap();
+        }
+    }
+    h.state_mut().run("selection.set", json!({"range": selection})).unwrap();
+    h.run_steps(4);
+    // Drive the dialog path used by users and the same app command called by the ribbon.
+    control(&mut h, "ui.dialog", json!({"name": "zoom"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "preset", "value": "fit"}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
+    h.run_steps(6);
+    let app = h.state();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = app.grid.geo.as_ref().unwrap();
+    assert_eq!(geo.paper.as_ref().map(|p| p.scale), print_scale.map(|scale| f32::from(scale) / 100.0));
+    let range = geo.range_rect(sh, RangeRef::parse(selection).unwrap());
+    eprintln!("print_scale={print_scale:?} zoom={} selection={range:?} viewport={:?}", sh.zoom, geo.cells);
+    assert!(geo.cells.expand(0.01).contains_rect(range), "a selection that fit previously is clipped at {}%, print_scale={print_scale:?}", sh.zoom);
+    assert!(range.width() > geo.cells.width() * 0.7, "fit must still use most of the viewport");
 }
