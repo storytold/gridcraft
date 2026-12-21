@@ -231,6 +231,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         // that divided by k, and only the kinds it extrudes reserve it.
         let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
         let reach = depth * 1.1;
+        let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
         let (gx, gy, gw, gh);
         // Unwrapped text paints past the anchor: the page must keep the measured box.
         if s.format.no_wrap && !s.text.is_empty() {
@@ -274,16 +275,17 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         // right in the shape's frame, plus a top-bevel rim offset up and left: rotate both
         // offsets with the shape and widen each side by its component.
         if card {
-            gx = x0 - reach;
-            gy = y0 - reach;
-            gw = (x1 - x0) + reach * 2.0;
-            gh = (y1 - y0) + reach * 2.0;
+            // The card extrudes; overflowing text does not, so only the card bounds expand.
+            gx = (bx0 - reach).min(x0);
+            gy = (by0 - reach).min(y0);
+            gw = (bx1 + reach).max(x1) - gx;
+            gh = (by1 + reach).max(y1) - gy;
         } else if depth > 0.0 && card_kind && !s.text.is_empty() {
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
             let (gdx, gdy) = rotate(depth * 0.35, depth);
-            // Fit-to-page can shrink the render scale, so reserve the bevel rim's maximum (4 pt)
-            // rather than the configured scale's value; no bevel paints no rim.
-            let rim = if td.format.bevel_top.is_some() { 4.0 / k } else { 0.0 };
+            // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
+            // sheet pixels; reserve that worst case. No bevel paints no rim.
+            let rim = if td.format.bevel_top.is_some() { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 0.0 };
             let (rdx, rdy) = rotate(-rim, -1.2 * rim);
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));

@@ -298,7 +298,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     // with a no-warp warp and 3-D format stays a rectangle.
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
     let word_art = prst == "rect"
-        && ((no_warp && (tx_box_attr.is_some() || none_fill || named_wordart || (sp.child("sp3d").is_some() && text_effect)))
+        && ((no_warp && (tx_box_attr == Some(true) || none_fill || named_wordart || (sp.child("sp3d").is_some() && text_effect)))
             // Excel's warp-less text effects: a run outline alone cannot tell a text box from
             // WordArt; Excel names the object, and this writer does too, so the display name is
             // the evidence. An ordinary outlined text box keeps its TextBox kind.
@@ -975,6 +975,9 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let tx_attr = match sh.format.tx_box {
         Some(true) => " txBox=\"1\"",
         Some(false) => " txBox=\"0\"",
+        // An unknown frame on a TextBox still names a text box on reopen; only an imported
+        // WordArt's absence stays absent.
+        None if sh.kind == ShapeKind::TextBox => " txBox=\"1\"",
         None => "",
     };
     // The object name is the WordArt evidence an empty body relies on; ordinary shapes keep the
