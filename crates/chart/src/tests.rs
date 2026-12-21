@@ -3,12 +3,14 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, SparklineKind, Style, Workbook};
 
+use crate::render::{DOWN, MAX_MARKERS};
 use crate::*;
 
 mod budget;
 mod data_table;
+mod long_series;
 
-const ALL_KINDS: [ChartKind; 28] = [
+const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::ColumnClustered,
     ChartKind::ColumnStacked,
     ChartKind::ColumnStacked100,
@@ -30,6 +32,7 @@ const ALL_KINDS: [ChartKind; 28] = [
     ChartKind::Bubble,
     ChartKind::Radar,
     ChartKind::Histogram,
+    ChartKind::Pareto,
     ChartKind::Waterfall,
     ChartKind::Funnel,
     ChartKind::Treemap,
@@ -152,6 +155,198 @@ fn every_kind_renders_sanely() {
             assert!(n_shapes > 2, "{kind:?}: nothing drawn");
         }
     }
+}
+
+#[test]
+fn pareto_sorts_categories_and_draws_the_cumulative_line() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    // A appears twice: Excel groups equal categories and sums them (A = 15).
+    let cats = ["A", "B", "A", "C"];
+    let vals = [10.0, 40.0, 5.0, 20.0];
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: cats.iter().map(|s| s.to_string()).collect(),
+        series: vec![series("Count", &vals, [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let x_of = |label: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { x, text, .. } if text == label => Some(*x),
+            _ => None,
+        })
+    };
+    let (a, b, cc) = (x_of("A").unwrap(), x_of("B").unwrap(), x_of("C").unwrap());
+    assert!(b < cc && cc < a, "grouped and sorted largest first: B C A");
+    // Three cumulative markers and the line itself.
+    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 3);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 3)), "cumulative line");
+    let t = texts(&prims);
+    assert!(t.contains(&"100%"), "right percentage axis labels: {t:?}");
+}
+
+#[test]
+fn pareto_secondary_axis_is_fixed_at_100_percent() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    let cats = ["A", "B", "C", "D", "E"];
+    let vals = [50.0, 20.0, 10.0, 5.0, 15.0];
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: cats.iter().map(|s| s.to_string()).collect(),
+        series: vec![series("Count", &vals, [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    // The secondary axis runs 0–100%, so the cumulative line can use the plot's full height.
+    let mut ticks: Vec<(f32, &str)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { y, text, .. } if text.ends_with('%') => Some((*y, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let labels: Vec<&str> = ticks.iter().map(|(_, t)| *t).collect();
+    // Top of the plot first: 100% down to 0%, with no 120% headroom.
+    assert_eq!(labels, ["100%", "80%", "60%", "40%", "20%", "0%"], "fixed 0–100% axis with a 20% step");
+    // Evenly spaced: 0.2 of the scale per step.
+    let first = ticks.first().map(|(y, _)| *y).unwrap_or_default();
+    let last = ticks.last().map(|(y, _)| *y).unwrap_or_default();
+    let step = (last - first) / 5.0;
+    for (i, (y, label)) in ticks.iter().enumerate() {
+        assert!((first + step * i as f32 - y).abs() < 0.5, "{label} sits on its 0.2 step: {ticks:?}");
+    }
+    // The cumulative line's last point (100%) lands on the 100% tick, and A's 50% midway.
+    let line = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Line { pts, .. } if pts.len() == 5 => Some(pts.clone()),
+            _ => None,
+        })
+        .expect("cumulative line");
+    let top = first;
+    let mid = (first + last) / 2.0;
+    assert!((line[4][1] - top).abs() < 0.01, "line top {} on the 100% tick {top}", line[4][1]);
+    assert!((line[0][1] - mid).abs() < 0.01, "A's 50% {} halfway up the axis ({mid})", line[0][1]);
+}
+
+#[test]
+fn pareto_bins_numbers_when_there_is_no_category_range() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    c.series.push(Series { name: Some("Values".into()), values: "Data!$A$1:$A$6".into(), ..Default::default() });
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: vec![],
+        series: vec![series("Values", &[1.0, 1.0, 1.0, 2.0, 2.0, 3.0], [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 3, "three bins");
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 3)), "cumulative line");
+    let t = texts(&prims);
+    assert!(t.iter().any(|s| s.starts_with('[') && s.contains(", ")), "bin labels: {t:?}");
+}
+
+#[test]
+fn pareto_skips_cumulative_line_for_signed_categories() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: vec!["A".into(), "B".into()],
+        series: vec![series("Count", &[10.0, -5.0], [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    // A negative category makes the cumulative percentage meaningless, so no line or markers.
+    // The cumulative line is the only 1.5 px polyline a Pareto draws (bars are rects, axes 0.75).
+    let line = |prims: &[Prim]| prims.iter().any(|p| matches!(p, Prim::Line { pts, width, .. } if *width == 1.5 && pts.len() >= 2));
+    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 0);
+    assert!(!line(&prims), "signed categories draw no cumulative line");
+    // The same chart with nonnegative values does draw it, so the check above can fail.
+    let d = ChartData { series: vec![series("Count", &[10.0, 5.0], [20, 96, 130, 255], ChartKind::Pareto)], ..d };
+    assert!(line(&render(&c, &d, 640.0, 400.0, &ApproxMeasure)), "nonnegative categories draw the cumulative line");
+}
+
+#[test]
+fn pareto_caps_cumulative_line_and_markers() {
+    let mut c = chart(ChartKind::Pareto);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.gridlines = false;
+    let n = MAX_MARKERS + 1000;
+    let cats: Vec<String> = (0..n).map(|i| format!("C{i}")).collect();
+    let vals: Vec<f64> = (0..n).map(|i| (i % 7 + 1) as f64).collect();
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: cats,
+        series: vec![series("Count", &vals, [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    // Wide enough for markers: they stop at MAX_MARKERS.
+    let wide = render(&c, &d, 30_000.0, 400.0, &ApproxMeasure);
+    assert_eq!(wide.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), MAX_MARKERS);
+    // Narrow columns carry no marker information; the line is decimated instead.
+    let narrow = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(narrow.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 0);
+    let longest = narrow.iter().filter_map(|p| match p {
+        Prim::Line { pts, .. } if pts.len() > 2 => Some(pts.len()),
+        _ => None,
+    });
+    assert!(longest.max().unwrap_or(0) < n, "the cumulative line is decimated");
+}
+
+#[test]
+fn pareto_legend_uses_the_supplied_label() {
+    let mut c = chart(ChartKind::Pareto);
+    c.legend = LegendPos::Bottom;
+    let d = sample(ChartKind::Pareto);
+    let entries = legend_entries_with(&c, &d, &ChartLabels { cumulative: "Kumuliert %" });
+    assert!(entries.iter().any(|(name, _, sw)| name == "Kumuliert %" && *sw == Swatch::Line), "{entries:?}");
+}
+
+#[test]
+fn pareto_line_falls_back_to_the_second_theme_accent() {
+    let c = chart(ChartKind::Pareto);
+    // A resolved short palette (one series) has no second colour: the line must still stand
+    // apart from the bars instead of reusing the first series colour.
+    let d = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect(),
+        series: vec![series("Count", &[4.0, 3.0, 2.0, 1.0], [20, 96, 130, 255], ChartKind::Pareto)],
+    };
+    let accent = series_color(&gridcraft_model::Theme::default(), 1);
+    assert_ne!(accent, d.series[0].color);
+    let entries = legend_entries(&c, &d);
+    assert_eq!(entries.get(1).map(|e| e.1), Some(accent), "the legend swatch matches the line");
+    let lines: Vec<Rgba> = render(&c, &d, 640.0, 400.0, &ApproxMeasure)
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { color, width, .. } if *width == 1.5 => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&accent), "{lines:?}");
+    // A second palette colour still takes precedence.
+    let d = ChartData { palette: vec![[1, 2, 3, 255], [9, 8, 7, 255]], ..d };
+    assert_eq!(legend_entries(&c, &d).get(1).map(|e| e.1), Some([9, 8, 7, 255]));
 }
 
 #[test]
@@ -472,6 +667,7 @@ fn legend_counts() {
     assert_eq!(legend_entries(&chart(ChartKind::Pie), &d).len(), 6);
     assert_eq!(legend_entries(&chart(ChartKind::Waterfall), &d).len(), 3);
     assert_eq!(legend_entries(&chart(ChartKind::Histogram), &d).len(), 0);
+    assert_eq!(legend_entries(&chart(ChartKind::Pareto), &d).len(), 2);
     let mut c = chart(ChartKind::Line);
     c.legend = LegendPos::None;
     assert!(legend_entries(&c, &d).is_empty());
@@ -525,7 +721,7 @@ fn axis_labels_use_number_format() {
 #[test]
 fn resolve_from_workbook() {
     let mut wb = Workbook::new();
-    let cur = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("$#,##0")), ..Style::default() });
+    let cur = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt::new("$#,##0"), ..Style::default() });
     {
         let s = wb.sheet_mut(0).unwrap();
         s.name = "Sales".into();
@@ -1043,6 +1239,184 @@ fn sparklines() {
     assert!(render_sparkline(SparklineKind::Line, &[], [0; 4], false, 10.0, 10.0).is_empty());
 }
 
+#[test]
+fn long_line_sparklines_keep_each_pixel_columns_highest_and_lowest_point() {
+    let n = 100_000;
+    let color = [1, 2, 3, 255];
+    let mut values: Vec<_> = (0..=n).map(|j| Some((j % 9) as f64)).collect();
+    values[0] = None;
+    values[4001] = Some(f64::NAN);
+    // The scale's extremes sit in a run just over the 4,000-point threshold.
+    values[4003] = Some(-2.0);
+    values[4004] = Some(10.0);
+    values[8003] = Some(f64::INFINITY);
+    values[8004..8200].fill(None);
+    values[8201] = None;
+    values[50_001] = Some(9.5); // A single spike in the long run.
+    values[n] = Some(1000.0); // Beyond the input cap.
+
+    // The plot is the box minus its padding; values run from -2 to 10.
+    let (w, h, pad) = (64.0f32, 25.0f32, 2.0f32);
+    let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
+    let point = |j: usize, value: f64| [pad + j as f32 / (n - 1) as f32 * iw, pad + ih - ((value + 2.0) / 12.0) as f32 * ih];
+    let prims = render_sparkline(SparklineKind::Line, &values, color, true, w, h);
+    let lines: Vec<_> = prims.iter().filter_map(|p| if let Prim::Line { pts, .. } = p { Some(pts) } else { None }).collect();
+    let runs = [1..4001, 4002..8003, 8202..n];
+    assert_eq!(lines.len(), runs.len());
+    for (pts, run) in lines.into_iter().zip(runs) {
+        let truth: Vec<_> = run.map(|j| point(j, values[j].expect("finite run value"))).collect();
+        // Every drawn point is a data point, in order, from the run's first to its last.
+        let mut rest = truth.iter();
+        assert!(pts.iter().all(|p| rest.any(|q| q == p)), "a drawn point is not a data point");
+        assert_eq!((pts.first(), pts.last()), (truth.first(), truth.last()));
+        if truth.len() <= 4000 {
+            assert_eq!(pts, &truth, "a run at or below the threshold draws every point");
+        } else {
+            assert!(pts.len() <= 4 * 61, "{} points", pts.len());
+            // No pixel column keeps more than its first, lowest, highest and last point.
+            for col in pts.chunk_by(|a, b| a[0].floor() == b[0].floor()) {
+                assert!(col.len() <= 4, "pixel column {} keeps {} points", col[0][0].floor(), col.len());
+            }
+        }
+        // Every pixel column keeps its highest and lowest point.
+        for col in truth.chunk_by(|a, b| a[0].floor() == b[0].floor()) {
+            let ys = |pts: &mut dyn Iterator<Item = &[f32; 2]>| {
+                pts.map(|p| p[1]).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
+            };
+            let x = col[0][0].floor();
+            assert_eq!(ys(&mut pts.iter().filter(|p| p[0].floor() == x)), ys(&mut col.iter()), "pixel column {x}");
+        }
+    }
+    // Markers still sit on the true data points.
+    let circles: Vec<_> = prims.into_iter().filter(|p| matches!(p, Prim::Circle { .. })).collect();
+    let expected: Vec<_> = (0..n)
+        .step_by(200)
+        .filter_map(|j| {
+            let [cx, cy] = point(j, values[j].filter(|v| v.is_finite())?);
+            Some(Prim::Circle { cx, cy, r: 2.0, fill: Some(color), stroke: None })
+        })
+        .collect();
+    assert_eq!(circles, expected);
+}
+
+#[test]
+fn dense_column_sparklines_merge_per_pixel_column_and_keep_their_tallest_bar() {
+    let color = [10, 120, 200, 255];
+    let (w, h) = (64.0, 25.0);
+    // One rectangle per bar, as drawn before bars were merged.
+    let per_bar = |kind: SparklineKind, values: &[Option<f64>]| {
+        let n = values.len();
+        // The plot is the box minus its padding.
+        let pad = 2.0f32;
+        let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
+        let slot = iw / n as f32;
+        let bw = (slot * 0.8).max(0.25);
+        let win = kind == SparklineKind::WinLoss;
+        let finite = values.iter().flatten();
+        let (lo, hi) = if win { (-1.0, 1.0) } else { (finite.clone().fold(0.0f64, |a, v| a.min(*v)), finite.fold(0.0f64, |a, v| a.max(*v))) };
+        let fy = |v: f64| pad + ih - ((v - lo) / (hi - lo)) as f32 * ih;
+        let base = fy(0.0);
+        let mut out = Vec::new();
+        for (j, v) in values.iter().enumerate() {
+            let Some(v) = *v else { continue };
+            let v = if win { v.signum() } else { v };
+            let top = fy(v);
+            let fill = if v < 0.0 { DOWN } else { color };
+            out.push(Prim::Rect {
+                x: pad + j as f32 * slot + (slot - bw) / 2.0,
+                y: top.min(base),
+                w: bw,
+                h: (top - base).abs().max(0.5),
+                fill: Some(fill),
+                stroke: None,
+                radius: 0.0,
+            });
+        }
+        crate::render::finalize(out, w, h)
+    };
+    for (kind, n) in [(SparklineKind::Column, 10), (SparklineKind::Column, 4_000), (SparklineKind::Column, 10_000), (SparklineKind::WinLoss, 10_000)]
+    {
+        let values: Vec<_> = (0..n).map(|j| if j % 997 == 500 { None } else { Some((j as f64 * 6.0 / n as f64).sin() * 5.0 + 1.5) }).collect();
+        let merged = render_sparkline(kind, &values, color, false, w, h);
+        let reference = per_bar(kind, &values);
+        assert_eq!(render_sparkline_vector(kind, &values, color, false, w, h), reference, "vector output preserves each bar in paint order");
+        if n == 10 {
+            assert_eq!(merged, reference, "bars wider than a pixel are drawn one by one");
+            continue;
+        }
+        assert!(merged.len() <= 2 * 62, "{kind:?} {n}: {} rectangles", merged.len());
+        let (a, b) = (rasterize(&merged, 64, 25, [255; 4]), rasterize(&reference, 64, 25, [255; 4]));
+        // Ink per pixel column (each pixel's darkness against white, summed over rows and
+        // channels and scaled by 1/765) differs by less than 1.0. A fully covered pixel counts as
+        // the fill's contrast with white, about 0.5 for these colours, so the bound allows
+        // nearly two pixels of coverage: a merged column is as tall as its tallest bar.
+        // Columns that bars of one colour cover only in part (the ends and where the sign
+        // changes) are skipped: there the per-bar renderer stacks the anti-aliased edges of
+        // overlapping bars into a darker pixel than their area.
+        let ink = |img: &[u8], x: usize| {
+            img.chunks(4).skip(x).step_by(64).map(|p| p.iter().take(3).map(|c| f32::from(255 - c)).sum::<f32>() / 765.0).sum::<f32>()
+        };
+        let covered = |x: f32, fill: Rgba| {
+            merged.iter().any(|p| matches!(p, Prim::Rect { x: rx, w: rw, fill: Some(f), .. } if *f == fill && (*rx..rx + rw).contains(&x)))
+        };
+        let partial = |col: usize| {
+            [color, DOWN].into_iter().any(|fill| {
+                let hits = (0..100).filter(|k| covered(col as f32 + (*k as f32 + 0.5) / 100.0, fill)).count();
+                hits > 0 && hits < 100
+            })
+        };
+        let skipped: Vec<_> = (0..64).filter(|x| partial(*x)).collect();
+        assert!(skipped.len() <= 6, "{kind:?} {n}: partly covered columns {skipped:?}");
+        let worst = (0..64).filter(|x| !skipped.contains(x)).map(|x| (ink(&a, x) - ink(&b, x)).abs()).fold(0.0, f32::max);
+        assert!(worst < 1.0, "{kind:?} {n}: a pixel column's ink differs by {worst}");
+    }
+    // A single tall bar among short ones keeps its full height in its merged column: the merged
+    // rectangles reach as high as that bar does when drawn on its own.
+    let mut values = vec![Some(1.0); 10_000];
+    values[5_003] = Some(20.0);
+    let merged = render_sparkline(SparklineKind::Column, &values, color, false, w, h);
+    let highest =
+        |prims: &[Prim]| prims.iter().filter_map(|p| if let Prim::Rect { y, .. } = p { Some(*y) } else { None }).fold(f32::INFINITY, f32::min);
+    let one_per_bar = per_bar(SparklineKind::Column, &values);
+    assert!(merged.len() <= 62, "{} rectangles", merged.len());
+    assert_eq!(highest(&merged), highest(&one_per_bar));
+}
+
+#[test]
+fn dense_bar_sparklines_keep_a_hole_left_by_missing_values_and_zeros() {
+    let color = [10, 120, 200, 255];
+    let n = 10_000;
+    // Bars are 0.25 px wide and 0.006 px apart, so a hole of 100 bars is about 0.36 px wide. It lies
+    // inside the pixel column x = 32, which bars 5,021 to 5,039 and 5,140 to 5,186 start in.
+    let hole = 5_040..5_140;
+    let edge = |j: usize, side: f32| 2.0 + j as f32 * 0.006 + 0.003 + side * 0.125;
+    let (hole_start, hole_end) = (edge(5_039, 1.0), edge(5_140, -1.0));
+    assert_eq!((hole_start.floor(), hole_end.floor()), (32.0, 32.0));
+    for (kind, filler) in [(SparklineKind::Column, None), (SparklineKind::WinLoss, None), (SparklineKind::WinLoss, Some(0.0))] {
+        let values: Vec<_> = (0..n).map(|j| if hole.contains(&j) { filler } else { Some(1.0 + (j % 3) as f64) }).collect();
+        let prims = render_sparkline(kind, &values, color, false, 64.0, 25.0);
+        let rects: Vec<_> = prims.iter().filter_map(|p| if let Prim::Rect { x, w, .. } = p { Some((*x, *x + *w)) } else { None }).collect();
+        let what = format!("{kind:?} with {filler:?} in the hole");
+        // The bars on both sides of the hole are drawn, the hole itself stays empty.
+        assert!(rects.iter().any(|r| (r.1 - hole_start).abs() < 0.01), "{what}: no rectangle ends where the hole starts");
+        assert!(rects.iter().any(|r| (r.0 - hole_end).abs() < 0.01), "{what}: no rectangle starts where the hole ends");
+        let mid = (hole_start + hole_end) / 2.0;
+        assert!(!rects.iter().any(|r| r.0 < mid && mid < r.1), "{what}: the hole is filled at x = {mid}");
+    }
+}
+
+#[test]
+fn dense_translucent_sparklines_keep_each_bar_for_compositing() {
+    let color = [10, 120, 200, 96];
+    let values = [Some(1.0), Some(-1.0), None].repeat(512);
+    let expected: Vec<_> = values.iter().flatten().map(|&v| Some(if v < 0.0 { DOWN } else { color })).collect();
+    for kind in [SparklineKind::Column, SparklineKind::WinLoss] {
+        let prims = render_sparkline(kind, &values, color, false, 64.0, 25.0);
+        let fills: Vec<_> = prims.iter().filter_map(|p| if let Prim::Rect { fill, .. } = p { Some(*fill) } else { None }).collect();
+        assert_eq!(fills, expected, "{kind:?}: every bar is painted separately, in input order");
+    }
+}
+
 // ---------------------------------------------------------------- trendlines
 
 fn close(a: f64, b: f64) -> bool {
@@ -1315,9 +1689,59 @@ fn union_series_references() {
     assert_eq!(d.series[0].values, vec![Some(1.0), Some(2.0), Some(4.0)]);
     assert_eq!(d.series[0].name, "Sum of X");
     assert_eq!(d.categories, vec!["a", "b", "d"]);
+    *wb.names_mut() = vec![
+        gridcraft_model::DefinedName {
+            name: "Amounts".into(),
+            scope: None,
+            formula: "Sheet1!$B$1:$B$2,Sheet1!$B$4".into(),
+            comment: String::new(),
+            hidden: false,
+        },
+        gridcraft_model::DefinedName {
+            name: "Labels".into(),
+            scope: None,
+            formula: "Sheet1!$A$1:$A$2,Sheet1!$A$4".into(),
+            comment: String::new(),
+            hidden: false,
+        },
+    ];
+    c.series[0].categories = Some("Labels".into());
+    c.series[0].values = "Amounts".into();
+    assert_eq!(resolve(&wb, 0, &c), d, "a named union plots the same areas in the same order");
     // Deeply nested parentheses from a file are bounded, not a crash.
     c.series[0].values = format!("{}Sheet1!$B$1,Sheet1!$B$2{}", "(".repeat(5000), ")".repeat(5000));
     let _ = resolve(&wb, 0, &c);
+}
+
+#[test]
+fn named_category_blocks_keep_their_levels_and_scope() {
+    let mut wb = Workbook::new();
+    let mut data = gridcraft_model::Sheet::new(" Sales ");
+    for (r, (outer, inner, value)) in [("North", "a", 1.0), ("South", "b", 2.0)].iter().enumerate() {
+        data.set_value(CellRef::new(r as u32, 0), Value::from(*outer));
+        data.set_value(CellRef::new(r as u32, 1), Value::from(*inner));
+        data.set_value(CellRef::new(r as u32, 2), Value::Number(*value));
+    }
+    wb.sheets.push(Arc::new(data));
+    *wb.names_mut() = vec![
+        gridcraft_model::DefinedName { name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false },
+        gridcraft_model::DefinedName { name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false },
+    ];
+    for innermost in [false, true] {
+        let mut direct = chart(ChartKind::ColumnClustered);
+        direct.series = vec![Series {
+            name: Some("\"Sales\"".into()),
+            categories: Some("' Sales '!$A$1:$B$2".into()),
+            values: "' Sales '!$C$1:$C$2".into(),
+            innermost_categories: innermost,
+            ..Series::default()
+        }];
+        let expected = resolve(&wb, 0, &direct);
+        let mut named = direct;
+        named.series[0].categories = Some("' Sales '!Groups".into());
+        named.series[0].values = "' Sales '!Amounts".into();
+        assert_eq!(resolve(&wb, 0, &named), expected);
+    }
 }
 
 #[test]
@@ -1743,6 +2167,37 @@ fn box_whisker_draws_each_series_quartile_method() {
     assert!((heights[0] / heights[1] - 1.4).abs() < 0.001);
 }
 
+#[test]
+fn parenthesized_name_titles_follow_cells_while_literal_titles_stay_literal() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("Before"));
+    wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "Title".into(),
+        scope: None,
+        formula: "$A$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series { values: "{1}".into(), ..Series::default() }];
+    for (title, expected) in [
+        ("(Title)", "Before"),
+        ("((Title))", "Before"),
+        ("\"(Title)\"", "(Title)"),
+        ("(Missing)", "(Missing)"),
+        ("A1", "A1"),
+        ("\"Title\"", "Title"),
+        ("=\"(Title)\"", "(Title)"),
+    ] {
+        c.series[0].name = Some(title.into());
+        assert_eq!(resolve(&wb, 0, &c).series[0].name, expected, "{title}");
+    }
+    c.series[0].name = Some("(Title)".into());
+    let before = resolve(&wb, 0, &c);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("After"));
+    assert_ne!(resolve(&wb, 0, &c).series[0].name, before.series[0].name);
+}
+
 /// Defined-name series titles on sheets with apostrophes resolve properly.
 #[test]
 fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
@@ -1756,7 +2211,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
         s.set_value(CellRef::new(1, 0), Value::Number(4.0));
         s.set_value(CellRef::new(2, 0), Value::Number(9.0));
     }
-    wb.names.push(gridcraft_model::DefinedName {
+    wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Title".into(),
         scope: Some(0),
         formula: "'Bob''s'!$A$1".into(),
@@ -1794,7 +2249,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_a_bang_resolves() {
         s.set_value(CellRef::new(1, 0), Value::Number(4.0));
         s.set_value(CellRef::new(2, 0), Value::Number(9.0));
     }
-    wb.names.push(gridcraft_model::DefinedName {
+    wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Title".into(),
         scope: Some(0),
         formula: "'a!b'!$A$1".into(),
@@ -1954,13 +2409,13 @@ fn volatile_defined_names_are_followed() {
     };
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().name = "Bob's".into();
-    wb.names.push(name("FreshClock", None, "NOW()"));
-    wb.names.push(name("Later", None, "FreshClock+1"));
-    wb.names.push(name("Dice", Some(0), "RANDBETWEEN(1,6)"));
-    wb.names.push(name("Rates", None, "'Bob''s'!$A$1:$A$3"));
-    wb.names.push(name("Loop", None, "Loop+1"));
-    wb.names.push(name("Spin", None, "Spin+NOW()"));
-    wb.names.push(name("Roll", None, "LAMBDA(n,n*RAND())"));
+    wb.names_mut().push(name("FreshClock", None, "NOW()"));
+    wb.names_mut().push(name("Later", None, "FreshClock+1"));
+    wb.names_mut().push(name("Dice", Some(0), "RANDBETWEEN(1,6)"));
+    wb.names_mut().push(name("Rates", None, "'Bob''s'!$A$1:$A$3"));
+    wb.names_mut().push(name("Loop", None, "Loop+1"));
+    wb.names_mut().push(name("Spin", None, "Spin+NOW()"));
+    wb.names_mut().push(name("Roll", None, "LAMBDA(n,n*RAND())"));
     // A workbook-scoped name, a name used inside another, and a sheet-scoped one, bare or qualified.
     assert!(has_volatile_series(&wb, 0, &with("=FreshClock")));
     assert!(has_volatile_series(&wb, 0, &with("=SUM(Later, 1)")));
@@ -1978,7 +2433,7 @@ fn volatile_defined_names_are_followed() {
     assert!(!has_volatile_series(&wb, 0, &many));
     // Names nested deeper than the limit are not known to be stable.
     for i in 0..10 {
-        wb.names.push(name(&format!("Deep{i}"), None, &format!("Deep{}", i + 1)));
+        wb.names_mut().push(name(&format!("Deep{i}"), None, &format!("Deep{}", i + 1)));
     }
     assert!(has_volatile_series(&wb, 0, &with("=Deep0")));
     // A name that refers to cells, a name inside a string and a name of another scope are stable.
@@ -1988,6 +2443,90 @@ fn volatile_defined_names_are_followed() {
     wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
     assert!(!has_volatile_series(&wb, 1, &with("=Dice")));
     assert!(has_volatile_series(&wb, 1, &with("=FreshClock")));
+    wb.names_mut().push(name("FreshClock", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=FreshClock")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!FreshClock")));
+    wb.names_mut().push(name("Tick", None, "42"));
+    wb.names_mut().push(name("Tick?", None, "NOW()"));
+    wb.names_mut().push(name("Tick?", Some(1), "42"));
+    assert!(!has_volatile_series(&wb, 1, &with("=Tick?")));
+    assert!(has_volatile_series(&wb, 1, &with("=[0]!Tick?")));
+}
+
+/// A defined name reached through `INDIRECT("Name")` or written with a `?` is followed too: a
+/// formula that calls a volatile name that way must not be taken for stable.
+#[test]
+fn volatile_names_are_followed_through_literal_indirect_and_question_marks() {
+    let name = |name: &str, formula: &str| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: None,
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    let mut wb = Workbook::new();
+    wb.names.push(name("Clock", "OFFSET($B$11,0,0,1,RANDBETWEEN(1,12))"));
+    wb.names.push(name("Today?", "TODAY()"));
+    wb.names.push(name("Rates", "Sheet1!$A$1:$A$3"));
+    let volatile = |f: &str| formula_is_volatile(&wb, 0, f);
+    assert!(volatile("=INDIRECT(\"Clock\")"));
+    assert!(volatile("=B2:M2*(indirect( \"Sheet1!Clock\" )>0)"));
+    assert!(volatile("=SUM(INDIRECT(\"Rates\"), INDIRECT(\"Clock\"))"));
+    assert!(volatile("=B2:M2*(Today?>0)"));
+    assert!(volatile("=INDIRECT(\"Today?\")"));
+    assert!(volatile("=_xlfn.INDIRECT(\"Clock\")"));
+    assert!(volatile("=INDIRECT(\"Clo\" & \"ck\")"));
+    assert!(volatile("=INDIRECT(A1)"));
+    assert!(volatile("=SUM(INDIRECT(\"Rates\"), _xlfn.INDIRECT(A1))"));
+    // A stable name, no name, and text that is not an INDIRECT call remain cacheable.
+    assert!(!volatile("=INDIRECT(\"Rates\")"));
+    assert!(!volatile("=_xlfn.INDIRECT(\"Rates\", TRUE)"));
+    assert!(!volatile("=INDIRECT(\"B2:M2\")"));
+    assert!(!volatile("=IF(A1=\"Clock\",B2:M2,B3:M3)"));
+    assert!(!volatile("=MYINDIRECT(\"Clock\")"));
+    assert!(!volatile("=\"INDIRECT(A1)\""));
+}
+
+/// A computed `INDIRECT` target reaches volatility only through a defined name, so it is stable
+/// while no name of the workbook is volatile, and an unclosed quote is text, not an INDIRECT call.
+#[test]
+fn computed_indirect_is_volatile_only_when_a_name_is() {
+    let name = |name: &str, formula: &str| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: None,
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    let mut wb = Workbook::new();
+    wb.names.push(name("Picked", "INDIRECT(Sheet1!$Z$1)"));
+    wb.names.push(name("Rates", "Sheet1!$A$1:$A$3"));
+    let volatile = |wb: &Workbook, f: &str| formula_is_volatile(wb, 0, f);
+    assert!(!volatile(&wb, "=Picked"));
+    assert!(!volatile(&wb, "=INDIRECT(A1)"));
+    assert!(!volatile(&wb, "=INDIRECT(\"Clo\" & \"ck\")"));
+    assert!(!volatile(&wb, "=INDIRECT(\"Rates\")"));
+    let mut clocked = wb.clone();
+    clocked.names.push(name("Clock", "NOW()"));
+    assert!(volatile(&clocked, "=Picked"));
+    assert!(volatile(&clocked, "=INDIRECT(A1)"));
+    assert!(!volatile(&clocked, "=Rates"));
+    // A name that cannot be followed to its end is not shown stable either.
+    for i in 0..10 {
+        wb.names.push(name(&format!("Deep{i}"), &format!("Deep{}", i + 1)));
+    }
+    assert!(volatile(&wb, "=INDIRECT(A1)"));
+}
+
+/// A literal series name read from a file is bare text: its apostrophe is no unclosed quote.
+#[test]
+fn a_series_name_with_an_apostrophe_is_not_volatile() {
+    let wb = Workbook::new();
+    let mut c = chart(ChartKind::Line);
+    c.series.push(Series { name: Some("Bob's sales".into()), values: "Sheet1!$B$2:$B$9".into(), ..Series::default() });
+    assert!(!has_volatile_series(&wb, 0, &c));
+    assert!(!formula_is_volatile(&wb, 0, "Bob's sales"));
+    assert!(formula_is_volatile(&wb, 0, "Bob's sales & NOW()"));
 }
 
 /// Explicit Excel chart styles should affect default series colours,

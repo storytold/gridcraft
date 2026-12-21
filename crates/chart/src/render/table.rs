@@ -1,7 +1,7 @@
 //! The chart data table uses the same primitives as the plot, including in print/PDF output.
 
-use super::frame::{Bx, CatAxis, level_groups, wrap_labels};
-use super::legend::{Swatch, cat_label, draw_swatch};
+use super::frame::{Bx, CatAxis, Labels, level_groups, wrap_labels};
+use super::legend::{Swatch, draw_swatch};
 use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, TEXT, VAlign};
 
 pub(super) struct Layout {
@@ -17,13 +17,13 @@ pub(super) struct Layout {
 /// Most lines a category header wraps to in a data table (Excel's real tables go to five).
 const MAX_HEADER_LINES: usize = 5;
 
-/// The category headers' text.
-fn headers_of(data: &ChartData, columns: usize) -> Vec<String> {
+/// The category headers: `data`'s category labels, then empty columns.
+fn headers_of(data: &ChartData, columns: usize) -> Labels<'_> {
     let n = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
-    (0..columns).map(|j| if j < n { cat_label(data, j) } else { String::new() }).collect()
+    Labels::Cats { data, cats: n.min(columns), slots: columns, tail: "" }
 }
 
-pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: &'a [String], outer: &'a [Vec<String>]) -> CatAxis<'a> {
+pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: Labels<'a>, outer: &'a [&'a [String]]) -> CatAxis<'a> {
     match layout {
         Some(t) => CatAxis::Table(labels, t.stub),
         None => CatAxis::Labels(labels, outer),
@@ -31,8 +31,8 @@ pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: &'a [String], o
 }
 
 /// Reserve at most half the available height. A table that cannot fit is explicitly labelled
-/// instead of dropping rows or allocating a series × point-sized matrix.
-/// `margins` are the widths the axes' labels take on the plot's left and right.
+/// instead of dropping rows or allocating a series × point-sized matrix. `margins` are the widths
+/// the axes' labels take on the plot's left and right.
 pub(super) fn reserve(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: Bx, columns: usize, margins: (f32, f32)) -> (Bx, Option<Layout>) {
     if chart.data_table.is_none() || !chart.supports_data_table() {
         return (area, None);
@@ -49,7 +49,7 @@ pub(super) fn reserve(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: 
     let mut cat_lines = if columns == 0 || columns > 128 {
         1
     } else {
-        wrap_labels(ctx, &headers_of(data, columns), LABEL_SIZE, column - 4.0, MAX_HEADER_LINES)
+        wrap_labels(ctx, headers_of(data, columns), LABEL_SIZE, column - 4.0, MAX_HEADER_LINES)
             .map_or(1, |w| w.iter().map(Vec::len).max().unwrap_or(1))
     };
     // Wrapped headers that would push the table past its share of the height go back to one line
@@ -90,11 +90,11 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
     }
     let first_header = top + (layout.headers - 1) as f32 * layout.row_height;
     let labels = headers_of(data, layout.columns);
-    let wrapped = if layout.cat_lines > 1 { wrap_labels(ctx, &labels, LABEL_SIZE, cw - 4.0, layout.cat_lines) } else { None };
-    for (j, text) in labels.iter().enumerate() {
+    let wrapped = if layout.cat_lines > 1 { wrap_labels(ctx, labels, LABEL_SIZE, cw - 4.0, layout.cat_lines) } else { None };
+    for j in 0..layout.columns {
         let lines = match &wrapped {
             Some(w) => w[j].clone(),
-            None => vec![ctx.fit(text, LABEL_SIZE, cw - 4.0)],
+            None => vec![ctx.fit(&labels.get(j), LABEL_SIZE, cw - 4.0)],
         };
         // Centred in the header block, whatever number of lines this one has.
         let block = layout.cat_lines as f32 * layout.row_height;

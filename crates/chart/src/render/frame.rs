@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+
+use super::legend::cat_label;
 use super::{AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
 
 #[derive(Clone, Copy, Debug)]
@@ -70,12 +73,53 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
 
 // ---------------------------------------------------------------- axes frame
 
+/// The labels of a category axis, one per slot. Only the labels the axis measures or draws are
+/// built, so a long series does not format or copy a label for every category.
+#[derive(Clone, Copy)]
+pub(super) enum Labels<'a> {
+    /// A list of labels (histogram bins, sorted Pareto categories, box-and-whisker series).
+    List(&'a [String]),
+    /// `slots` slots: `data`'s category labels for the first `cats`, then `tail` (empty after a
+    /// trendline forecast, "Total" for a waterfall's added total column).
+    Cats { data: &'a ChartData, cats: usize, slots: usize, tail: &'a str },
+}
+
+impl<'a> Labels<'a> {
+    /// The first `n` category labels of `data`.
+    pub(super) fn cats(data: &'a ChartData, n: usize) -> Self {
+        Labels::Cats { data, cats: n, slots: n, tail: "" }
+    }
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Labels::List(l) => l.len(),
+            Labels::Cats { slots, .. } => *slots,
+        }
+    }
+    /// Label of slot `j`.
+    pub(super) fn get(&self, j: usize) -> Cow<'a, str> {
+        match *self {
+            Labels::List(l) => Cow::Borrowed(l.get(j).map_or("", String::as_str)),
+            Labels::Cats { data, cats, tail, .. } => {
+                if j < cats {
+                    cat_label(data, j)
+                } else {
+                    Cow::Borrowed(tail)
+                }
+            }
+        }
+    }
+    /// Widest of the first 2,000 labels at `size`.
+    pub(super) fn widest(&self, ctx: &Ctx, size: f32) -> f32 {
+        (0..self.len().min(2000)).map(|j| ctx.tw(&self.get(j), size)).fold(0.0f32, f32::max)
+    }
+}
+
 pub(super) enum CatAxis<'a> {
     /// Category labels and, for a multi-level axis, the outer levels (nearest the labels first;
-    /// one entry per category, non-empty where a group starts).
-    Labels(&'a [String], &'a [Vec<String>]),
+    /// one entry per category, non-empty where a group starts; a missing entry counts as empty).
+    Labels(Labels<'a>, &'a [&'a [String]]),
     /// A data table supplies the labels below a vertical chart. Its stub must clear the plot.
-    Table(&'a [String], f32),
+    Table(Labels<'a>, f32),
     Numeric(Scale, &'a Fmt),
 }
 
@@ -105,13 +149,14 @@ const MAX_WRAPPED_CATEGORIES: usize = 200;
 
 /// Each label as the lines it wraps to at spaces within `maxw`; `None` when every label fits on
 /// one line already, or when one can't wrap into `max_lines` (a word wider than the slot).
-pub(super) fn wrap_labels(ctx: &Ctx, labels: &[String], size: f32, maxw: f32, max_lines: usize) -> Option<Vec<Vec<String>>> {
-    if labels.is_empty() || labels.len() > MAX_WRAPPED_CATEGORIES || maxw <= 0.0 || labels.iter().all(|t| ctx.tw(t, size) <= maxw) {
+pub(super) fn wrap_labels(ctx: &Ctx, labels: Labels, size: f32, maxw: f32, max_lines: usize) -> Option<Vec<Vec<String>>> {
+    let n = labels.len();
+    if n == 0 || n > MAX_WRAPPED_CATEGORIES || maxw <= 0.0 || (0..n).all(|j| ctx.tw(&labels.get(j), size) <= maxw) {
         return None;
     }
-    labels
-        .iter()
-        .map(|t| {
+    (0..n)
+        .map(|j| {
+            let t = labels.get(j);
             let mut lines: Vec<String> = Vec::new();
             for word in t.split_whitespace() {
                 if ctx.tw(word, size) > maxw {
@@ -136,7 +181,7 @@ pub(super) fn wrap_labels(ctx: &Ctx, labels: &[String], size: f32, maxw: f32, ma
 
 /// Category labels under a vertical plot: wrapped onto their lines when they wrap, else on one
 /// line each, every `k`th one when they don't all fit.
-fn draw_category_labels(ctx: &mut Ctx, plot: Bx, l: &[String], wrapped: Option<&[Vec<String>]>, ls: f32) {
+fn draw_category_labels(ctx: &mut Ctx, plot: Bx, l: Labels, wrapped: Option<&[Vec<String>]>, ls: f32) {
     let n = l.len().max(1);
     let cw = plot.w / n as f32;
     let lh = ls * 1.4;
@@ -149,10 +194,10 @@ fn draw_category_labels(ctx: &mut Ctx, plot: Bx, l: &[String], wrapped: Option<&
         }
         return;
     }
-    let lw = l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+    let lw = l.widest(ctx, ls);
     let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
-    for (j, t) in l.iter().enumerate().step_by(k) {
-        let t = ctx.fit(t, ls, cw * k as f32 - 2.0);
+    for j in (0..l.len()).step_by(k) {
+        let t = ctx.fit(&l.get(j), ls, cw * k as f32 - 2.0);
         ctx.text(plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, ls, TEXT, (HAlign::Center, VAlign::Top));
     }
 }
@@ -182,7 +227,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         // Category labels too wide for their slot wrap at spaces, as in Excel, when every one fits
         // in a few lines; otherwise some are left out, as before.
         let wrapped = match &cat {
-            CatAxis::Labels(l, _) => wrap_labels(ctx, l, ls, (area.w - left - right) / l.len().max(1) as f32 - 2.0, MAX_LABEL_LINES),
+            CatAxis::Labels(l, _) => wrap_labels(ctx, *l, ls, (area.w - left - right) / l.len().max(1) as f32 - 2.0, MAX_LABEL_LINES),
             _ => None,
         };
         let rows = wrapped.as_ref().map_or(1, |w| w.iter().map(Vec::len).max().unwrap_or(1));
@@ -255,12 +300,12 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         }
         plot
     } else {
-        let (labels, outer): (Vec<String>, &[Vec<String>]) = match cat {
-            CatAxis::Labels(l, o) => (l.to_vec(), o),
-            CatAxis::Table(l, _) => (l.to_vec(), &[]),
-            CatAxis::Numeric(..) => (vec![], &[]),
+        let (labels, outer): (Labels, &[&[String]]) = match cat {
+            CatAxis::Labels(l, o) => (l, o),
+            CatAxis::Table(l, _) => (l, &[]),
+            CatAxis::Numeric(..) => (Labels::List(&[]), &[]),
         };
-        let lw = (labels.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.35);
+        let lw = (labels.widest(ctx, ls) + 6.0).min(area.w * 0.35);
         // Outer levels stand in columns left of the labels, each as wide as its longest name.
         let level_w: Vec<f32> =
             outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
@@ -289,8 +334,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let n = labels.len().max(1);
         let ch = plot.h / n as f32;
         let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
-        for (j, t) in labels.iter().enumerate().step_by(k) {
-            let t = ctx.fit(t, ls, lw - 6.0);
+        for j in (0..labels.len()).step_by(k) {
+            let t = ctx.fit(&labels.get(j), ls, lw - 6.0);
             ctx.text(plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, ls, TEXT, (HAlign::Right, VAlign::Middle));
         }
         // Outer levels: a group's name centred beside its categories, separators at the
