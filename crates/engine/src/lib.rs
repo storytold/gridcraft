@@ -1262,7 +1262,14 @@ impl Session {
             && (!g.closed || g.recorded_end.is_some())
         {
             let end = if g.closed { g.recorded_end } else { None };
-            rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc);
+            rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc, g.closed);
+        }
+        // A group retained after its document closed cannot revert workbook effects: the host may
+        // have kept or saved that workbook, and a reattached document is independent work. Its
+        // Data Model snapshot was restored above, and only those reverted model steps were cut
+        // from the recording; leave the document and its workbook steps alone.
+        if g.closed {
+            return Ok(());
         }
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {

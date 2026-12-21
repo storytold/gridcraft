@@ -141,10 +141,12 @@ impl Recorder {
     /// Takes back the steps recorded in the document with uid `doc` since `mark` (an undo group
     /// on it was rolled back, so playing them back would make edits it no longer has). Steps in
     /// other documents stay: their edits do too. Steps the buffer dropped stay counted.
-    /// What a step ran ([`Recorder::ran`]) goes with its step, and stays with a kept one under its
-    /// new index. A mark from another recording (the recording started again inside the group)
-    /// means every step of this one came after it.
-    pub(crate) fn cut_back(&mut self, (generation, seq): (u64, u64), end: Option<(u64, u64)>, doc: u64) {
+    /// When `model_steps_only` is set, the group was rolled back after its document closed: only
+    /// its Data Model commands were actually reverted; its workbook steps survived close in the
+    /// host's workbook and remain recorded. What a step ran ([`Recorder::ran`]) goes with its
+    /// step, and stays with a kept one under its new index. A mark from another recording (the
+    /// recording started again inside the group) means every step of this one came after it.
+    pub(crate) fn cut_back(&mut self, (generation, seq): (u64, u64), end: Option<(u64, u64)>, doc: u64, model_steps_only: bool) {
         let from = if generation == self.generation { seq } else { 0 };
         let to = match end {
             None => u64::MAX,
@@ -153,7 +155,9 @@ impl Recorder {
             // current recording are an independent successor and must not be removed.
             Some(_) => 0,
         };
-        let gone = |i: usize, step: &RecordedStep| step.doc == doc && self.seqs.get(i).is_some_and(|&n| n >= from && n < to);
+        let gone = |i: usize, step: &RecordedStep| {
+            step.doc == doc && self.seqs.get(i).is_some_and(|&n| n >= from && n < to) && (!model_steps_only || step.id.starts_with("dataModel."))
+        };
         if !self.steps.iter().enumerate().any(|(i, s)| gone(i, s)) {
             return;
         }
