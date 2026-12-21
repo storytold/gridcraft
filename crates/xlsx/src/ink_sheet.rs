@@ -790,6 +790,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     wb.ink_textures = textures;
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
+    let live_keys = used.clone();
     let (_, max_trace_rows) = crate::write::ink_record_limits();
     // Every promoted picture becomes an Ink shape, and the writer emits one trace row per shape
     // (minting a fresh key when the picture's key is already held). Reserve those output rows
@@ -857,7 +858,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             continue;
         }
         let mut kept = Vec::with_capacity(sheet.images.len());
-        for image in std::mem::take(&mut sheet.images) {
+        for mut image in std::mem::take(&mut sheet.images) {
             let key = fallback_key(&image.alt);
             let trace = key.as_deref().and_then(|k| traces.get(k));
             let (Some(key), Some(trace)) = (key, trace) else {
@@ -875,7 +876,22 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, deferred_cost)?;
+                let mut deferred_key = key.clone();
+                if live_keys.contains(&key) {
+                    // A pre-existing live stroke owns this key; give the refused picture its own key so
+                    // its trace and extras survive a save and reopen under its rewritten alt text.
+                    let fresh =
+                        fresh_shape_key(&mut used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
+                    if let Some(trace) = traces.remove(&key) {
+                        traces.insert(fresh.clone(), trace);
+                    }
+                    if let Some(extras) = ink.remove(&key) {
+                        ink.insert(fresh.clone(), extras);
+                    }
+                    image.alt = fallback_descr(&fresh);
+                    deferred_key = fresh;
+                }
+                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
                 if too_many_output && !over_serialized {
                     over_serialized = true;
                     outcome.warnings.push(format!(
