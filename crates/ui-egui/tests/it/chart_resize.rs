@@ -211,3 +211,24 @@ fn right_clicking_a_chart_opens_its_menu_not_the_cells() {
     right_click(&mut h, cell, vec2(0.0, 0.0));
     assert!(h.state().grid.context_menu.is_some() && h.state().grid.object_menu.is_none());
 }
+
+#[test]
+fn an_outside_click_closes_the_chart_menu_with_a_child_menu_open() {
+    let (mut h, id) = fixture();
+    let inside = corner(&h, id) - vec2(100.0, 80.0);
+    right_click(&mut h, inside, vec2(0.0, 0.0));
+    assert!(h.state().grid.object_menu.is_some());
+    h.get_by_label("Change Chart Type").click();
+    h.run_steps(3);
+    let outside = {
+        let app = h.state();
+        let sh = app.session.doc().unwrap().wb.active().unwrap();
+        Geo::new(sh, app.grid.rect.unwrap(), app.view().scroll).cell_rect(sh, CellRef::parse("A10").unwrap()).center()
+    };
+    h.input_mut().events.push(Event::PointerMoved(outside));
+    h.input_mut().events.push(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.input_mut().events.push(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert!(h.state().grid.object_menu.is_none(), "the root object menu closes on an outside press/release");
+}

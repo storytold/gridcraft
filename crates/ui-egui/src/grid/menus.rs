@@ -229,16 +229,11 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     // nearest physical pixel, which can put the pointer just outside it: that press opened the
     // menu, so it doesn't count as a click elsewhere.
     let opened_now = app.grid.context_menu_frame == ui.ctx().cumulative_frame_nr();
-    if close
-        || crate::framework::escape_pressed(ui.ctx())
-        || (!opened_now
-            && ui.input(|i| i.pointer.any_pressed())
-            && !egui::Popup::is_any_open(ui.ctx())
-            && !resp.response.contains_pointer()
-            && !resp.response.hovered()
-            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
-    {
+    let outside = !opened_now && outside_press(ui, &resp.response);
+    let pending = pending_outside_dismiss(ui, ui.id().with("context_menu_outside"), outside);
+    if close || crate::framework::escape_pressed(ui.ctx()) || pending {
         app.grid.context_menu = None;
+        ui.ctx().data_mut(|d| d.remove::<u64>(ui.id().with("context_menu_outside")));
     }
 }
 
@@ -459,16 +454,32 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             }
         });
     });
-    if close
-        || crate::framework::escape_pressed(ui.ctx())
-        || (ui.input(|i| i.pointer.any_pressed())
-            && !egui::Popup::is_any_open(ui.ctx())
-            && !resp.response.contains_pointer()
-            && !resp.response.hovered()
-            && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
-    {
+    let outside = outside_press(ui, &resp.response);
+    let pending = pending_outside_dismiss(ui, ui.id().with("object_menu_outside"), outside);
+    if close || crate::framework::escape_pressed(ui.ctx()) || pending {
         app.grid.object_menu = None;
+        ui.ctx().data_mut(|d| d.remove::<u64>(ui.id().with("object_menu_outside")));
     }
+}
+
+/// A press outside `response` (not over it and not merely hovered).
+fn outside_press(ui: &egui::Ui, response: &egui::Response) -> bool {
+    ui.input(|i| i.pointer.any_pressed()) && !response.contains_pointer() && !response.hovered() && i_press_outside(ui, response)
+}
+
+fn i_press_outside(ui: &egui::Ui, response: &egui::Response) -> bool {
+    ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !response.rect.contains(p))
+}
+
+/// A press outside a menu may only close it on release: egui can close a child popup on the
+/// press, which used to make the release miss this menu entirely.
+fn pending_outside_dismiss(ui: &egui::Ui, key: egui::Id, outside: bool) -> bool {
+    let frame = ui.ctx().cumulative_frame_nr();
+    if outside {
+        ui.ctx().data_mut(|d| d.insert_temp(key, frame));
+    }
+    let pending = ui.ctx().data(|d| d.get_temp::<u64>(key)).is_some_and(|pressed| pressed < frame);
+    pending && ui.input(|i| i.pointer.any_released())
 }
 
 /// The warning button beside an active cell holding a number stored as text, as in Excel: its
