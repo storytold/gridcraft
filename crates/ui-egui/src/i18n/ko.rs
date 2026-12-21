@@ -674,6 +674,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "연한 빨강 채우기",
         "Red Text" => "빨강 텍스트",
         "Red Border" => "빨강 테두리",
+        // The filter menu.
+        "Sort Ascending" => "오름차순 정렬",
+        "Sort Descending" => "내림차순 정렬",
+        "Search" => "검색",
+        "(Select All)" => "(모두 선택)",
+        "(Select All Search Results)" => "(검색 결과 모두 선택)",
+        "(Blanks)" => "(필드 값 없음)",
+        "Clear Filter" => "필터 지우기",
+        "Apply" => "적용",
         _ => return None,
     })
 }

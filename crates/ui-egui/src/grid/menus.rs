@@ -3,6 +3,21 @@ use super::geo::Geo;
 use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 
+/// What a filter list entry shows. The blanks' own entry is the engine's English `(Blanks)`, shown in
+/// the interface language; a value is shown as it is, but quoted when it reads as the translated
+/// blanks' entry, as the engine quotes a value that reads `(Blanks)`, so the two stay apart.
+fn filter_choice_label(label: &str, blanks_entry: bool, lang: crate::i18n::Language) -> std::borrow::Cow<'_, str> {
+    if blanks_entry {
+        return lang.tr(label).into();
+    }
+    let blanks = lang.tr("(Blanks)");
+    let mut inner = label;
+    while let Some(unquoted) = inner.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
+        inner = unquoted;
+    }
+    if blanks != "(Blanks)" && inner.eq_ignore_ascii_case(blanks) { format!("'{label}'").into() } else { label.into() }
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -37,25 +52,26 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let enter = !on_button && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut close = false;
     let area = egui::Area::new(egui::Id::unique("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
+    let lang = crate::i18n::current(ui.ctx());
     let response = area.show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(230.0);
-            let ascending = ui.button("↑  Sort Ascending");
+            let ascending = ui.button(format!("↑  {}", lang.tr("Sort Ascending")));
             if ascending.clicked() {
                 let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
                 close = true;
             }
-            let descending = ui.button("↓  Sort Descending");
+            let descending = ui.button(format!("↓  {}", lang.tr("Sort Descending")));
             if descending.clicked() {
                 let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col)}));
                 close = true;
             }
             ui.separator();
-            ui.label(egui::RichText::new("Filter").strong());
+            ui.label(egui::RichText::new(lang.tr("Filter")).strong());
             let mut checks = app.grid.filter_checks.clone().unwrap_or_else(|| gridcraft_engine::cmd::data::filter_choices(&wb, si, col));
             // A search narrows the list; Select All and Apply then only cover the matches.
             let mut search = app.grid.filter_search.clone();
-            let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search").desired_width(f32::INFINITY));
+            let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text(lang.tr("Search")).desired_width(f32::INFINITY));
             if !was_open {
                 field.request_focus();
             }
@@ -63,7 +79,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
             let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
             let mut all_new = all;
-            let label = if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" };
+            let label = lang.tr(if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" });
             if ui.checkbox(&mut all_new, label).changed() {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
                     c.checked = all_new;
@@ -73,7 +89,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             // worked over the values themselves (#432).
             egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    ui.checkbox(&mut c.checked, c.label.as_str());
+                    let shown = filter_choice_label(&c.label, c.value.is_none(), lang);
+                    ui.checkbox(&mut c.checked, shown.as_ref());
                 }
             });
             app.grid.filter_checks = Some(checks.clone());
@@ -88,14 +105,14 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 .collect();
             ui.separator();
             ui.horizontal(|ui| {
-                let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
+                let clear = ui.button(lang.tr("Clear Filter"));
                 if clear.clicked() {
                     let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
                     close = true;
                 }
                 // Nothing checked would hide every row, so Enter (unlike a click on Apply) does nothing then.
                 let any = visible_checks.iter().any(|c| c.checked);
-                let apply = ui.button("Apply");
+                let apply = ui.button(lang.tr("Apply"));
                 app.grid.filter_buttons = vec![ascending.id, descending.id, clear.id, apply.id];
                 if apply.clicked() || (enter && any) {
                     let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);

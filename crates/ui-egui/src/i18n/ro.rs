@@ -1237,6 +1237,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentilă",
         "Formula" => "Formulă",
         "More Rules…" => "Mai multe reguli…",
+        // The filter menu.
+        "Sort Ascending" => "Sortare ascendentă",
+        "Sort Descending" => "Sortare descendentă",
+        "Search" => "Căutare",
+        "(Select All)" => "(Selectare totală)",
+        "(Select All Search Results)" => "(Selectați toate rezultatele căutării)",
+        "(Blanks)" => "(Necompletate)",
+        "Apply" => "Aplicare",
         _ => return None,
     })
 }

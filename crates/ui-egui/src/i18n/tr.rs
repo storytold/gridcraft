@@ -637,6 +637,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Açık Kırmızı Dolgu",
         "Red Text" => "Kırmızı Metin",
         "Red Border" => "Kırmızı Kenarlık",
+        // The filter menu.
+        "Sort Ascending" => "Artan Sırada Sırala",
+        "Sort Descending" => "Azalan Sırada Sırala",
+        "Search" => "Ara",
+        "(Select All)" => "(Tümünü Seç)",
+        "(Select All Search Results)" => "(Tüm Arama Sonuçlarını Seç)",
+        "(Blanks)" => "(Boş)",
+        "Clear Filter" => "Filtreyi Temizle",
+        "Apply" => "Uygula",
         _ => return None,
     })
 }

@@ -904,7 +904,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell Styles" => "Cell Styles",
         "Change Chart Type" => "Змінити тип діаграми",
         "Check Accessibility" => "Check Accessibility",
-        "Clear Filter" => "Clear Filter",
+        "Clear Filter" => "Очистити фільтр",
         "Column or Bar" => "Column or Bar",
         "Comments pane" => "Comments pane",
         "Convert the last ink stroke to a shape" => "Convert the last ink stroke to a shape",
@@ -1179,6 +1179,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Перцентиль",
         "Formula" => "Формула",
         "More Rules…" => "Більше правил…",
+        // The filter menu.
+        "Sort Ascending" => "Сортування за зростанням",
+        "Sort Descending" => "Сортування за спаданням",
+        "Search" => "Пошук",
+        "(Select All)" => "(Виділити все)",
+        "(Select All Search Results)" => "(Виділити всі результати пошуку)",
+        "(Blanks)" => "(Пусті)",
+        "Apply" => "Застосувати",
         _ => return None,
     })
 }

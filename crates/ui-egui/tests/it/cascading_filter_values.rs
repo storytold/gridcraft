@@ -393,3 +393,21 @@ fn clear_filter_button_uses_the_interface_language_and_works_from_the_keyboard()
         assert_eq!(hidden(&h), [false, false, true, false], "clearing Job keeps Company filtered");
     }
 }
+
+#[test]
+fn a_value_that_reads_as_the_translated_blanks_entry_is_told_apart() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Job", "Id"], ["(Vazias)", 1], [null, 2], ["Beta", 3]]})).unwrap();
+    session.execute("data.filterBy", json!({"column": "A", "values": ["Beta"]})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = common::os_harness(session, egui::os::OperatingSystem::Windows);
+    h.state_mut().run("app.language.set", json!({"code": "pt-BR"})).unwrap();
+    h.run_steps(2);
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    let checkbox = egui::accesskit::Role::CheckBox;
+    // Portuguese names the blanks' entry (Vazias): a cell holding that text is quoted, as one holding
+    // (Blanks) is in English.
+    assert_eq!(h.query_all_by_role_and_label(checkbox, "(Vazias)").count(), 1, "one entry reads as the blanks'");
+    assert!(h.query_by_role_and_label(checkbox, "'(Vazias)'").is_some(), "the cell that holds (Vazias)");
+}

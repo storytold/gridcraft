@@ -667,6 +667,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Svetlo crvena ispuna",
         "Red Text" => "Crveni tekst",
         "Red Border" => "Crveni okvir",
+        // The filter menu.
+        "Sort Ascending" => "Sortiraj rastuće",
+        "Sort Descending" => "Sortiraj opadajuće",
+        "Search" => "Pretraga",
+        "(Select All)" => "(Izaberi sve)",
+        "(Select All Search Results)" => "(Izaberi sve rezultate pretrage)",
+        "(Blanks)" => "(Prazno)",
+        "Clear Filter" => "Obriši filter",
+        "Apply" => "Primeni",
         _ => return None,
     })
 }
