@@ -47,6 +47,25 @@ fn rotated_shape_preserves_thai_shaping() {
     assert!(page.contains("/UF") && page.contains("0 -1 1 0"), "Thai shape text uses the embedded font and rotation: {page}");
 }
 
+#[test]
+fn unicode_pdf_page_range_keeps_supplied_font_and_whole_job_page_number() {
+    let mut session = paged_book();
+    session.execute("cell.set", json!({"cell": "B1", "input": "กข"})).unwrap();
+    session.execute("cell.set", json!({"cell": "B11", "input": "ไทย"})).unwrap();
+    session.execute("home.fontName", json!({"range": "B1:B11", "name": "GridCraftTestNarrow"})).unwrap();
+    let font = crate::io::base64_encode(&narrow_test_ttf(0x0E01));
+    let params = json!({"from": 2, "to": 2, "pdfFonts": [{"base64": font}]});
+    for command in ["file.exportPdf", "file.print"] {
+        let response = session.execute(command, params.clone()).unwrap();
+        let pdf = crate::io::base64_decode(response["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(response["pages"], 1);
+        assert!(contains(&pdf, "(Page 2 of 5) Tj"), "{command}: the footer uses whole-job numbering");
+        assert!(contains(&pdf, "/FontFile2"), "{command}: selected page uses the supplied font");
+        assert!(has_actual_text(&pdf, "ไทย"), "{command}: selected page keeps its source text");
+        assert!(!has_actual_text(&pdf, "กข"), "{command}: skipped page is not rendered");
+    }
+}
+
 fn minimal_test_ttf() -> Vec<u8> {
     let mut head = vec![0; 54];
     head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());

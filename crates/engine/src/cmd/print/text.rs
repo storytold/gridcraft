@@ -329,7 +329,7 @@ fn text_for_print(
         let font = &placement.look.style.font;
         let digit = shaped_width(catalog, &font.name, font.bold, font.italic, "0", size)?.max(0.1);
         let max_chars = (avail / digit).floor().max(1.0) as usize;
-        return Ok(gridcraft_numfmt::format_general_fit(*n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255))));
+        return Ok(gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255))));
     }
     // The look's code, which a conditional format can override (#1163), formatted once by the caller.
     Ok(with_fill_space(formatted.text, formatted.fill))
