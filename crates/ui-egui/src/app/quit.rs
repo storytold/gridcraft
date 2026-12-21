@@ -58,6 +58,18 @@ impl SheetApp {
                 self.bring_forward = true;
             }
             None => {
+                // A pane can become dirty while the quit is asking about workbooks; check again
+                // before the close that cannot be taken back.
+                if let Some(window) = self.parked_window_with_script_draft() {
+                    self.enter_window(window);
+                    self.show_window(window);
+                    self.alert("Save or discard the Office Scripts draft before quitting.".into());
+                    return;
+                }
+                if self.office_scripts.dirty {
+                    self.alert("Save or discard the Office Scripts draft before quitting.".into());
+                    return;
+                }
                 self.allow_close = true;
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
@@ -220,6 +232,7 @@ impl SheetApp {
     pub fn request_quit(&mut self, ctx: &egui::Context) {
         if let Some(window) = self.parked_window_with_script_draft() {
             self.enter_window(window);
+            self.show_window(window);
             self.alert("Save or discard the Office Scripts draft before quitting.".into());
             return;
         }

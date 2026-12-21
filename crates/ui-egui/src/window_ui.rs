@@ -197,12 +197,12 @@ impl SheetApp {
 
     /// Whether this window or any parked window holds an unsaved Office Scripts draft.
     pub(crate) fn has_script_draft(&self) -> bool {
-        self.office_scripts.dirty || self.parked.values().any(|w| w.office_scripts.dirty)
+        self.office_scripts.dirty || self.parked.iter().any(|(id, w)| self.session.window(*id).is_some() && w.office_scripts.dirty)
     }
 
     /// The first parked window with an unsaved Office Scripts draft.
     pub(crate) fn parked_window_with_script_draft(&self) -> Option<u64> {
-        self.parked.iter().filter(|(_, w)| w.office_scripts.dirty).map(|(id, _)| *id).min()
+        self.parked.iter().filter(|(id, w)| self.session.window(**id).is_some() && w.office_scripts.dirty).map(|(id, _)| *id).min()
     }
 }
 
