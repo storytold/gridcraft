@@ -54,7 +54,7 @@ pub trait OfficeHost {
     /// cancel a timed-out request and free its slot.
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let _ = (key, script);
-        reply(Err("this host can't run scripts in add-in pages".into()), crate::now_ms());
+        reply(Err("this host can't run scripts in add-in pages".into()), crate::monotonic_ms());
         None
     }
     /// The caller of [`Self::eval`] gave up: the request's router entry goes.
@@ -121,7 +121,7 @@ impl EvalRouter {
     /// there, or `None` (and `reply` has its error) when too many are waiting.
     pub fn start(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<(u64, String)> {
         if self.waiting.len() >= MAX_EVALS {
-            reply(Err("too many scripts are waiting for add-in pages".into()), crate::now_ms());
+            reply(Err("too many scripts are waiting for add-in pages".into()), crate::monotonic_ms());
             return None;
         }
         self.next = self.next.wrapping_add(1);
@@ -134,7 +134,7 @@ impl EvalRouter {
     pub fn cancel(&mut self, id: u64) {
         if let Some(i) = self.waiting.iter().position(|(n, _, _)| *n == id) {
             let (_, _, reply) = self.waiting.remove(i);
-            reply(Err("the caller stopped waiting before the answer".into()), crate::now_ms());
+            reply(Err("the caller stopped waiting before the answer".into()), crate::monotonic_ms());
         }
     }
     /// Answers the calls whose answers are among `messages` (from the page they were sent to),
@@ -159,7 +159,7 @@ impl EvalRouter {
         let (gone, keep): (Vec<_>, Vec<_>) = self.waiting.drain(..).partition(|(_, k, _)| k == key);
         self.waiting = keep;
         for (_, _, reply) in gone {
-            reply(Err(why.to_string()), crate::now_ms());
+            reply(Err(why.to_string()), crate::monotonic_ms());
         }
     }
     /// Calls still waiting.
@@ -292,14 +292,14 @@ pub fn run_function(app: &mut SheetApp, plugin: String, url: String, function: S
     }
     app.office.next_call = app.office.next_call.wrapping_add(1);
     let id = app.office.next_call;
-    app.office.calls.push(FunctionCall { id, key: k, plugin, function, control, asked_ms: crate::now_ms(), sent_ms: None });
+    app.office.calls.push(FunctionCall { id, key: k, plugin, function, control, asked_ms: crate::monotonic_ms(), sent_ms: None });
     send_calls(app);
 }
 
 /// Hands waiting function calls to the pages that are ready.
 fn send_calls(app: &mut SheetApp) {
     let Some(host) = app.services.office.as_mut() else { return };
-    let now = crate::now_ms();
+    let now = crate::monotonic_ms();
     for c in
         app.office.calls.iter_mut().filter(|c| c.sent_ms.is_none() && app.office.ready.contains(&c.key) && now - c.asked_ms <= FUNCTION_TIMEOUT_MS)
     {
@@ -432,7 +432,7 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
     app.office.evals.pending.push(PendingEval {
         token,
         reply,
-        deadline_ms: crate::now_ms() + timeout_ms,
+        deadline_ms: crate::monotonic_ms() + timeout_ms,
         host: host_id.map(|id| (key.to_string(), id)),
     });
 }
@@ -539,7 +539,7 @@ pub fn pump(app: &mut SheetApp) {
     }
     selection_events(app);
     if !app.office.calls.is_empty() {
-        expire_calls(app, crate::now_ms());
+        expire_calls(app, crate::monotonic_ms());
     }
 }
 

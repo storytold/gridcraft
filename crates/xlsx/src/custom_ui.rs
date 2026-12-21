@@ -21,7 +21,8 @@ pub fn is_v14(bytes: &[u8]) -> bool {
     // Read the root element's namespace declarations with the XML parser: a prefixed
     // declaration, single quotes or whitespace around `=` all mean the same thing, while the
     // URI inside a button attribute must not select the part.
-    let mut reader = quick_xml::Reader::from_reader(bytes);
+    let bytes = xml::to_utf8(bytes);
+    let mut reader = quick_xml::Reader::from_reader(bytes.as_ref());
     let mut buf = Vec::new();
     while let Ok(event) = reader.read_event_into(&mut buf) {
         match event {
