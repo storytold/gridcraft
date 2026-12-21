@@ -407,9 +407,14 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (fsn, fcs) = (f64::from(sn), f64::from(cs));
         [fcs * m[0] - fsn * m[2], fcs * m[1] - fsn * m[3], fsn * m[0] + fcs * m[2], fsn * m[1] + fcs * m[3]]
     };
-    // The configured outline colour, when both the colour and the copies exist: the hollow
-    // front styling below applies only while these copies will draw.
-    let outline = fm.text_outline.and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
+    // The configured outline colour, or the effective WordArt one Excel's 3-D letters need: a
+    // classic Text Effect WordArt stores no run outline and still draws a navy outline. The hollow
+    // front styling below applies only while this outline draws.
+    let outline = fm
+        .text_outline
+        .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
+        .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
+    let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -454,16 +459,20 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
         // directions by half the outline width, under the filled text.
         if let Some((oc, ow)) = &outline {
-            let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
-            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
+            let width = (*ow * b.scale).clamp(0.25, 20.0);
+            if hollow {
+                // A stroke, not eight filled copies: the letters keep an open interior.
+                pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, (*oc, width), &l.text, l.direction);
+            } else {
+                let d = width / 2.0;
+                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                    pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
+                }
             }
         }
-        // A 3-D WordArt's letters are hollow only while the outline copies draw them: the front
-        // text is then the card colour inside those copies, as Excel paints a:noFill run text.
-        // Without an outline — and for every other shape — the configured colour keeps the text
-        // visible instead of disappearing into the card.
-        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
+        // A 3-D WordArt's letters are hollow only while the outline draws them: the front text is
+        // then the card colour inside those copies, as Excel paints a:noFill run text. Without an
+        // outline — and for every other shape — the configured colour keeps the text visible.
         // With no card there is nothing opaque to put inside the hollow letters: leave their
         // interior unpainted so the cell behind shows through, as Excel's a:noFill run text does.
         let front = if hollow { card_front } else { Some(color) };
