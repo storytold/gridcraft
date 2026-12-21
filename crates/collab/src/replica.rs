@@ -1531,7 +1531,7 @@ impl Replica {
     /// them (sync step 1). Eviction must not hide the missing clocks from the repair loop.
     pub fn has_gaps(&self) -> bool {
         let have = self.doc.transact().state_vector();
-        !self.held.is_empty() || self.repair.iter().any(|(c, clock)| *clock > have.get(c))
+        self.doc.transact().has_missing_updates() || !self.held.is_empty() || self.repair.iter().any(|(c, clock)| *clock > have.get(c))
     }
 
     /// Whether remote changes (or an undo) are waiting for [`Replica::refresh`].
