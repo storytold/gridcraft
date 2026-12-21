@@ -125,9 +125,9 @@ fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
     fold.extend_from_slice(&arc_from(*fold.last().expect("fold arc"), wd32, h_r, 270.0, -180.0, 16)[1..]);
     fold.push([x3, ry2]);
     let mut paths = polygon(outline);
-    paths.push(Path { points: fold, closed: false, hole: false });
-    paths.push(Path { points: vec![[x2, y2], [x2, ly3]], closed: false, hole: false });
-    paths.push(Path { points: vec![[x3, y1], [x3, ry2]], closed: false, hole: false });
+    paths.push(Path { points: fold, closed: false, hole: false, shade: 1.0 });
+    paths.push(Path { points: vec![[x2, y2], [x2, ly3]], closed: false, hole: false, shade: 1.0 });
+    paths.push(Path { points: vec![[x3, y1], [x3, ry2]], closed: false, hole: false, shade: 1.0 });
     paths
 }
 
@@ -207,7 +207,7 @@ fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
     if curved {
         return ellipse_ribbon(w, h, flip_y);
     }
-    let mut paths = vec![Path { points: normalised(&RIBBON, w, h, flip_y), closed: true, hole: false }];
+    let mut paths = vec![Path { points: normalised(&RIBBON, w, h, flip_y), closed: true, hole: false, shade: 1.0 }];
     {
         // The preset's four interior fold strokes, mirrored with the down variant.
         for segment in [
@@ -216,7 +216,7 @@ fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
             [[0.28125, 0.166], [0.28125, 0.833]],
             [[0.71875, 0.166], [0.71875, 0.833]],
         ] {
-            paths.push(Path { points: normalised(&segment, w, h, flip_y), closed: false, hole: false });
+            paths.push(Path { points: normalised(&segment, w, h, flip_y), closed: false, hole: false, shade: 1.0 });
         }
     }
     paths
@@ -333,10 +333,10 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
     let top_roll = vec![[3.0 * ch2, ch], [right - ch, ch]];
     let bottom_roll = vec![[3.0 * ch2, y4], [right - ch, y4]];
     vec![
-        Path { points: outer, closed: true, hole: false },
-        Path { points: curl, closed: true, hole: false },
-        Path { points: top_roll, closed: false, hole: false },
-        Path { points: bottom_roll, closed: false, hole: false },
+        Path { points: outer, closed: true, hole: false, shade: 1.0 },
+        Path { points: curl, closed: true, hole: false, shade: 1.0 },
+        Path { points: top_roll, closed: false, hole: false, shade: 1.0 },
+        Path { points: bottom_roll, closed: false, hole: false, shade: 1.0 },
     ]
 }
 
@@ -344,7 +344,7 @@ fn vertical_scroll(w: f32, h: f32) -> Vec<Path> {
 fn horizontal_scroll(w: f32, h: f32) -> Vec<Path> {
     vertical_scroll(h, w)
         .into_iter()
-        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [y, x]).collect(), closed: path.closed, hole: path.hole })
+        .map(|path| Path { points: path.points.into_iter().map(|[x, y]| [y, x]).collect(), closed: path.closed, hole: path.hole, shade: path.shade })
         .collect()
 }
 

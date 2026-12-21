@@ -1060,6 +1060,11 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
+fn shaded(color: Color32, shade: f32) -> Color32 {
+    let f = |c: u8| (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(f(color.r()), f(color.g()), f(color.b()), color.a())
+}
+
 /// Fills one preset's outline minus its holes, as a single mesh.
 ///
 /// `contours` is the outline first and then the contours cut out of it — the order
@@ -1105,7 +1110,8 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
                 if fill != Color32::TRANSPARENT && !path.hole {
                     let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
                     contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
-                    fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), fill);
+                    let tint = if path.shade < 1.0 { shaded(fill, path.shade) } else { fill };
+                    fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), tint);
                 }
                 if !body_unstroked {
                     p.add(PathShape::closed_line(pts, stroke));

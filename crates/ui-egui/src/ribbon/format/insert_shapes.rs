@@ -157,6 +157,7 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
             continue;
         }
         let outline = egui::epaint::PathShape { points, closed: true, fill: Color32::TRANSPARENT, stroke: stroke.into() };
+        let tint = if path.shade < 1.0 { shaded(fill, path.shade) } else { fill };
         let holes = gridcraft_shapes::holes(&paths, i);
         if path.hole {
             // Already cut out of the contour before it: only its boundary shows.
@@ -164,15 +165,20 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
         } else if holes.is_empty() {
             // A closed concave preset must be ear-clipped, not handed to epaint's convex path fill.
             let contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
-            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);
+            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), tint);
             ui.painter().add(egui::Shape::Path(outline));
         } else {
             let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));
-            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);
+            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), tint);
             ui.painter().add(egui::Shape::Path(outline));
         }
     }
+}
+
+fn shaded(color: egui::Color32, shade: f32) -> egui::Color32 {
+    let f = |c: u8| (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgba_unmultiplied(f(color.r()), f(color.g()), f(color.b()), color.a())
 }
 
 /// The More arrow under the preview tiles; it opens the full preset gallery.

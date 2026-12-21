@@ -11,17 +11,17 @@ use crate::{Path, ShapePreset};
 
 /// A closed path from a point list.
 fn closed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: false }
+    Path { points, closed: true, hole: false, shade: 1.0 }
 }
 
 /// A closed contour cut out of the filled contour before it (`donut`, `frame`, `noSmoking`).
 fn holed(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: true, hole: true }
+    Path { points, closed: true, hole: true, shade: 1.0 }
 }
 
 /// A stroked (unfilled) path from a point list.
 fn open(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: false, hole: false }
+    Path { points, closed: false, hole: false, shade: 1.0 }
 }
 
 fn clamp_paths(mut paths: Vec<Path>, w: f32, h: f32) -> Vec<Path> {
@@ -325,16 +325,18 @@ fn can(w: f32, h: f32) -> Vec<Path> {
     let top = arc_points(w / 2.0, ry, w / 2.0, ry, 0.0, -PI, 16);
     points.extend_from_slice(&top[1..]);
     points.pop(); // repeats the starting point
-    vec![closed(points), closed(ellipse_points(w / 2.0, ry, w / 2.0, ry, 32))]
+    let mut top = closed(ellipse_points(w / 2.0, ry, w / 2.0, ry, 32));
+    top.shade = 0.8;
+    vec![closed(points), top]
 }
 
 fn cube(w: f32, h: f32) -> Vec<Path> {
     let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    vec![
-        closed(vec![[0.0, d], [w - d, d], [w - d, h], [0.0, h]]),
-        closed(vec![[0.0, d], [d, 0.0], [w, 0.0], [w - d, d]]),
-        closed(vec![[w - d, d], [w, 0.0], [w, h - d], [w - d, h]]),
-    ]
+    let mut top = closed(vec![[0.0, d], [d, 0.0], [w, 0.0], [w - d, d]]);
+    let mut side = closed(vec![[w - d, d], [w, 0.0], [w, h - d], [w - d, h]]);
+    top.shade = 0.85;
+    side.shade = 0.7;
+    vec![closed(vec![[0.0, d], [w - d, d], [w - d, h], [0.0, h]]), top, side]
 }
 
 fn bevel(w: f32, h: f32) -> Vec<Path> {
@@ -366,12 +368,13 @@ fn smiley_face(w: f32, h: f32) -> Vec<Path> {
     let eye_rx = 0.07 * ss;
     let eye_ry = 0.11 * ss;
     let face = polygon(ellipse_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 40));
-    vec![
-        face[0].clone(),
-        closed(ellipse_points(0.32 * w, 0.35 * h, eye_rx, eye_ry, 16)),
-        closed(ellipse_points(0.68 * w, 0.35 * h, eye_rx, eye_ry, 16)),
-        open(arc_points(0.5 * w, 0.5 * h, 0.28 * w, 0.30 * h, 0.35, PI - 0.35, 16)),
-    ]
+    let mut eye_l = closed(ellipse_points(0.32 * w, 0.35 * h, eye_rx, eye_ry, 16));
+    let mut eye_r = closed(ellipse_points(0.68 * w, 0.35 * h, eye_rx, eye_ry, 16));
+    let mut mouth = open(arc_points(0.5 * w, 0.5 * h, 0.28 * w, 0.30 * h, 0.35, PI - 0.35, 16));
+    eye_l.shade = 0.75;
+    eye_r.shade = 0.75;
+    mouth.shade = 0.75;
+    vec![face[0].clone(), eye_l, eye_r, mouth]
 }
 
 fn donut(w: f32, h: f32) -> Vec<Path> {
@@ -398,7 +401,9 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
 
 fn folded_corner(w: f32, h: f32) -> Vec<Path> {
     let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    vec![closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]), closed(vec![[w - d, 0.0], [w, d], [w - d, d]])]
+    let mut fold = closed(vec![[w - d, 0.0], [w, d], [w - d, d]]);
+    fold.shade = 0.8;
+    vec![closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]), fold]
 }
 
 /// Normalised brace "{" points: strokes from the top-right end to the bottom-right end, with the
@@ -454,8 +459,11 @@ fn funnel(w: f32, h: f32) -> Vec<Path> {
 // ---------------------------------------------------------------------------------------------
 
 fn button(w: f32, h: f32, mut glyphs: Vec<Path>) -> Vec<Path> {
-    // Native action-button backgrounds have square corners.
+    // Native action-button backgrounds have square corners; their glyphs use `darkenLess`.
     let mut paths = polygon(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
+    for glyph in &mut glyphs {
+        glyph.shade = 0.75;
+    }
     paths.append(&mut glyphs);
     paths
 }
@@ -735,6 +743,13 @@ mod tests {
             let signature = format!("{:?}", path(preset, 100.0, 100.0));
             assert!(signatures.insert(signature), "{} duplicates another action/chart shape", preset.xml_name());
         }
+    }
+
+    #[test]
+    fn action_button_glyphs_darken_their_details() {
+        let paths = path(ShapePreset::ActionButtonBackPrevious, 100.0, 100.0);
+        assert_eq!(paths[0].shade, 1.0, "the button face keeps the shape fill");
+        assert!(paths[1].shade < 1.0, "the glyph is a darker detail contour");
     }
 
     #[test]

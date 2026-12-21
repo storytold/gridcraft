@@ -50,6 +50,9 @@ pub struct Path {
     pub closed: bool,
     /// `true` for a closed contour that subtracts from the outline before it.
     pub hole: bool,
+    /// Fill brightness: `1.0` is the shape's fill, lower values darken a detail contour (the
+    /// native `darkenLess` glyphs and folds).
+    pub shade: f32,
 }
 
 /// The indices of the contours cut out of `paths[outline]`: the run of `hole` contours after it.

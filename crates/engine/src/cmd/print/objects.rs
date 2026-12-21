@@ -381,6 +381,11 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
     }
 }
 
+fn shade_rgb(c: [u8; 3], shade: f32) -> [u8; 3] {
+    let f = |v: u8| (f32::from(v) * shade).round().clamp(0.0, 255.0) as u8;
+    [f(c[0]), f(c[1]), f(c[2])]
+}
+
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
     let fill = rgb_of(shp.fill, wb);
     let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, (0.75 * b.k).max(0.25)));
@@ -410,13 +415,14 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 continue; // cut out of the outline before it, which strokes it
             }
             let body_unstroked = i == 0 && gridcraft_shapes::borderless_callout(preset);
+            let path_fill = fill.map(|color| shade_rgb(color, path.shade));
             if holes.is_empty() {
-                pg.polygon(&turned[i], fill, if body_unstroked { None } else { line });
+                pg.polygon(&turned[i], path_fill, if body_unstroked { None } else { line });
             } else {
                 // One even-odd path: the inner contour leaves the page beneath the shape visible.
                 let mut contours: Vec<&[[f32; 2]]> = vec![turned[i].as_slice()];
                 contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
-                pg.compound(&contours, fill, line);
+                pg.compound(&contours, path_fill, line);
             }
         }
         // An open-path preset with `kind: Arrow` (an imported connector, or insert.shape's

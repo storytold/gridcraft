@@ -23,7 +23,7 @@ fn open(mut points: Vec<[f32; 2]>) -> Vec<Path> {
     if points.len() == 1 {
         points.push(points[0]);
     }
-    vec![Path { points, closed: false, hole: false }]
+    vec![Path { points, closed: false, hole: false, shade: 1.0 }]
 }
 
 /// Appends a cubic Bézier from `p0` (already present) to `p3`, excluding `p0`.

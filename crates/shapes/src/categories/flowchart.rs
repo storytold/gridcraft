@@ -46,11 +46,11 @@ fn line_to(points: &mut Vec<[f32; 2]>, x: f32, y: f32) {
 }
 
 fn closed(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: true, hole: false }]
+    vec![Path { points, closed: true, hole: false, shade: 1.0 }]
 }
 
 fn open(points: Vec<[f32; 2]>) -> Path {
-    Path { points, closed: false, hole: false }
+    Path { points, closed: false, hole: false, shade: 1.0 }
 }
 
 /// A closed polygon, dropping repeated vertices.
@@ -70,7 +70,7 @@ fn ellipse(w: f32, h: f32) -> Path {
             [cx + rx * angle.cos(), cy + ry * angle.sin()]
         })
         .collect();
-    Path { points, closed: true, hole: false }
+    Path { points, closed: true, hole: false, shade: 1.0 }
 }
 
 /// A rectangle with elliptical left and right ends, like `flowChartTerminator`.
@@ -134,9 +134,9 @@ fn multidocument(w: f32, h: f32) -> Vec<Path> {
     line_to(&mut back, sx(20000.0), sy(1815.0));
 
     vec![
-        Path { points: front, closed: true, hole: false },
-        Path { points: middle, closed: true, hole: false },
-        Path { points: back, closed: true, hole: false },
+        Path { points: front, closed: true, hole: false, shade: 1.0 },
+        Path { points: middle, closed: true, hole: false, shade: 1.0 },
+        Path { points: back, closed: true, hole: false, shade: 1.0 },
     ]
 }
 
@@ -180,7 +180,7 @@ fn magnetic_disk(w: f32, h: f32) -> Vec<Path> {
     let mut rim = vec![[w, ry]];
     push_arc(&mut rim, rx, ry, rx, ry, 0.0, PI);
 
-    vec![Path { points: body, closed: true, hole: false }, open(rim)]
+    vec![Path { points: body, closed: true, hole: false, shade: 1.0 }, open(rim)]
 }
 
 /// `flowChartMagneticDrum`: a drum lying on its side.

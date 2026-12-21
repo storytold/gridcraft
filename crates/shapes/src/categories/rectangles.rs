@@ -39,7 +39,7 @@ fn line_to(points: &mut Vec<[f32; 2]>, x: f32, y: f32) {
 }
 
 fn closed(points: Vec<[f32; 2]>) -> Vec<Path> {
-    vec![Path { points, closed: true, hole: false }]
+    vec![Path { points, closed: true, hole: false, shade: 1.0 }]
 }
 
 /// A closed polygon, dropping repeated vertices that a zero adjustment produces.
