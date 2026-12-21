@@ -491,7 +491,7 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         }
     };
     let mut along = 0.0f32;
-    let mut prev_end: Option<(Pos2, u32, u32)> = None;
+    let mut prev_end: Option<(Pos2, u32, u32, egui::Vec2, f32, egui::Vec2)> = None;
     for i in 0..pts.len() - 1 {
         let (p0, p1) = (pts[i], pts[i + 1]);
         let seg = p1 - p0;
@@ -517,14 +517,40 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         mesh.vertices.push(egui::epaint::Vertex { pos: r0, uv: egui::pos2(u0, across_repeats), color: tint });
         mesh.vertices.push(egui::epaint::Vertex { pos: l1, uv: egui::pos2(u1, 0.0), color: tint });
         mesh.vertices.push(egui::epaint::Vertex { pos: r1, uv: egui::pos2(u1, across_repeats), color: tint });
-        if let Some((prev_pos, prev_l, prev_r)) = prev_end
+        if let Some((prev_pos, prev_l, prev_r, prev_n, prev_h, prev_dir)) = prev_end
             && (prev_pos - p0).length() <= 1e-4
         {
-            push_tri(&mut mesh, prev_l, base, base + 1);
-            push_tri(&mut mesh, prev_l, base + 1, prev_r);
+            let dot = prev_dir.dot(dir);
+            let cross = prev_dir.x * dir.y - prev_dir.y * dir.x;
+            if dot < -0.2 {
+                // Near reversal: pinch the join to the path, preserving both terminal widths.
+                for idx in [prev_l, prev_r, base, base + 1] {
+                    mesh.vertices[idx as usize].pos = p0;
+                }
+            } else if cross.abs() > 1e-4 && 1.0 + dot > 1e-4 {
+                let h = (prev_h + half0) * 0.5;
+                let m = (prev_n + normal) / (1.0 + dot) * h;
+                let inner = if cross > 0.0 { p0 + m } else { p0 - m };
+                let (idx_inner_prev, idx_outer_prev, idx_inner_next, idx_outer_next) =
+                    if cross > 0.0 { (prev_l, prev_r, base, base + 1) } else { (prev_r, prev_l, base + 1, base) };
+                mesh.vertices[idx_inner_prev as usize].pos = inner;
+                mesh.vertices[idx_inner_next as usize].pos = inner;
+                push_tri(&mut mesh, idx_inner_prev, idx_outer_prev, idx_outer_next);
+            }
         }
-        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
-        prev_end = Some((p1, base + 2, base + 3));
+        push_tri(&mut mesh, base, base + 1, base + 2);
+        push_tri(&mut mesh, base + 2, base + 1, base + 3);
+        prev_end = Some((p1, base + 2, base + 3, normal, half1, dir));
+    }
+    // Shared join vertices may move after a triangle was appended; settle every winding now.
+    let mut t = 0;
+    while t + 2 < mesh.indices.len() {
+        let (a, b, c) = (mesh.indices[t] as usize, mesh.indices[t + 1] as usize, mesh.indices[t + 2] as usize);
+        let area = triangle_area2(mesh.vertices[a].pos, mesh.vertices[b].pos, mesh.vertices[c].pos);
+        if area < -1e-4 {
+            mesh.indices.swap(t + 1, t + 2);
+        }
+        t += 3;
     }
     mesh
 }
@@ -532,6 +558,20 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
 fn triangle_area2(a: Pos2, b: Pos2, c: Pos2) -> f32 {
     let (ab, ac) = (b - a, c - a);
     ab.x * ac.y - ab.y * ac.x
+}
+
+#[cfg(test)]
+fn point_in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let (ab, bc, ca) = (triangle_area2(a, b, p), triangle_area2(b, c, p), triangle_area2(c, a, p));
+    (ab > 0.0 && bc > 0.0 && ca > 0.0) || (ab < 0.0 && bc < 0.0 && ca < 0.0)
+}
+
+#[cfg(test)]
+fn triangle_cover(m: &egui::Mesh, p: Pos2) -> usize {
+    m.indices
+        .chunks(3)
+        .filter(|t| point_in_triangle(p, m.vertices[t[0] as usize].pos, m.vertices[t[1] as usize].pos, m.vertices[t[2] as usize].pos))
+        .count()
 }
 
 /// What a click in the imported-texture part of a pen dropdown asks for.
@@ -1154,20 +1194,19 @@ mod tests {
             1.0,
             5.0,
         );
-        let mut middle_visible = false;
-        for (k, tri) in m.indices.chunks(3).enumerate() {
+        assert_eq!(triangle_cover(&m, egui::pos2(103.0, 120.0)), 1, "the middle segment is covered once");
+        for tri in m.indices.chunks(3) {
             let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
             let (a, b) = (p[1] - p[0], p[2] - p[0]);
             let area = a.x * b.y - a.y * b.x;
             assert!(area >= -1e-3, "a bevel triangle folds: {area}");
-            if (k == 2 || k == 3) && area > 0.5 {
-                middle_visible = true;
-            }
         }
-        assert!(middle_visible, "the middle segment keeps a visible triangle");
         let tail = m.vertices.len();
         let width = (m.vertices[tail - 2].pos - m.vertices[tail - 1].pos).length();
         assert!((width - 16.0).abs() < 1e-3, "the final cross-section keeps its width: {width}");
+        let right_angle =
+            stroke_mesh(&[egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(10.0, 10.0)], 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
+        assert_eq!(triangle_cover(&right_angle, egui::pos2(10.5, 0.5)), 1, "the bevel does not overlap the next segment");
     }
 
     /// The upload admission check measures the decoded size it will retain.
