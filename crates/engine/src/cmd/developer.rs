@@ -195,7 +195,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
 /// requests run are one step of `id` (their own undo and journal entries are dropped), and a
 /// failure takes them back.
 fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) -> Result<Json> {
-    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
+    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let settings_before = super::office::backup_settings(s, plugin);
     let tokens_before = super::office::token_store_snapshot();
     let journal_len = s.journal.len();
@@ -204,12 +204,13 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
     let r = call_macros(plugin, method, params, &mut |m, p| host_call(s, plugin, m, p));
     s.journal_paused = paused_before;
     s.truncate_journal(journal_len);
-    if let Some((uid, wb, sel, undo_len, redo)) = before
+    if let Some((uid, wb, saved, sel, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);
         if r.is_err() {
             d.wb = wb;
+            d.saved = saved;
             d.selection = sel;
             d.redo = redo;
             d.calc.rebuild(&d.wb);

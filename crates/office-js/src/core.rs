@@ -264,10 +264,10 @@ impl Ctx {
         for i in 0..p.len() {
             if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
                 if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
-                    let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
+                    let proxy_epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                     let mut current = name.clone();
                     for (from, to, id) in &self.sheet_renames {
-                        if *id >= epoch && from.eq_ignore_ascii_case(&current) {
+                        if *id >= proxy_epoch && from.eq_ignore_ascii_case(&current) {
                             current = to.clone();
                         }
                     }
@@ -276,6 +276,11 @@ impl Ctx {
                     {
                         args[0] = json!(current);
                     }
+                }
+                // The reply may still need renames made after this load was queued, not the
+                // ones already applied to the wire path: start the cache replay at this epoch.
+                if let Some(obj) = p[i].as_object_mut() {
+                    obj.insert("epoch".into(), json!(epoch));
                 }
                 continue;
             }
@@ -473,10 +478,15 @@ impl Ctx {
             .iter()
             .enumerate()
             .filter_map(|(i, action)| {
-                if action.get("_rename").is_some() {
+                let raw = action.get("_path_raw").and_then(Json::as_array)?;
+                if let Some(id) = action.get("_rename").and_then(Json::as_u64) {
+                    if renamed_worksheet(raw).is_some() {
+                        let path = self.with_current_names_before(raw, id);
+                        return Some((i, path.clone(), path));
+                    }
                     return None;
                 }
-                action.get("_path_raw").and_then(Json::as_array).map(|raw| (i, self.with_current_names(raw), self.pending_path(raw)))
+                Some((i, self.with_current_names(raw), self.pending_path(raw)))
             })
             .collect();
         for (i, path, _) in &updates {
@@ -610,10 +620,32 @@ impl Ctx {
         self.rewrite_names(path, true)
     }
 
-    /// Rewrites a path already normalized for the wire: worksheet names are current, so only
-    /// table renames are replayed (a worksheet rename must not run twice on its own result).
-    fn with_current_names_after_wire(&self, path: &[Json]) -> Path {
-        self.rewrite_names(path, false)
+    /// A worksheet action's wire path after renames older than its own rename only.
+    fn with_current_names_before(&self, path: &[Json], bound: u64) -> Path {
+        let mut p = path.to_vec();
+        for i in 0..p.len() {
+            if i > 0
+                && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets")
+                && p[i].get("m").and_then(Json::as_str) == Some("getItem")
+                && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string)
+            {
+                let mut current = name.clone();
+                for (from, to, id) in &self.sheet_renames {
+                    if *id < bound && from.eq_ignore_ascii_case(&current) {
+                        current = to.clone();
+                    }
+                }
+                if current != name
+                    && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
+                {
+                    args[0] = json!(current);
+                }
+                if let Some(obj) = p[i].as_object_mut() {
+                    obj.remove("epoch");
+                }
+            }
+        }
+        p
     }
 
     fn rewrite_names(&self, path: &[Json], worksheets: bool) -> Path {
@@ -806,7 +838,7 @@ impl Ctx {
         for (i, path) in pending.loads {
             // The wire path was normalized when the load was queued; replaying worksheet renames
             // here would apply them a second time. Table renames may still have happened since.
-            let path = self.with_current_names_after_wire(&path);
+            let path = self.with_current_names(&path);
             let props = results
                 .get(i)
                 .and_then(Json::as_object)
