@@ -476,12 +476,18 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         // The box (at the bottom).
         let focused = ui.memory(|m| m.has_focus(input_id));
         // Enter alone sends (consume_key would also take Shift+Enter, the new line).
+        let mut after_enter = Vec::new();
         let enter = focused
             && ui.input_mut(|i| {
                 let at = i.events.iter().position(
                     |e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift && !modifiers.alt && !modifiers.command && !modifiers.ctrl),
                 );
-                at.map(|p| i.events.remove(p)).is_some()
+                let Some(p) = at else { return false };
+                // Events after Enter belong to the next line, not the text being sent. Keep them
+                // out of this frame's TextEdit and put their text back into the draft afterwards.
+                after_enter = i.events.split_off(p + 1);
+                i.events.remove(p);
+                true
             });
         let lang = app.ui.language;
         let hint = lang.tr("Write a message…").to_string();
@@ -505,6 +511,13 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             let label = if app.chat_composer.editing.is_some() { &save } else { &send };
             if ui.add_enabled(can, egui::Button::new(label).min_size(vec2(send_w, 26.0))).clicked() || enter {
                 submit(app);
+                if enter {
+                    for e in after_enter {
+                        if let egui::Event::Text(t) = e {
+                            app.chat_composer.draft.push_str(&t);
+                        }
+                    }
+                }
                 ui.memory_mut(|m| m.request_focus(input_id));
             }
         });
