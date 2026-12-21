@@ -838,36 +838,51 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         .map(|i| {
             let row = inverse.get(i);
             let scale = scales[i];
-            let mut terms = Vec::with_capacity(k);
-            let mut normalized = 0.0_f64;
-            let mut has_nonzero_product = false;
-            let mut has_imprecise_product = false;
+            let mut terms: Vec<(f64, i32)> = Vec::with_capacity(k);
+            let mut max_exponent = i32::MIN;
+            let mut imprecise = false;
+            let Some((scale_mantissa, scale_exponent)) = split_power_of_two(scale) else {
+                return (0..k)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0) / scale)
+                    .sum();
+            };
             for j in 0..k {
                 let factor = row.and_then(|values| values.get(j)).copied().unwrap_or(0.0);
                 let cross = xty.get(j).copied().unwrap_or(0.0);
-                let product = factor * cross;
-                terms.push((factor, cross, product));
-                normalized += product;
-                if product != 0.0 {
-                    has_nonzero_product = true;
-                    has_imprecise_product |= product.abs() < f64::MIN_POSITIVE;
-                } else {
-                    has_imprecise_product |= factor != 0.0 && cross != 0.0;
+                if factor == 0.0 || cross == 0.0 {
+                    continue;
                 }
+                let (Some((factor_mantissa, factor_exponent)), Some((cross_mantissa, cross_exponent))) =
+                    (split_power_of_two(factor), split_power_of_two(cross))
+                else {
+                    imprecise = true;
+                    break;
+                };
+                let exponent = factor_exponent + cross_exponent;
+                max_exponent = max_exponent.max(exponent);
+                terms.push((factor_mantissa * cross_mantissa, exponent));
             }
-            let direct = normalized / scale;
-            let alternate: f64 = terms
-                .iter()
-                .map(|(factor, cross, product)| {
-                    let unscaled = cross / scale;
-                    if unscaled.is_finite() && (unscaled != 0.0 || *cross == 0.0) { unscaled * factor } else { product / scale }
-                })
-                .sum();
-            // Normalized accumulation first preserves cancellation for huge predictors. Use the
-            // unscaled-term order when a normalized product is subnormal (or underflowed), so
-            // subnormal responses keep their precision, unless unscaling itself erases the term.
-            let needs_alternate = !direct.is_finite() || (direct == 0.0 && !has_nonzero_product) || has_imprecise_product;
-            if needs_alternate && alternate.is_finite() && (alternate != 0.0 || direct == 0.0) { alternate } else { direct }
+            if imprecise {
+                return (0..k)
+                    .map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0) / scale)
+                    .sum();
+            }
+            if terms.is_empty() {
+                return 0.0;
+            }
+            // Align every normalized term to the largest binary exponent before summing: this
+            // preserves cancellation for huge predictors, avoids subnormal rounding of individual
+            // cross-products, and rounds only once when the final slope is unscaled.
+            let mut sum = 0.0_f64;
+            let mut compensation = 0.0_f64;
+            for (mantissa, exponent) in terms {
+                let term = scale_power_of_two(mantissa, exponent - max_exponent);
+                let adjusted = term - compensation;
+                let total = sum + adjusted;
+                compensation = (total - sum) - adjusted;
+                sum = total;
+            }
+            scale_power_of_two(sum / scale_mantissa, max_exponent - scale_exponent)
         })
         .collect();
     let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();
@@ -1377,6 +1392,49 @@ fn norm_inv(p: f64) -> f64 {
         x = next;
     }
     x
+}
+
+/// Splits a finite nonzero `f64` into a signed mantissa in `[1, 2)` and a binary exponent. Subnormal
+/// values are normalized first so callers never multiply or divide them while they remain subnormal.
+fn split_power_of_two(value: f64) -> Option<(f64, i32)> {
+    if !value.is_finite() || value == 0.0 {
+        return None;
+    }
+    let mut value = value;
+    let mut extra = 0;
+    if value.abs() < f64::MIN_POSITIVE {
+        value *= f64::from_bits(1087u64 << 52);
+        extra -= 64;
+    }
+    let bits = value.to_bits();
+    let raw = ((bits >> 52) & 0x7ff) as i32;
+    if raw == 0 || raw == 0x7ff {
+        return None;
+    }
+    let mantissa = f64::from_bits((bits & !(0x7ffu64 << 52)) | (1023u64 << 52));
+    Some((mantissa, raw - 1023 + extra))
+}
+
+/// Multiplies by `2^exponent` in exact power-of-two chunks, rounding at most once for the final
+/// subnormal result instead of losing precision in an intermediate overflow or underflow.
+fn scale_power_of_two(mut value: f64, mut exponent: i32) -> f64 {
+    let up = f64::from_bits(1535u64 << 52);
+    let down = f64::from_bits(511u64 << 52);
+    while exponent > 512 {
+        value *= up;
+        exponent -= 512;
+        if !value.is_finite() {
+            return value;
+        }
+    }
+    while exponent < -512 {
+        value *= down;
+        exponent += 512;
+        if value == 0.0 {
+            return value;
+        }
+    }
+    value * f64::from_bits(((1023 + exponent) as u64) << 52)
 }
 
 /// Whether two residuals lie strictly on the same side of zero, without multiplying them: a

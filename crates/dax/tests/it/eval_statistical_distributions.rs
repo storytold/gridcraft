@@ -80,6 +80,20 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "SubnormalCancel".into(),
+                    columns: vec![
+                        ModelColumn { name: "X1".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "X2".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(-1e4), Scalar::Decimal(-10_000.1), Scalar::Decimal(-1e-315)],
+                        vec![Scalar::Decimal(-1e4), Scalar::Decimal(-9_999.9), Scalar::Decimal(1e-315)],
+                        vec![Scalar::Decimal(1e4), Scalar::Decimal(9_999.9), Scalar::Decimal(-1e-315)],
+                        vec![Scalar::Decimal(1e4), Scalar::Decimal(10_000.1), Scalar::Decimal(1e-315)],
+                    ],
+                },
+                ModelTable {
                     name: "SubnormalYPrecision".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -367,6 +381,17 @@ mod inner {
         let table = eval_table("LINEST(SubnormalY[Y], SubnormalY[X])").expect("LINEST evaluates");
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && (slope / 2.470_328_229_206_233e-224 - 1.0).abs() < 1e-9, "subnormal-response slope = {slope}");
+    }
+
+    #[test]
+    fn linest_preserves_subnormal_slopes_through_cancellation() {
+        let table = eval_table("LINEST(SubnormalCancel[Y], SubnormalCancel[X1], SubnormalCancel[X2])").expect("LINEST evaluates");
+        let first = cell(&table, "Slope1");
+        let second = cell(&table, "Slope2");
+        assert!(
+            first.is_finite() && second.is_finite() && (first.abs() / 1e-314 - 1.0).abs() < 1e-5 && (second.abs() / 1e-314 - 1.0).abs() < 1e-5,
+            "subnormal cancellation slopes = {first}, {second}"
+        );
     }
 
     #[test]
