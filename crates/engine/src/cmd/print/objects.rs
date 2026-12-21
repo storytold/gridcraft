@@ -634,19 +634,27 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
         }
         let widest = f64::from(widest);
         let height = lines * f64::from(size) * 1.2;
-        // The renderer centres or right-aligns the line inside the anchor; start where it draws.
+        // The renderer positions text from the *unrotated* anchor rectangle, with its padding,
+        // alignment and vertical anchor; rotate that box, not the rotated AABB.
         let text_box = shp.kind == ShapeKind::TextBox;
+        let pad = 2.0;
         let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
         let left = match align {
-            gridcraft_model::ShapeTextAlign::Left => flat.0,
-            gridcraft_model::ShapeTextAlign::Center => flat.0 + (flat.2 - widest) / 2.0,
-            gridcraft_model::ShapeTextAlign::Right => flat.0 + flat.2 - widest,
+            gridcraft_model::ShapeTextAlign::Left => r.0 + pad,
+            gridcraft_model::ShapeTextAlign::Center => r.0 + (r.2 - widest) / 2.0,
+            gridcraft_model::ShapeTextAlign::Right => r.0 + r.2 - pad - widest,
+        };
+        let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
+        let top = match anchor {
+            gridcraft_model::ShapeTextAnchor::Top => r.1 + pad,
+            gridcraft_model::ShapeTextAnchor::Middle => r.1 + (r.3 - height) / 2.0,
+            gridcraft_model::ShapeTextAnchor::Bottom => r.1 + r.3 - pad - height,
         };
         let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
         let (sn, cs) = angle.sin_cos();
-        let (cx, cy) = (flat.0 + flat.2 / 2.0, flat.1 + flat.3 / 2.0);
+        let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
         let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
-        let corners = [[left, flat.1], [left + widest, flat.1], [left + widest, flat.1 + height], [left, flat.1 + height]];
+        let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
         for [px, py] in corners {
             // The drawn text is camera-projected, then shape-rotated.
             let [qx, qy] = match camera {
