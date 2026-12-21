@@ -161,6 +161,8 @@ fn rebase_path(path: &mut Path, to: &str, from: &str) {
 pub struct Pending {
     loads: Vec<(usize, Path)>,
     sets: Vec<(usize, Path, String, u64, Json)>,
+    /// The pre-normalization path of each set, keyed by queue index.
+    set_raw: HashMap<usize, Path>,
     /// How many actions the batch carried; the host answers one result per action.
     actions: usize,
     /// The context's write generation when the batch was taken. A write queued afterwards is
@@ -172,11 +174,21 @@ pub struct Pending {
     sheet_renames: Vec<u64>,
 }
 
+struct SheetMove {
+    old_path: Path,
+    new_path: Path,
+    previous: HashMap<String, Map<String, Json>>,
+}
+
 #[derive(Default)]
 pub struct Ctx {
     queue: Vec<Json>,
     loads: Vec<(usize, Path)>,
     sets: Vec<(usize, Path, String, u64, Json)>,
+    /// The pre-normalization path of each queued set, keyed by queue index.
+    set_raw: HashMap<usize, Path>,
+    /// Worksheet cache moves made in the current batch, for rollback.
+    sheet_moves: HashMap<u64, SheetMove>,
     /// Per-property write generation counter, retained across syncs so an older load
     /// cannot overwrite a newer assignment taken by another sync.
     write_gen: u64,
@@ -308,6 +320,7 @@ impl Ctx {
         let at = self.queue.len();
         let mut renamed_to = None;
         let mut worksheet_rename = None;
+        let mut worksheet_new = None;
         if prop == "name"
             && let Some(old) = renamed_worksheet(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
@@ -317,6 +330,39 @@ impl Ctx {
             self.sheet_renames.push((old, new.to_string(), id));
             self.batch_sheet_renames.push(id);
             worksheet_rename = Some(id);
+            let old_key = key(path);
+            let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
+            let mut next = path.to_vec();
+            if let Some(args) = next.last_mut().and_then(|last| last.get_mut("a")).and_then(Json::as_array_mut)
+                && let Some(first) = args.get_mut(0)
+            {
+                *first = json!(new);
+            }
+            let new_key = key(&next);
+            let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
+            let moved: Vec<(String, String)> = self
+                .cache
+                .keys()
+                .filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},")))
+                .map(|k| {
+                    let to = if *k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
+                    (k.clone(), to)
+                })
+                .collect();
+            let previous: HashMap<String, Map<String, Json>> = self
+                .cache
+                .iter()
+                .filter(|(k, _)| **k == new_key || k.starts_with(&format!("{new_prefix},")))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (from, to) in &moved {
+                if let Some(entry) = self.cache.remove(from) {
+                    self.cache.entry(to.clone()).or_default().extend(entry);
+                }
+            }
+            eprintln!("insert sheet move {id} old={:?} new={:?}", key(path), key(&next));
+            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), previous });
+            worksheet_new = Some(next);
         }
         if prop == "name"
             && let Some(old) = renamed_table(path)
@@ -399,7 +445,7 @@ impl Ctx {
             });
             renamed_to = Some(new_path);
         }
-        let cache_path = renamed_to.as_deref().unwrap_or(path);
+        let cache_path = renamed_to.as_deref().or(worksheet_new.as_deref()).unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);
         let generation = self.write_gen;
         let value = match value {
@@ -412,6 +458,7 @@ impl Ctx {
         }
         self.queue.push(action);
         self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation, value.clone()));
+        self.set_raw.insert(at, raw_path.clone());
         self.latest_write.insert(format!("{}::{}", key(cache_path), prop), generation);
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
         let cache_generation = self.touch_cache(cache_path, prop);
@@ -749,6 +796,7 @@ impl Ctx {
             Pending {
                 loads: std::mem::take(&mut self.loads),
                 sets: std::mem::take(&mut self.sets),
+                set_raw: std::mem::take(&mut self.set_raw),
                 actions,
                 write_gen: self.write_gen,
                 renames,
@@ -766,6 +814,7 @@ impl Ctx {
             Failed(OfficeError),
         }
         let rename_ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
+        let sheet_ids = pending.sheet_renames.clone();
         let answer = match results(reply) {
             Ok(r) if r.len() == pending.actions => Answer::Results(r),
             Ok(r) => {
@@ -778,7 +827,12 @@ impl Ctx {
             Err(e) => Answer::Failed(e),
         };
         let results = match answer {
-            Answer::Results(r) => r,
+            Answer::Results(r) => {
+                for id in &sheet_ids {
+                    self.sheet_moves.remove(id);
+                }
+                r
+            }
             Answer::Failed(e) => {
                 // The host rolled the batch back: what the assignments queued speculatively (and
                 // what earlier loads had confirmed) is no longer what the workbook holds. Newer
@@ -796,6 +850,11 @@ impl Ctx {
                         }
                     }
                 }
+                eprintln!(
+                    "rollback sheet ids {sheet_ids:?} have {:?} cache={:?}",
+                    self.sheet_moves.keys().collect::<Vec<_>>(),
+                    self.cache.keys().collect::<Vec<_>>()
+                );
                 self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
@@ -838,6 +897,25 @@ impl Ctx {
                         self.cache.remove(&k);
                     }
                 }
+                for id in &sheet_ids {
+                    if let Some(m) = self.sheet_moves.remove(id) {
+                        let old_key = key(&m.old_path);
+                        let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
+                        let new_key = key(&m.new_path);
+                        let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
+                        let keys: Vec<String> =
+                            self.cache.keys().filter(|k| **k == new_key || k.starts_with(&format!("{new_prefix},"))).cloned().collect();
+                        for k in keys {
+                            let old = if k == new_key { old_key.clone() } else { format!("{old_prefix}{}", &k[new_prefix.len()..]) };
+                            if let Some(entry) = self.cache.remove(&k) {
+                                self.cache.entry(old).or_default().extend(entry);
+                            }
+                        }
+                        for (k, entry) in m.previous {
+                            self.cache.insert(k, entry);
+                        }
+                    }
+                }
                 for rename in pending.renames.iter().rev() {
                     self.restore_moved(rename, &pending.sets);
                 }
@@ -858,9 +936,11 @@ impl Ctx {
             // write's own sync finished first; the batch's generation is the baseline.
             let load_key = key(&path);
             let overridden = |p: &str| {
-                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && key(&self.with_current_names(sp)) == load_key && *j > i)
-                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && key(&self.with_current_names(sp)) == load_key)
-                    || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
+                pending.sets.iter().any(|(j, sp, spr, _, _)| {
+                    spr == p && pending.set_raw.get(j).map_or_else(|| key(sp), |raw| key(&self.with_current_names(raw))) == load_key && *j > i
+                }) || self.sets.iter().any(|(j, sp, spr, _, _)| {
+                    spr == p && self.set_raw.get(j).map_or_else(|| key(sp), |raw| key(&self.with_current_names(raw))) == load_key
+                }) || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
             };
             let mut props = props.clone();
             props.retain(|p, _| !overridden(p));
@@ -1466,4 +1546,35 @@ fn a_fresh_table_lookup_loads_under_its_own_name_after_a_rename() {
     let old_path = c.with_current_names(&old_proxy);
     assert_eq!(c.get(&fresh_path, "name"), Some(&json!("Sales")), "the reply lands under the fresh proxy's key");
     assert_eq!(c.get(&old_path, "name"), Some(&json!("Revenue")), "the old proxy still reads the renamed table");
+}
+
+#[test]
+fn a_worksheet_rename_moves_its_cached_range_values() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let sheet = child(&sheets, method("getItem", vec![json!("Sheet1")]));
+    let range = child(&sheet, method("getRange", vec![json!("A1")]));
+    c.set(&range, "values", json!([[1]]));
+    c.set(&sheet, "name", json!("Archive"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null, null]})).unwrap();
+    let renamed = child(&sheets, method("getItem", vec![json!("Archive")]));
+    let renamed_range = child(&renamed, method("getRange", vec![json!("A1")]));
+    assert_eq!(c.get(&renamed_range, "values"), Some(&json!([[1]])), "the range cache follows the worksheet rename");
+    assert_eq!(c.get(&renamed, "name"), Some(&json!("Archive")), "the assigned name is under the new worksheet");
+}
+
+#[test]
+fn a_rejected_worksheet_rename_restores_its_cache() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let sheet = child(&sheets, method("getItem", vec![json!("Sheet1")]));
+    let range = child(&sheet, method("getRange", vec![json!("A1")]));
+    c.set(&range, "values", json!([[1]]));
+    c.set(&sheet, "name", json!("Archive"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate sheet name"}})).unwrap_err();
+    assert_eq!(c.get(&range, "values"), Some(&json!([[1]])), "the old worksheet keeps its range cache");
+    let renamed = child(&sheets, method("getItem", vec![json!("Archive")]));
+    assert!(c.get(&renamed, "values").is_none(), "nothing stays under the rejected name");
 }
