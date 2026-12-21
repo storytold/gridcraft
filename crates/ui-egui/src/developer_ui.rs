@@ -160,7 +160,11 @@ fn macro_label(m: &Json) -> String {
 
 /// Whether the active workbook has unsaved module text in its open or parked editor.
 fn editor_has_drafts(app: &SheetApp) -> bool {
-    let Some(uid) = app.session.active().map(|d| d.uid) else { return false };
+    app.session.active().is_some_and(|d| workbook_has_drafts(app, d.uid))
+}
+
+/// Whether `uid` has unsaved module text in its open or parked editor.
+pub(crate) fn workbook_has_drafts(app: &SheetApp, uid: u64) -> bool {
     app.dev.editor.as_ref().is_some_and(|e| e.doc == Some(uid) && e.has_drafts()) || app.dev.editors.get(&uid).is_some_and(Editor::has_drafts)
 }
 

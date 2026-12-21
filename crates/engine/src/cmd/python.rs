@@ -62,6 +62,9 @@ fn output_mode(cmd: &str, p: &Json, key: &str) -> Result<Option<bool>> {
 }
 
 fn set(s: &mut Session, p: &Json) -> Result<Json> {
+    if s.active_room().is_some() {
+        return Err(bad("python.set", "Python cells can't be created in a shared workbook yet: their source is not part of the shared document"));
+    }
     let (sheet, at) = target_cell(s, p)?;
     let code = match p.get("code") {
         Some(Json::String(c)) => c.as_str(),

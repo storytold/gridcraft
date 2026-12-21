@@ -17,6 +17,12 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        if matches!(id, "file.close" | "window.close")
+            && let Some(uid) = self.session.active().map(|d| d.uid)
+            && developer_ui::workbook_has_drafts(self, uid)
+        {
+            return Err("Save or discard the module edits in the Visual Basic editor before closing this workbook.".into());
+        }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));

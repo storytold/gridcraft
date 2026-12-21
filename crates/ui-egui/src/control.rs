@@ -631,7 +631,13 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
                 let _ = req.reply.send(v);
             }
             Outcome::Screenshot { path } => admit(app, ctx, path, req.reply, None),
-            Outcome::OfficeEval { pane, script, timeout_ms } => crate::office_pane::eval(app, &pane, &script, timeout_ms, req.reply),
+            Outcome::OfficeEval { .. } => {
+                // The page runs later, outside this request's `confine` scope and workbook
+                // snapshots; its `office.sync` writes cannot be attributed to the agent.
+                let _ = req
+                    .reply
+                    .send(json!({"ok": false, "error": "office.eval isn't available to agents: page writes can't be confined to their folders"}));
+            }
         }
     }
     app.control_rx = Some(rx);
@@ -712,7 +718,13 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 _ => admit(app, ctx, path, req.reply, Some(roots.clone())),
             },
-            Outcome::OfficeEval { pane, script, timeout_ms } => crate::office_pane::eval(app, &pane, &script, timeout_ms, req.reply),
+            Outcome::OfficeEval { .. } => {
+                // The page runs later, outside this request's `confine` scope and workbook
+                // snapshots; its `office.sync` writes cannot be attributed to the agent.
+                let _ = req
+                    .reply
+                    .send(json!({"ok": false, "error": "office.eval isn't available to agents: page writes can't be confined to their folders"}));
+            }
         }
     }
     if !app.synthetic.is_empty() {

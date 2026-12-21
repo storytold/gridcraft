@@ -22,6 +22,10 @@ impl SheetApp {
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;
         }
+        if self.session.documents().iter().any(|d| crate::developer_ui::workbook_has_drafts(self, d.uid)) {
+            self.status_message = Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), super::now_ms()));
+            return CloseDecision::Hold;
+        }
         // The macro step editor asks about its own unsaved steps and debug run first; once it has
         // closed, the window close goes on.
         if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
