@@ -862,6 +862,7 @@ impl Ctx {
                         }
                     }
                 }
+                self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))

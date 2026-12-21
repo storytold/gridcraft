@@ -155,13 +155,6 @@ pub fn toggle(app: &mut SheetApp, on: Option<bool>) -> bool {
 
 /// The title bar's chat button: the unread count as a badge, a flash for a mention of you.
 pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
-    if !app.chat_composer.deferred.is_empty() {
-        let events = std::mem::take(&mut app.chat_composer.deferred);
-        ui.input_mut(|i| {
-            i.events.splice(0..0, events);
-        });
-        ui.ctx().request_repaint();
-    }
     let t = Tokens::get(ui.ctx());
     let now = crate::now_ms();
     track(app, now);
@@ -473,6 +466,16 @@ pub fn submit(app: &mut SheetApp) {
 
 /// The pane's content: the messages, who's typing, the box.
 pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
+    let input_id = egui::Id::unique("chat_input");
+    if !app.chat_composer.deferred.is_empty() {
+        let events = std::mem::take(&mut app.chat_composer.deferred);
+        if ui.memory(|m| m.has_focus(input_id)) {
+            ui.input_mut(|i| {
+                i.events.splice(0..0, events);
+            });
+        }
+        ui.ctx().request_repaint();
+    }
     let t = Tokens::get(ui.ctx());
     let now = crate::now_ms();
     track(app, now);
@@ -481,7 +484,6 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
     let names = names(app);
     let typing = app.session.active_room().map(|r| r.typing_names()).unwrap_or_default();
     let offset = app.chat.utc_offset_min;
-    let input_id = egui::Id::unique("chat_input");
     let mut actions = Vec::new();
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         // The box (at the bottom).

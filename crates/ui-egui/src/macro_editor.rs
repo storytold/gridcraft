@@ -670,7 +670,7 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
     let home = app.window_with_dialog("macroEditor")?;
     let only = app.session.windows().iter().filter(|w| w.doc_uid == owner).count() <= 1;
     // The workbook closes, or the window that shows the editor does (taking the editor with it).
-    let whole = only || (id == "file.close" && flag("document"));
+    let whole = only || (id == "file.close" && (flag("document") || app.services.close.is_some()));
     if owner != doc || !(whole || window == Some(home)) {
         return None;
     }
