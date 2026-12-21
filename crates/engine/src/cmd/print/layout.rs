@@ -226,10 +226,6 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
             }
         }
     }
-    let mut min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
-    let mut min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
-    let mut max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
-    let mut max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
     // Unwrapped text paints past the anchor: measure it so pagination and the visibility cull
     // cover every line. Wrapped text stays inside the frame.
     let fm = &s.format;
@@ -243,19 +239,30 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
             widest = widest.max(f64::from(w));
             lines += 1.0;
         }
-        // Centred and right-aligned text can start left of the anchor.
+        // The renderer starts left-aligned text at the padded origin; centred and right-aligned
+        // text can start left of it. The measured box is rotated with the shape (and projected
+        // with the camera), so a 90/180-degree shape's far end is covered.
         use gridcraft_model::ShapeTextAlign;
         let align = fm.align.unwrap_or(if s.kind == gridcraft_model::ShapeKind::TextBox { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
+        let pad = f64::from(PAD_PX);
         let left = match align {
-            ShapeTextAlign::Left => x,
+            ShapeTextAlign::Left => x + pad,
             ShapeTextAlign::Center => x + (w - widest) / 2.0,
-            ShapeTextAlign::Right => x + w - widest,
+            ShapeTextAlign::Right => x + w - pad - widest,
         };
-        min_x = min_x.min(left - f64::from(PAD_PX));
-        max_x = max_x.max(left + widest + f64::from(PAD_PX) * 2.0);
-        max_y = max_y.max(y + lines * f64::from(size) * 1.2);
-        min_y = min_y.min(y);
+        let height = lines * f64::from(size) * 1.2;
+        let corners = [[left, y], [left + widest, y], [left + widest, y + height], [left, y + height]];
+        for c in corners {
+            pts.push(project(c));
+            if camera.is_some() {
+                pts.push(spin(c));
+            }
+        }
     }
+    let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
+    let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
+    let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
     (CellRef::new(sh.row_at(min_y), sh.col_at(min_x)), CellRef::new(sh.row_at(max_y), sh.col_at(max_x)))
 }
 

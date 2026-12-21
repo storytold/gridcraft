@@ -314,8 +314,9 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
 
 fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32), reserve: &mut usize) {
     let fill = rgb_of(shp.fill, wb);
-    let line_width = shp.format.stroke_width_pt().map(|width| width as f32 * b.scale);
-    let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, line_width.unwrap_or(0.75 * b.k).max(0.25)));
+    // Authored width in points, else the default outline; zero stays a visible hairline.
+    let stroke_w = shp.format.stroke_width_pt().map_or((0.75 * b.k).max(0.25), |w| (w as f32 * b.scale).max(0.25));
+    let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, stroke_w));
     let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -632,10 +633,19 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
             lines += 1.0;
         }
         let widest = f64::from(widest);
-        x1 = x1.max(flat.0 + widest);
-        y1 = y1.max(flat.1 + lines * f64::from(size) * 1.2);
-        y0 = y0.min(flat.1);
-        x0 = x0.min(flat.0);
+        let height = lines * f64::from(size) * 1.2;
+        let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
+        let (sn, cs) = angle.sin_cos();
+        let (cx, cy) = (flat.0 + flat.2 / 2.0, flat.1 + flat.3 / 2.0);
+        let mut corners = [[flat.0, flat.1], [flat.0 + widest, flat.1], [flat.0 + widest, flat.1 + height], [flat.0, flat.1 + height]];
+        for [px, py] in &mut corners {
+            let (dx, dy) = (*px - cx, *py - cy);
+            (*px, *py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            x0 = x0.min(*px);
+            y0 = y0.min(*py);
+            x1 = x1.max(*px);
+            y1 = y1.max(*py);
+        }
     }
     let reach = if shp.format.three_d.is_some() {
         let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);

@@ -1340,8 +1340,8 @@ pub struct ShapeFormat {
     pub no_fill: bool,
     /// No outline (`a:ln/a:noFill`), whatever `Shape::line` says.
     pub no_line: bool,
-    /// Outline width in points. Absent for shapes with the existing default outline.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Outline width in points (`a:ln@w`, stored as EMU). Absent for the default outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_width_pt: Option<f64>,
     /// Text size in points (`a:rPr sz` / 100); `None` is the default size.
     pub font_size: Option<f32>,
@@ -1371,6 +1371,13 @@ pub struct ShapeFormat {
     /// 3-D format of the shape and its text (`a:scene3d`/`a:sp3d` on `xdr:spPr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub three_d: Option<Shape3d>,
+}
+
+impl ShapeFormat {
+    /// The authored outline width, clamped to DrawingML's range; `None` is the default width.
+    pub fn stroke_width_pt(&self) -> Option<f64> {
+        self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))
+    }
 }
 
 /// A shape's 3-D format: bevels/material/extrusion (`a:sp3d`) and the camera/lighting

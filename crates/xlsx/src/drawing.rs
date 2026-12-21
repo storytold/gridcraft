@@ -342,9 +342,9 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_fill = sp.child("noFill").is_some();
-    format.no_line = outline.no_line;
-    format.line_width_pt = outline.width_pt;
+    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    format.line_width_pt =
+        ln.and_then(|l| l.attr("w")).and_then(|w| w.trim().parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0).map(|emu| emu / 12700.0);
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
     let rotation = sp
@@ -970,12 +970,9 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
-    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
-        // The grid paints a line or arrow with no stored width 2 px thick (1.5 pt), so that is the
-        // width saved for it; it then looks the same after reopening.
-        let default_width = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 1.5 } else { 0.75 };
-        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(default_width));
-        let _ = write!(s, "<a:ln w=\"{width}\">");
+    } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
+        let width = sh.format.line_width_pt.map_or(9525.0, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
+        let _ = write!(s, "<a:ln w=\"{width:.0}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
