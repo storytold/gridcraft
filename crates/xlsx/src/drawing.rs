@@ -301,13 +301,10 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     let no_warp = prst == "rect" && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
     let word_art = prst == "rect"
         && ((no_warp && (tx_box_attr.is_some() || none_fill || (sp.child("sp3d").is_some() && (text_effect || (empty_text && named_wordart)))))
-            // Excel's warp-less text effects: the run outline alone cannot tell a text box from
-            // WordArt, but word art does not wrap its text (`wrap="none"`), which an ordinary
-            // text box sets to square or leaves absent.
-            || (none_fill
-                && sp.child("sp3d").is_some()
-                && text_effect
-                && obj.path(&["txBody", "bodyPr"]).and_then(|b| b.attr("wrap")) == Some("none")));
+            // Excel's warp-less text effects: a run outline alone cannot tell a text box from
+            // WordArt; Excel names the object, and this writer does too, so the display name is
+            // the evidence. An ordinary outlined text box keeps its TextBox kind.
+            || (none_fill && sp.child("sp3d").is_some() && text_effect && named_wordart));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,
