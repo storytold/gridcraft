@@ -358,6 +358,10 @@ impl OfficeHost for Host {
             Err(p) => p.into_inner(),
         };
         q.retain(|(k, _, _)| k != key);
+        // A navigation also invalidates outgoing scripts queued for the old document.
+        if let Some(view) = self.0.borrow_mut().views.get_mut(key) {
+            view.scripts.clear();
+        }
     }
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let mut inner = self.0.borrow_mut();

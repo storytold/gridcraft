@@ -334,6 +334,10 @@ fn event(app: &mut SheetApp, key: &str, msg: &Json) -> bool {
         // must not be delivered to the new page, whose request counter starts again.
         "navigated" => {
             app.office.ready.remove(key);
+            if let Some(c) = app.office.calls.iter().find(|c| c.key == key) {
+                let name = gridcraft_engine::plugin::get(&c.plugin).map(|p| p.manifest.name.clone()).unwrap_or_else(|| c.plugin.clone());
+                app.toast = Some((format!("{name}: {} was cancelled because the add-in page navigated", c.function), crate::now_ms()));
+            }
             app.office.calls.retain(|c| c.key != key);
             if let Some(host) = app.services.office.as_mut() {
                 host.discard_messages(key);
