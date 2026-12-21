@@ -560,13 +560,25 @@ fn parse_summarize_args<'a>(
 fn resolve_group_column(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&TableValue>) -> Result<ColumnRef, EvalError> {
     if let (BoundExpr::Column { table, column }, Some(input)) = (expr, input)
         && input.origins.iter().any(Option::is_some)
-        && let Some(name) = ev.model().tables.get(*table).and_then(|table| table.columns.get(*column)).map(|column| column.name.clone())
-        && let Some(position) = input.column_index(&name)
-        && input.column_origin(position).is_none()
     {
-        // A recorded `None` origin marks an explicitly derived slot; a qualified reference with
-        // that name must read the derived slot rather than the model column it shadows.
-        return Ok(ColumnRef { table: usize::MAX, column: position, name, derived: Some(position) });
+        // Prefer the exact model column origin when it exists; the derived-slot fallback is for a
+        // derived restart column that has no model-backed namesake in this input.
+        if let Some(position) = (0..input.columns.len()).find(|&position| input.column_origin(position) == Some((*table, *column))) {
+            let name = ev
+                .model()
+                .tables
+                .get(*table)
+                .and_then(|table| table.columns.get(*column))
+                .map(|column| column.name.clone())
+                .unwrap_or_else(|| input.columns[position].name.clone());
+            return Ok(ColumnRef { table: *table, column: *column, name, derived: None });
+        }
+        if let Some(name) = ev.model().tables.get(*table).and_then(|table| table.columns.get(*column)).map(|column| column.name.clone())
+            && let Some(position) = (0..input.columns.len())
+                .find(|&position| input.columns[position].name.eq_ignore_ascii_case(&name) && input.column_origin(position).is_none())
+        {
+            return Ok(ColumnRef { table: usize::MAX, column: position, name, derived: Some(position) });
+        }
     }
     if let (BoundExpr::UnqualifiedColumn { name }, Some(input)) = (expr, input)
         && let Some(position) = input.column_index(name)

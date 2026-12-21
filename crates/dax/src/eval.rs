@@ -590,6 +590,8 @@ pub(crate) struct RowFrame {
     /// only when the table it came from is the axis itself, and a reordered table (a `TOPN` over
     /// the axis) holds the same rows in another order.
     pub(crate) table_fingerprint: Option<u64>,
+    /// The original model row index when the iterated table carries a RANGE row-position map.
+    pub(crate) source_position: Option<usize>,
 }
 
 impl RowFrame {
@@ -2330,7 +2332,12 @@ impl<'a> Evaluator<'a> {
                     base.resize(columns.len(), None);
                     base
                 };
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins))
+                let mut result =
+                    TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins);
+                if let Some(positions) = table.row_positions.clone() {
+                    result = result.with_row_positions(positions);
+                }
+                Ok(result)
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;

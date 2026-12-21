@@ -322,7 +322,9 @@ fn keyword_pattern_matches(pattern: &str, text: &str) -> Result<bool, EvalError>
     // otherwise scan the whole text once per pattern character and exhaust its work budget on a
     // long literal match.
     if !pattern.contains(['*', '?']) {
-        return Ok(text.to_lowercase().contains(&pattern.to_lowercase()));
+        let folded_text: String = text.chars().flat_map(char::to_lowercase).collect();
+        let folded_pattern: String = pattern.chars().flat_map(char::to_lowercase).collect();
+        return Ok(folded_text.contains(&folded_pattern));
     }
     // KEYWORDMATCH treats every character except `*` and `?` literally; `wildcard_text_position`
     // uses `~` as its escape, so double any literal tilde before wrapping the pattern.
@@ -603,6 +605,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                 position: None,
                 table_rows: None,
                 table_fingerprint: None,
+                source_position: None,
             }
         } else {
             frame_for(ev, &table, row)

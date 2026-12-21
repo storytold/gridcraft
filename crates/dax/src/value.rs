@@ -526,12 +526,15 @@ pub struct TableValue {
     /// source columns (`SUMMARIZECOLUMNS`, `SUMMARIZE`, `GROUPBY`) records their identity here, so
     /// a later qualified reference resolves by identity rather than by name.
     pub origins: Vec<Option<(usize, usize)>>,
+    /// For a table projected from a model axis in a different order, the model row index each
+    /// output row came from. `None` for ordinary tables.
+    pub row_positions: Option<Vec<usize>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage: None, origins }
+        TableValue { columns, rows, lineage: None, origins, row_positions: None }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -548,12 +551,17 @@ impl TableValue {
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
         let origins = vec![None; columns.len()];
-        TableValue { columns, rows, lineage, origins }
+        TableValue { columns, rows, lineage, origins, row_positions: None }
     }
 
     /// Records the model column each output column came from (parallel to `columns`).
     pub fn with_column_origins(mut self, origins: Vec<Option<(usize, usize)>>) -> Self {
         self.origins = origins;
+        self
+    }
+
+    pub fn with_row_positions(mut self, positions: Vec<usize>) -> Self {
+        self.row_positions = Some(positions);
         self
     }
 
@@ -579,7 +587,7 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, origins: self.origins.clone() }
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, origins: self.origins.clone(), row_positions: None }
     }
 }
 

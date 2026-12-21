@@ -2603,6 +2603,42 @@ mod inner {
     }
 
     #[test]
+    fn groupcrossapply_preserves_explicit_tuple_filters() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |source: &str| {
+            let expr = parse_expression(source).expect("parse");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+            evaluator.evaluate_table(&bound).expect("evaluate")
+        };
+        let unfiltered = run("GROUPCROSSAPPLY(T[A], T[B], \"Mark\", 1)");
+        assert_eq!(unfiltered.rows.len(), 4);
+        assert_eq!(
+            run("GROUPCROSSAPPLY(T[A], T[B], FILTER(T, T[A] = T[B]), \"Mark\", 1)").rows,
+            vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::Integer(1)],]
+        );
+        assert_eq!(run("GROUPCROSSAPPLYTABLE(T[A], T[B], FILTER(T, T[A] = T[B]), \"\", ROW(\"Mark\", 1))").rows.len(), 2);
+        assert_eq!(run("CALCULATETABLE(GROUPCROSSAPPLY(T[A], T[B], \"Mark\", 1), FILTER(T, T[A] = T[B]))").rows.len(), 2);
+    }
+
+    #[test]
     fn dependon_rejects_nan_keys() {
         let mut model = DataModel {
             tables: vec![ModelTable {

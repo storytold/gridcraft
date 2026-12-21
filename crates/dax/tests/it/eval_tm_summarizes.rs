@@ -809,6 +809,13 @@ mod inner {
     }
 
     #[test]
+    fn groupby_prefers_the_exact_model_origin_over_a_derived_namesake() {
+        let table = eval_table("GROUPBY(CROSSJOIN(SUMMARIZE(Sales, \"Region\", 1), SUMMARIZE(Sales, Sales[Region])), Sales[Region])")
+            .expect("qualified model origin");
+        assert_eq!(table.rows.len(), 4);
+    }
+
+    #[test]
     fn aggregate_only_summarize_replaces_the_inherited_filter() {
         let aggregate =
             eval_table("CALCULATETABLE(SUMMARIZE(FILTER(ALL(Sales), Sales[Region] = \"West\"), \"N\", COUNTROWS(Sales)), Sales[Region] = \"East\")")

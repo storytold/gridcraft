@@ -493,7 +493,16 @@ fn column_type_key(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> O
         let lower = data_type.to_ascii_lowercase();
         return Some(canonical_type(&lower).to_string());
     }
-    table.rows.iter().find_map(|row| row.get(position).and_then(scalar_type_name)).map(str::to_string)
+    let mut kind: Option<&'static str> = None;
+    for value in table.rows.iter().filter_map(|row| row.get(position)) {
+        let Some(name) = scalar_type_name(value) else { continue };
+        match kind {
+            None => kind = Some(name),
+            Some(existing) if existing != name => return Some("mixed".to_string()),
+            Some(_) => {}
+        }
+    }
+    kind.map(str::to_string)
 }
 
 fn canonical_type(lower: &str) -> &'static str {

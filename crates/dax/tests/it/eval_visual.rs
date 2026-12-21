@@ -387,6 +387,28 @@ mod inner {
     }
 
     #[test]
+    fn ordered_range_keeps_source_identity_for_nested_navigation() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(9)], vec![Scalar::Integer(1)], vec![Scalar::Integer(5)], vec![Scalar::Integer(5)]],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source =
+            "ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), \"R\", COUNTROWS(ADDCOLUMNS(RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), \"N\", NEXT(Axis[V]))))";
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("evaluate");
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.rows[0][1].to_number(), Some(4.0));
+    }
+
+    #[test]
     fn visual_navigation_and_windows_follow_explicit_ordering() {
         assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, Sales[Month], DEFAULT, NONE)"), vec![Some(30.0), Some(20.0), Some(60.0)]);
         assert_eq!(visual_column("COUNTROWS(RANGE(-1, TRUE, ROWS, Sales[Month], DEFAULT, NONE))"), vec![Some(2.0), Some(1.0), Some(2.0)]);

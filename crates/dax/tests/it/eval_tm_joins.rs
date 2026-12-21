@@ -743,6 +743,18 @@ mod inner {
     }
 
     #[test]
+    fn substitute_with_index_column_type_is_row_order_independent() {
+        let forward =
+            table("SUBSTITUTEWITHINDEX(UNION(ROW(\"K\", 1, \"V\", 1), ROW(\"K\", 2, \"V\", \"x\")), \"Idx\", ROW(\"K\", 1, \"V\", 1), [K])");
+        let reverse =
+            table("SUBSTITUTEWITHINDEX(UNION(ROW(\"K\", 2, \"V\", \"x\"), ROW(\"K\", 1, \"V\", 1)), \"Idx\", ROW(\"K\", 1, \"V\", 1), [K])");
+        assert_eq!(names(&forward), vec!["V".to_string(), "Idx".to_string()]);
+        assert_eq!(names(&forward), names(&reverse));
+        assert_eq!(forward.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(0)]]);
+        assert_eq!(forward.rows, reverse.rows);
+    }
+
+    #[test]
     fn substitute_with_index_ignores_a_different_type_column() {
         let result = table("SUBSTITUTEWITHINDEX(ROW(\"K\", 1, \"V\", 5), \"Idx\", ROW(\"K\", 1, \"V\", \"ignored\"), [K])");
         assert_eq!(names(&result), vec!["V".to_string(), "Idx".to_string()]);

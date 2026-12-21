@@ -481,16 +481,17 @@ fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, na
             let high = upper.number();
             // Equal endpoints keep subnormals exact, same-sign interpolation avoids cancellation,
             // and opposite-sign endpoints use the weighted sum because `high - low` can overflow.
+            let difference = high - low;
             let value = if low == high {
                 low
             } else if fraction == 0.5 {
                 // `f64::midpoint` is correctly rounded, avoiding the intermediate subnormal
                 // rounding in `low + (high - low) * 0.5`.
                 low.midpoint(high)
-            } else if (low < 0.0 && high > 0.0) || (low > 0.0 && high < 0.0) {
-                low * (1.0 - fraction) + high * fraction
+            } else if difference.is_finite() {
+                low + difference * fraction
             } else {
-                low + (high - low) * fraction
+                low * (1.0 - fraction) + high * fraction
             };
             Ok(Scalar::Decimal(value))
         }

@@ -1637,7 +1637,10 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let correlations = filter_correlations(ev, &filter_tables);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false)?
         .into_iter()
-        .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
+        .filter(|group| {
+            correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group))
+                && group_respects_base_tuples(&base, &split.groups, group)
+        })
         .collect();
 
     let mut columns = group_columns;
@@ -1809,6 +1812,34 @@ fn group_domain(
         rows = next;
     }
     Ok(rows)
+}
+
+/// Whether a candidate group agrees with every explicit tuple filter already in `filters` that
+/// constrains one of the grouping columns. Independent per-column domains use this to preserve the
+/// correlation an explicit or inherited tuple filter carries without restoring implicit auto-exist.
+fn group_respects_base_tuples(filters: &FilterContext, groups: &[(usize, usize)], group: &[Scalar]) -> bool {
+    for (table, tuple_groups) in &filters.tuples {
+        for tuple in tuple_groups {
+            let overlaps: Vec<(usize, usize)> = tuple
+                .columns
+                .iter()
+                .enumerate()
+                .filter_map(|(offset, column)| groups.iter().position(|pair| pair == &(*table, *column)).map(|position| (offset, position)))
+                .collect();
+            if overlaps.is_empty() {
+                continue;
+            }
+            let matched = tuple.rows.iter().any(|row| {
+                overlaps.iter().all(|(offset, position)| {
+                    row.get(*offset).is_some_and(|value| folded_key(value) == folded_key(&ScalarKey::from(&group[*position])))
+                })
+            });
+            if !matched {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The source tables of the group-by columns, with the positions of their columns in the group

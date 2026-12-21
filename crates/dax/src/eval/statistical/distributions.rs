@@ -1080,7 +1080,7 @@ fn ln_beta(a: f64, b: f64) -> f64 {
         let inv_a = 1.0 / a;
         let inv_b = 1.0 / b;
         let inv_s = 1.0 / sum;
-        return 0.5 * (2.0 * PI).ln() + a * p.ln() + b * q.ln() + 0.5 * (sum / (a * b)).ln() + (inv_a + inv_b - inv_s) / 12.0
+        return 0.5 * (2.0 * PI).ln() + a * p.ln() + b * q.ln() + 0.5 * (sum.ln() - a.ln() - b.ln()) + (inv_a + inv_b - inv_s) / 12.0
             - (inv_a * inv_a * inv_a + inv_b * inv_b * inv_b - inv_s * inv_s * inv_s) / 360.0;
     }
     ln_gamma(a) + ln_gamma(b) - ln_gamma(sum)

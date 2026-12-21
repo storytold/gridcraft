@@ -81,6 +81,8 @@ struct Axis {
     table: usize,
     columns: Vec<TableColumn>,
     rows: Vec<Vec<Scalar>>,
+    /// The original model row index of each axis row; reordered by OrderBy clauses.
+    source_positions: Vec<usize>,
     current: usize,
     /// The fingerprint of `rows`, computed once when the axis is built: every position evaluated
     /// against this axis would otherwise re-hash every cell of it.
@@ -110,7 +112,8 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // hashing it per position made one call cost O(rows x cells).
     let fingerprint = super::support::table_fingerprint(&value.rows);
     if !locate {
-        return Ok(Axis { table, columns: value.columns, rows: value.rows, current: 0, fingerprint });
+        let source_positions = (0..value.rows.len()).collect();
+        return Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current: 0, fingerprint });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
@@ -131,9 +134,14 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // a derived table's index (after `FILTER` dropped rows) means nothing, and a reordered table
     // (a `TOPN` over the axis) holds the same rows in another order, so its position would point
     // at a different row. The fingerprint of the iterated table tells the two apart.
-    let positioned = frame.position.filter(|position| {
-        frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches)
-    });
+    let positioned = frame
+        .position
+        .filter(|position| {
+            frame.table_fingerprint == Some(fingerprint)
+                && frame.table_rows == Some(value.rows.len())
+                && value.rows.get(*position).is_some_and(matches)
+        })
+        .or_else(|| frame.source_position.filter(|position| *position < value.rows.len() && value.rows.get(*position).is_some_and(matches)));
     let current = match positioned {
         Some(position) => position,
         None => {
@@ -147,7 +155,8 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
             }
         }
     };
-    Ok(Axis { table, columns: value.columns, rows: value.rows, current, fingerprint })
+    let source_positions = (0..value.rows.len()).collect();
+    Ok(Axis { table, columns: value.columns, rows: value.rows, source_positions, current, fingerprint })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
@@ -249,8 +258,10 @@ fn apply_visual_order(
         new_position[*original_position] = sorted_position;
     }
     let rows: Vec<Vec<Scalar>> = ranked.iter().map(|(original_position, _)| axis.rows[*original_position].clone()).collect();
+    let source_positions: Vec<usize> = ranked.iter().map(|(original_position, _)| axis.source_positions[*original_position]).collect();
     axis.current = new_position.get(axis.current).copied().unwrap_or(axis.current);
     axis.rows = rows;
+    axis.source_positions = source_positions;
     axis.fingerprint = super::support::table_fingerprint(&axis.rows);
     Ok(())
 }
@@ -673,8 +684,13 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     };
     let lowest = start.max(0);
     let highest = end.min(axis.rows.len() as i64 - 1);
-    let rows = if lowest > highest { Vec::new() } else { axis.rows[lowest as usize..=highest as usize].to_vec() };
-    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table))
+    let (rows, source_positions) = if lowest > highest {
+        (Vec::new(), Vec::new())
+    } else {
+        let range = lowest as usize..=highest as usize;
+        (axis.rows[range.clone()].to_vec(), axis.source_positions[range].to_vec())
+    };
+    Ok(TableValue::new(axis.columns, rows).with_lineage(axis.table).with_row_positions(source_positions))
 }
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {

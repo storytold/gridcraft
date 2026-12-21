@@ -168,6 +168,7 @@ mod inner {
         close(number("BETA.DIST(1, 1e16, 1, FALSE)"), 1e16);
         // B(2, b) = 1/(b(b+1)); a + b rounds to b, so the two huge log-gammas must not cancel.
         close(number("BETA.DIST(1e-20, 2, 1e20, FALSE)"), 3.678_794_411_7e19);
+        assert_eq!(number("BETA.DIST(0.1, 1e155, 1e155, FALSE)"), 0.0);
     }
 
     #[test]
