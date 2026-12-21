@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::ink::{InkTexture, MAX_INK_TEXTURE_BYTES};
-use gridcraft_model::{Anchor, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
+use gridcraft_model::{Anchor, Color, Image, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
 use crate::IoError;
@@ -660,9 +660,43 @@ fn fresh_shape_key(used: &mut std::collections::HashSet<String>, reserved: impl 
     }
 }
 
-/// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
-/// text, the brush's texture id and pressure list, and the extra pressure row when present.
-fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> usize {
+/// The output record charge for one fallback picture, or zero when its key is already deferred.
+fn recovered_output_cost(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, image: &Image, already_deferred: bool) -> usize {
+    if already_deferred {
+        return 0;
+    }
+    let anchor = Anchor {
+        cell: image.anchor.cell,
+        dx: image.anchor.dx,
+        dy: image.anchor.dy,
+        width: trace.anchor.width,
+        height: trace.anchor.height,
+        mode: image.anchor.mode,
+    };
+    recovered_record_bytes(trace, extras, key, anchor)
+}
+
+/// Charges one distinct deferred key's output record, refusing a total past the reader's budget.
+fn add_deferred_record(
+    deferred_keys: &mut std::collections::BTreeSet<String>,
+    promoted_keys: &std::collections::HashSet<String>,
+    deferred_output: &mut usize,
+    output_records: usize,
+    key: &str,
+    output_cost: usize,
+) -> Result<(), IoError> {
+    if deferred_keys.insert(key.to_string()) && !promoted_keys.contains(key) {
+        *deferred_output = deferred_output.saturating_add(output_cost);
+        if output_records.saturating_add(*deferred_output) > MAX_INK_SHEET_BYTES {
+            return Err(IoError::TooLarge(format!(
+                "the GridCraft ink sheet's deferred recovery records exceed the {MAX_INK_SHEET_BYTES}-byte budget"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> usize {
     let mut style = trace.style.clone();
     if let Some(extras) = extras {
         if let Some(id) = &extras.texture {
@@ -682,7 +716,7 @@ fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &st
         }
     }
     style.key = Some(key.to_string());
-    let trace = InkTrace { anchor: trace.anchor, fill: trace.fill, line: trace.line, rotation: trace.rotation, text: trace.text.clone(), style };
+    let trace = InkTrace { anchor, fill: trace.fill, line: trace.line, rotation: trace.rotation, text: trace.text.clone(), style };
     let mut bytes = serde_json::to_vec(&trace).map_or(usize::MAX, |v| v.len());
     let ink = &trace.style;
     let points = trace.text.split(';').filter(|p| !p.trim().is_empty()).count();
@@ -701,6 +735,8 @@ fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &st
     bytes
 }
 
+/// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
+/// text, the brush's texture id and pressure list, and the extra pressure row when present.
 fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
     let style = &trace.style;
     let mut bytes = trace
@@ -757,6 +793,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut over_trace_rows = false;
     let mut over_pressure = false;
     let mut deferred_keys = std::collections::BTreeSet::new();
+    let mut promoted_keys = std::collections::HashSet::new();
     // Apply the hidden sheet's extras to existing strokes first and charge their final partial
     // pressure lists, so the recovery limit matches what the writer will count.
     for sheet in wb.sheets.iter_mut() {
@@ -804,15 +841,15 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             };
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
-            let output_cost = recovered_record_bytes(trace, extras, &key);
-            let too_many_bytes = recovered.saturating_add(cost) > limit;
+            let already_deferred = deferred_keys.contains(&key);
+            let output_cost = recovered_output_cost(trace, extras, &key, &image, already_deferred);
+            let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
-            let too_many_output = output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
+            let too_many_output =
+                !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                if deferred_keys.insert(key.clone()) {
-                    deferred_output = deferred_output.saturating_add(output_cost);
-                }
+                add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &key, output_cost)?;
                 if too_many_output && !over_serialized {
                     over_serialized = true;
                     outcome.warnings.push(format!(
@@ -889,6 +926,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 pressure_samples = pressure_samples.saturating_add(shape_samples);
             }
             trace_keys.insert(shape_key);
+            promoted_keys.insert(key.clone());
             sheet.shapes.push(shape);
         }
         sheet.images = kept;

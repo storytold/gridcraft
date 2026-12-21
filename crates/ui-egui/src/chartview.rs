@@ -1023,13 +1023,23 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
         return kept;
     }
     let mut essential = vec![0, len - 1];
-    essential.extend(shoulders);
+    essential.extend(shoulders.iter().copied());
     essential.sort_unstable();
     essential.dedup();
     if essential.len() > max {
-        // The sampler's own essential geometry is already significant; when the expanded
-        // shoulders do not fit, keep that selection rather than truncating hooks by position.
-        return kept;
+        // Keep every bend the sampler selected, then spend the remaining budget on shoulders.
+        let mut out = kept;
+        for at in shoulders {
+            if out.len() >= max {
+                break;
+            }
+            if !out.contains(&at) {
+                out.push(at);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        return out;
     }
     let mut out = kept;
     out.extend(essential.iter().copied());

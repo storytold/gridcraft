@@ -163,7 +163,7 @@ pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> R
         }
     }
     for part in parts {
-        let Some(bytes) = cx.pkg.read(&part)? else { continue };
+        let Ok(Some(bytes)) = cx.pkg.read(&part) else { continue };
         let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
             max_input: crate::package::MAX_PART as usize,
             max_depth: crate::xml::MAX_DEPTH,
