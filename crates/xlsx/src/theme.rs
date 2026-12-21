@@ -90,6 +90,20 @@ pub fn read_theme(root: &El) -> Theme {
     t
 }
 
+/// Keep the original theme's line list while reading the workbook's worksheet drawings.
+pub(crate) fn read_outline_theme(root: &El, theme: &Theme) -> Option<crate::drawing::OutlineTheme> {
+    use craft_drawingml::color::{ColorScheme, Rgba};
+    use craft_drawingml::{part::NoSource, read::line};
+
+    let list = root.path(&["themeElements", "fmtScheme", "lnStyleLst"])?;
+    let colors = SLOTS.map(|(_, index)| {
+        let [_, r, g, b] = theme.colors.get(index).copied().unwrap_or_default().to_be_bytes();
+        Rgba::rgb(r, g, b)
+    });
+    let lines = list.kids("ln").take(16).map(|entry| line(&mut NoSource, &crate::chart::to_craft_el(entry))).collect();
+    Some(crate::drawing::OutlineTheme { colors: ColorScheme::new(&theme.name, colors), lines })
+}
+
 /// The `<a:font script typeface>` entries of a font collection, in file order. A hostile file is
 /// held to [`MAX_SCRIPT_FONTS`] entries of at most [`MAX_SCRIPT_FONT_CHARS`] characters each.
 fn script_fonts(collection: &El) -> Vec<(String, String)> {
