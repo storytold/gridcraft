@@ -635,6 +635,9 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     app.control_rx = Some(rx);
+    if app.office.evals.waiting() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(20));
+    }
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
     }

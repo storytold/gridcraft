@@ -2301,7 +2301,8 @@ pub fn fingerprint(wb: &Workbook) -> String {
                 continue;
             }
             let array = cell.formula.as_ref().and_then(|f| f.array).map(|a| a.a1()).unwrap_or_default();
-            out.push_str(&format!("  {} {:?} {} {}\n", pos.a1(), input::encode(cell), style(cell.style), array));
+            let dynamic = cell.formula.as_ref().is_some_and(|f| f.dynamic);
+            out.push_str(&format!("  {} {:?} {} {} {}\n", pos.a1(), input::encode(cell), style(cell.style), array, dynamic));
         }
         for (what, map) in [("row", &sh.rows), ("col", &sh.cols)] {
             for (p, info) in map {

@@ -206,7 +206,7 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
     let r = call_macros(plugin, method, params, &mut |m, p| host_call(s, plugin, m, p));
     s.journal_paused = paused_before;
     s.truncate_journal(journal_len);
-    let query = matches!(method, "macros" | "modules" | "recordToCode");
+    let query = matches!(method, "macros/list" | "macros/modules" | "macros/record");
     if let Some((uid, wb, saved, sel, selections, active, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {

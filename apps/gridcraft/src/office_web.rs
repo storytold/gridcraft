@@ -221,7 +221,7 @@ impl Host {
                             Err(p) => p.into_inner(),
                         };
                         if q.len() < 10_000 {
-                            q.push((k.clone(), req.into_body(), gridcraft_ui_egui::now_ms()));
+                            q.push((k.clone(), req.into_body(), gridcraft_ui_egui::monotonic_ms()));
                         }
                         if let Some(ctx) = &wake {
                             ctx.request_repaint();

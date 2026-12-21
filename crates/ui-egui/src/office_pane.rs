@@ -337,7 +337,7 @@ pub fn expire_calls(app: &mut SheetApp, now_ms: f64) {
     if let Some(c) = late.first() {
         let name = gridcraft_engine::plugin::get(&c.plugin).map(|p| p.manifest.name.clone()).unwrap_or_else(|| c.plugin.clone());
         let what = if c.sent_ms.is_some() { "didn't finish (it never called event.completed())" } else { "couldn't start (its page didn't load)" };
-        app.toast = Some((format!("{name}: {} {what}", c.function), now_ms));
+        app.toast = Some((format!("{name}: {} {what}", c.function), crate::now_ms()));
     }
 }
 

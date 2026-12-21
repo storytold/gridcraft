@@ -141,13 +141,14 @@ pub fn button_visible(app: &SheetApp) -> bool {
 
 /// Shows or hides the chat pane (`view.chat`).
 pub fn toggle(app: &mut SheetApp, on: Option<bool>) -> bool {
-    let on = on.unwrap_or(!open(app));
+    let selected = app.grid.pane.as_deref() == Some("chat");
+    let on = on.unwrap_or(!selected);
     if on {
         if app.session.comments_pane {
             app.run_or_alert("review.showComments", json!({"on": false}));
         }
         app.grid.pane = Some("chat".into());
-    } else if open(app) {
+    } else if selected {
         app.grid.pane = None;
     }
     on

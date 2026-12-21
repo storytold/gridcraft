@@ -1086,7 +1086,12 @@ fn document() -> Object {
         let data = match try_from_js(&data) {
             Ok(data) => data,
             Err(e) => {
-                finish(cb, options, Err(OfficeError::new("InvalidArgument", format!("{e:?}"))));
+                // The callback contract is asynchronous: report the conversion failure on the
+                // next task, not before setSelectedDataAsync returns.
+                let err = OfficeError::new("InvalidArgument", format!("{e:?}"));
+                spawn_local(async move {
+                    finish(cb, options, Err(err));
+                });
                 return;
             }
         };
