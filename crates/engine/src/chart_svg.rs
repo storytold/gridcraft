@@ -282,7 +282,7 @@ fn text_shadow_xy(shadow: &ChartShadow, text_rotation: f32) -> (f32, f32) {
     if shadow.rotate_with_shape.unwrap_or(true) || text_rotation == 0.0 {
         return (dx, dy);
     }
-    let (sin, cos) = (-text_rotation).to_radians().sin_cos();
+    let (sin, cos) = (-text_rotation).sin_cos();
     (dx * cos - dy * sin, dx * sin + dy * cos)
 }
 
@@ -787,7 +787,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", 90.0, 12.0));
+        assert!(text_filter(&mut out, &effects, "fx", std::f32::consts::FRAC_PI_2, 12.0));
         assert!(out.contains("dy=\"-2\""), "offset is unrotated into chart space: {out}");
     }
 
