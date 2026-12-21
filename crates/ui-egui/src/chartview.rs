@@ -255,6 +255,14 @@ fn element_bounds(
             _ => group,
         });
         if element == ChartElement::Legend && text_group != Rect::NOTHING {
+            // The placed group includes its panel, which starts left of the first swatch; the
+            // drag origin must use that same origin or a filled overlay legend jumps on drag.
+            let panel =
+                prims.iter().enumerate().filter(|(i, _)| drawing.is_legend(*i)).fold(Rect::NOTHING, |group, (_, primitive)| match primitive {
+                    Prim::Rect { x, y, w, h, .. } | Prim::Image { x, y, w, h, .. } => group.union(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                    _ => group,
+                });
+            let text_group = text_group.union(panel);
             prims.iter().fold(text_group, |group, primitive| {
                 let swatch = match primitive {
                     Prim::Rect { x, y, w, h, .. } if *w <= 24.0 && *h <= 24.0 => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
