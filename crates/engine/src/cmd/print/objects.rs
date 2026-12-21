@@ -168,7 +168,7 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decode
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
-pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut PicCache) {
+pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut PicCache, hf_room: usize) {
     let block = b.range();
     let (sx0, sy0) = (sh.col_left(block.start.col), sh.row_top(block.start.row));
     let (sx1, sy1) = (sh.col_left(block.end.col.saturating_add(1)), sh.row_top(block.end.row.saturating_add(1)));
@@ -207,18 +207,18 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     // Room the page must keep for required text: the front runs, drop shadows and outline copies
     // of every 3-D text shape. Decorative extrusion copies may only spend what is left after them,
     // so a later shape's front text still fits when earlier copies would otherwise exhaust the page.
-    let mut reserve: usize = sh
-        .shapes
-        .iter()
-        .map(|shp| {
-            let r = anchor_rect(sh, &shp.anchor);
-            // Only shapes the draw loop paints hold room; a culled shape never releases it.
-            if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
-                return 0;
-            }
-            required_text_room(shp, place(r).2, b.scale, b.k)
-        })
-        .sum();
+    let mut reserve: usize = hf_room
+        + sh.shapes
+            .iter()
+            .map(|shp| {
+                let r = anchor_rect(sh, &shp.anchor);
+                // Only shapes the draw loop paints hold room; a culled shape never releases it.
+                if !visible(painted_bounds(shp, r, b.scale, b.k), matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+                    return 0;
+                }
+                required_text_room(shp, place(r).2, b.scale, b.k)
+            })
+            .sum::<usize>();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         // A camera rotation moves the painted card away from the anchor: cull by the painted
@@ -531,7 +531,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
 
 /// Upper bound on the content-stream bytes a text run can add: every character may start its own
 /// font run (font selection, text matrix, string and `Tj`), plus the fill colour and `BT`/`ET`.
-fn text_room(text: &str) -> usize {
+pub(super) fn text_room(text: &str) -> usize {
     text.chars().count().saturating_mul(48).saturating_add(256)
 }
 

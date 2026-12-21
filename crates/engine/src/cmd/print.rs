@@ -209,17 +209,6 @@ fn render_pdf_with_image_budget(
                 }
                 y += seg_size(sh, *rs, true) * k;
             }
-            if !lay.settings.draft
-                && let Some(b) = &body
-            {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
-            }
-            if lay.settings.headings {
-                let fill = [0xF2, 0xF2, 0xF2];
-                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
-                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
-                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
-            }
             let cx = HfContext {
                 page: page_no,
                 pages: total,
@@ -229,6 +218,30 @@ fn render_pdf_with_image_budget(
                 date: date.clone(),
                 time: time.clone(),
             };
+            // The header and footer print after the objects; reserve their text first, so depth
+            // copies cannot spend the space they need.
+            let hf_room = if lay.settings.draft {
+                0
+            } else {
+                let which = lay.settings.hf_page(pi == 0, page_no);
+                [(lay.settings.hf(which, false), true), (lay.settings.hf(which, true), false)]
+                    .into_iter()
+                    .filter(|(spec, _)| !spec.is_empty())
+                    .flat_map(|(spec, _)| expand_header_footer(spec, &cx))
+                    .map(|sec| super::print::objects::text_room(&sec.text))
+                    .sum::<usize>()
+            };
+            if !lay.settings.draft
+                && let Some(b) = &body
+            {
+                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, hf_room);
+            }
+            if lay.settings.headings {
+                let fill = [0xF2, 0xF2, 0xF2];
+                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
+                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
+                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
+            }
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
         }
     }
