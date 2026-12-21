@@ -1241,7 +1241,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             ui.push_id(("chart_text_options", id, format!("{selected:?}"), page), |ui| match page {
                 21 => {
                     if let Some(text) = chart_element_text(&mut format, selected, label_point) {
-                        changed |= chart_effects_controls(ui, &mut text.effects);
+                        if chart_effects_controls(ui, &mut text.effects) {
+                            text.effects_explicit = true;
+                            changed = true;
+                        }
                     } else {
                         chart_disabled_section(ui, "Text Effects", "Text effects are not modelled for this element.");
                     }

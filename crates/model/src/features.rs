@@ -1084,6 +1084,10 @@ pub struct ChartTextFormat {
     /// Effects written into the text's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
+    /// The style explicitly suppresses effects (an empty `a:effectLst`), so it must not inherit
+    /// the chart role's effects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effects_explicit: bool,
 }
 
 impl ChartTextFormat {
@@ -1104,8 +1108,9 @@ impl ChartTextFormat {
         self.bold = over.bold.or(self.bold);
         self.italic = over.italic.or(self.italic);
         self.caps = over.caps.or(self.caps);
-        if !over.effects.is_default() {
+        if over.effects_explicit || !over.effects.is_default() {
             self.effects = over.effects.clone();
+            self.effects_explicit = true;
         }
     }
 }
@@ -1386,6 +1391,8 @@ impl ChartFormat {
         } else {
             (base.color, base.gradient, base.pattern, base.picture)
         };
+        let effects_explicit = local.effects_explicit || !local.effects.is_default();
+        let effects = if local.effects.is_default() && !local.effects_explicit { base.effects } else { local.effects };
         ChartTextFormat {
             name: local.name.or(base.name),
             size: local.size.or(base.size),
@@ -1396,7 +1403,8 @@ impl ChartFormat {
             bold: local.bold.or(base.bold),
             italic: local.italic.or(base.italic),
             caps: local.caps.or(base.caps),
-            effects: if local.effects.is_default() { base.effects } else { local.effects },
+            effects,
+            effects_explicit,
         }
     }
 }
@@ -2359,6 +2367,26 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn an_explicit_empty_effect_list_suppresses_inherited_effects() {
+        let shadow = ChartEffects { outer_shadow: Some(ChartShadow { blur: Some(2.0), ..Default::default() }), ..Default::default() };
+        let format = ChartFormat {
+            text: [
+                ("chart".to_string(), ChartTextFormat { effects: shadow.clone(), ..Default::default() }),
+                ("title".to_string(), ChartTextFormat { effects: ChartEffects::default(), effects_explicit: true, ..Default::default() }),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        assert!(format.text_style("title").effects.is_default(), "No Effects beats the chart role");
+        let inherited = ChartFormat {
+            text: [("chart".to_string(), ChartTextFormat { effects: shadow, ..Default::default() })].into_iter().collect(),
+            ..Default::default()
+        };
+        assert!(!inherited.text_style("title").effects.is_default(), "an omitted role still inherits");
     }
 
     #[test]

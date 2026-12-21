@@ -1858,6 +1858,7 @@ fn read_text_props(rpr: &El, pictures: PictureLookup<'_>) -> gridcraft_model::Ch
         pattern,
         picture,
         effects: read_effects(rpr.child("effectLst")),
+        effects_explicit: rpr.child("effectLst").is_some(),
     }
 }
 
@@ -1944,8 +1945,9 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     if native.caps.is_some() {
         target.caps = native.caps;
     }
-    if !native.effects.is_default() {
+    if native.effects_explicit || !native.effects.is_default() {
         target.effects = native.effects.clone();
+        target.effects_explicit = true;
     }
 }
 
@@ -3854,7 +3856,11 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
             }
         }
     }
-    inner.push_str(&effects_xml(&style.effects, style.color));
+    if style.effects_explicit && style.effects.is_default() {
+        inner.push_str("<a:effectLst/>");
+    } else {
+        inner.push_str(&effects_xml(&style.effects, style.color));
+    }
     // DrawingML requires `a:latin` after the effect list in `a:rPr`/`a:defRPr`.
     if let Some(name) = style.name.as_deref().filter(|name| !name.is_empty()) {
         let _ = write!(inner, "<a:latin typeface=\"{}\"/>", esc_attr(name));
