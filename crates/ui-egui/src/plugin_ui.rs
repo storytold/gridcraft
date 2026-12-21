@@ -128,7 +128,11 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
         if let Some(label) = &o.label {
             app.pending_doc_label = Some((o.path.clone(), label.clone()));
         }
-        app.open_path(&o.path);
+        if !app.open_path(&o.path) {
+            // A failed open or a pending password dialog leaves the old workbook active; the
+            // response's room and dialog actions must not run against it.
+            return;
+        }
         // The label shows where the app shows the document's location (the status bar). GridCraft
         // has no read-only mode: `readOnly` is ignored.
         if let Some(d) = app.session.active().filter(|d| d.path.as_deref() == Some(o.path.as_str())) {

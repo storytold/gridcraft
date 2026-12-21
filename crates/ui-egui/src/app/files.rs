@@ -1,17 +1,30 @@
 use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 
 impl SheetApp {
-    pub fn open_path(&mut self, path: &str) {
-        match self.run("file.open", json!({"path": path})) {
-            Ok(r) => self.after_open(Some(path), &r),
-            // A password-protected workbook: ask for the password; the dialog opens it.
-            Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => self.open_dialog("openPassword", json!({"path": path})),
-            Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
-                self.open_dialog("openPassword", json!({"path": path, "modify": true}))
+    /// Opens `path`; false when the workbook did not become active (failure or a pending
+    /// password dialog), so a caller's dependent work must not run against the old workbook.
+    pub fn open_path(&mut self, path: &str) -> bool {
+        let ok = match self.run("file.open", json!({"path": path})) {
+            Ok(r) => {
+                self.after_open(Some(path), &r);
+                true
             }
-            Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
-        }
+            // A password-protected workbook: ask for the password; the dialog opens it.
+            Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
+                self.open_dialog("openPassword", json!({"path": path}));
+                false
+            }
+            Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
+                self.open_dialog("openPassword", json!({"path": path, "modify": true}));
+                false
+            }
+            Err(e) => {
+                self.message = Some(("GridCraft".into(), clean_error(&e)));
+                false
+            }
+        };
         self.after_engine();
+        ok && self.session.active().is_some_and(|d| d.path.as_deref() == Some(path))
     }
 
     /// What follows a successful `file.open`: the workbook shows (not the Backstage), the Recent
