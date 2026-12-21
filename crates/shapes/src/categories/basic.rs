@@ -225,7 +225,7 @@ fn half_frame(w: f32, h: f32) -> Vec<Path> {
 
 fn corner(w: f32, h: f32) -> Vec<Path> {
     let t = 0.5 * w.min(h);
-    polygon(vec![[0.0, 0.0], [w, 0.0], [w, h - t], [t, h - t], [t, h], [0.0, h]])
+    polygon(vec![[0.0, 0.0], [t, 0.0], [t, h - t], [w, h - t], [w, h], [0.0, h]])
 }
 
 fn diag_stripe(w: f32, h: f32) -> Vec<Path> {
@@ -410,7 +410,7 @@ fn gear(w: f32, h: f32, teeth: usize) -> Vec<Path> {
             points.push([w / 2.0 + w / 2.0 * radius * angle.cos(), h / 2.0 + h / 2.0 * radius * angle.sin()]);
         }
     }
-    vec![closed(points), closed(ellipse_points(w / 2.0, h / 2.0, 0.15 * w, 0.15 * h, 24))]
+    vec![closed(points)]
 }
 
 fn funnel(w: f32, h: f32) -> Vec<Path> {
