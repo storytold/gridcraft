@@ -57,9 +57,13 @@ pub(crate) fn bands(rect: Bx, gradient: &ChartGradient) -> Option<Vec<Prim>> {
     let step = (hi - lo) / BANDS as f32;
     let mut out = Vec::with_capacity(BANDS);
     for i in 0..BANDS {
-        let t0 = lo + step * i as f32;
-        let t1 = if i + 1 == BANDS { hi } else { t0 + step };
-        let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
+        let start = lo + step * i as f32;
+        let end = if i + 1 == BANDS { hi } else { start + step };
+        // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
+        // shared boundary cannot sum to less than one and show a background seam.
+        let t0 = if i == 0 { start } else { start - 0.5 };
+        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         if let Some(prim) = band_prim(rect, dir, t0, t1, fill) {
             out.push(prim);
         }
@@ -92,9 +96,13 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
     let step = (hi - lo) / BANDS as f32;
     let mut out = Vec::new();
     for i in 0..BANDS {
-        let t0 = lo + step * i as f32;
-        let t1 = if i + 1 == BANDS { hi } else { t0 + step };
-        let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
+        let start = lo + step * i as f32;
+        let end = if i + 1 == BANDS { hi } else { start + step };
+        // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
+        // shared boundary cannot sum to less than one and show a background seam.
+        let t0 = if i == 0 { start } else { start - 0.5 };
+        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         for w in idx.windows(2) {
             let (ia, ib) = (w[0], w[1]);
             let quad = [top[ia], top[ib], base[ib], base[ia]];
@@ -141,9 +149,13 @@ pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
     let step = (hi - lo) / BANDS as f32;
     let mut out = Vec::new();
     for i in 0..BANDS {
-        let t0 = lo + step * i as f32;
-        let t1 = if i + 1 == BANDS { hi } else { t0 + step };
-        let fill = color_at(&stops, ((t0 + t1) * 0.5 - lo) / (hi - lo));
+        let start = lo + step * i as f32;
+        let end = if i + 1 == BANDS { hi } else { start + step };
+        // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
+        // shared boundary cannot sum to less than one and show a background seam.
+        let t0 = if i == 0 { start } else { start - 0.5 };
+        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         let band = clip(&clip(&poly, dir, t0, true), dir, t1, false);
         if band.len() >= 3 {
             out.push(Prim::Polygon { pts: band, fill, stroke: None });
@@ -494,7 +506,8 @@ mod tests {
         for p in &prims {
             if let Prim::Rect { y: _, h, w, .. } = p {
                 assert_eq!(*w, 100.0);
-                assert!((*h - 50.0 / BANDS as f32).abs() < 0.01);
+                let step = 50.0 / BANDS as f32;
+                assert!(*h >= step - 0.01 && *h <= step + 1.01, "interior bands overlap by up to 1 unit, not more");
             }
         }
         assert!(matches!(prims.first(), Some(Prim::Rect { y, .. }) if *y > 45.0));
