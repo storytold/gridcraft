@@ -1279,7 +1279,13 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
 /// (eliets2, #3412).
 fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     crate::xml::parse(text.as_bytes()).ok()?;
-    let open = text.find('<')?;
+    let open = text
+        .match_indices('<')
+        .find(|(at, _)| {
+            let rest = text.get(*at..).unwrap_or_default();
+            !rest.starts_with("<?") && !rest.starts_with("<!")
+        })?
+        .0;
     let name_end = text.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
     let name = text.get(open + 1..open + 1 + name_end)?.to_string();
     if let Some(at) = text.rfind(&format!("</{name}>")) {

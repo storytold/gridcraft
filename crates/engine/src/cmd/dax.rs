@@ -516,6 +516,10 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     if !(1900..=9999).contains(&year) {
         return None;
     }
+    // Excel's 1900 leap day is fictitious; an ISO string naming it is not a real date.
+    if year == 1900 && month == 2 && day == 29 {
+        return None;
+    }
     if let Some(rest) = text.get(10..) {
         let rest = rest.trim_start_matches(['T', ' ']);
         if !matches!(rest, "" | "00:00" | "00:00:00") {
@@ -577,7 +581,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     };
     let calendar = serial.is_some_and(|serial| number_format.selected_has_calendar(serial));
     let core_value = if let Scalar::DateTime(serial) = value
-        && *serial <= 60.0
+        && *serial < 61.0
         && calendar
         && !conditional
     {
@@ -1276,20 +1280,32 @@ fn referenced_measures(model: &DataModel, expr: &Expr) -> BTreeSet<usize> {
 /// Whether the measure `name`'s formula can reach itself through measure references: a cycle this
 /// edit introduces (or leaves) makes every later evaluation fail when the graph is validated.
 pub(crate) fn introduces_measure_cycle(model: &DataModel, name: &str) -> bool {
-    let Some(candidate) = model.measure_index(name) else { return false };
-    let Some(expr) = model.measures[candidate].expr.as_ref() else { return false };
-    let mut stack: Vec<usize> = referenced_measures(model, expr).into_iter().collect();
+    if model.measure_index(name).is_none() {
+        return false;
+    }
+    let binder = Binder::new(model);
+    let dependencies = |measure: &str| -> Vec<String> {
+        match binder.bind_measure(measure) {
+            Ok(bound) => bound.dependencies.into_iter().collect(),
+            Err(_) => model
+                .measure_index(measure)
+                .and_then(|index| model.measures[index].expr.as_ref())
+                .map(|expr| {
+                    referenced_measures(model, expr).into_iter().filter_map(|index| model.measures.get(index).map(|m| m.name.clone())).collect()
+                })
+                .unwrap_or_default(),
+        }
+    };
+    let mut stack = dependencies(name);
     let mut seen = BTreeSet::new();
-    while let Some(index) = stack.pop() {
-        if index == candidate {
+    while let Some(next) = stack.pop() {
+        if next.eq_ignore_ascii_case(name) {
             return true;
         }
-        if !seen.insert(index) {
+        if !seen.insert(next.to_ascii_lowercase()) {
             continue;
         }
-        if let Some(expr) = model.measures.get(index).and_then(|measure| measure.expr.as_ref()) {
-            stack.extend(referenced_measures(model, expr));
-        }
+        stack.extend(dependencies(&next));
     }
     false
 }
