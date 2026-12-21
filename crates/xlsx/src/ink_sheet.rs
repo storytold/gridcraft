@@ -710,6 +710,26 @@ fn add_deferred_record(
     Ok(())
 }
 
+/// Gives a refused picture whose key collides with a pre-existing live stroke its own key.
+fn rekey_refused_picture(
+    key: &str,
+    image: &mut Image,
+    used: &mut std::collections::HashSet<String>,
+    picture_keys: &std::collections::HashSet<String>,
+    traces: &mut BTreeMap<String, InkTrace>,
+    ink: &mut BTreeMap<String, InkExtras>,
+) -> String {
+    let fresh = fresh_shape_key(used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
+    if let Some(trace) = traces.remove(key) {
+        traces.insert(fresh.clone(), trace);
+    }
+    if let Some(extras) = ink.remove(key) {
+        ink.insert(fresh.clone(), extras);
+    }
+    image.alt = fallback_descr(&fresh);
+    fresh
+}
+
 fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> usize {
     let mut style = trace.style.clone();
     if let Some(extras) = extras {
@@ -876,21 +896,11 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                let mut deferred_key = key.clone();
-                if live_keys.contains(&key) {
-                    // A pre-existing live stroke owns this key; give the refused picture its own key so
-                    // its trace and extras survive a save and reopen under its rewritten alt text.
-                    let fresh =
-                        fresh_shape_key(&mut used, |k| traces.contains_key(k) || picture_keys.contains(k), || gridcraft_model::ink_creation_id(None));
-                    if let Some(trace) = traces.remove(&key) {
-                        traces.insert(fresh.clone(), trace);
-                    }
-                    if let Some(extras) = ink.remove(&key) {
-                        ink.insert(fresh.clone(), extras);
-                    }
-                    image.alt = fallback_descr(&fresh);
-                    deferred_key = fresh;
-                }
+                let deferred_key = if live_keys.contains(&key) {
+                    rekey_refused_picture(&key, &mut image, &mut used, &picture_keys, &mut traces, &mut ink)
+                } else {
+                    key.clone()
+                };
                 add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
                 if too_many_output && !over_serialized {
                     over_serialized = true;
