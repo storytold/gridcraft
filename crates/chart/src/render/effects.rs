@@ -159,8 +159,9 @@ pub(super) fn filtered_fill(
                 .map(|mask| mask.blurred(blur.radius).multiply(&mask.blurred(soft.radius)))
                 .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
         {
-            if let Prim::Image { clip, .. } = &mut prim {
+            if let Prim::Image { clip, fallback_clip, .. } = &mut prim {
                 *clip = Some(points.clone());
+                *fallback_clip = Some(points.clone());
             }
             *soft_edge_applied = true;
             return Some(prim);
@@ -169,8 +170,11 @@ pub(super) fn filtered_fill(
     }
     if let Some(blur) = &effects.blur
         && blur.radius > 0.0
-        && let Some(prim) = rasterfx::blurred_shape(shape, fill, blur.radius, budget)
+        && let Some(mut prim) = rasterfx::blurred_shape(shape, fill, blur.radius, budget)
     {
+        if let Prim::Image { fallback_clip, .. } = &mut prim {
+            *fallback_clip = Some(shape_outline(shape));
+        }
         return Some(prim);
     }
     if let Some(soft) = &effects.soft_edge
@@ -185,8 +189,9 @@ pub(super) fn filtered_fill(
         {
             // Carry the original outline: the PDF fallback fills exactly this shape when the
             // image budget refuses the raster, instead of the padded image rectangle.
-            if let Prim::Image { clip, .. } = &mut prim {
+            if let Prim::Image { clip, fallback_clip, .. } = &mut prim {
                 *clip = Some(points.clone());
+                *fallback_clip = Some(points.clone());
             }
             *soft_edge_applied = true;
             return Some(prim);
@@ -1064,6 +1069,7 @@ mod tests {
         assert_eq!(out.len(), 1, "the blurred fill replaces the crisp shape: {out:?}");
         let (_, _, w, h) = image_size(&out[0]).expect("a blurred fill image");
         assert!(w >= 40.0 && h >= 30.0);
+        assert!(matches!(&out[0], Prim::Image { fallback_clip: Some(_), .. }), "the fallback keeps the original outline, not the padded box");
     }
 
     /// A polygon mirror only draws when the mapped points reach the fading bands: `distance`

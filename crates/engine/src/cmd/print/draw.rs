@@ -194,7 +194,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 let (px, py) = xf.p(*cx, *cy);
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, decorative } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, fallback_clip, decorative } => {
                 // The PDF backend clips rectangles only, so a polygon mask is baked into the
                 // picture's alpha plane at print resolution; note it once per chart.
                 if clip.as_ref().is_some_and(|c| c.len() >= 3) && !clip_note {
@@ -204,7 +204,20 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                     clip_note = true;
                 }
                 let optional = *decorative || fallback.is_some();
-                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), *fallback, optional, &mut pictures);
+                draw_chart_picture(
+                    pg,
+                    xf,
+                    (*x, *y, *w, *h),
+                    data,
+                    mime,
+                    *alpha,
+                    *source,
+                    clip.as_deref(),
+                    *fallback,
+                    fallback_clip.as_deref(),
+                    optional,
+                    &mut pictures,
+                );
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 // The outer shadow and glow are pre-expanded into text copies by the chart
@@ -308,6 +321,7 @@ fn draw_chart_picture(
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
     fallback: Option<[u8; 4]>,
+    fallback_clip: Option<&[[f32; 2]]>,
     optional: bool,
     cache: &mut PictureCache,
 ) {
@@ -343,7 +357,7 @@ fn draw_chart_picture(
     // The document image budget rejected a replacement-filter mark. Its solid fallback keeps a
     // borderless column or area strip visible instead of silently dropping the only fill it had.
     if let Some(color) = fallback {
-        if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
+        if let Some(poly) = fallback_clip.or(clip).filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
             pg.polygon(&xf.pts(poly), Some(blend(color)), None);
         } else {
             pg.fill_rect(px, py, dw, dh, blend(color));
@@ -862,6 +876,7 @@ mod image_tests {
             source,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         }
     }
@@ -916,6 +931,7 @@ mod image_tests {
             source: None,
             clip: Some(vec![[10.0, 20.0], [60.0, 20.0], [10.0, 70.0]]),
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let text = String::from_utf8_lossy(&render(&[clipped])).into_owned();
@@ -938,6 +954,7 @@ mod image_tests {
             source: None,
             clip: Some(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]),
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let text = String::from_utf8_lossy(&render(&[covered])).into_owned();

@@ -1795,6 +1795,7 @@ fn charts_sharing_one_payload_charge_it_once() {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         }]
     };

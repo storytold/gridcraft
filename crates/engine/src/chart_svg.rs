@@ -132,7 +132,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 paint(&mut out, *fill, *stroke);
                 out.push_str("/>");
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, decorative: _ } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
                 if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 || data.is_empty() {
                     continue;
                 }
@@ -581,6 +581,7 @@ mod tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
@@ -605,6 +606,7 @@ mod tests {
             source: Some([0.25, 0.0, 0.75, 0.5]),
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
@@ -636,6 +638,7 @@ mod tests {
             source: None,
             clip: Some(clip),
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
@@ -664,6 +667,7 @@ mod tests {
             source: Some([0.25, 0.0, 0.75, 0.5]),
             clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
@@ -694,6 +698,7 @@ mod tests {
             source: None,
             clip: Some(vec![[0.0, 0.0], [1.0, 1.0]]),
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
@@ -714,6 +719,7 @@ mod tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
@@ -734,6 +740,7 @@ mod tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", "", 1_000), None);
@@ -837,6 +844,7 @@ mod tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let effects = ChartEffects {

@@ -60,7 +60,7 @@ fn a_bar_picture_is_one_image_prim_for_the_bar_rect() {
     let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
     let found = images(&prims);
     assert_eq!(found.len(), 1, "one picture, one image primitive: {found:?}");
-    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source, clip, fallback: _, decorative: _ } = found[0] else { return };
+    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } = found[0] else { return };
     let eps = 0.01;
     assert!((x - expected[0]).abs() < eps && (y - expected[1]).abs() < eps, "{x},{y} vs {expected:?}");
     assert!((w - expected[2]).abs() < eps && (h - expected[3]).abs() < eps, "{w},{h} vs {expected:?}");
@@ -120,6 +120,7 @@ fn raster_masks_a_picture_by_its_clip_polygon() {
         source: None,
         clip: Some(clip),
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let background = [0, 0, 255, 255];
@@ -217,6 +218,7 @@ fn raster_paints_the_picture_into_the_centre_pixel() {
         source: None,
         clip: None,
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let pixels = rasterize(&[prim], 10, 10, [0, 0, 0, 255]);
@@ -239,6 +241,7 @@ fn raster_composites_the_picture_alpha_over_the_background() {
         source: None,
         clip: None,
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let pixels = rasterize(&[prim], 4, 4, [255, 255, 255, 255]);
@@ -287,6 +290,7 @@ fn raster_decodes_gif_bmp_and_tiff_pictures() {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let pixels = rasterize(&[prim], 4, 4, [0, 0, 0, 255]);
@@ -309,6 +313,7 @@ fn raster_skips_pictures_in_formats_it_cannot_decode() {
         source: None,
         clip: None,
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let pixels = rasterize(&[prim], 2, 2, [7, 8, 9, 255]);
@@ -330,6 +335,7 @@ fn a_clipped_image_shows_the_matching_part_of_its_source() {
         source: None,
         clip: None,
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let clipped = crate::render::finalize(vec![left], 10.0, 10.0);

@@ -462,7 +462,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                     cv.fill(&vec![circle(*cx, *cy, r + sw / 2.0), circle(*cx, *cy, (r - sw / 2.0).max(0.0))], *c);
                 }
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, decorative: _ } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
                     let image = decode_picture(data, mime);
@@ -510,6 +510,7 @@ mod tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         };
         let first = png(255);

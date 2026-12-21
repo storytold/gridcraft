@@ -1916,6 +1916,7 @@ mod selection_tests {
             source: None,
             clip: None,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         }
     }
@@ -2255,6 +2256,7 @@ mod chart_image_tests {
             source,
             clip,
             fallback: None,
+            fallback_clip: None,
             decorative: false,
         }
     }

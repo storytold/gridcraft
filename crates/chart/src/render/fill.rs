@@ -382,6 +382,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         source,
         clip,
         fallback: None,
+        fallback_clip: None,
         decorative: false,
     };
     let Some(tile) = picture.tile.as_ref() else {
