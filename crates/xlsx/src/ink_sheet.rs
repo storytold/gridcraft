@@ -221,15 +221,43 @@ struct DeferredInk {
     /// The picture each deferred key belonged to, so a deleted owner's record cannot later attach
     /// to a new picture that reuses the same description.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    owners: BTreeMap<String, PendingOwner>,
+    owners: BTreeMap<String, Vec<PendingOwner>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct PendingOwner {
     sheet: String,
+    #[serde(default)]
+    uid: u64,
+    #[serde(default)]
+    file_id: u32,
     id: u32,
     alt: String,
     mime: String,
+    #[serde(default)]
+    data_len: usize,
+    #[serde(default)]
+    fingerprint: u64,
+}
+
+fn image_fingerprint(image: &Image) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in image.data.iter() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn owner_sheet_matches(owner: &PendingOwner, sheet: &Sheet) -> bool {
+    (owner.uid != 0 && sheet.uid.get() == owner.uid) || (owner.file_id != 0 && sheet.file_id == owner.file_id) || sheet.name == owner.sheet
+}
+
+fn owner_image_matches(owner: &PendingOwner, image: &Image) -> bool {
+    image.id == owner.id
+        && image.alt == owner.alt
+        && image.mime == owner.mime
+        && (owner.fingerprint == 0 && owner.data_len == 0 || (image.data.len() == owner.data_len && image_fingerprint(image) == owner.fingerprint))
 }
 
 impl InkSheetData {
@@ -746,8 +774,8 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
             wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
         let DeferredInk { traces, ink, mut pressure, owners } = deferred;
         let owner_present = |key: &str| match owners.get(key) {
-            Some(owner) => wb.sheets.iter().any(|sheet| {
-                sheet.name == owner.sheet && sheet.images.iter().any(|img| img.id == owner.id && img.alt == owner.alt && img.mime == owner.mime)
+            Some(owners) => owners.iter().any(|owner| {
+                wb.sheets.iter().any(|sheet| owner_sheet_matches(owner, sheet) && sheet.images.iter().any(|img| owner_image_matches(owner, img)))
             }),
             None => pictures.contains(key),
         };
@@ -982,7 +1010,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut deferred_output = 0usize;
     let mut over_serialized = false;
     let mut over_trace_bytes = false;
-    let mut deferred_owners: BTreeMap<String, PendingOwner> = BTreeMap::new();
+    let mut deferred_owners: BTreeMap<String, Vec<PendingOwner>> = BTreeMap::new();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         if traces.is_empty() || sheet.images.is_empty() {
@@ -1038,11 +1066,15 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                     }
                     key.clone()
                 };
-                deferred_owners.entry(deferred_key).or_insert_with(|| PendingOwner {
+                deferred_owners.entry(deferred_key).or_default().push(PendingOwner {
                     sheet: sheet.name.clone(),
+                    uid: sheet.uid.get(),
+                    file_id: sheet.file_id,
                     id: image.id,
                     alt: image.alt.clone(),
                     mime: image.mime.clone(),
+                    data_len: image.data.len(),
+                    fingerprint: image_fingerprint(&image),
                 });
                 recovery_warning(&mut outcome, &mut over_serialized, too_many_output, || {
                     format!(
@@ -1130,8 +1162,8 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
         if trace.is_none() && extras.is_none() {
             continue;
         }
-        if let Some(owner) = deferred_owners.remove(&key) {
-            deferred.owners.insert(key.clone(), owner);
+        if let Some(owners) = deferred_owners.remove(&key) {
+            deferred.owners.insert(key.clone(), owners);
         }
         let cost = trace.as_ref().map_or(0, |t| recovery_bytes(t, extras.as_ref()));
         deferred_bytes = deferred_bytes.saturating_add(cost).saturating_add(512);
