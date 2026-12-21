@@ -468,7 +468,6 @@ impl Sheet {
                 t.header_row
                     && !t.filter_button
                     && t.range.start.row == af.range.start.row
-                    && t.range.start.col == af.range.start.col
                     && t.range.contains(af.range.start)
                     && t.range.contains(af.range.end)
                     && t.range.contains(c)
