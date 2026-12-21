@@ -22,7 +22,7 @@ selection, instead of silently formatting its highlighted source cells. Chart
 text styles inherit the chart-wide style; cell formatting is unchanged once
 chart selection is released. The chart context menu offers element-relevant
 formatting and deletion actions and preserves Select Data and chart-kind controls.
-Legend and trendline-label groups can be positioned by dragging the group.
+Legend groups can be dragged after enabling **Overlay Legend**; trendline-label groups can be dragged directly.
 
 This is not full Excel formatting parity: error bars, 3-D, arbitrary
 per-point selection/styles and the complete data-label layout model are not implemented;
