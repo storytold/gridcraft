@@ -34,6 +34,9 @@ pub(super) struct PicCache {
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
     /// so a workbook-controlled anchor over thousands of pages would multiply them without bound.
     pub(super) chart_prims: usize,
+    /// Text primitives of a rasterised chart, drawn over the bitmap so titles, axis labels and
+    /// legends survive the text-free rasteriser.
+    fallback_text: std::collections::HashMap<(usize, usize), Vec<gridcraft_chart::Prim>>,
     /// Raster fallbacks for charts whose vectors did not fit, reused by every page they touch.
     fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
     /// Bytes of pixels in `fallbacks`.
@@ -297,16 +300,25 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             // The vector allowance is full. Preserve the chart as a bounded raster rather than
             // omitting it; `image_rgba_chart` still respects the worksheet-picture reserve.
             let (ix, iy, iw, ih) = place(r);
-            if let Some((rgba, wpx, hpx)) = pics.chart_fallback((si, chi), || {
+            let mut fresh_text = None;
+            let admitted = match pics.chart_fallback((si, chi), || {
                 let data = gridcraft_chart::resolve(wb, si, ch);
                 let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
+                fresh_text = Some(prims.iter().filter(|p| matches!(p, gridcraft_chart::Prim::Text { .. })).cloned().collect::<Vec<_>>());
                 let max_side = 1600.0_f64;
                 let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
                 let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
                 let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
                 (gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]), wpx, hpx)
             }) {
-                let _ = pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]);
+                Some((rgba, wpx, hpx)) => pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
+                None => false,
+            };
+            if admitted && let Some(text) = fresh_text {
+                pics.fallback_text.entry((si, chi)).or_insert(text);
+            }
+            if admitted && let Some(text) = pics.fallback_text.get(&(si, chi)) {
+                draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k });
             }
         }
     }
