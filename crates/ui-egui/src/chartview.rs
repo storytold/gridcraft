@@ -335,7 +335,15 @@ fn selected_element_bounds(
 pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcraft_engine::model::Chart, rect: Rect, point: Pos2) -> ChartElement {
     let z = rect.width() / chart.anchor.width.max(1.0);
     let data = gridcraft_chart::resolve(wb, si, chart);
-    let drawing = gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z });
+    let labels = gridcraft_chart::ChartLabels { cumulative: crate::i18n::current(ui.ctx()).tr("Cumulative %") };
+    let drawing = gridcraft_chart::render_drawing_with_labels(
+        chart,
+        &data,
+        chart.anchor.width,
+        chart.anchor.height,
+        &EguiMeasure { painter: ui.painter(), z },
+        &labels,
+    );
     let prims = &drawing.prims;
     let p = (point - rect.min) / z.max(0.01);
     let near = |pts: &[[f32; 2]]| {
@@ -1239,7 +1247,8 @@ fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_en
     tests::RENDERS.with(|c| c.set(c.get() + 1));
     let data = gridcraft_chart::resolve(wb, si, ch);
     let m = EguiMeasure { painter: p, z };
-    gridcraft_chart::render_drawing(ch, &data, ch.anchor.width, ch.anchor.height, &m)
+    let labels = gridcraft_chart::ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    gridcraft_chart::render_drawing_with_labels(ch, &data, ch.anchor.width, ch.anchor.height, &m, &labels)
 }
 
 /// The primitives of chart `ci` of sheet `si`: from the frame cache when the workbook, zoom and
