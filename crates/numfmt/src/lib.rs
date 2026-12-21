@@ -200,6 +200,11 @@ impl NumberFormat {
         self.num_sections().iter().any(|s| s.kind == SecKind::Date)
     }
 
+    /// Whether any section shows calendar parts (year, month, day), even next to elapsed-time tokens.
+    pub fn has_calendar(&self) -> bool {
+        self.num_sections().iter().flat_map(|section| section.toks.iter()).any(|token| matches!(token, Tok::Date(part) if part.is_calendar()))
+    }
+
     /// For a date or time format, whether the section that formats `value` shows calendar parts (year, month,
     /// day) and whether it shows time parts, as `(date, time)`. `None` for any other format and for
     /// elapsed-time codes like `[h]:mm`, whose value is a duration, not a moment.

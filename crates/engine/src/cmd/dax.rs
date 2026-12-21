@@ -570,9 +570,16 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     }
     // Only a calendar-date section shifts OLE's pre-1900 offset; a time-of-day section must show
     // the serial's clock unchanged (CodeRabbit, #3412).
+    let conditional = ["[=", "[>", "[<", "[!"].iter().any(|condition| number_format.code().contains(condition));
+    let serial = match value {
+        Scalar::DateTime(serial) => Some(*serial),
+        _ => None,
+    };
+    let calendar = serial.is_some_and(|serial| number_format.date_shape(serial).is_some_and(|(date, _)| date)) || number_format.has_calendar();
     let core_value = if let Scalar::DateTime(serial) = value
         && *serial <= 60.0
-        && number_format.date_shape(*serial).is_some_and(|(date, _)| date)
+        && calendar
+        && !conditional
     {
         CoreValue::Number(serial - 1.0)
     } else {
