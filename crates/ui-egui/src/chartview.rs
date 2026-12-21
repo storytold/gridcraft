@@ -707,7 +707,11 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                let lw = sp.format.stroke_width_pt().map_or(2.0, |w| w as f32 * (4.0 / 3.0) * geo.z);
+                let lw = match sp.format.stroke_width_pt() {
+                    Some(0.0) => p.pixels_per_point().recip(),
+                    Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
+                    None => 2.0,
+                };
                 p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(lw, line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();

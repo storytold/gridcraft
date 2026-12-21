@@ -476,7 +476,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
 fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]]) {
-    if depth <= 0.0 {
+    // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
+    // zero depth, so only a plain zero-depth card skips it.
+    let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
+    if depth <= 0.0 && !bevelled {
         if rotated {
             pg.polygon(outline, Some(base), None);
         }
@@ -486,7 +489,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
     let mesh = craft_drawingml::chart3d::render::extrude_outline(
         &outline64,
-        f64::from(depth),
+        f64::from(depth.max(0.0)),
         Some(&shape),
         scene.as_ref(),
         [base[0], base[1], base[2], 255],

@@ -88,6 +88,11 @@ fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, directio
 /// One paragraph of [`wrap_lines`] whose width is not a sum of character widths (shaped Arabic,
 /// right-to-left reordering or bidi controls), measuring each candidate line as drawn.
 fn wrap_measured_paragraph(para: &str, fits: &impl Fn(&str) -> bool, direction: TextDirection, out: &mut Vec<TextLine>) {
+    // The whole paragraph fits (the no-wrap case): one measurement instead of one per word.
+    if !para.is_empty() && fits(para) {
+        out.push(TextLine { text: para.to_string(), direction });
+        return;
+    }
     let mut line = String::new();
     for word in para.split(' ') {
         if !line.is_empty() {
