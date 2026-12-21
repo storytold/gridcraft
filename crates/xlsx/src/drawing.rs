@@ -971,7 +971,6 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
-    let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
     } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {

@@ -119,7 +119,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
-    let mut r = sh.used_range();
+    let r = sh.used_range();
     if sh.print.draft {
         return r;
     }

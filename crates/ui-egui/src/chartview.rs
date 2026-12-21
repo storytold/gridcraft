@@ -662,7 +662,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                     rim = paint_textbox_3d(p, wb, sp, r, geo.z, fill, Stroke::new(stroke_w, line));
                 }
                 p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
@@ -707,7 +707,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
+                let lw = sp.format.stroke_width_pt().map_or(2.0, |w| w as f32 * (4.0 / 3.0) * geo.z);
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(lw, line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();
                     let n = vec2(-d.y, d.x);

@@ -132,17 +132,10 @@ pub struct KeptReader {
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
-    /// The model database when the reader could not keep it; saving must refuse rather than lose it.
-    dropped_model: Option<gridcraft_model::preserved::DroppedPart>,
 }
 
 impl KeptReader {
     /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
-    /// The model database the reader could not keep, if any, with the reason.
-    pub fn dropped_model(&self) -> Option<gridcraft_model::preserved::DroppedPart> {
-        self.dropped_model.clone()
-    }
-
     pub fn keeps(&self) -> bool {
         self.on
     }
@@ -159,7 +152,6 @@ impl KeptReader {
             model_dropped: false,
             dropped_model: None,
             pivot_caches: vec![],
-            dropped_model: None,
         };
         if let Ok(root) = &k.package_rels
             && root.rels.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
@@ -360,22 +352,9 @@ impl KeptReader {
         // save must never lose it. Its tables are still only usable through the workbook's
         // connections, so the warning says what is actually kept.
         for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
-            let kept = if connections {
-                self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut seen, DATA_MODEL_GRAPH)
-            } else {
-                Err("the workbook's data connections were not kept".into())
-            };
-            match kept {
-                Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
-                Err(why) => {
-                    cx.warn(format!("the workbook's Data Model was dropped: {why}"));
-                    // Saving would lose the model and every PivotTable built on it: refuse. A
-                    // dangling relationship names a part the package never held, so nothing was
-                    // lost there ("is missing") and no drop is recorded.
-                    if cx.pkg.has(&r.target) {
-                        self.dropped_model = Some(gridcraft_model::preserved::DroppedPart { name: r.target.clone(), size: None, reason: why });
-                    }
-                }
+            let kept = p.parts.iter().any(|part| normalize(&part.name) == normalize(&r.target));
+            if kept {
+                cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the

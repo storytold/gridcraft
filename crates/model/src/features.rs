@@ -1656,12 +1656,6 @@ pub const CAMERA_PRESETS_3D: &[&str] = &[
     "perspectiveRelaxedModerately",
 ];
 
-impl ShapeFormat {
-    pub fn stroke_width_pt(&self) -> Option<f64> {
-        self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SparklineKind {
     #[default]

@@ -687,8 +687,13 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+    let (preserved, custom_properties) =
+        kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
+    wb.preserved = preserved;
     wb.dropped_model = kept.dropped_model();
+    crate::document_properties::promote(&mut wb, custom_properties);
+    let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
+    remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
     }
