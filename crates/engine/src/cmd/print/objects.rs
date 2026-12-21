@@ -234,6 +234,17 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         });
         if let Some(prims) = prims {
             draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+        } else {
+            // The vector allowance is full. Preserve the chart as a bounded raster rather than
+            // omitting it; `image_rgba_chart` still respects the worksheet-picture reserve.
+            let data = gridcraft_chart::resolve(wb, si, ch);
+            let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
+            let max_side = 1600.0_f64;
+            let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
+            let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
+            let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
+            let rgba = gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]);
+            let _ = pg.image_rgba_chart(Rect::new(x, y, r.2 as f32, r.3 as f32), &rgba, [wpx, hpx]);
         }
     }
     pg.restore();
