@@ -24,7 +24,7 @@ impl SheetApp {
             }
         };
         self.after_engine();
-        ok && self.session.active().is_some_and(|d| d.path.as_deref() == Some(path))
+        ok && self.session.active().is_some_and(|d| d.path.as_deref() == Some(path) || d.open_source.as_deref() == Some(path))
     }
 
     /// What follows a successful `file.open`: the workbook shows (not the Backstage), the Recent

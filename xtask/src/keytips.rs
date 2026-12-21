@@ -320,6 +320,10 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                     seq = e.seq,
                     id = e.target,
                 ),
+                _ if e.target == "view.chat" => format!(
+                    "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().grid.pane.as_deref(), Some(\"chat\"), \"{seq} must open the chat pane\");",
+                    seq = e.seq,
+                ),
                 _ => format!(
                     "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.is_some() || h.state().toast.is_some(), \"{seq} must invoke {id} and surface its missing-params error\");",
                     seq = e.seq,

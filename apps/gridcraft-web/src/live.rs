@@ -246,6 +246,13 @@ impl Live {
             }
         }
         let changed = client.poll(&mut app.session, ms);
+        if client.phase() == Phase::Loading
+            && let Some(c) = self.ctx.borrow().as_ref()
+        {
+            // No other event wakes the page while a seed GET is stalled; the engine's loading
+            // deadline is checked by `poll`, so keep polling until it fires.
+            c.request_repaint_after(Duration::from_secs(1));
+        }
         let actions = client.take_actions();
         app.host_session = Some(HostSession { label: TRANSPORT_LABEL.into(), lines: client.summary() });
         let busy = !actions.is_empty();

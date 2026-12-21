@@ -29,7 +29,8 @@ impl SheetApp {
         };
         let closes_document = match id {
             "file.close" => {
-                params.get("document").and_then(Json::as_bool).unwrap_or(false)
+                self.services.close.is_some()
+                    || params.get("document").and_then(Json::as_bool).unwrap_or(false)
                     || close_uid.is_some_and(|uid| self.session.windows().iter().filter(|w| w.doc_uid == uid).count() == 1)
             }
             "window.close" => close_uid.is_some_and(|uid| self.session.windows().iter().filter(|w| w.doc_uid == uid).count() == 1),

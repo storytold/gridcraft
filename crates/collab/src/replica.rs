@@ -1083,7 +1083,7 @@ impl Replica {
                 }
                 let sheet_ops: Vec<&StructOp> = ops
                     .iter()
-                    .filter(|o| o.sheet_uid == 0 || o.sheet_uid == after.uid.get() || o.sheet == after.name || o.sheet == before.name)
+                    .filter(|o| if o.sheet_uid != 0 { o.sheet_uid == after.uid.get() } else { o.sheet == after.name || o.sheet == before.name })
                     .collect();
                 let Some(ids) = new_proj.get_mut(i) else { continue };
                 self.diff_sheet(&mut txn, &base, cur, before, after, ids, &sheet_ops);

@@ -2695,7 +2695,7 @@ fn keytip_ww_() {
 fn keytip_wy_() {
     let mut h = harness(blank());
     sequence(&mut h, "WY", false);
-    assert!(h.state().message.is_some() || h.state().toast.is_some(), "WY must invoke view.chat and surface its missing-params error");
+    assert_eq!(h.state().grid.pane.as_deref(), Some("chat"), "WY must open the chat pane");
 }
 
 #[test]

@@ -177,6 +177,7 @@ pub struct Pending {
 struct SheetMove {
     old_path: Path,
     new_path: Path,
+    moved: Vec<(String, String)>,
     previous: HashMap<String, Map<String, Json>>,
 }
 
@@ -357,11 +358,19 @@ impl Ctx {
                 .collect();
             for (from, to) in &moved {
                 if let Some(entry) = self.cache.remove(from) {
+                    for prop in entry.keys() {
+                        let fk = format!("{from}::{prop}");
+                        if let Some(g) = self.cache_gen.remove(&fk) {
+                            self.cache_gen.insert(format!("{to}::{prop}"), g);
+                        }
+                        if let Some(w) = self.latest_write.remove(&fk) {
+                            self.latest_write.insert(format!("{to}::{prop}"), w);
+                        }
+                    }
                     self.cache.entry(to.clone()).or_default().extend(entry);
                 }
             }
-            eprintln!("insert sheet move {id} old={:?} new={:?}", key(path), key(&next));
-            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), previous });
+            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, previous });
             worksheet_new = Some(next);
         }
         if prop == "name"
@@ -822,6 +831,9 @@ impl Ctx {
                 // the renames as unknown rather than undoing a change the host kept.
                 let message = format!("the host answered {} results for {} actions", r.len(), pending.actions);
                 self.finish_renames(&rename_ids, false);
+                for id in &sheet_ids {
+                    self.sheet_moves.remove(id);
+                }
                 return Err(OfficeError::new("GeneralException", message));
             }
             Err(e) => Answer::Failed(e),
@@ -850,12 +862,6 @@ impl Ctx {
                         }
                     }
                 }
-                eprintln!(
-                    "rollback sheet ids {sheet_ids:?} have {:?} cache={:?}",
-                    self.sheet_moves.keys().collect::<Vec<_>>(),
-                    self.cache.keys().collect::<Vec<_>>()
-                );
-                self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
@@ -897,18 +903,17 @@ impl Ctx {
                         self.cache.remove(&k);
                     }
                 }
-                for id in &sheet_ids {
+                let rejected: HashSet<(String, String)> = pending.sets.iter().map(|(_, p, prop, _, _)| (key(p), prop.clone())).collect();
+                for id in sheet_ids.iter().rev() {
                     if let Some(m) = self.sheet_moves.remove(id) {
-                        let old_key = key(&m.old_path);
-                        let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
-                        let new_key = key(&m.new_path);
-                        let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
-                        let keys: Vec<String> =
-                            self.cache.keys().filter(|k| **k == new_key || k.starts_with(&format!("{new_prefix},"))).cloned().collect();
-                        for k in keys {
-                            let old = if k == new_key { old_key.clone() } else { format!("{old_prefix}{}", &k[new_prefix.len()..]) };
-                            if let Some(entry) = self.cache.remove(&k) {
-                                self.cache.entry(old).or_default().extend(entry);
+                        for (old, new) in m.moved.iter().rev() {
+                            if let Some(entry) = self.cache.remove(new) {
+                                for (prop, value) in entry {
+                                    if rejected.contains(&(old.clone(), prop.clone())) {
+                                        continue;
+                                    }
+                                    self.cache.entry(old.clone()).or_default().insert(prop, value);
+                                }
                             }
                         }
                         for (k, entry) in m.previous {
@@ -973,6 +978,9 @@ impl Ctx {
     pub fn apply_unknown(&mut self, pending: Pending) {
         let ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
         self.finish_renames(&ids, false);
+        for id in &pending.sheet_renames {
+            self.sheet_moves.remove(id);
+        }
     }
 }
 
@@ -1570,11 +1578,16 @@ fn a_rejected_worksheet_rename_restores_its_cache() {
     let sheets = vec![prop("workbook"), prop("worksheets")];
     let sheet = child(&sheets, method("getItem", vec![json!("Sheet1")]));
     let range = child(&sheet, method("getRange", vec![json!("A1")]));
+    c.set(&range, "values", json!([[9]]));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null]})).unwrap();
     c.set(&range, "values", json!([[1]]));
     c.set(&sheet, "name", json!("Archive"));
     let (_, pending) = c.take();
     c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate sheet name"}})).unwrap_err();
-    assert_eq!(c.get(&range, "values"), Some(&json!([[1]])), "the old worksheet keeps its range cache");
+    assert_ne!(c.get(&range, "values"), Some(&json!([[1]])), "the rejected assignment is not readable");
+    let archived = child(&sheets, method("getItem", vec![json!("Archive")]));
+    assert!(c.get(&archived, "values").is_none(), "nothing stays under the rejected name");
     let renamed = child(&sheets, method("getItem", vec![json!("Archive")]));
     assert!(c.get(&renamed, "values").is_none(), "nothing stays under the rejected name");
 }

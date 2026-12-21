@@ -35,6 +35,8 @@ pub const CLEAR_QUESTION: &str = "Remove the whole chat from the document for ev
 pub struct ChatComposer {
     /// The message being written.
     pub draft: String,
+    /// Events after Enter, replayed before the next editor pass.
+    deferred: Vec<egui::Event>,
     /// Replying to this message.
     pub reply_to: Option<String>,
     /// Editing this message of yours (the box holds its text).
@@ -153,6 +155,13 @@ pub fn toggle(app: &mut SheetApp, on: Option<bool>) -> bool {
 
 /// The title bar's chat button: the unread count as a badge, a flash for a mention of you.
 pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
+    if !app.chat_composer.deferred.is_empty() {
+        let events = std::mem::take(&mut app.chat_composer.deferred);
+        ui.input_mut(|i| {
+            i.events.splice(0..0, events);
+        });
+        ui.ctx().request_repaint();
+    }
     let t = Tokens::get(ui.ctx());
     let now = crate::now_ms();
     track(app, now);
@@ -514,9 +523,10 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
             if ui.add_enabled(can, egui::Button::new(label).min_size(vec2(send_w, 26.0))).clicked() || enter {
                 submit(app);
                 if enter {
-                    // Every event after Enter belongs to the next editor pass, not just text:
-                    // paste, Backspace and arrows must reach the composer too.
-                    ui.input_mut(|i| i.events.extend(after_enter));
+                    // The next pass replaces the input queue, so keep the events on the composer
+                    // and prepend them before its TextEdit runs.
+                    app.chat_composer.deferred = after_enter;
+                    ui.ctx().request_repaint();
                 }
                 ui.memory_mut(|m| m.request_focus(input_id));
             }

@@ -609,7 +609,7 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
     // A hidden window still gets logic-only ticks: drain the Office page's answers here so an
     // evaluation is not timed out because no paint came to run `office_pane::pump`.
     crate::office_pane::pump(app);
-    crate::office_pane::finish_evals(app, crate::now_ms());
+    crate::office_pane::finish_evals(app, crate::monotonic_ms());
     if app.office.evals.waiting() {
         ctx.request_repaint_after(std::time::Duration::from_millis(20));
     }
