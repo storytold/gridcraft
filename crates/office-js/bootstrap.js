@@ -103,6 +103,14 @@
         enumerable: src.enumerable
       });
     }
+    var setAttributeNS = Element.prototype.setAttributeNS;
+    Element.prototype.setAttributeNS = function (ns, name, value) {
+      var local = String(name).split(":").pop().toLowerCase();
+      if (this instanceof HTMLScriptElement && local === "src" && isOfficeJs(value)) {
+        value = EMPTY;
+      }
+      return setAttributeNS.call(this, ns, name, value);
+    };
     Element.prototype.setAttribute = function (name, value) {
       if (this instanceof HTMLScriptElement && String(name).toLowerCase() === "src" && isOfficeJs(value)) {
         value = EMPTY;

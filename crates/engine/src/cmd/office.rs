@@ -145,7 +145,7 @@ thread_local! {
     /// rolled back, so the store keeps what the workbook actually shows.
     static ADDED_IN_BATCH: std::cell::RefCell<Vec<(u64, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Renames made in the current batch: reversed when the batch fails.
-    static RENAMED_IN_BATCH: std::cell::RefCell<Vec<(u64, String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RENAMED_IN_BATCH: std::cell::RefCell<Vec<(u64, (u64, String), String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Settings saved in the current batch: published only when every action succeeds.
     static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
 }
@@ -214,31 +214,38 @@ fn renamed(s: &Session, old: &str, new: &str) {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    for ((u, _), name) in store.iter_mut() {
-        if *u == uid && name == old {
+    let mut changed = Vec::new();
+    for (key, name) in store.iter_mut() {
+        if key.0 == uid && name == old {
             *name = new.to_string();
+            changed.push(key.clone());
         }
     }
     drop(store);
-    RENAMED_IN_BATCH.with(|b| b.borrow_mut().push((uid, old.to_string(), new.to_string())));
+    RENAMED_IN_BATCH.with(|b| {
+        let mut b = b.borrow_mut();
+        for key in changed {
+            b.push((uid, key, old.to_string(), new.to_string()));
+        }
+    });
 }
 
 /// Reverses token renames from a failed batch, newest first.
 fn drop_renamed_in_batch(s: &Session) {
-    let renames: Vec<(u64, String, String)> = RENAMED_IN_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let renames: Vec<(u64, (u64, String), String, String)> = RENAMED_IN_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
     let uid = s.active().map(|d| d.uid).unwrap_or(0);
     let mut store = match added_store().lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    for (u, old, new) in renames.into_iter().rev() {
+    for (u, key, old, new) in renames.into_iter().rev() {
         if u != uid {
             continue;
         }
-        for ((su, _), name) in store.iter_mut() {
-            if *su == u && name == &new {
-                *name = old.clone();
-            }
+        if let Some(name) = store.get_mut(&key)
+            && name == &new
+        {
+            *name = old;
         }
     }
 }

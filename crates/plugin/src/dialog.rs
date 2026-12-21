@@ -386,7 +386,16 @@ impl Field {
             FieldKind::Number => match raw {
                 Json::Number(n) => Json::Number(n),
                 Json::Null => Json::Null,
-                Json::String(s) => s.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map_or(Json::Null, |x| json!(x)),
+                Json::String(s) => {
+                    let t = s.trim();
+                    if let Ok(n) = t.parse::<i64>() {
+                        json!(n)
+                    } else if let Ok(n) = t.parse::<u64>() {
+                        json!(n)
+                    } else {
+                        t.parse::<f64>().ok().filter(|x| x.is_finite()).map_or(Json::Null, |x| json!(x))
+                    }
+                }
                 _ => return Err(format!("{what}: `value` must be a number")),
             },
             FieldKind::Checkbox => match raw {

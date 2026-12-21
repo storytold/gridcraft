@@ -70,7 +70,7 @@ pub struct RibbonButton {
 
 impl Ribbon {
     pub fn is_empty(&self) -> bool {
-        self.tabs.iter().all(|t| t.groups.iter().all(|g| g.buttons.is_empty()))
+        self.tabs.is_empty()
     }
 
     /// A stored tab is a ribbon even when it has no buttons yet: persistence must keep its part.
