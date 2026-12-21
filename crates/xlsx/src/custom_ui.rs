@@ -18,10 +18,28 @@ pub const PART_CUSTOM_UI14: &str = "customUI/customUI14.xml";
 
 /// Whether the part is the Office 2010 flavour (preferred when a file holds both).
 pub fn is_v14(bytes: &[u8]) -> bool {
-    // The root's namespace declaration, not any occurrence of the URI: a 2007 part may hold a
-    // `tag="2009/07/customui"` button, and that text alone would pick the wrong part.
-    let decl: &[u8] = b"xmlns=\"http://schemas.microsoft.com/office/2009/07/customui\"";
-    bytes.windows(decl.len()).any(|w| w == decl)
+    // Read the root element's namespace declarations with the XML parser: a prefixed
+    // declaration, single quotes or whitespace around `=` all mean the same thing, while the
+    // URI inside a button attribute must not select the part.
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    let mut buf = Vec::new();
+    while let Ok(event) = reader.read_event_into(&mut buf) {
+        match event {
+            quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e) => {
+                if e.local_name().as_ref() != "customUI" {
+                    return false;
+                }
+                return e.attributes().flatten().any(|a| {
+                    let name = a.key.as_ref();
+                    (name == "xmlns" || name.starts_with("xmlns:")) && a.value.trim() == NS_CUSTOM_UI14
+                });
+            }
+            quick_xml::events::Event::Eof => return false,
+            _ => {}
+        }
+        buf.clear();
+    }
+    false
 }
 
 fn only(e: &El, allowed: &[&str]) -> bool {
@@ -210,4 +228,19 @@ pub fn write(r: &Ribbon) -> String {
     }
     x.push_str("</tabs></ribbon></customUI>");
     x
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+
+    #[test]
+    fn the_2010_namespace_is_read_from_the_root_element() {
+        let xml = br#"<?xml version="1.0"?><customUI xmlns='http://schemas.microsoft.com/office/2009/07/customui'><ribbon/></customUI>"#;
+        assert!(is_v14(xml));
+        let prefixed = br#"<x:customUI xmlns:x = "http://schemas.microsoft.com/office/2009/07/customui"><x:ribbon/></x:customUI>"#;
+        assert!(is_v14(prefixed));
+        let attribute_only = br#"<customUI xmlns="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility"><button tag="http://schemas.microsoft.com/office/2009/07/customui"/></customUI>"#;
+        assert!(!is_v14(attribute_only));
+    }
 }
