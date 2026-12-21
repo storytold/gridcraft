@@ -1094,6 +1094,7 @@ fn combination_products(domains: &[Vec<Option<Scalar>>]) -> Vec<Vec<Option<Scala
     products
 }
 
+#[allow(clippy::cognitive_complexity)] // One flat pipeline: describe, filter, auto-exist, evaluate, emit.
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
     if parsed.columns.is_empty() && parsed.expressions.is_empty() {

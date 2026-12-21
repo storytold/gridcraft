@@ -555,7 +555,7 @@ fn format_tokens(text: &str) -> Vec<FormatToken> {
         let (kind, end) = match ch {
             '"' => {
                 let mut quoted_end = end;
-                while let Some((index, next)) = chars.next() {
+                for (index, next) in chars.by_ref() {
                     quoted_end = index + next.len_utf8();
                     if next == '"' {
                         break;
@@ -572,7 +572,7 @@ fn format_tokens(text: &str) -> Vec<FormatToken> {
             }
             '[' => {
                 let mut bracket_end = end;
-                while let Some((index, next)) = chars.next() {
+                for (index, next) in chars.by_ref() {
                     bracket_end = index + next.len_utf8();
                     if next == ']' {
                         break;
