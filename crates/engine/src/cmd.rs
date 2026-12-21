@@ -395,6 +395,10 @@ pub struct Ctx<'a> {
     /// Filters to reapply after recalculation, when moved cells' formulas changed their values
     /// (sheet, first column, last column, first moved row).
     pub reapply_filters: Vec<(usize, u32, u32, u32)>,
+    /// Rows a command keeps visible even if a filter would hide them (a user unhid them).
+    pub keep_visible: Vec<(usize, u32)>,
+    /// A command whose own rows are final even if an unrelated retained filter does not settle.
+    pub tolerate_unsettled_filters: bool,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
@@ -433,9 +437,25 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         grown: Vec::new(),
         entry: false,
         reapply_filters: Vec::new(),
+        keep_visible: Vec::new(),
+        tolerate_unsettled_filters: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, reapply_filters, .. } = ctx;
+    let Ctx {
+        mut wb,
+        mut changed,
+        structural,
+        recalc_all,
+        mut fit_rows,
+        protection_checked,
+        edits,
+        rebuild_deps,
+        grown,
+        reapply_filters,
+        keep_visible,
+        tolerate_unsettled_filters,
+        ..
+    } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -495,7 +515,15 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
         d.calc.recalc_all(&mut wb);
     }
-    if !settled {
+    if settled && !keep_visible.is_empty() {
+        for &(si, row) in &keep_visible {
+            if let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row)) {
+                info.hidden = false;
+                info.filtered = false;
+            }
+        }
+    }
+    if !settled && !tolerate_unsettled_filters {
         // Never write a workbook whose filter visibility disagrees with its calculated values.
         if let Some(calc) = calc_before {
             d.calc = calc;

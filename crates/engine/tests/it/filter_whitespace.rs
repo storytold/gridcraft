@@ -730,3 +730,21 @@ fn clear_filter_reveals_rows_hidden_by_the_cleared_autofilter_2147() {
     assert!(!sh.is_row_hidden(1), "the passing row stays visible");
     assert!(!sh.is_row_hidden(2), "the row hidden by the cleared criterion is revealed");
 }
+
+/// Clearing a filter releases its claim on a row the user also hid by hand (#2147).
+#[test]
+fn clear_filter_clears_filtered_flag_on_a_manually_hidden_row_2147() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "parse": false, "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let info = sh.rows.get(&2).expect("row 3 entry");
+    assert!(info.hidden, "the manually hidden row stays hidden");
+    assert!(!info.filtered, "the cleared filter no longer owns row 3");
+    assert!(info.manual);
+}

@@ -891,18 +891,27 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                 if keep.contains(&row) {
                     continue;
                 }
-                if let Some(info) = sh.rows.get_mut(&row)
-                    && !info.manual
-                    && !info.advanced
-                {
-                    info.hidden = false;
+                if let Some(info) = sh.rows.get_mut(&row) {
+                    // The cleared filter no longer owns these rows, but a row hidden by hand (or
+                    // by an outline) stays hidden.
                     info.filtered = false;
+                    if !info.manual && !info.advanced {
+                        info.hidden = false;
+                    }
                 }
             }
         }
         // Re-evaluate every retained filter after `commit` recalculates: table criteria that read
-        // visibility-dependent values must see the final values, not the pre-edit ones.
+        // visibility-dependent values must see the final values, not the pre-edit ones. Rows the
+        // user unhid while a retained filter excluded them stay visible.
+        let visible: Vec<u32> = cx.wb.sheet(sheet).map(|sh| sh.rows.iter().filter(|(_, i)| !i.hidden).map(|(&r, _)| r).collect()).unwrap_or_default();
+        for row in filter_excluded_rows(&cx.wb, sheet, &visible) {
+            cx.keep_visible.push((sheet, row));
+        }
         cx.reapply_filters.push((sheet, 0, gridcraft_core::MAX_COLS - 1, 0));
+        // The cleared filter's own rows are final; an unrelated retained table that oscillates
+        // with a visibility-sensitive formula must not veto the clear.
+        cx.tolerate_unsettled_filters = true;
         cx.structural = true;
         Ok(Json::Null)
     })
