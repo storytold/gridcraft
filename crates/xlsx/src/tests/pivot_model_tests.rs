@@ -909,15 +909,16 @@ fn reusing_the_existing_model_refuses_attachment_that_would_drop_the_new_pivot()
     }
     crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
     let budget = budget.expect("a budget keeping pre-existing content but dropping a new pivot part exists");
+    let target = wb.sheet_index("Pivot").expect("Pivot worksheet");
     let before = wb.preserved.clone();
-    let before_cell = wb.sheet(0).unwrap().value(at("A3"));
+    let before_cell = wb.sheet(target).unwrap().value(at("A3"));
     crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(budget));
     let result = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None);
     crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
     let error = result.expect_err("a new pivot whose backing cache the reader drops must be refused");
     assert!(error.to_string().contains("would no longer keep"), "{error}");
     assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
-    assert_eq!(wb.sheet(0).unwrap().value(at("A3")), before_cell, "a refused attachment leaves the report cells unwritten");
+    assert_eq!(wb.sheet(target).unwrap().value(at("A3")), before_cell, "a refused attachment leaves the report cells unwritten");
 }
 
 #[test]
@@ -2408,6 +2409,87 @@ fn a_kept_pivot_naming_its_cache_by_id_is_updated_in_place() {
     assert!(table.contains("cacheId=\"1\"") && table.contains("ModelPivot"), "{table}");
     let workbook_xml = text(&parts, "xl/workbook.xml");
     assert_eq!(workbook_xml.matches("cacheId=\"1\"").count(), 1, "{workbook_xml}");
+}
+
+#[test]
+fn repairing_a_stale_pivot_keeps_a_cache_registration_shared_by_a_live_pivot() {
+    let mut wb = workbook();
+    let cache_uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+    let table_uri = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
+    let cache = |data: &'static [u8]| PreservedPart {
+        name: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+        content_type: crate::pivot_model::CT_PIVOT_CACHE_DEF.into(),
+        data: Arc::from(data),
+        ..Default::default()
+    };
+    let kept_cache: &'static [u8] =
+        br#"<pivotCacheDefinition saveData="0"><cacheSource type="external" connectionId="1"/><cacheFields count="0"/></pivotCacheDefinition>"#;
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![
+            // The stale definition has a relationship to the cache but cannot be updated in place
+            // because its XML lacks the cacheId.
+            PreservedPart {
+                name: "xl/pivotTables/pivotTable1.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(br#"<pivotTableDefinition name="ModelPivot"><location ref="A3:B4"/></pivotTableDefinition>"#.as_slice()),
+                rels: vec![PreservedRel {
+                    id: "rId1".into(),
+                    rel_type: cache_uri.into(),
+                    target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+                    external: false,
+                }],
+                ..Default::default()
+            },
+            cache(kept_cache),
+        ],
+        rels: vec![PreservedRel {
+            id: "rId1".into(),
+            rel_type: cache_uri.into(),
+            target: "xl/pivotCache/pivotCacheDefinition1.xml".into(),
+            external: false,
+        }],
+        elements: vec![pivot_cache_registration(1, "rId1")],
+        ..Default::default()
+    }));
+    if let Some(data) = wb.sheet_mut(0) {
+        data.preserved = Some(Arc::new(Preserved {
+            parts: vec![PreservedPart {
+                name: "xl/pivotTables/pivotTable2.xml".into(),
+                content_type: crate::pivot_model::CT_PIVOT_TABLE.into(),
+                data: Arc::from(
+                    br#"<pivotTableDefinition name="Other" cacheId="1"><location ref="A1:B2" firstHeaderRow="0" firstDataRow="1" firstDataCol="0"/></pivotTableDefinition>"#
+                        .as_slice(),
+                ),
+                ..Default::default()
+            }],
+            rels: vec![PreservedRel {
+                id: "rId1".into(),
+                rel_type: table_uri.into(),
+                target: "xl/pivotTables/pivotTable2.xml".into(),
+                external: false,
+            }],
+            ..Default::default()
+        }));
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("repair the stale pivot");
+    let preserved = wb.preserved.as_deref().expect("workbook preserved parts");
+    assert!(
+        preserved.parts.iter().any(|part| part.name.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")),
+        "the live pivot's cache part stays"
+    );
+    assert!(
+        preserved.rels.iter().any(|rel| rel.id == "rId1" && rel.target.eq_ignore_ascii_case("xl/pivotCache/pivotCacheDefinition1.xml")),
+        "the live pivot's cache relationship stays"
+    );
+    assert!(
+        preserved.elements.iter().any(|element| element.xml.contains("cacheId=\"1\"") && element.xml.contains("rId1")),
+        "the live pivot's cache registration stays"
+    );
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_package_is_consistent(&bytes);
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert!(pivots.iter().any(|pivot| pivot.spec.name == "Other"), "the live pivot still reads");
+    assert!(pivots.iter().any(|pivot| pivot.spec.name == "ModelPivot"), "the repaired pivot is attached");
 }
 
 #[test]

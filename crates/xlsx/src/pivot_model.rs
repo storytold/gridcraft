@@ -1852,15 +1852,30 @@ fn registered_cache_part(p: &Preserved, cache_id: u32) -> Option<String> {
 
 /// Whether a PivotTable definition other than `table_part` uses the cache (by relationship) or its
 /// `cacheId`: rewriting a shared cache in place would change another definition's field order.
-fn cache_shared(wb: &Workbook, table_part: &str, cache_part: &str, cache_id: u32) -> bool {
+fn cache_shared(wb: &Workbook, table_part: &str, cache_part: &str, cache_id: Option<u32>) -> bool {
     let ty = rel_uri(REL_PIVOT_CACHE);
     pivot_parts(wb).into_iter().any(|part| {
         if part.name.eq_ignore_ascii_case(table_part) {
             return false;
         }
         part.rels.iter().any(|r| !r.external && r.rel_type == ty && r.target.eq_ignore_ascii_case(cache_part))
-            || crate::xml::parse(&part.data).is_ok_and(|root| root.attr_u32("cacheId") == Some(cache_id))
+            || cache_id.is_some_and(|id| crate::xml::parse(&part.data).is_ok_and(|root| root.attr_u32("cacheId") == Some(id)))
     })
+}
+
+/// The `cacheId` registered for a workbook cache part through its relationship, when both resolve.
+fn registered_cache_id(p: &Preserved, cache_part: &str) -> Option<u32> {
+    let rel = p.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE) && r.target.eq_ignore_ascii_case(cache_part))?;
+    pivot_cache_registrations(p).into_iter().find(|(_, rid)| rid == &rel.id).map(|(id, _)| id)
+}
+
+/// The cache part a stale definition names, with its registered `cacheId` when one exists.
+fn stale_pivot_cache(wb: &Workbook, table_part: &str) -> Option<(String, Option<u32>)> {
+    let cache_part = preserved_part(wb, table_part)
+        .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
+        .map(|r| r.target.clone())?;
+    let cache_id = wb.preserved.as_deref().and_then(|p| registered_cache_id(p, &cache_part));
+    Some((cache_part, cache_id))
 }
 
 /// A `cacheId` no registration uses.
@@ -1923,37 +1938,26 @@ fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
 /// every relationship or `<pivotCaches>` entry that named either of them, so the recreated pivot
 /// leaves neither a duplicate name nor a dangling relationship behind.
 fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
-    let cache_part = preserved_part(wb, table_part)
-        .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
-        .map(|r| r.target.clone());
-    // A live definition may name the same cache from a sheet-owned part (the stale pivot can point
-    // at the cache a sheet-owned PivotTable keeps): check both ownership locations before removing
-    // the cache part or its registration, so repairing one pivot cannot break another.
-    let cache_uri = rel_uri(REL_PIVOT_CACHE);
-    let refers = |part: &PreservedPart, cache: &str| {
-        !part.name.eq_ignore_ascii_case(table_part)
-            && part.rels.iter().any(|r| !r.external && r.rel_type == cache_uri && r.target.eq_ignore_ascii_case(cache))
-    };
-    let shared = cache_part.as_deref().is_some_and(|cache| {
-        wb.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| refers(q, cache)))
-            || wb.sheets.iter().any(|sheet| sheet.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| refers(q, cache))))
-    });
-    if let (Some(p), Some(cache)) = (wb.preserved.as_mut().map(Arc::make_mut), cache_part.as_deref()) {
-        // The cache part goes only when nothing else uses it; its workbook relationships and
-        // `<pivotCaches>` entries always go, whether or not the part still exists.
+    let stale_cache = stale_pivot_cache(wb, table_part);
+    // A live definition may name the same cache from a workbook- or sheet-owned part, by
+    // relationship or only by `cacheId`: repair must not remove its cache part, workbook
+    // relationship, or `<pivotCaches>` registration.
+    let shared = stale_cache.as_ref().is_some_and(|(cache, cache_id)| cache_shared(wb, table_part, cache, *cache_id));
+    let cache_part = stale_cache.map(|(cache, _)| cache);
+    if let (Some(p), Some(cache)) = (wb.preserved.as_mut().map(Arc::make_mut), cache_part.as_deref())
+        && !shared
+    {
         let ty = rel_uri(REL_PIVOT_CACHE);
         let mut ids: Vec<String> = vec![];
         p.rels.retain(|r| {
-            let drop = r.rel_type == ty && r.target.eq_ignore_ascii_case(cache);
+            let drop = !r.external && r.rel_type == ty && r.target.eq_ignore_ascii_case(cache);
             if drop {
                 ids.push(r.id.clone());
             }
             !drop
         });
         drop_pivot_cache_entries(p, &ids);
-        if !shared {
-            p.parts.retain(|q| !q.name.eq_ignore_ascii_case(cache));
-        }
+        p.parts.retain(|q| !q.name.eq_ignore_ascii_case(cache));
     }
     let ty = rel_uri(REL_PIVOT_TABLE);
     let targets_part = |r: &PreservedRel| r.rel_type == ty && r.target.eq_ignore_ascii_case(table_part);
@@ -2220,12 +2224,20 @@ fn attach_model_pivot_inner(
     let updating = reused.is_some();
     // A cache another live definition uses cannot be rewritten in place: the other definition
     // indexes the old field order, so the updated PivotTable gets its own cache part and id.
-    let shared = reused.as_ref().is_some_and(|(table_part, cache_part, cache_id)| cache_shared(wb, table_part, cache_part, *cache_id));
+    let shared = match &existing {
+        Some(ExistingPivot::Usable { table_part, cache_part, cache_id }) => cache_shared(wb, table_part, cache_part, Some(*cache_id)),
+        Some(ExistingPivot::Stale { table_part }) => {
+            stale_pivot_cache(wb, table_part).is_some_and(|(cache, cache_id)| cache_shared(wb, table_part, &cache, cache_id))
+        }
+        None => false,
+    };
     // The definition carries the id the file already uses (or a fresh one when the cache is
     // shared), so it keeps matching its `<pivotCaches>` entry.
     let mut built = spec.clone();
     if let Some((_, _, cache_id)) = &reused {
         built.cache_id = if shared { free_cache_id(wb.preserved.as_deref())? } else { *cache_id };
+    } else if shared {
+        built.cache_id = free_cache_id(wb.preserved.as_deref())?;
     }
     let built = &built;
     let table_xml = build_table_xml(built, location, report)?;

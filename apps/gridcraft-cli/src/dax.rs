@@ -284,7 +284,7 @@ struct ExistingAccess {
 
 /// Opens the destination without following symlinks, so a replacement planted in the output
 /// directory cannot supply the access policy copied onto the published file.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
     // Linux O_NOFOLLOW: an open of a symlink fails with ELOOP instead of resolving its target.
@@ -308,10 +308,16 @@ fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option
 /// a policy change made by a concurrent writer between this check and the rename is still
 /// overwritten. Closing that window would require coordinating with every writer of the
 /// destination's policy.
-#[cfg(unix)]
+#[cfg(any(not(target_os = "linux"), test))]
 fn verify_destination_policy(target: &std::path::Path, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
     let now = existing_access(target)?;
-    let same = match (existing, now.as_ref()) {
+    same_destination_policy(existing, now.as_ref())
+}
+
+/// Compares a sampled destination policy with the current one.
+#[cfg(unix)]
+fn same_destination_policy(existing: Option<&ExistingAccess>, now: Option<&ExistingAccess>) -> std::io::Result<()> {
+    let same = match (existing, now) {
         (None, None) => true,
         (Some(before), Some(after)) => before.uid == after.uid && before.gid == after.gid && before.mode == after.mode && before.acl == after.acl,
         _ => false,
@@ -325,28 +331,31 @@ fn verify_destination_policy(target: &std::path::Path, existing: Option<&Existin
     Ok(())
 }
 
+/// Linux policy check through the pinned parent descriptor, so the entry verified is the entry
+/// `renameat` will replace even if the parent pathname is redirected during publication.
+#[cfg(target_os = "linux")]
+fn verify_destination_policy_at(
+    parent: &std::os::fd::OwnedFd,
+    file_name: &std::ffi::OsStr,
+    existing: Option<&ExistingAccess>,
+) -> std::io::Result<()> {
+    let now = existing_access_at(parent, file_name)?;
+    same_destination_policy(existing, now.as_ref())
+}
+
 /// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL from one
 /// descriptor, or `None` when the destination does not exist. A non-regular destination
 /// (including a symlink) is refused: replacing it would not preserve the file it named.
-#[cfg(unix)]
+#[cfg(any(not(target_os = "linux"), test))]
 fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingAccess>> {
-    use std::os::unix::fs::MetadataExt;
     #[cfg(target_os = "linux")]
-    let (metadata, acl) = {
-        use xattr::FileExt;
+    {
         let Some(file) = open_destination_nofollow(target)? else { return Ok(None) };
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the output path is not a regular file; refusing in-place publication",
-            ));
-        }
-        let acl = file.get_xattr("system.posix_acl_access")?;
-        (metadata, acl)
-    };
+        existing_access_from_file(file).map(Some)
+    }
     #[cfg(not(target_os = "linux"))]
-    let (metadata, acl) = {
+    {
+        use std::os::unix::fs::MetadataExt;
         let metadata = match std::fs::symlink_metadata(target) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -358,9 +367,41 @@ fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingA
                 "the output path is not a regular file; refusing in-place publication",
             ));
         }
-        (metadata, None)
+        Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl: None }))
+    }
+}
+
+/// Reads the destination policy from an already-open descriptor opened without following
+/// symlinks.
+#[cfg(target_os = "linux")]
+fn existing_access_from_file(file: std::fs::File) -> std::io::Result<ExistingAccess> {
+    use std::os::unix::fs::MetadataExt;
+    use xattr::FileExt;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output path is not a regular file; refusing in-place publication"));
+    }
+    let acl = file.get_xattr("system.posix_acl_access")?;
+    Ok(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl })
+}
+
+/// Opens the destination relative to the pinned parent without following symlinks or blocking on
+/// a FIFO, so a replaced parent pathname cannot substitute a decoy policy.
+#[cfg(target_os = "linux")]
+fn existing_access_at(parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr) -> std::io::Result<Option<ExistingAccess>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let fd = match openat(parent, file_name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
+        Err(error) if error == rustix::io::Errno::LOOP || error == rustix::io::Errno::NXIO => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the output path is not a regular file; refusing in-place publication",
+            ));
+        }
+        Err(error) => return Err(error.into()),
     };
-    Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl }))
+    existing_access_from_file(std::fs::File::from(fd)).map(Some)
 }
 
 /// Gives the temporary file the existing destination's owner, group, mode and access ACL, or
@@ -431,38 +472,42 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
     Ok(())
 }
 
-/// Opens the output directory and creates and opens a private 0700 staging directory inside it,
-/// returning `(parent, staging, staging_name)`. Both descriptors stay pinned to the directories
-/// they name, so a concurrent rename or symlink swap cannot redirect file creation,
-/// verification, publication or cleanup.
+/// Opens the output directory as a pinned descriptor. `O_PATH` permits `*at` creation, rename and
+/// cleanup without requiring read permission on a write-only (`0300`) output directory.
 #[cfg(target_os = "linux")]
-fn open_private_staging(
-    directory: &std::path::Path,
-    file_name: &std::ffi::OsStr,
-) -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd, String)> {
-    use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat};
+fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, open};
+    Ok(open(directory, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?)
+}
+
+/// Creates and opens a private 0700 staging directory inside the pinned parent, returning
+/// `(staging, staging_name)`. The descriptor stays pinned to the directory it names, so a
+/// concurrent rename or symlink swap cannot redirect file creation, verification, publication or
+/// cleanup.
+#[cfg(target_os = "linux")]
+fn create_private_staging(parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr) -> std::io::Result<(std::os::fd::OwnedFd, String)> {
+    use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, openat};
     use rustix::process::getuid;
-    let parent = open(directory, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
     for attempt in 0..32u64 {
         let name = format!(".{}.{}.{}.{:x}.tmpdir", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits());
-        match mkdirat(&parent, &name, Mode::from_bits_truncate(0o700)) {
+        match mkdirat(parent, &name, Mode::from_bits_truncate(0o700)) {
             Ok(()) => {
-                let staging = match openat(&parent, &name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+                let staging = match openat(parent, &name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
                     Ok(staging) => staging,
                     Err(error) => {
-                        let _ = rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR);
+                        let _ = rustix::fs::unlinkat(parent, &name, AtFlags::REMOVEDIR);
                         return Err(error.into());
                     }
                 };
                 let stat = rustix::fs::fstat(&staging)?;
                 if stat.st_mode & 0o170777 != 0o040700 || stat.st_uid != getuid().as_raw() {
-                    let _ = rustix::fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR);
+                    let _ = rustix::fs::unlinkat(parent, &name, AtFlags::REMOVEDIR);
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         "the private staging directory was replaced before it could be used",
                     ));
                 }
-                return Ok((parent, staging, name));
+                return Ok((staging, name));
             }
             Err(error) if error == rustix::io::Errno::EXIST => continue,
             Err(error) => return Err(error.into()),
@@ -502,8 +547,9 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
     let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
-    let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
-    let (parent, staging, staging_name) = open_private_staging(directory, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    let parent = open_output_parent(directory).map_err(|e| format!("can't write {path}: {e}"))?;
+    let existing = existing_access_at(&parent, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    let (staging, staging_name) = create_private_staging(&parent, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
     let discard = || discard_private_temporary(&staging, &parent, &staging_name);
     let temp_fd = match openat(
         &staging,
@@ -542,7 +588,7 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
         discard();
         return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
     }
-    if let Err(error) = verify_destination_policy(target, existing.as_ref()) {
+    if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref()) {
         discard();
         return Err(format!("can't write {path}: {error}"));
     }
@@ -622,7 +668,7 @@ fn unpredictable_bits() -> u64 {
 
 /// Fails when the name `temporary` no longer holds the file this process created, so a link
 /// planted in its place is never renamed over the workbook.
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn ensure_still_ours(temporary: &std::path::Path, file: &std::fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
@@ -645,7 +691,7 @@ fn ensure_still_ours(_temporary: &std::path::Path, _file: &std::fs::File) -> std
 /// therefore start at `0600` and only ever inherit the target's own permissions. Creation is
 /// exclusive (`create_new`): `Ok(None)` means this attempt's unpredictable name is already taken,
 /// so the caller retries with another one instead of truncating it.
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(all(unix, any(not(target_os = "linux"), test)))]
 fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -1032,7 +1078,8 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("gridcraft-dax-cleanup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)?;
-        let (parent, staging, name) = open_private_staging(&directory, std::ffi::OsStr::new("out.xlsx"))?;
+        let parent = open_output_parent(&directory)?;
+        let (staging, name) = create_private_staging(&parent, std::ffi::OsStr::new("out.xlsx"))?;
         let temporary = directory.join(&name).join("out.tmp");
         std::fs::write(&temporary, b"data")?;
         discard_private_temporary(&staging, &parent, &name);
@@ -1048,7 +1095,8 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("gridcraft-dax-cleanup-swap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)?;
-        let (parent, staging, name) = open_private_staging(&directory, std::ffi::OsStr::new("out.xlsx"))?;
+        let parent = open_output_parent(&directory)?;
+        let (staging, name) = create_private_staging(&parent, std::ffi::OsStr::new("out.xlsx"))?;
         let original = directory.join(&name);
         std::fs::write(original.join("out.tmp"), b"ours")?;
         let moved = directory.join("moved");
@@ -1061,6 +1109,53 @@ mod tests {
         assert!(!moved.join("out.tmp").exists(), "our pinned temporary file is removed");
         assert_eq!(std::fs::read(victim.join("out.tmp"))?, b"victim", "the symlink's target is untouched");
         assert!(std::fs::symlink_metadata(&original)?.file_type().is_symlink(), "the replaced directory entry is not followed");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn destination_policy_is_checked_through_the_pinned_parent() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("gridcraft-dax-policy-parent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        std::fs::create_dir_all(&real)?;
+        let target = real.join("book.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        let parent = open_output_parent(&real)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
+        let moved = root.join("moved");
+        std::fs::rename(&real, &moved)?;
+        std::fs::create_dir_all(&real)?;
+        let decoy = real.join("book.xlsx");
+        std::fs::write(&decoy, b"decoy")?;
+        std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(moved.join("book.xlsx"), std::fs::Permissions::from_mode(0o644))?;
+        let error = verify_destination_policy_at(&parent, name, Some(&existing))
+            .expect_err("a revocation on the pinned destination is caught despite a matching decoy pathname");
+        assert!(error.to_string().contains("access policy changed"), "{error}");
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publishing_in_a_write_only_parent_does_not_need_read_permission() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-writeonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("book.xlsx");
+        std::fs::write(&path, b"old")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300))?;
+        let result = write_atomically(path.to_str().ok_or("path is not UTF-8")?, b"new");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+        assert_eq!(result, Ok(()));
+        assert_eq!(std::fs::read(&path)?, b"new");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
