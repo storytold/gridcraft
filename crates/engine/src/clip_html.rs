@@ -118,10 +118,15 @@ fn span(attrs: &str, name: &str, max: usize) -> usize {
 fn xl_row_span(attrs: &str) -> usize {
     const KEY: &str = "mso-xlrowspan";
     let Some(style) = attr(attrs, "style") else { return 1 };
-    let Some(at) = find_ci(style, KEY) else { return 1 };
-    let Some(value) = style.get(at + KEY.len()..).map(str::trim_start).and_then(|s| s.strip_prefix(':')) else { return 1 };
+    // Only a declaration whose whole name is `mso-xlrowspan` counts: `--x-mso-xlrowspan: 5` does not.
+    let Some(value) = style.split(';').find_map(|decl| {
+        let (name, value) = decl.split_once(':')?;
+        name.trim().eq_ignore_ascii_case(KEY).then_some(value)
+    }) else {
+        return 1;
+    };
     // The whole declaration value must be a count: `2x` or `2.5` is one row, not 2.
-    let count = value.split(';').next().unwrap_or_default().trim();
+    let count = value.trim();
     if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
         return 1;
     }
@@ -507,6 +512,14 @@ mod tests {
             let html = format!("<table><tr style='mso-xlrowspan:{n}'><td>a</td></tr><tr><td>b</td></tr></table>");
             assert_eq!(table_cells(&html, 10, 1).len(), 10, "{n}");
         }
+        // A custom property or other name that only ends in `mso-xlrowspan` is not that declaration.
+        for style in ["--my-mso-xlrowspan: 3", "x-mso-xlrowspan:3", "mso-xlrowspan-extra:3"] {
+            let html = format!("<table><tr style='{style}'><td>a</td></tr><tr><td>b</td></tr></table>");
+            assert_eq!(table_cells(&html, 10, 1).len(), 2, "{style}");
+        }
+        // The real declaration still counts when a lookalike comes first.
+        let html = "<table><tr style='--my-mso-xlrowspan:9;mso-xlrowspan:2'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 3);
     }
 
     #[test]
