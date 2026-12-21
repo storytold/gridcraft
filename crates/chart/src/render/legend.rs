@@ -66,7 +66,12 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
         // and the legend names categories rather than series), treemap and sunburst.
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
             let n = first_len(data).min(MAX_CATS);
-            (0..n).map(|j| (cat_label(data, j), point_color(data, j), Swatch::Box)).collect()
+            (0..n)
+                .map(|j| {
+                    let color = super::points::point_fill(chart, 0, j, point_color(data, j), None).0;
+                    (cat_label(data, j), color, Swatch::Box)
+                })
+                .collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
         ChartKind::Pareto => match data.series.first() {

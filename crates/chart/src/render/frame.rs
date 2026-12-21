@@ -217,7 +217,7 @@ fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>
     }
 }
 
-fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, plot: Bx, horizontal: bool) {
+fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, plot: Bx, horizontal: bool, cross: f32) {
     let Some(kind) = axis.minor_tick.as_deref().filter(|v| *v != "none") else {
         return;
     };
@@ -255,15 +255,15 @@ fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, p
         let start = ctx.out.len();
         tick(
             ctx,
-            if horizontal { plot.x + f * plot.w } else { plot.x },
-            if horizontal { plot.bottom() } else { plot.bottom() - f * plot.h },
+            if horizontal { plot.x + f * plot.w } else { cross },
+            if horizontal { cross } else { plot.bottom() - f * plot.h },
             horizontal,
             Some(kind),
             &axis.tick_line,
         );
         for primitive in &mut ctx.out[start..] {
             if let Prim::Line { pts, .. } = primitive {
-                let center = if horizontal { plot.bottom() } else { plot.x };
+                let center = cross;
                 for p in pts {
                     let index = if horizontal { 1 } else { 0 };
                     p[index] = center + (p[index] - center) * 0.6;
@@ -417,7 +417,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             return plot;
         }
         plot_surface(ctx, plot, chart);
-        minor_ticks(ctx, y.scale, &chart.format.y_axis, plot, false);
+        minor_ticks(ctx, y.scale, &chart.format.y_axis, plot, false, plot.x);
         if chart.format.y_axis.line.color.is_some() || chart.format.y_axis.line.width.is_some() {
             ctx.vline(plot.x, plot.y, plot.bottom(), ay, awy);
         }
@@ -448,7 +448,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             CatAxis::Table(..) => {}
             CatAxis::Labels(l, outer) => category_labels(ctx, chart, plot, (l, outer), reverse_categories),
             CatAxis::Numeric(s, f, u) => {
-                minor_ticks(ctx, s, &chart.format.x_axis, plot, true);
+                minor_ticks(ctx, s, &chart.format.x_axis, plot, true, y0);
                 let ticks = s.ticks();
                 if chart.format.vertical_gridlines {
                     for v in &ticks {
@@ -461,7 +461,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
                 for (v, t) in ticks.iter().zip(&labels).step_by(k) {
                     let xx = plot.x + s.frac(*v) * plot.w;
-                    tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+                    tick(ctx, xx, y0, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
                     ctx.text_role("x_axis", xx, plot.bottom() + 3.0, t, lsx, TEXT, HAlign::Center, VAlign::Top);
                 }
                 if let Some(name) = u.name() {
@@ -495,13 +495,15 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             return plot;
         }
         plot_surface(ctx, plot, chart);
-        minor_ticks(ctx, y.scale, &chart.format.x_axis, plot, true);
+        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let x0 = plot.x + y.scale.frac(zero) * plot.w;
+        minor_ticks(ctx, y.scale, &chart.format.x_axis, plot, true, x0);
         let vw = maxw(ctx, &ylabels);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
-            tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+            tick(ctx, xx, x0, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
             if grid {
                 ctx.vline(xx, plot.y, plot.bottom(), gx, gwx);
             }
@@ -512,8 +514,6 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         if let Some(name) = y.unit.name() {
             ctx.text_role("x_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsx, TEXT, HAlign::Left, VAlign::Top);
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
-        let x0 = plot.x + y.scale.frac(zero) * plot.w;
         ctx.vline(x0, plot.y, plot.bottom(), ay, awy);
         bar_category_labels(ctx, chart, plot, &labels, outer, (lw, &level_w));
         plot
