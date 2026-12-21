@@ -1096,7 +1096,8 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
             if pts.len() < 2 {
                 continue;
             }
-            let stroke = PathStroke::new(1.0, line);
+            // Open preset paths use the same stroke width as the legacy Line/Arrow shapes.
+            let stroke = PathStroke::new(if path.closed { 1.0 } else { 2.0 }, line);
             if path.closed {
                 // A hole contour takes no fill of its own: it is cut out of the outline before it
                 // and only stroked here, so a donut's centre stays the sheet's colour.

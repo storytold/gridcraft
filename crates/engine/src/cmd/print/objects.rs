@@ -371,8 +371,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             if !path.closed {
                 // A pre-PR fallback (line, then fill, then black) so an imported connector
                 // whose line colour comes from a style reference still prints its shaft.
-                let (c, width) = line.unwrap_or((fill.unwrap_or([0, 0, 0]), (1.0 * b.k).max(0.3)));
-                pg.polyline(&turned[i], width, c, &[]);
+                let (c, _) = line.unwrap_or((fill.unwrap_or([0, 0, 0]), 0.0));
+                // Open preset paths keep the legacy connector stroke width.
+                pg.polyline(&turned[i], (1.0 * b.k).max(0.3), c, &[]);
                 continue;
             }
             let holes = gridcraft_shapes::holes(&paths, i);
