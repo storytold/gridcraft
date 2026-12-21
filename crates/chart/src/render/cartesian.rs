@@ -443,6 +443,65 @@ fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
     if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
 }
 
+/// Value position without clamping to the axis: the area outline is clipped to the plot after
+/// the vertices are connected, so a segment crossing the plot boundary keeps its true slope.
+fn val_pos_raw(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
+    let f = sc.frac_raw(v);
+    if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
+}
+
+/// Clip a polygon to the plot rectangle (Sutherland–Hodgman).
+fn clip_plot(poly: &[[f32; 2]], plot: Bx) -> Vec<[f32; 2]> {
+    if poly.iter().all(|p| p[0] >= plot.x && p[0] <= plot.right() && p[1] >= plot.y && p[1] <= plot.bottom()) {
+        return poly.to_vec();
+    }
+    let mut out = poly.to_vec();
+    for edge in 0..4u8 {
+        if out.len() < 3 {
+            return Vec::new();
+        }
+        let inside = |p: [f32; 2]| match edge {
+            0 => p[0] >= plot.x,
+            1 => p[0] <= plot.right(),
+            2 => p[1] >= plot.y,
+            _ => p[1] <= plot.bottom(),
+        };
+        let intersect = |a: [f32; 2], b: [f32; 2]| {
+            let (den, num) = match edge {
+                0 | 1 => (b[0] - a[0], if edge == 0 { plot.x - a[0] } else { plot.right() - a[0] }),
+                2 | 3 => (b[1] - a[1], if edge == 2 { plot.y - a[1] } else { plot.bottom() - a[1] }),
+                _ => (1.0, 0.0),
+            };
+            let t = if den.abs() > f32::EPSILON { (num / den).clamp(0.0, 1.0) } else { 0.0 };
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let mut next = Vec::with_capacity(out.len() + 1);
+        for i in 0..out.len() {
+            let (a, b) = (out[i], out[(i + 1) % out.len()]);
+            match (inside(a), inside(b)) {
+                (true, true) => next.push(b),
+                (true, false) => next.push(intersect(a, b)),
+                (false, true) => {
+                    next.push(intersect(a, b));
+                    next.push(b);
+                }
+                (false, false) => {}
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+fn clip_plot_prims(ctx: &mut Ctx, start: usize, plot: Bx) {
+    for p in &mut ctx.out[start..] {
+        if let Prim::Polygon { pts, .. } = p {
+            *pts = clip_plot(pts, plot);
+        }
+    }
+    ctx.out.retain(|p| !matches!(p, Prim::Polygon { pts, .. } if pts.len() < 3));
+}
+
 /// Draws an area run with the series picture when it has one, else its pattern, else the
 /// gradient/solid run.
 #[allow(clippy::too_many_arguments)]
@@ -456,6 +515,7 @@ fn draw_area_run_pattern(
     pattern: Option<&gridcraft_model::ChartPattern>,
     gradient: Option<&gridcraft_model::ChartGradient>,
     fx: Option<&gridcraft_model::ChartEffects>,
+    plot: Bx,
 ) {
     if top.len() == 1
         && let (Some(t), Some(b)) = (top.first().copied(), base.first().copied())
@@ -465,8 +525,12 @@ fn draw_area_run_pattern(
     }
     let mut outline = top.clone();
     outline.extend(base.iter().rev().copied());
-    // The picture fills the strip's own box and is masked by its outline, so a curve or a
-    // sloping baseline never spills outside the area.
+    outline = clip_plot(&outline, plot);
+    if outline.len() < 3 {
+        return;
+    }
+    // The picture fills the strip's own box and is masked by its clipped outline, so a curve or
+    // a sloping baseline never spills outside the area.
     if let Some(picture) = picture
         && let Some(rect) = fill::polygon_rect(&outline)
         && let Some(prims) = fill::picture_prims(rect, picture, Some(&outline))
@@ -483,7 +547,9 @@ fn draw_area_run_pattern(
         return;
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
+        let start = ctx.out.len();
         draw_area_run(ctx, top, base, cw, color, gradient, fx);
+        clip_plot_prims(ctx, start, plot);
         return;
     };
     let fill = pattern::mid_color(p).unwrap_or(color);
@@ -495,6 +561,7 @@ fn draw_area_run_pattern(
     if let Some(prims) = pattern::area_prims(&top, &base, p) {
         let from = ctx.out.len();
         ctx.out.extend(prims);
+        clip_plot_prims(ctx, from, plot);
         ctx.pattern_ranges.push((from, ctx.out.len()));
     } else if outline.len() >= 3 {
         ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke: None });
@@ -530,14 +597,14 @@ fn draw_area_series<'a>(
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, color, picture, pattern, gradient, fx);
+            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, color, picture, pattern, gradient, fx, g.plot);
             continue;
         }
         let c = cat_center(g, j);
-        let ty = val_pos(t, sc, g);
+        let ty = val_pos_raw(t, sc, g);
         top.push([c, ty]);
         let baseline = if sc.logarithmic && b <= 0.0 { sc.min } else { b };
-        let by = val_pos(baseline, sc, g);
+        let by = val_pos_raw(baseline, sc, g);
         base.push([c, by]);
         // Source values (not stack totals), just above the top edge like the line labels.
         if g.labels_on
@@ -555,7 +622,7 @@ fn draw_area_series<'a>(
             area_labels.push((c, y, label, valign, color));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, color, picture, pattern, gradient, fx);
+    draw_area_run_pattern(ctx, top, base, g.cw, color, picture, pattern, gradient, fx, g.plot);
 }
 
 /// Per-point overrides a bar series takes from its format.
