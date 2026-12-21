@@ -398,9 +398,11 @@ const KOREAN_FONT: usize = CID_FONT + 1;
 const EXT_FONT: usize = KOREAN_FONT + 1;
 /// Number of font resources a page can use.
 const FONT_SLOTS: usize = EXT_FONT + Font::ALL.len();
+/// Base font of the Chinese CID font, used for characters WinAnsiEncoding lacks.
+const CID_BASE_FONT: &str = "STSong-Light";
 /// Base font, CMap, ordering and supplement of the CID font in `slot`.
 fn cid_font(slot: usize) -> (&'static str, &'static str, &'static str, u8) {
-    if slot == KOREAN_FONT { ("HYSMyeongJo-Medium", "UniKS-UTF16-H", "Korea1", 1) } else { ("STSong-Light", "UniGB-UTF16-H", "GB1", 4) }
+    if slot == KOREAN_FONT { ("HYSMyeongJo-Medium", "UniKS-UTF16-H", "Korea1", 1) } else { (CID_BASE_FONT, "UniGB-UTF16-H", "GB1", 4) }
 }
 /// Default glyph width of the CID fonts (full-width), in 1/1000 em.
 const CID_WIDTH: u16 = 1000;
