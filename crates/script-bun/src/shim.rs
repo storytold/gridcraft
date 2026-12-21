@@ -211,7 +211,7 @@ class Worksheet {
   getRange(address: string): Range {
     const a = parseAddress(address);
     const name = this.sheetName;
-    if (a.sheet !== undefined && name !== undefined && a.sheet !== name) {
+    if (a.sheet !== undefined && name !== undefined && a.sheet.toLowerCase() !== name.toLowerCase()) {
       throw new Error(`range address names worksheet "${a.sheet}", not "${name}"`);
     }
     return new Range(addressOf(a), this.sheet);

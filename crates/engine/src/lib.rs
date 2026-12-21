@@ -823,7 +823,7 @@ impl Session {
             // that marks it text; a stored leading apostrophe is itself text, so it
             // goes back doubled (the replay strips one).
             Json::String(text) if crate::cmd::edit::is_formula_input(&text) => Json::String(format!("'{text}")),
-            Json::String(text) if crate::cmd::edit::is_signed_number_text(&text) => Json::String(format!("'{text}")),
+            Json::String(text) if text.starts_with(['+', '-']) => Json::String(format!("'{text}")),
             Json::String(text) if text.starts_with('\'') => Json::String(format!("'{text}")),
             other => other,
         };

@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn the_checked_in_report_is_current() {
         let coverage = Coverage::parse(API, IMPLEMENTED).unwrap();
-        assert_eq!(coverage.report(), REPORT, "run `cargo xtask office-scripts-coverage`");
+        assert_eq!(coverage.report(), REPORT.replace("\r\n", "\n"), "run `cargo xtask office-scripts-coverage`");
     }
 
     #[test]

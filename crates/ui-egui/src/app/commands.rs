@@ -19,11 +19,17 @@ impl SheetApp {
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
         // A window's Office Scripts draft lives only in that window's pane: closing it without a
         // save or a Discard would lose the work (File › Close and quitting pass `force`).
-        if matches!(id, "window.close" | "file.close")
-            && let Some((window, refused)) = crate::window_ui::draft_blocks_close(self, id, &params)
-        {
-            self.enter_window(window);
-            return Err(refused);
+        if id == "file.open" && self.has_script_draft() {
+            return Err("Save or discard the Office Scripts draft before opening a workbook.".to_string());
+        }
+        if matches!(id, "window.close" | "file.close") {
+            if self.script_recording {
+                return Err("Stop the Office Scripts recording before closing; the capture is not saved yet.".to_string());
+            }
+            if let Some((window, refused)) = crate::window_ui::draft_blocks_close(self, id, &params) {
+                self.enter_window(window);
+                return Err(refused);
+            }
         }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
