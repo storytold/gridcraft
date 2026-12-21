@@ -120,10 +120,15 @@ fn scalar(j: &Json) -> Value {
 }
 
 fn truncate(s: &str) -> &str {
-    match s.char_indices().nth(MAX_TEXT) {
-        Some((i, _)) => s.get(..i).unwrap_or(s),
-        None => s,
+    // Office's cell text limit is 32,767 UTF-16 units, not Unicode scalars.
+    let mut units = 0usize;
+    for (i, c) in s.char_indices() {
+        units += c.len_utf16();
+        if units > MAX_TEXT {
+            return s.get(..i).unwrap_or(s);
+        }
     }
+    s
 }
 
 fn array(rows: &[Json]) -> Value {

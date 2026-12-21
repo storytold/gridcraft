@@ -169,6 +169,8 @@ its function page). The value must be JSON (`undefined` answers `null`); one lar
 a script that throws or rejects, and a page that doesn't answer within `timeoutMs` (default
 10 000, at most 55 000; the page may still be loading or have navigated away) answer errors.
 Scripts are at most 256 KiB. Pages whose Content-Security-Policy forbids `eval` can't run them.
+Agent connections from the desktop `--control`/ArtCraft route refuse `office.eval` by default; the
+Office sample runner opts in with `GRIDCRAFT_OFFICE_SAMPLES=1` for pages it launched itself.
 The answer comes back through the page's message channel, so only the desktop app on macOS and
 Windows answers (the web app and other hosts answer an error). The page's Office.js also answers
 `__craftOfficeInfo`: `{bootstrap, library, officeIsCraft, blockedScripts}`, whether `Office` is

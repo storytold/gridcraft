@@ -415,7 +415,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
         if !seen_targets.insert(r.target.clone()) {
             continue;
         }
-        match cx.pkg.read(&r.target) {
+        match cx.pkg.read_optional_limited(&r.target, OPTIONAL_PART_MAX) {
             Ok(Some(data)) => parts.push((r.target.clone(), data)),
             Ok(None) => {}
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
@@ -448,11 +448,15 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     Ok(())
 }
 
+/// Ribbon and chat are optional metadata: a damaged or oversized part must not poison the
+/// package's shared inflation budget for later required parts.
+const OPTIONAL_PART_MAX: u64 = 16 * 1024 * 1024;
+
 /// The document chat (`/craft/chat.json`, craft-collab `docs/chat.md`). A damaged part is
 /// skipped with a warning; it never stops the file from opening.
 fn read_chat(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook) -> Result<(), IoError> {
     let Some(r) = root_rels.iter().find(|r| r.kind == crate::CHAT_REL && !r.external) else { return Ok(()) };
-    let bytes = match cx.pkg.read(&r.target) {
+    let bytes = match cx.pkg.read_optional_limited(&r.target, OPTIONAL_PART_MAX) {
         Ok(Some(b)) => b,
         Ok(None) => {
             cx.warn("the document chat's part is missing; the workbook opened without it");

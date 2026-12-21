@@ -52,9 +52,10 @@ fn key(path: &[Json]) -> String {
         .iter()
         .enumerate()
         .map(|(i, step)| {
-            let table_name =
-                i > 0 && path[i - 1].get("p").and_then(Json::as_str) == Some("tables") && step.get("m").and_then(Json::as_str) == Some("getItem");
-            if !table_name {
+            let named = i > 0
+                && matches!(path[i - 1].get("p").and_then(Json::as_str), Some("tables" | "worksheets"))
+                && step.get("m").and_then(Json::as_str) == Some("getItem");
+            if !named {
                 return step.clone();
             }
             let mut step = step.clone();

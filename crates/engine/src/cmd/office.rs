@@ -768,7 +768,11 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
                     "bold" | "italic" | "name" | "size" => font.get(&p).cloned().unwrap_or(Json::Null),
                     "strikethrough" => font.get("strike").cloned().unwrap_or(Json::Null),
                     "color" => color(font.get("color").unwrap_or(&Json::Null), "#000000"),
-                    "underline" => json!(font.get("underline").and_then(Json::as_str).unwrap_or("None")),
+                    "underline" => json!(match font.get("underline").and_then(Json::as_str).unwrap_or("None") {
+                        "SingleAccounting" => "SingleAccountant",
+                        "DoubleAccounting" => "DoubleAccountant",
+                        other => other,
+                    }),
                     other => return Err(OfficeError("NotImplemented", format!("RangeFont.{other} isn't supported yet"))),
                 };
                 out.insert(p, v);

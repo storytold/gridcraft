@@ -617,6 +617,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         || app.dialog.is_some()
         || app.message.is_some()
         || app.plugin_dialog.is_some()
+        || app.framework_dialogs.shows_modal()
         || app.macros.question.is_some()
         || (crate::chat_ui::open(app) && app.chat.confirm_clear)
         || crate::developer_ui::windows_open(app);
