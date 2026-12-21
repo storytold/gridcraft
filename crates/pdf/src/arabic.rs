@@ -98,8 +98,8 @@ const GUJARATI_FILES: &[SystemFile] = &[
 impl Script {
     const ALL: [Self; 3] = [Self::Arabic, Self::Devanagari, Self::Gujarati];
 
-    /// The script of `ch`, when it is one of these. The dandas (U+0964, U+0965) are shared by the
-    /// Indian scripts, so they belong to none and stay in the face of the text around them.
+    /// The script of `ch`, when it is one of these. Marks the Indian scripts share (see
+    /// [`is_shared_indic`]) belong to none and stay in the face of the text around them.
     pub(crate) fn of(ch: char) -> Option<Self> {
         match ch as u32 {
             0x0600..=0x06ff
@@ -110,8 +110,8 @@ impl Script {
             | 0xfe70..=0xfefc
             | 0x10e60..=0x10e7f
             | 0x1ee00..=0x1eeff => Some(Self::Arabic),
-            0x0964 | 0x0965 => None,
-            0x0900..=0x097f | 0xa8e0..=0xa8ff | 0x1cd0..=0x1cff => Some(Self::Devanagari),
+            0x0951 | 0x0952 | 0x0964 | 0x0965 => None,
+            0x0900..=0x097f | 0xa8e0..=0xa8ff | 0x1cd0..=0x1cff | 0x11b00..=0x11b5f => Some(Self::Devanagari),
             0x0a80..=0x0aff => Some(Self::Gujarati),
             _ => None,
         }
@@ -184,7 +184,7 @@ pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
         return shaping;
     }
     let mut faces: [Option<&'static Face>; 3] = [None, None, None];
-    for script in scripts(text) {
+    for script in scripts(text, bold(font)) {
         match face(script, bold(font)) {
             Ok(None) => shaping.missing |= script.bit(),
             Ok(Some(face)) => {
@@ -212,7 +212,7 @@ fn uncovered(has_face: [bool; 3], text: &str, maps: impl Fn(Script, char) -> boo
         let lacking = match Script::of(ch) {
             _ if is_control(ch) => false,
             Some(script) => has_face[script as usize] && chosen != Some(script),
-            None if matches!(ch, '\u{0964}' | '\u{0965}') => chosen.is_none_or(|script| script == Script::Arabic),
+            None if is_shared_indic(ch) => chosen.is_none_or(|script| script == Script::Arabic),
             None => false,
         };
         if lacking {
@@ -229,8 +229,8 @@ pub(crate) fn shaped(font: Font, text: &str) -> bool {
 }
 
 /// The scripts in `text` that need a shaped face.
-fn scripts(text: &str) -> impl Iterator<Item = Script> + '_ {
-    let mut seen = 0_u8;
+fn scripts(text: &str, is_bold: bool) -> impl Iterator<Item = Script> + '_ {
+    let (mut seen, mut shared) = (0_u8, false);
     for ch in text.chars() {
         if let Some(script) = Script::of(ch) {
             seen |= script.bit();
@@ -238,6 +238,13 @@ fn scripts(text: &str) -> impl Iterator<Item = Script> + '_ {
                 break;
             }
         }
+        shared |= is_shared_indic(ch);
+    }
+    // Marks the Indian scripts share, in text with letters of neither, still need one of their
+    // faces: Devanagari's, or Gujarati's when only that one is installed.
+    if shared && seen & (Script::Devanagari.bit() | Script::Gujarati.bit()) == 0 {
+        let gujarati_only = matches!(face(Script::Devanagari, is_bold), Ok(None)) && matches!(face(Script::Gujarati, is_bold), Ok(Some(_)));
+        seen |= if gujarati_only { Script::Gujarati } else { Script::Devanagari }.bit();
     }
     Script::ALL.into_iter().filter(move |script| script.in_mask(seen))
 }
@@ -516,9 +523,9 @@ fn face_for(ch: char, current: Option<Script>, maps: impl Fn(Script, char) -> bo
     {
         return Some(script);
     }
-    // A danda belongs to no one script: it joins the Indian-script text it follows, or else any
-    // Indian-script face in the line that draws it.
-    if matches!(ch, '\u{0964}' | '\u{0965}') {
+    // A danda or Vedic stress mark belongs to no one script: it joins the Indian-script text it
+    // follows, or else any Indian-script face in the line that draws it.
+    if is_shared_indic(ch) {
         let indic = [current, Some(Script::Devanagari), Some(Script::Gujarati)];
         if let Some(script) = indic.into_iter().flatten().find(|&script| script != Script::Arabic && maps(script, ch)) {
             return Some(script);
@@ -541,7 +548,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
     // can't be loaded is an error, whatever the other scripts load.
     let mut faces: [Option<(&'static Face, FontRef<'static>)>; 3] = [None, None, None];
     let mut missing = None;
-    for script in scripts(text) {
+    for script in scripts(text, bold(font)) {
         match face(script, bold(font))? {
             Some(face) => faces[script as usize] = Some((face, face.font()?)),
             None => {
@@ -741,6 +748,12 @@ fn is_line_break(ch: char) -> bool {
 /// into paragraphs laid out left to right, swapping the parts of a right-to-left line.
 fn is_paragraph_break(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{1C}'..='\u{1E}' | '\u{85}' | '\u{2029}')
+}
+
+/// The dandas (U+0964, U+0965) and the Vedic stress marks (U+0951, U+0952), which the Indian
+/// scripts share.
+fn is_shared_indic(ch: char) -> bool {
+    matches!(ch, '\u{0951}' | '\u{0952}' | '\u{0964}' | '\u{0965}')
 }
 
 fn is_control(ch: char) -> bool {
@@ -1026,6 +1039,11 @@ mod tests {
         assert_eq!(face_for('।', None, indic), Some(Script::Devanagari), "a danda after a space still draws");
         assert_eq!(face_for(' ', Some(Script::Gujarati), indic), None, "spaces and Latin stay in the standard font");
         assert_eq!(face_for('1', Some(Script::Devanagari), indic), None);
+        // The Vedic stress marks are shared like the dandas; Devanagari Extended-A is Devanagari.
+        assert_eq!(Script::of('\u{0951}'), None);
+        let with_accents = |script: Script, ch: char| indic(script, ch) || script != Script::Arabic && matches!(ch, '\u{0951}' | '\u{0952}');
+        assert_eq!(face_for('\u{0951}', Some(Script::Gujarati), with_accents), Some(Script::Gujarati), "an accent stays on its Gujarati base");
+        assert_eq!(Script::of('\u{11b00}'), Some(Script::Devanagari), "Devanagari head mark");
     }
 
     #[test]

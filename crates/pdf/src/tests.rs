@@ -1498,6 +1498,19 @@ fn a_character_the_indic_face_lacks_is_reported_missing() {
 }
 
 #[test]
+fn a_danda_with_no_indian_letters_still_uses_an_indian_script_face() {
+    if !arabic::shaped(Font::Helvetica, "हिन्दी") || arabic::glyph_id(arabic::Script::Devanagari, Font::Helvetica, '।').is_none() {
+        return;
+    }
+    let layout = arabic::layout(Font::Helvetica, "Total ।", TextDirection::Auto).unwrap();
+    assert!(layout.items.iter().any(|item| matches!(item, arabic::Item::Glyph { .. })), "the danda is drawn from the Devanagari face");
+    let mut doc = PdfDoc::new();
+    doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], "Total ।");
+    assert!(!doc.missing_indic_font());
+    assert!(find(&doc.finish().unwrap(), b"/UniGB-UTF16-H").is_none(), "the danda is not set in the CJK font");
+}
+
+#[test]
 fn indic_text_keeps_latin_in_the_standard_font_and_is_drawn_bold() {
     let text = "Total कुल 12";
     if !arabic::shaped(Font::Helvetica, text) {
