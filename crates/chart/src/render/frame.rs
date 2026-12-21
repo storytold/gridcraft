@@ -272,8 +272,7 @@ fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, p
 /// Paints a vertical chart's category labels, group separators and category gridlines.
 fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String], &[Vec<String>]), reverse_categories: bool) {
     let lsx = ctx.font_size("x_axis", LABEL_SIZE);
-    let ls = lsx.max(ctx.font_size("y_axis", LABEL_SIZE));
-    let lh = ls * 1.4;
+    let lh = lsx * 1.4;
     let gx = chart.format.vertical_gridline.color.unwrap_or(GRID);
     let gwx = chart.format.vertical_gridline.width.unwrap_or(0.75);
     let ax = chart.format.x_axis.line.color.unwrap_or(AXIS);
@@ -283,10 +282,10 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
     for j in (0..n.saturating_sub(1)).step_by(n.div_ceil(250).max(1)) {
         tick(ctx, plot.x + (j + 1) as f32 * cw, plot.bottom(), true, chart.format.x_axis.minor_tick.as_deref(), &chart.format.x_axis.tick_line);
     }
-    let lw = l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+    let lw = l.iter().take(2000).map(|t| ctx.tw(t, lsx)).fold(0.0f32, f32::max);
     let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in l.iter().enumerate().step_by(k) {
-        let t = ctx.fit(t, ls, cw * k as f32 - 2.0);
+        let t = ctx.fit(t, lsx, cw * k as f32 - 2.0);
         let j = if reverse_categories { n - 1 - j } else { j };
         tick(ctx, plot.x + (j as f32 + 0.5) * cw, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
         ctx.text_role("x_axis", plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, lsx, TEXT, HAlign::Center, VAlign::Top);
@@ -305,7 +304,7 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
             let (start, stop) = if reverse_categories { (n - end, n - first) } else { (first, end) };
             let (x0, x1) = (plot.x + start as f32 * cw, plot.x + stop as f32 * cw);
             if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
-                let t = ctx.fit(t, ls, x1 - x0 - 2.0);
+                let t = ctx.fit(t, lsx, x1 - x0 - 2.0);
                 ctx.text_role("x_axis", (x0 + x1) / 2.0, top, &t, lsx, TEXT, HAlign::Center, VAlign::Top);
             }
             if first > 0 {
@@ -321,8 +320,7 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
 /// Paints the category axis of horizontal bar charts, including multilevel labels.
 fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String], outer: &[Vec<String>], (lw, level_w): (f32, &[f32])) {
     let lsy = ctx.font_size("y_axis", LABEL_SIZE);
-    let ls = lsy.max(ctx.font_size("x_axis", LABEL_SIZE));
-    let lh = ls * 1.4;
+    let lh = lsy * 1.4;
     let ay = chart.format.y_axis.line.color.unwrap_or(AXIS);
     let awy = chart.format.y_axis.line.width.unwrap_or(0.75);
     let gy = chart.format.horizontal_gridline.color.unwrap_or(GRID);
@@ -334,7 +332,7 @@ fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String]
     }
     let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in labels.iter().enumerate().step_by(k) {
-        let t = ctx.fit(t, ls, lw - 6.0);
+        let t = ctx.fit(t, lsy, lw - 6.0);
         let j = if chart.format.y_axis.reversed { n - 1 - j } else { j };
         tick(ctx, plot.x, plot.bottom() - (j as f32 + 0.5) * ch, false, chart.format.y_axis.major_tick.as_deref(), &chart.format.y_axis.tick_line);
         ctx.text_role("y_axis", plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, lsy, TEXT, HAlign::Right, VAlign::Middle);
@@ -354,7 +352,7 @@ fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String]
             let (start, stop) = if chart.format.y_axis.reversed { (n - end, n - first) } else { (first, end) };
             let (y0, y1) = (plot.bottom() - stop as f32 * ch, plot.bottom() - start as f32 * ch);
             if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
-                let t = ctx.fit(t, ls, w - 4.0);
+                let t = ctx.fit(t, lsy, w - 4.0);
                 ctx.text_role("y_axis", (x0 + x1) / 2.0, (y0 + y1) / 2.0, &t, lsy, TEXT, HAlign::Center, VAlign::Middle);
             }
             if first > 0 {
@@ -478,10 +476,10 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             CatAxis::Table(l, _) => (l.to_vec(), &[]),
             CatAxis::Numeric(..) => (vec![], &[]),
         };
-        let lw = (labels.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.35);
+        let lw = (labels.iter().take(2000).map(|t| ctx.tw(t, lsy)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.35);
         // Outer levels stand in columns left of the labels, each as wide as its longest name.
         let level_w: Vec<f32> =
-            outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
+            outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, lsy)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
         let levels_w: f32 = level_w.iter().sum();
         // The label half-width is capped; the unit name beside it is not, since the margin has to
         // hold the name even when its width exceeds that cap.
