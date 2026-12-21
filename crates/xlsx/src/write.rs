@@ -333,6 +333,15 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         python_scripts: vec![],
     };
     out.kept.reserve_vml_blocks(wb);
+    // Reserve the generated ribbon names before kept parts are written, so a preserved
+    // non-ribbon part with the same name cannot make the generated part ambiguous. A kept
+    // richer ribbon is left untouched (nothing is generated for it).
+    let kept_ribbon =
+        wb.preserved.as_deref().is_some_and(|p| p.package_rels.iter().any(|r| !r.external && r.rel_type.ends_with("/ui/extensibility")));
+    if wb.ribbon.as_ref().is_some_and(|r| r.has_tabs()) && !kept_ribbon {
+        out.kept.reserve(crate::custom_ui::PART_CUSTOM_UI14);
+        out.kept.reserve(crate::RIBBON_PART);
+    }
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
     out.default_type("xml", "application/xml");
 
