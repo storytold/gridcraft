@@ -380,7 +380,7 @@ pub(super) fn table_filter_button(s: &mut Session, p: &Json, on: Option<bool>) -
     edit(s, |cx| {
         let want = on.unwrap_or(!cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.filter_button));
         set_table_filter_button(cx, si, ti, want)?;
-        Ok(Json::Null)
+        Ok(json!({"on": want}))
     })
 }
 
