@@ -379,9 +379,11 @@ pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
 /// The pane's Current Selection combo is the accessible control for the chosen chart element:
 /// its selected text names the element, so focusing it also announces the change to screen readers.
 fn chart_selection_focus(ctx: &egui::Context, id: u32) {
-    let target = ctx
-        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
-        .unwrap_or_else(|| egui::Id::unique(("chart_current_selection", id)));
+    // Only focus the combo the pane actually rendered; a fallback id would park focus on a
+    // phantom widget when the Current Selection control is absent.
+    let Some(target) = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id)))) else {
+        return;
+    };
     ctx.memory_mut(|memory| memory.request_focus(target));
 }
 /// Handles a key press in the grid. Returns whether it was a shortcut.
