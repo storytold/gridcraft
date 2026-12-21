@@ -325,6 +325,15 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     if split_array {
                         return Err(EngineError::Other("An array formula would be split by the inserted header row.".into()));
                     }
+                    // A dynamic spill that only partly overlaps the shifted columns would be
+                    // blocked when its anchor moves.
+                    let split_spill = sh
+                        .spill_ranges
+                        .values()
+                        .any(|r| r.intersects(&shift_rect) && !(r.start.row >= start && r.start.col >= c0 && r.end.col <= c1));
+                    if split_spill {
+                        return Err(EngineError::Other("A spill would be split by the inserted header row.".into()));
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;
