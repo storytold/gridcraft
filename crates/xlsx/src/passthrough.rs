@@ -16,7 +16,8 @@
 //! also keeps its `<fileVersion>` and the calcFeatures extension, which Excel needs to trust the
 //! saved values. Chart sheets are kept whole, and each embedded chart GridCraft reads keeps its
 //! original chart part with the style, colour and shape parts behind it, together with the chart
-//! as it was read.
+//! as it was read. The digital signatures of a VBA project are kept as bytes, never verified, and
+//! written only beside the project, whose bytes GridCraft doesn't change.
 //!
 //! Table-linked query parts are held by the table model because the table part is rewritten.
 //!
@@ -72,7 +73,7 @@ pub use rebase::{SheetKept, rebase_links};
 pub(crate) use write::sheet_names_in;
 pub use write::{
     KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, workbook_elements,
-    write_kept_chart, write_package_rels, write_workbook,
+    write_kept_chart, write_package_rels, write_vba_signatures, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
@@ -135,6 +136,8 @@ const CT_VML: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
 const PACKAGE_ROOTS: &[&str] = &["custom-properties", "extensibility", "webextensiontaskpanes"];
 /// Relationship kinds kept from the workbook without a workbook element.
 const WORKBOOK_ROOTS: &[&str] = &["customXml", "connections", "xmlMaps", "powerPivotData"];
+/// Relationship kinds kept from the VBA project part: its digital signatures.
+const VBA_SIGNATURES: &[&str] = &["vbaProjectSignature", "vbaProjectSignatureAgile", "vbaProjectSignatureV3"];
 /// Relationship kinds kept from a sheet without a sheet element.
 const SHEET_ROOTS: &[&str] = &["queryTable", "tableSingleCells"];
 /// Sheet relationship kinds that mean the sheet XML may hold elements worth keeping.
@@ -181,6 +184,7 @@ const OWN_DIRS: &[&str] = &[
     "xl/pivotcache/",
     "xl/pivottables/",
     "xl/model/",
+    "xl/vbaprojectsignature",
 ];
 
 fn kind(rel_type: &str) -> &str {

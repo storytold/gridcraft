@@ -419,6 +419,39 @@ impl KeptReader {
         ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 
+    /// Keeps the digital signatures of the VBA project, when one was read into `wb`. Each one
+    /// stands on its own: the project and its other signatures stay when one can't be kept.
+    /// Nothing about them differs in a Strict package, so they are kept there like the project.
+    pub fn vba_signatures(&mut self, cx: &mut Ctx<'_>, wb_rels: &[package::Rel], wb: &mut Workbook) {
+        let Some(project) = crate::read::find_rel(wb_rels, "vbaProject").filter(|_| wb.vba_project.is_some()) else { return };
+        let rels = match raw_rels(cx, &project.target) {
+            Ok(rels) => rels,
+            Err(why) => {
+                cx.warn(format!("the relationships of the macros (VBA project) could not be read, so any digital signature is lost on save: {why}"));
+                return;
+            }
+        };
+        let mut signed = Preserved::default();
+        let mut seen = HashSet::new();
+        let mut others = 0usize;
+        for r in &rels {
+            if r.external || !is_kind(r, VBA_SIGNATURES) {
+                others += 1;
+            } else if let Err(why) = self.keep(cx, &mut signed, std::slice::from_ref(r), &mut seen) {
+                cx.warn(format!("a digital signature of the macros (VBA project) was dropped: {why}"));
+            }
+        }
+        if others > 0 {
+            cx.warn(format!("{others} relationship(s) of the macros (VBA project) other than digital signatures were dropped"));
+        }
+        if !signed.rels.is_empty() {
+            let mut p = wb.preserved.as_deref().cloned().unwrap_or_default();
+            p.vba_rels = signed.rels;
+            p.vba_parts = signed.parts;
+            wb.preserved = Some(Arc::new(p));
+        }
+    }
+
     /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`
     /// from a chart part (`Ctx::chart_parts`), with the chart as read. A chart that can't be kept
     /// (missing or damaged part, size limits) is written from the model on save, as before.
