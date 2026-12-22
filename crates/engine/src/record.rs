@@ -21,8 +21,9 @@ pub const RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Commands never recorded: recovery actions and the debugger, not steps of the person's work. A
 /// recording that replayed Stop Action would stop the run it is a step of, and the debugger runs
-/// on its own, never as a step of a script or macro.
-pub const NOT_RECORDED: [&str; 2] = ["automate.stopAction", "macro.debug"];
+/// on its own, never as a step of a script or macro. Undo groups outlive the call that opens them,
+/// so a script or macro (which is one undo step already) refuses them as steps.
+pub const NOT_RECORDED: [&str; 4] = ["automate.stopAction", "macro.debug", "history.beginGroup", "history.endGroup"];
 
 /// One recorded command and where it ran.
 #[derive(Clone, Debug, PartialEq, Serialize)]

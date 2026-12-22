@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Begin Undo Group",
             [],
             None,
-            "{label?: undo step name (default \"Grouped Changes\")} → {open: groups now open}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo and Redo wait. Groups nest; a command that fails inside one is undone on its own and the group stays open",
+            "{label?: undo step name (default \"Grouped Changes\")} → {open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo and Redo wait. Groups nest; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group)",
             has_doc,
             begin_group
         ),
@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{rollback?: bool (default false)} → {changed, open}: ends the innermost group from history.beginGroup. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began",
+            "{rollback?: bool (default false)} → {changed, open}: ends the innermost group history.beginGroup opened on the active workbook. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began",
             has_doc,
             end_group
         ),
@@ -48,26 +48,37 @@ fn prune(s: &mut Session) {
     s.history_groups = tokens.into_iter().filter(|t| s.group_is_open(t)).collect();
 }
 
+/// How many groups are open on the active workbook.
+fn open_here(s: &Session) -> usize {
+    let active = s.active().map(|d| d.uid);
+    s.history_groups.iter().filter(|t| Some(t.doc()) == active).count()
+}
+
 fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.beginGroup")?;
     prune(s);
     let label = str_param(p, "label").map(str::trim).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LABEL);
     let token = s.group_begin(label)?;
     s.history_groups.push(token);
-    Ok(json!({"open": s.history_groups.len()}))
+    Ok(json!({"open": open_here(s)}))
 }
 
 fn end_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.endGroup")?;
     prune(s);
-    let token = s.history_groups.pop().ok_or_else(|| {
-        EngineError::Other("No undo group is open. history.beginGroup opens one; Stop Action and closing its workbook end it.".into())
+    // The active workbook's innermost group: groups on other workbooks are theirs to end.
+    let active = s.active().map(|d| d.uid);
+    let at = s.history_groups.iter().rposition(|t| Some(t.doc()) == active).ok_or_else(|| {
+        EngineError::Other(
+            "No undo group is open on this workbook. history.beginGroup opens one; Stop Action and closing the workbook end it.".into(),
+        )
     })?;
+    let token = s.history_groups.remove(at);
     let changed = if bool_param(p, "rollback").unwrap_or(false) {
         s.group_rollback(token)?;
         false
     } else {
         s.group_end(token)?
     };
-    Ok(json!({"changed": changed, "open": s.history_groups.len()}))
+    Ok(json!({"changed": changed, "open": open_here(s)}))
 }

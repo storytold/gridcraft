@@ -59,7 +59,7 @@ fn a_rolled_back_group_leaves_the_workbook_and_its_history_as_they_were() {
 }
 
 #[test]
-fn a_failed_command_inside_a_group_is_undone_on_its_own() {
+fn a_failed_command_inside_a_group_leaves_it_open() {
     let mut s = workbook();
     s.execute("history.beginGroup", json!({})).unwrap();
     s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
@@ -117,4 +117,39 @@ fn a_group_with_no_changes_adds_no_step() {
     s.execute("cell.get", json!({"cell": "A1"})).unwrap();
     assert_eq!(s.execute("history.endGroup", json!({})).unwrap()["changed"], json!(false));
     assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+}
+
+#[test]
+fn ending_a_group_ends_the_one_on_the_active_workbook() {
+    let mut s = workbook();
+    s.execute("history.beginGroup", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("history.beginGroup", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "second"})).unwrap();
+
+    s.execute("window.activate", json!({"index": 0})).unwrap();
+    let ended = s.execute("history.endGroup", json!({"rollback": true})).unwrap();
+    assert_eq!(ended["open"], json!(0), "the first workbook has no group left");
+    assert_eq!(value(&mut s, "A1"), Value::Null, "the first workbook's group was rolled back");
+
+    s.execute("window.activate", json!({"index": 1})).unwrap();
+    assert_eq!(value(&mut s, "A1"), "second", "the other workbook's group is untouched");
+    assert_eq!(s.execute("history.list", json!({})).unwrap()["grouping"], json!(true), "and still open");
+    assert_eq!(s.execute("history.endGroup", json!({})).unwrap()["changed"], json!(true));
+}
+
+#[test]
+fn a_recording_leaves_out_the_group_commands_so_it_plays_back() {
+    let mut s = workbook();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("history.beginGroup", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("history.endGroup", json!({})).unwrap();
+    let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Grouped"})).unwrap();
+    assert_eq!(saved["steps"], json!(1), "only the edit is a step: {saved}");
+
+    s.execute("cell.set", json!({"cell": "A1", "input": ""})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Grouped"})).unwrap();
+    assert_eq!(value(&mut s, "A1"), json!(1.0), "the recorded script plays back");
 }
