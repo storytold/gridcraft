@@ -213,7 +213,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 }
                 // Native files write the automatic gridline grey explicitly; treat it as
                 // automatic only on a visible stroke so a hidden gridline's stored colour stays.
-                if !hidden && surface.border == Some([191, 191, 191, 255]) {
+                if !hidden && surface.border == Some([191, 191, 191, 255]) && stored.color.is_none() {
                     surface.border = None;
                 }
                 if surface.border_width == Some(0.75) {

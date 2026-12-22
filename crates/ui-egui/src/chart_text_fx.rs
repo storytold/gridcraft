@@ -99,8 +99,8 @@ impl Mask {
         let mut alpha = vec![0.0f32; self.w * self.h];
         for y in 0..self.h as i64 {
             for x in 0..self.w as i64 {
-                let sx = x - dx;
-                let sy = y - dy;
+                let sx = x.saturating_sub(dx);
+                let sy = y.saturating_sub(dy);
                 if (0..self.w as i64).contains(&sx) && (0..self.h as i64).contains(&sy) {
                     alpha[y as usize * self.w + x as usize] = self.alpha[sy as usize * self.w + sx as usize];
                 }

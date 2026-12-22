@@ -98,10 +98,12 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
         return None;
     }
     let r = p.marker_size.or_else(|| spec.and_then(|s| s.marker_size)).map_or(r, |size| (size / 2.0).clamp(0.5, 36.0));
-    let fill = match p.fill_color.or_else(|| spec.and_then(|s| s.marker_fill)) {
-        Some(c) => Some(c),
-        None if spec.is_some_and(|s| s.marker_no_fill) => None,
-        None => Some(color),
+    let fill = if let Some(fill) = p.fill_color {
+        Some(fill)
+    } else if spec.is_some_and(|s| s.marker_no_fill) {
+        None
+    } else {
+        Some(spec.and_then(|s| s.marker_fill).unwrap_or(color))
     };
     let stroke_explicit = p.line_color.is_some() || spec.and_then(|s| s.marker_border_color).is_some();
     let stroke = match p.line_color {

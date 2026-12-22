@@ -1359,6 +1359,9 @@ fn read_data_label_options(
                     for member in 0..members {
                         let index = model_index(ordinal + member);
                         let style = format.series.entry(index).or_default();
+                        if style.label_points.len() >= MAX_POINT_FORMATS && !style.label_points.contains_key(&point_index) {
+                            continue;
+                        }
                         // The group-point layer sits below the stored series-local layer.
                         let merged = match style.label_points.get(&point_index) {
                             Some(stored) => merge_point_label(
