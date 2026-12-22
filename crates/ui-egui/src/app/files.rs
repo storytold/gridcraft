@@ -54,6 +54,7 @@ impl SheetApp {
             })
             .collect();
         if !vba.is_empty() {
+            let (lost, vba): (Vec<&str>, Vec<&str>) = vba.into_iter().partition(|m| m.contains("lost on save"));
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
             let text = if dropped {
@@ -62,7 +63,8 @@ impl SheetApp {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
             let mut text = text.to_owned();
-            if let Some(lost) = vba.iter().find(|m| m.contains("lost on save")) {
+            // Up to three signatures, and one line for the project's other relationships.
+            for lost in lost.into_iter().take(4) {
                 text.push('\n');
                 text.push_str(lost);
             }
@@ -232,17 +234,21 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_signature_is_told_beside_the_kept_macros() {
+    fn lost_signatures_are_told_beside_the_kept_macros() {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
         let kept = "macros (VBA project) were kept but not executed";
-        let lost = "a digital signature of the macros (VBA project) is lost on save: missing part";
-        for (warnings, told) in [(vec![kept], false), (vec![kept, lost], true)] {
+        let lost = [
+            "a digital signature of the macros (VBA project) is lost on save: dropped.bin is missing",
+            "2 relationship(s) of the macros (VBA project) other than digital signatures are lost on save",
+        ];
+        for told in 0..=lost.len() {
+            let warnings = [&[kept], &lost[..told]].concat();
             app.show_open_warnings(&json!({"warnings": warnings}));
             let text = &app.notice.as_ref().unwrap().text;
             assert!(text.contains("keeps them when you save as .xlsm"), "{text:?}");
-            assert_eq!(text.contains(lost), told, "{text:?}");
+            assert_eq!(lost.iter().filter(|m| text.contains(**m)).count(), told, "{text:?}");
         }
     }
 }
