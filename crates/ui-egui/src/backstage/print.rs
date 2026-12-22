@@ -49,8 +49,13 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()
                 && app.commit_edit(0, 0, false, false)
             {
-                app.print_now(params.clone());
-                out.close = app.services.print_native.is_none();
+                // A submitted desktop job returns to the sheet, where its result is reported;
+                // a refused one keeps the settings open. The browser path always returns.
+                let submitted = app.submit_print(params.clone());
+                out.close = submitted.is_ok() || app.services.print_native.is_none();
+                if let Err(error) = submitted {
+                    app.alert(error);
+                }
             }
             ui.add_space(16.0);
             egui::ComboBox::from_id_salt("backstage_print_scope")
