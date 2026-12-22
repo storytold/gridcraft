@@ -11,9 +11,15 @@ pub(super) fn compiled() -> bool {
 // ---------------------------------------------------------------- tables
 
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
-    let r = block(s, p)?;
+    let mut r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
+    // Whole columns and rows make a table of the data in them, as filtering and sorting take them.
+    if (r.is_full_cols() || r.is_full_rows())
+        && let Some(data) = d.wb.sheet(sheet).and_then(|sh| sh.used_range()).and_then(|used| r.intersection(&used))
+    {
+        r = data;
+    }
     if d.wb.sheet(sheet).is_some_and(|sh| sh.tables.iter().any(|t| t.range.intersects(&r))) {
         return Err(EngineError::Other("A table can't overlap another table.".into()));
     }
