@@ -2081,3 +2081,21 @@ fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
     let out = super::lp::solve_lp(&[1.0], &rows, &[0.0], &[f64::INFINITY], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
 }
+
+#[test]
+fn simplex_cleanup_point_checked_before_unbounded_exit() {
+    // Same amplified cleanup point, with an unconstrained variable z whose cost makes Phase II
+    // report a ray: the ray starts from an infeasible point, so the model is infeasible.
+    let small = || (vec![1e-7, 0.0], super::lp::Sense::Ge, 1.5e-7);
+    let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
+    let mut budget = 1_000_000;
+    let inf = f64::INFINITY;
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[0.0, 0.0], &[inf, inf], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
+
+    // A feasible start keeps the unbounded verdict.
+    let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0)];
+    let mut budget = 1_000_000;
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[0.0, 0.0], &[inf, inf], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}

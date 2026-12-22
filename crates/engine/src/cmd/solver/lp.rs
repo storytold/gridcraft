@@ -495,10 +495,9 @@ pub(super) fn solve_lp_tableau(
         }
     }
     let allowed: Vec<bool> = (0..width).map(|j| !is_art(j)).collect();
-    match simplex(&mut t, &mut basis, &mut obj, &allowed, budget) {
-        Step::Limit => return (Outcome::Limit, None),
-        Step::Unbounded => return (Outcome::Unbounded, None),
-        Step::Optimal => {}
+    let step = simplex(&mut t, &mut basis, &mut obj, &allowed, budget);
+    if matches!(step, Step::Limit) {
+        return (Outcome::Limit, None);
     }
     let mut y = vec![0.0; width];
     for (i, row) in t.iter().enumerate() {
@@ -509,8 +508,12 @@ pub(super) fn solve_lp_tableau(
         }
     }
     // Pivots on tiny coefficients after Phase I can amplify residuals that passed its row check.
+    // An unbounded ray only counts when it starts from a point that satisfies the rows.
     if violates_rows(&normalized, y.get(..ny).unwrap_or(&[])) {
         return (Outcome::Infeasible, None);
+    }
+    if matches!(step, Step::Unbounded) {
+        return (Outcome::Unbounded, None);
     }
     let mut x = offset;
     for (k, mp) in cols.iter().enumerate() {
