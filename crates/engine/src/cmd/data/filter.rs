@@ -1030,30 +1030,38 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
     filter_choices(wb, sheet, col).into_iter().map(|c| (c.label, c.checked)).collect()
 }
 
+/// The filter menu's search text as [`filter_search_matches`] compares it: trimmed, ignoring case.
+/// Two searches with the same key match the same labels.
+pub fn filter_search_key(query: &str) -> String {
+    let query = query.trim();
+    if query.contains(['*', '?']) { query.chars().map(fold_char).collect() } else { query.to_lowercase() }
+}
+
+/// Lowercases to exactly one character, so a pattern's `?` takes one character of the label: a letter
+/// whose lowercase is longer (`İ`) stays as it is.
+fn fold_char(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some('ς'), None) => 'σ',
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
 /// Whether a filter menu choice's label matches the menu's search text, ignoring case.
 ///
 /// The text may match anywhere in the label. When it holds `*` (any run of characters) or
 /// `?` (any one character) it is a pattern, in which `~` makes the next character literal.
 pub fn filter_search_matches(label: &str, query: &str) -> bool {
-    let query = query.trim();
-    if query.contains(['*', '?']) {
-        // One character in, one out, so `?` still takes exactly one: a letter whose lowercase is longer (`İ`) stays as it is.
-        let fold = |c: char| {
-            let mut lower = c.to_lowercase();
-            match (lower.next(), lower.next()) {
-                (Some('ς'), None) => 'σ',
-                (Some(l), None) => l,
-                _ => c,
-            }
-        };
+    let key = filter_search_key(query);
+    if key.contains(['*', '?']) {
         // An unpaired `~` at the end would escape the `*` added after it.
-        let trailing_tildes = query.chars().rev().take_while(|&c| c == '~').count();
-        let pattern = if trailing_tildes % 2 == 1 { &query[..query.len() - 1] } else { query };
-        let label: String = label.chars().map(fold).collect();
-        let pattern: String = pattern.chars().map(fold).collect();
+        let trailing_tildes = key.chars().rev().take_while(|&c| c == '~').count();
+        let pattern = if trailing_tildes % 2 == 1 { &key[..key.len() - 1] } else { key.as_str() };
+        let label: String = label.chars().map(fold_char).collect();
         crate::cmd::edit::wildcard(&label, &format!("*{pattern}*"))
     } else {
-        label.to_lowercase().contains(&query.to_lowercase())
+        label.to_lowercase().contains(&key)
     }
 }
 

@@ -70,7 +70,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             if !was_open {
                 field.request_focus();
             }
-            let needle = search.trim().to_lowercase();
+            let needle = gridcraft_engine::cmd::data::filter_search_key(&search);
             if app.grid.filter_narrow_search
                 && let Some(edited_in) = &app.grid.filter_edited_search
                 && *edited_in != needle
@@ -78,7 +78,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 app.grid.filter_narrow_search = false;
                 app.grid.filter_edited_search = None;
             }
-            let matches = |v: &str| gridcraft_engine::cmd::data::filter_search_matches(v, &search);
+            let matches = |v: &str| gridcraft_engine::cmd::data::filter_search_matches(v, &needle);
             let mut edited = false;
             let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
             let mut all_new = all;
