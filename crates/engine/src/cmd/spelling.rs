@@ -43,7 +43,7 @@ fn dictionary() -> &'static HashSet<String> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut paths = vec![
+            let paths = vec![
                 "/usr/share/dict/words".to_owned(),
                 "/usr/share/dict/american-english".to_owned(),
                 "/usr/share/dict/british-english".to_owned(),
@@ -51,14 +51,6 @@ fn dictionary() -> &'static HashSet<String> {
                 "/usr/share/myspell/dicts/pt_BR.dic".to_owned(),
                 "/usr/share/hunspell/pt_PT.dic".to_owned(),
             ];
-            if let Ok(appdata) = std::env::var("APPDATA") {
-                paths.push(format!("{appdata}/Microsoft/Spelling/pt-BR/default.dic"));
-                paths.push(format!("{appdata}/Microsoft/Spelling/pt_PT/default.dic"));
-            }
-            if let Ok(localappdata) = std::env::var("LOCALAPPDATA") {
-                paths.push(format!("{localappdata}/Microsoft/Spelling/pt-BR/default.dic"));
-                paths.push(format!("{localappdata}/Microsoft/Spelling/pt_PT/default.dic"));
-            }
             for path in paths {
                 let text = std::fs::read(path).ok().and_then(|bytes| {
                     if let Some(le) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -235,7 +227,9 @@ fn suggestion_buckets() -> &'static HashMap<(usize, char), Vec<&'static str>> {
     })
 }
 
-fn suggestions(w: &str) -> Vec<String> {
+const MAX_SUGGESTION_EVALUATIONS: usize = 100_000;
+
+fn suggestions(w: &str, budget: &mut usize) -> Vec<String> {
     let dict = dictionary();
     let l = w.to_lowercase();
     let length = l.chars().count();
@@ -263,6 +257,10 @@ fn suggestions(w: &str) -> Vec<String> {
         }
     }
     for candidate in candidates {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
         let Some(distance) = distance_at_most(&l, &candidate, 2) else { continue };
         // Prefer words sharing the beginning and candidates with fewer accents
         // only as a final tie-breaker; edit distance remains authoritative.
@@ -296,6 +294,7 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
         None => sh.used_range().unwrap_or(RangeRef::cell(d.selection.active)),
     };
     let mut issues = Vec::new();
+    let mut suggestion_budget = MAX_SUGGESTION_EVALUATIONS;
     for (c, cell) in sh.cells.iter_range(scope) {
         if cell.formula.is_some() {
             continue;
@@ -313,7 +312,7 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
                     continue;
                 }
                 if !known(s, w) {
-                    issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w)}));
+                    issues.push(json!({"cell": c.a1(), "word": w, "suggestions": suggestions(w, &mut suggestion_budget)}));
                 }
             }
         }
@@ -376,6 +375,14 @@ mod tests {
 
     #[test]
     fn portuguese_suggestions_include_accented_words() {
-        assert!(suggestions("voce").iter().any(|word| word == "você"));
+        let mut budget = MAX_SUGGESTION_EVALUATIONS;
+        assert!(suggestions("voce", &mut budget).iter().any(|word| word == "você"));
+    }
+
+    #[test]
+    fn suggestions_respect_the_query_budget() {
+        let mut budget = 1;
+        let _ = suggestions("voce", &mut budget);
+        assert_eq!(budget, 0);
     }
 }
