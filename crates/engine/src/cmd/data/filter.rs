@@ -182,14 +182,19 @@ pub(crate) fn grow_autofilter(sh: &mut Sheet, at: CellRef) {
 
 /// Hides rows of the autofilter range that fail any criterion.
 pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
+    let Some(af) = wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()) else { return };
+    apply_criteria(wb, sheet, af.range, &af.criteria);
+}
+
+/// Hide or show the data rows of `range` (its header row first) by `criteria`.
+fn apply_criteria(wb: &mut Workbook, sheet: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let Some(sh) = wb.sheet(sheet) else { return };
-    let Some(af) = sh.autofilter.clone() else { return };
     // An imported range can name rows past the grid; none of those exist to hide.
-    let r = RangeRef::new(af.range.start, CellRef::new(af.range.end.row.min(gridcraft_core::MAX_ROWS - 1), af.range.end.col));
+    let r = RangeRef::new(range.start, CellRef::new(range.end.row.min(gridcraft_core::MAX_ROWS - 1), range.end.col));
     let mut hide = Vec::new();
     // Precompute per-criterion top10 threshold and average once, not per row.
     let mut col_stats: std::collections::HashMap<usize, (Option<f64>, f64)> = std::collections::HashMap::new();
-    for (i, (off, c)) in af.criteria.iter().enumerate() {
+    for (i, (off, c)) in criteria.iter().enumerate() {
         if matches!(c, FilterCriterion::Top10 { .. } | FilterCriterion::AboveAverage(_)) {
             let col = r.start.col + off;
             let mut nums: Vec<f64> = (r.start.row + 1..=r.end.row).filter_map(|row| sh.value(CellRef::new(row, col)).as_f64()).collect();
@@ -208,7 +213,7 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     }
     for row in r.start.row + 1..=r.end.row {
         let mut visible = true;
-        for (i, (off, crit)) in af.criteria.iter().enumerate() {
+        for (i, (off, crit)) in criteria.iter().enumerate() {
             let c = CellRef::new(row, r.start.col + off);
             let v = sh.value(c);
             let text = crate::display::cell_text(wb, sh, c);
@@ -267,6 +272,54 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
             e.hidden = false;
         }
     }
+}
+
+/// The filter a sort of `body` can change: the sheet's AutoFilter, or, when the sheet has none (a
+/// reopened file keeps its criteria only on the table), the filtered table over the sorted rows.
+fn filter_target(sh: &Sheet, body: RangeRef) -> Option<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    if let Some(af) = &sh.autofilter {
+        return Some((af.range, af.criteria.clone()));
+    }
+    sh.tables.iter().find_map(|t| {
+        let data = t.data_range()?;
+        if !t.header_row || t.filter.is_empty() || !data.intersects(&body) {
+            return None;
+        }
+        Some((RangeRef::new(t.range.start, CellRef::new(data.end.row, t.range.end.col)), t.filter.clone()))
+    })
+}
+
+/// Whether sorting `body` can change which rows the filter shows. It can when the body moves a
+/// criteria cell within the filter's data rows, or when a formula criteria cell reads a cell the
+/// body moves: the criteria then change after the sort, and the sort must reapply the filter.
+/// Otherwise reapplying would reveal rows hidden by hand.
+pub(crate) fn sort_changes_filter(wb: &Workbook, sheet: usize, body: RangeRef) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    let Some((range, criteria)) = filter_target(sh, body) else { return false };
+    let first_data_row = range.start.row + 1;
+    if range.start.row >= range.end.row || body.start.row > range.end.row || body.end.row < first_data_row {
+        return false;
+    }
+    criteria.iter().any(|(off, _)| {
+        let col = range.start.col + off;
+        if body.start.col <= col && col <= body.end.col {
+            return true;
+        }
+        (first_data_row..=range.end.row).any(|row| {
+            sh.cell(CellRef::new(row, col))
+                .and_then(|c| c.formula.as_ref())
+                .and_then(|f| f.expr())
+                .is_some_and(|e| gridcraft_calc::eval::precedents(wb, sheet, e).0.iter().any(|a| a.sheet == sheet && a.range.intersects(&body)))
+        })
+    })
+}
+
+/// Reapply the filter a sort of `body` changed, once the sort's formulas have recalculated, so
+/// the criteria the filter reads are the post-sort results.
+pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let Some((range, criteria)) = filter_target(sh, body) else { return };
+    apply_criteria(wb, sheet, range, &criteria);
 }
 
 pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {

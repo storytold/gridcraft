@@ -24,7 +24,7 @@ mod tools;
 mod validation;
 
 pub use filter::filter_values;
-pub(crate) use filter::{apply_filter, grow_autofilter};
+pub(crate) use filter::{apply_filter, grow_autofilter, reapply_after_sort, sort_changes_filter};
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
 use sort::{quick_sort, sort};

@@ -1292,6 +1292,78 @@ fn sorting_amount_cells_keeps_rows_hidden_by_hand_in_filter() {
     assert_eq!(hidden, vec![1, 2, 4]);
 }
 
+/// Criteria that are formulas read the sorted cells, so a sort of the whole table must reapply the
+/// filter to the results after the formulas recalculate, not to the stale results before it.
+#[test]
+fn sorting_filtered_table_refilters_on_recalculated_formula_criteria() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 30], ["R02", "", 10], ["R03", "", 20], ["R04", "", 40], ["R05", "", 5]]})).unwrap();
+    for r in 2..=6 {
+        s.execute("cell.set", json!({"cell": format!("B{r}"), "input": format!("=IF(SUM($C$2:C{r})>45,\"Keep\",\"Hide\")")})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+
+    s.execute("data.sort", json!({"range": "A1:C6", "header": true, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow its recalculated criteria");
+    }
+}
+
+/// A file reopened from a filtered table keeps its criteria only in `Table::filter`, with no sheet
+/// AutoFilter. A sort must reapply those criteria too.
+#[test]
+fn sorting_reopened_table_reapplies_the_table_filter() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "Keep", 30], ["R02", "Hide", 10], ["R03", "Keep", 20], ["R04", "Hide", 40], ["R05", "Keep", 5]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = None;
+        sh.tables[0].filter = vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["Keep".into()], blanks: false })];
+        for r in 1..=5u32 {
+            sh.rows.entry(r).or_default().hidden = sh.value(CellRef::new(r, 1)) != Value::from("Keep");
+        }
+    }
+
+    s.execute("data.sort", json!({"range": "A1:C6", "header": true, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must match the table criteria after the sort");
+    }
+}
+
+/// A criteria column outside the sorted body can still change when its formulas read the body:
+/// the sort must reapply the filter for that dependency, after the formulas recalculate.
+#[test]
+fn sorting_cells_a_formula_criteria_column_reads_refilters() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 30], ["R02", "", 10], ["R03", "", 20], ["R04", "", 40], ["R05", "", 5]]})).unwrap();
+    for r in 2..=6 {
+        s.execute("cell.set", json!({"cell": format!("B{r}"), "input": format!("=IF(SUM($C$2:C{r})>45,\"Keep\",\"Hide\")")})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+
+    s.execute("data.sort", json!({"range": "C1:C6", "header": true, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow the criteria its formulas now read");
+    }
+}
+
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
 /// Excel (#1419); rows hidden by hand are cleared with the rest.
 #[test]
