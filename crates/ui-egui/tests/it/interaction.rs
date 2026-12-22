@@ -19,45 +19,38 @@ fn blank() -> Session {
     s
 }
 
-/// The Borders icon follows successful commands but never failed formatting.
+/// The Borders button repeats the last preset chosen from its menu: a shortcut or an automation
+/// call applies its border without changing that, and a failed choice never does.
 #[test]
-fn border_icon_tracks_only_successful_commands() {
+fn border_button_repeats_the_last_menu_choice() {
     let mut h = harness(blank());
     let app = h.state_mut();
+    let start = app.grid.last_border.clone();
 
-    assert_eq!(app.grid.last_border, "bottom");
+    app.choose_border(json!({"preset": "thickOutside"}));
+    assert_eq!(app.grid.last_border, "thickOutside", "a menu choice becomes the button's preset");
 
-    // Menu-style dispatch must remember the selected preset.
-    app.run_or_alert("home.borders", json!({"preset": "thickOutside"}));
-    assert_eq!(app.grid.last_border, "thickOutside");
-
-    // Direct and keyboard-style command dispatch use the same success path.
-    app.run("home.borders", json!({"preset": "doubleBottom"})).unwrap();
-    assert_eq!(app.grid.last_border, "doubleBottom");
-
-    // A protected worksheet rejects formatting; neither dispatch route may
-    // replace the last successful preset.
-    app.run("review.protectSheet", json!({})).unwrap();
-
-    assert!(app.run("home.borders", json!({"preset": "all"})).is_err());
-    assert_eq!(app.grid.last_border, "doubleBottom");
-
+    // Keyboard shortcuts dispatch through `run_or_alert`, the control channel and MCP through `run`.
     app.run_or_alert("home.borders", json!({"preset": "none"}));
-    assert_eq!(app.grid.last_border, "doubleBottom");
+    assert_eq!(app.grid.last_border, "thickOutside", "a shortcut keeps the menu choice");
+    app.run("home.borders", json!({"preset": "doubleBottom"})).unwrap();
+    assert_eq!(app.grid.last_border, "thickOutside", "an automation call keeps the menu choice");
 
-    // The engine defaults an omitted preset to Bottom Border.
+    // A protected worksheet rejects formatting: the failed choice is not remembered.
+    app.run("review.protectSheet", json!({})).unwrap();
+    app.choose_border(json!({"preset": "all"}));
+    assert_eq!(app.grid.last_border, "thickOutside");
     app.run("review.unprotectSheet", json!({})).unwrap();
-    app.run("home.borders", json!({})).unwrap();
-    assert_eq!(app.grid.last_border, "bottom");
 
-    // Unknown or non-string preset parameters are rejected under `home.borders` without mutating `last_border`.
-    app.run("home.borders", json!({"preset": "thickOutside"})).unwrap();
+    // Unknown or non-string presets are rejected without changing it.
+    app.choose_border(json!({"preset": "outsidee"}));
     assert_eq!(app.grid.last_border, "thickOutside");
-    let err = app.run("home.borders", json!({"preset": "outsidee"})).unwrap_err();
-    assert!(err.contains("home.borders"), "{err}");
+    app.choose_border(json!({"preset": 42}));
     assert_eq!(app.grid.last_border, "thickOutside");
-    assert!(app.run("home.borders", json!({"preset": 42})).is_err());
-    assert_eq!(app.grid.last_border, "thickOutside");
+
+    // A choice without a preset is the engine's default, which is where the button starts.
+    app.choose_border(json!({}));
+    assert_eq!(app.grid.last_border, start);
 }
 
 #[test]
