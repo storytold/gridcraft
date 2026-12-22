@@ -552,7 +552,10 @@ impl SheetApp {
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        self.run_or_alert("file.save", json!({"path": path}));
+                        match self.run("file.save", json!({"path": path})) {
+                            Ok(result) => self.truncated_notice(&result, "export"),
+                            Err(e) => self.alert(e),
+                        }
                     }
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);

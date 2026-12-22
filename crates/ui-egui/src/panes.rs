@@ -441,23 +441,15 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         // The renderers draw 6 pt when no depth is stored, so the pane shows 6 pt — and an
         // existing value outside the slider's range (an imported 600 pt) is shown as it is, not
         // clamped back and sent as a change the moment the pane opens.
-        let mut extrusion = td.format.extrusion_height.unwrap_or(6.0);
-        if ui
-            .add(
-                egui::DragValue::new(&mut extrusion)
-                    .range(0.0..=400.0)
-                    .clamp_existing_to_range(false)
-                    .suffix(" pt")
-                    .prefix(format!("{} ", lang.tr("Depth"))),
-            )
-            .changed()
+        let extrusion = td.format.extrusion_height.unwrap_or(6.0);
+        if let Some(v) = drag_commit_f32(ui, egui::Id::new(("wordart_3d_depth", id)), extrusion, 0.0..=400.0, format!("{} ", lang.tr("Depth")), " pt")
         {
-            td.format.extrusion_height = Some(extrusion);
+            td.format.extrusion_height = Some(v);
             changed = true;
         }
         let mut format = td.format.clone();
-        let mut f_changed = bevel_controls(ui, lang, lang.tr("Top"), &mut format.bevel_top);
-        f_changed |= bevel_controls(ui, lang, lang.tr("Bottom"), &mut format.bevel_bottom);
+        let mut f_changed = bevel_controls(ui, lang, lang.tr("Top"), id, &mut format.bevel_top);
+        f_changed |= bevel_controls(ui, lang, lang.tr("Bottom"), id, &mut format.bevel_bottom);
         ui.horizontal(|ui| {
             let material_label = ui.label(lang.tr("Material"));
             egui::ComboBox::from_id_salt(("wordart_3d_material", id))
@@ -528,20 +520,17 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             preset_response.labelled_by(camera_label.id);
             let mut rotation = scene.camera.rotation.unwrap_or_default();
             let mut r_changed = false;
-            // clamp_existing_to_range(false): a stored rotation outside ±90° (an import) shows
-            // as it is instead of being clamped back and sent the moment the pane opens.
-            let mut x = rotation.x.round() as i32;
-            if ui.add(egui::DragValue::new(&mut x).range(-90..=90).clamp_existing_to_range(false).suffix("° X")).changed() {
+            // A stored rotation outside ±90° (an import) shows as it is instead of being clamped
+            // back; each drag commits one `shape.set3D` when it stops.
+            if let Some(x) = drag_commit_i32(ui, egui::Id::new(("wordart_3d_rx", id)), rotation.x.round() as i32, -90..=90, "° X") {
                 rotation.x = x as f32;
                 r_changed = true;
             }
-            let mut y = rotation.y.round() as i32;
-            if ui.add(egui::DragValue::new(&mut y).range(-90..=90).clamp_existing_to_range(false).suffix("° Y")).changed() {
+            if let Some(y) = drag_commit_i32(ui, egui::Id::new(("wordart_3d_ry", id)), rotation.y.round() as i32, -90..=90, "° Y") {
                 rotation.y = y as f32;
                 r_changed = true;
             }
-            let mut z = rotation.z.round() as i32;
-            if ui.add(egui::DragValue::new(&mut z).range(-90..=90).clamp_existing_to_range(false).suffix("° Z")).changed() {
+            if let Some(z) = drag_commit_i32(ui, egui::Id::new(("wordart_3d_rz", id)), rotation.z.round() as i32, -90..=90, "° Z") {
                 rotation.z = z as f32;
                 r_changed = true;
             }
@@ -603,8 +592,39 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
     }
 }
 
+/// A float DragValue whose edit lives in temp data while the interaction runs, returning the
+/// committed value once the drag stops or focus leaves so one drag is one command and one undo.
+fn drag_commit_f32(ui: &mut Ui, draft: egui::Id, stored: f32, range: std::ops::RangeInclusive<f32>, prefix: String, suffix: &str) -> Option<f32> {
+    let mut v = ui.data_mut(|d| d.get_temp::<f32>(draft)).unwrap_or(stored);
+    let resp = ui.add(egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).prefix(prefix).suffix(suffix));
+    if resp.lost_focus() || resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<f32>(draft));
+        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+    } else {
+        if resp.has_focus() || resp.dragged() {
+            ui.data_mut(|d| d.insert_temp(draft, v));
+        }
+        None
+    }
+}
+
+/// The integer twin of [`drag_commit_f32`] for the camera rotation fields.
+fn drag_commit_i32(ui: &mut Ui, draft: egui::Id, stored: i32, range: std::ops::RangeInclusive<i32>, suffix: &str) -> Option<i32> {
+    let mut v = ui.data_mut(|d| d.get_temp::<i32>(draft)).unwrap_or(stored);
+    let resp = ui.add(egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).suffix(suffix));
+    if resp.lost_focus() || resp.drag_stopped() {
+        ui.data_mut(|d| d.remove::<i32>(draft));
+        if !crate::framework::escape_pressed(ui.ctx()) && v != stored { Some(v) } else { None }
+    } else {
+        if resp.has_focus() || resp.dragged() {
+            ui.data_mut(|d| d.insert_temp(draft, v));
+        }
+        None
+    }
+}
+
 /// A bevel's on/off checkbox and width/height fields; returns whether anything changed.
-fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, slot: &mut Option<Bevel3d>) -> bool {
+fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, id: u32, slot: &mut Option<Bevel3d>) -> bool {
     use gridcraft_engine::model::BevelPreset;
     let mut changed = false;
     let mut on = slot.is_some();
@@ -614,15 +634,13 @@ fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, slot: &
             changed = true;
         }
         if let Some(b) = slot {
-            let mut w = b.width;
-            let mut h = b.height;
-            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).clamp_existing_to_range(false).prefix(format!("{} ", lang.tr("W")))).changed()
-            {
+            let w_draft = egui::Id::new(("wordart_3d_bevel_w", id, label));
+            if let Some(w) = drag_commit_f32(ui, w_draft, b.width, 0.0..=1584.0, format!("{} ", lang.tr("W")), "") {
                 b.width = w;
                 changed = true;
             }
-            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).clamp_existing_to_range(false).prefix(format!("{} ", lang.tr("H")))).changed()
-            {
+            let h_draft = egui::Id::new(("wordart_3d_bevel_h", id, label));
+            if let Some(h) = drag_commit_f32(ui, h_draft, b.height, 0.0..=1584.0, format!("{} ", lang.tr("H")), "") {
                 b.height = h;
                 changed = true;
             }

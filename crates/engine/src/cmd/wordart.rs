@@ -161,6 +161,15 @@ fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Jso
     }
     if let (Some(w), Some((c, _))) = (width_override, f.text_outline) {
         f.text_outline = Some((c, w.clamp(0.25, 20.0) as f32));
+    } else if let Some(w) = width_override
+        && f.text_outline.is_none()
+        && f.three_d.is_some()
+        && shape.kind == gridcraft_model::ShapeKind::WordArt
+    {
+        // The 3-D writer generates the navy outline; a width edit materializes it with width,
+        // keeping its generated provenance until the shape loses 3-D.
+        f.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), w.clamp(0.25, 20.0) as f32));
+        f.generated_outline = true;
     }
     match p.get("shadow") {
         None | Some(Json::Null) => {}

@@ -159,8 +159,8 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
 /// then not painted.
 fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
     let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-    let beveled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
-    filled_card && turned && td.format.extrusion_height.unwrap_or(6.0) <= 0.0 && !beveled
+    // The renderer drops the flat face for a camera-turned card at any depth or bevel.
+    filled_card && turned
 }
 
 /// Bounds of the flat face: the anchor rectangle under the shape rotation alone (mirrored for
@@ -280,9 +280,9 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let card = filled_card;
         // The renderer draws the extrusion in page units (`height * scale`); sheet pixels are
         // that divided by k, and only the kinds it extrudes reserve it.
-        // An imported depth beyond the edit command's 400 pt limit is still drawn, but its
-        // pagination reach is capped so one object cannot consume the whole page allowance.
-        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).clamp(0.0, 400.0)) * f64::from(scale) / k } else { 0.0 };
+        // The edit command accepts depths through 1584 pt; an imported extreme beyond that is
+        // capped for pagination so one object cannot consume the whole page allowance.
+        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).clamp(0.0, 1584.0)) * f64::from(scale) / k } else { 0.0 };
         let reach = depth * 1.1;
         let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
         let (gx, gy, gw, gh);
@@ -351,7 +351,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             gy = (by0 - reach).min(y0);
             gw = (bx1 + reach).max(x1) - gx;
             gh = (by1 + reach).max(y1) - gy;
-        } else if depth > 0.0 && card_kind && !s.text.is_empty() {
+        } else if card_kind && !s.text.is_empty() && (depth > 0.0 || td.format.bevel_top.is_some()) {
             // Offsets paint in page coordinates and mirror with the sheet: rotate by the
             // renderer's angle first, then reflect the x component.
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);

@@ -555,7 +555,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
                 pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.side, &l.text, l.direction);
             }
-            if ext.rim > 0.0 {
+            // The fringe is decorative like depth copies: draw it only when the page has its room.
+            if ext.rim > 0.0 && (steps > 0 || pg.content_room().saturating_sub(*reserve) >= per_copy) {
                 let (dx, dy) = (-ext.rim, -ext.rim * 1.2);
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
                 pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.top, &l.text, l.direction);
@@ -675,7 +676,11 @@ fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
     let three_d_wordart = shp.kind == ShapeKind::WordArt && fm.three_d.is_some();
     let outline = fm.text_outline.is_some() || three_d_wordart;
     let outline_runs = if three_d_wordart { 1 } else { 8 };
-    1 + usize::from(fm.text_shadow.is_some()) + outline_runs * usize::from(outline)
+    // A top bevel adds the decorative fringe copy, present even at zero depth.
+    let fringe = usize::from(
+        matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && fm.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some()),
+    );
+    1 + usize::from(fm.text_shadow.is_some()) + outline_runs * usize::from(outline) + fringe
 }
 
 /// The page bytes a 3-D text shape's required passes take: the front run, its drop shadow and its
@@ -844,8 +849,9 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         // Depth reaches around the painted text too, not only the anchor; a fill-less glyph
         // extrusion also draws a top-bevel fringe up and left, up to 4 page points regardless
         // of depth (the same rim term pagination reserves).
-        // Decorative depth beyond the edit command's 400 pt limit must not blow a page band up.
-        let depth = (shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)).clamp(-400.0, 400.0) * scale / k.max(1e-6);
+        // Decorative depth beyond the edit command's 1584 pt range must not blow a page band up.
+        let depth =
+            (shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)).clamp(-1584.0, 1584.0) * scale / k.max(1e-6);
         let mut reach = f64::from(depth.abs() * 1.1);
         let bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some());
         if bevel && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && !shp.text.is_empty() {

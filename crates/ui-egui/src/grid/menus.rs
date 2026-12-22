@@ -459,6 +459,9 @@ pub(super) fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
 pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let Some((at, kind, id)) = app.grid.object_menu else { return };
     let mut close = false;
+    let menu_id = egui::Id::new("object_context_focus");
+    let first_frame = ui.data_mut(|d| d.get_temp::<bool>(menu_id).unwrap_or(true));
+    let mut focused_first = false;
     let resp = egui::Area::new(egui::Id::unique("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(200.0);
@@ -484,7 +487,14 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     ui.separator();
                     continue;
                 }
-                if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
+                let button = ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0)));
+                if first_frame && !focused_first {
+                    // Keyboard-opened menus hand focus to their first item so arrows navigate
+                    // the menu rather than the grid.
+                    button.request_focus();
+                    focused_first = true;
+                }
+                if button.clicked() {
                     close = true;
                     match action {
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
@@ -502,6 +512,9 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             }
         });
     });
+    if first_frame && !close {
+        ui.data_mut(|d| d.insert_temp(menu_id, false));
+    }
     if close
         || crate::framework::escape_pressed(ui.ctx())
         || (ui.input(|i| i.pointer.any_pressed())
@@ -509,6 +522,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && !resp.response.hovered()
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
+        ui.data_mut(|d| d.remove::<bool>(menu_id));
         app.grid.object_menu = None;
     }
 }

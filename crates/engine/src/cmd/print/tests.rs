@@ -2512,7 +2512,7 @@ fn an_imported_huge_extrusion_depth_is_capped_for_pagination() {
         });
     }
     let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
-    assert!(r.end.row < 40, "a 100000 pt imported depth does not expand to thousands of rows: {r:?}");
+    assert!(r.end.row < 200, "an extreme imported depth is capped at the 1584 pt edit range: {r:?}");
 }
 
 #[test]

@@ -613,13 +613,15 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
 /// Whether the camera turns the shape, and the rectangle culling must test (anchor plus
 /// extrusion reach).
 fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> (bool, Rect) {
-    let rotated = sp
+    let camera_turned = sp
         .format
         .three_d
         .as_ref()
         .and_then(|td| td.scene.as_ref())
         .and_then(|s| s.camera.rotation.as_ref())
         .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    // A rotated shape's painted reach leaves the unrotated envelope: bypass anchor culling.
+    let rotated = camera_turned || (sp.rotation.is_finite() && sp.rotation != 0.0);
     let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
     let cull = if sp.format.three_d.is_some() && depth.is_finite() && depth > 0.0 {
         egui::Rect::from_min_max(r.min, egui::pos2(r.max.x + (depth * 0.35) as f32, r.max.y + depth as f32))
