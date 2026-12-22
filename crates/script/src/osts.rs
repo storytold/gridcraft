@@ -272,6 +272,7 @@ fn has_main(body: &str) -> bool {
     let mut paren_depth = 0usize;
     let mut for_paren: Option<usize> = None;
     let mut for_pending = false;
+    let mut for_semis = 0usize;
     let mut after_regex = false;
     let mut word_after_equals = false;
     while let Some(c) = chars.next() {
@@ -329,9 +330,7 @@ fn has_main(body: &str) -> bool {
                 compact.push(' ');
                 while let Some(c) = chars.next() {
                     if c == '\\' {
-                        if let Some(escaped) = chars.next() {
-                            compact.push(escaped);
-                        }
+                        chars.next();
                         continue;
                     }
                     if c == quote {
@@ -354,7 +353,12 @@ fn has_main(body: &str) -> bool {
                     }
                     for_pending = false;
                     word.clear();
+                    if for_paren == Some(paren_depth) {
+                        for_semis = 0;
+                    }
                     paren_depth += 1;
+                } else if c == ';' && for_paren.is_some() {
+                    for_semis += 1;
                 } else if c == ')' {
                     if for_paren == Some(paren_depth.saturating_sub(1)) {
                         for_paren = None;
@@ -403,7 +407,8 @@ fn has_main(body: &str) -> bool {
     let token = |needle: &str, allow_digit: bool| {
         compact.match_indices(needle).any(|(i, _)| {
             top_level(i)
-                && (compact[..i].ends_with("async")
+                && ((compact[..i].ends_with("async")
+                    && compact[..i].trim_end_matches("async").chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$'))))
                     || compact[..i]
                         .chars()
                         .next_back()
@@ -524,6 +529,8 @@ mod tests {
         assert!(has_main("async function main(workbook) {}"));
         assert!(has_main("const x = 1\nfunction main() {}"));
         assert!(!has_main("const sub1main = function () {};"));
+        assert!(!has_main("const myasyncmain = () => {};"));
+        assert!(has_main("const marker = \"\\{\"; function main() {}"));
     }
 
     #[test]
@@ -543,6 +550,7 @@ mod tests {
         assert!(has_main("const of = 4; const n = of / 2; function main() {}"));
         assert!(has_main("const of = 4; for (let i = of / 2; i < 3; i++) {} function main() {}"));
         assert!(has_main("const obj = {const: 1}; obj.const; for (const s of /\"/.exec('x') || []) {} function main() {}"));
+        assert!(!has_main("const of = 4; for (let i = 0; i < of / 2; i++) {} function main() {}"));
     }
 
     #[test]
