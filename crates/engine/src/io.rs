@@ -364,6 +364,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
+            let chart_sheets_unreadable = wb.preserved.as_ref().is_some_and(|p| p.chart_sheets_unreadable);
+            if chart_sheets_unreadable {
+                wb.preserved = None;
+            }
             if wb.sheets.is_empty() {
                 // The file's macros are read after this (`macros::load`), so they come along, and
                 // so do its text defaults: a save would otherwise lose them.
@@ -377,6 +381,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             // cells themselves, dropping what is outside the sheet grid (#1008).
             let dropped: usize = wb.sheets.iter_mut().map(|sh| std::sync::Arc::make_mut(sh).cells.rebuild()).sum();
             let mut warnings = Vec::new();
+            if chart_sheets_unreadable {
+                warnings.push(format!(
+                    "{name}: its chart sheets are damaged or from a newer version of GridCraft and were left out. Saving over this file removes them."
+                ));
+            }
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
@@ -642,6 +651,8 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// Save As CSV/Text writes "the text and values as they are displayed in cells" with "all
 /// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
 /// transferred to other file formats*): number formats applied, never column-width `#####`.
+/// Always with en-US separators and names, whatever the workbook's region: CSV is read back with
+/// en-US rules (`gridcraft_xlsx::read_csv`), so a regional `1.000` would reopen as 1.
 /// One intentional difference: a number shown as General is not narrowed to the cell width and
 /// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as

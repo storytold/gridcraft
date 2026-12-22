@@ -608,9 +608,16 @@ pub(crate) fn round_all_constants_as_displayed(wb: &mut Workbook) {
     }
 }
 
+/// Whether "Set precision as displayed" rounds a constant stored in `c` on sheet `si`. A locked
+/// cell on a protected sheet keeps its value (even when an Allow Edit Range lets it be edited):
+/// protection keeps its content, and rounding it by its format would change the content that the
+/// sheet protects.
+fn rounds_as_displayed(wb: &Workbook, si: usize, c: CellRef) -> bool {
+    wb.sheet(si).is_none_or(|sh| !(sh.is_protected() && wb.styles.get(sh.style_id(c)).protection.locked))
+}
+
 /// The constants among `cells` on sheet `si` whose value the option changes, with their rounded
-/// values. A locked constant on a protected sheet keeps its value: protection keeps its content,
-/// and rounding it by its format would change the content that the sheet protects.
+/// values; cells that [`rounds_as_displayed`] refuses keep their value.
 fn displayed_updates(
     prec: &mut gridcraft_calc::DisplayedPrecision,
     wb: &Workbook,
@@ -619,7 +626,7 @@ fn displayed_updates(
 ) -> Vec<(CellRef, f64)> {
     let Some(sh) = wb.sheet(si) else { return Vec::new() };
     cells
-        .filter(|&c| !(sh.is_protected() && wb.styles.get(sh.style_id(c)).protection.locked))
+        .filter(|&c| rounds_as_displayed(wb, si, c))
         .filter_map(|c| {
             let cell = sh.cell(c)?;
             match cell.value {
