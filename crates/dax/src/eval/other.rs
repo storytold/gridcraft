@@ -573,7 +573,10 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         rows.push(WindowRow { index, keys: keys?, partition: partition? });
     }
 
-    let current = current_row_index(ev, &table, relation_table, &spec.match_by, ctx)?;
+    let current_rows = current_row_indexes(ev, &table, relation_table, &spec.match_by, ctx)?;
+    if !rank && current_rows.len() != 1 {
+        return Err(EvalError::new("RANK/ROWNUMBER current row is ambiguous in the relation"));
+    }
 
     // Partition first, then the ordering keys; stable so equal rows keep the relation's order.
     rows.sort_by(|left, right| {
@@ -585,6 +588,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     let mut skip_rank = 0i64;
     let mut previous_keys: Option<&[Scalar]> = None;
     let mut previous_partition: Option<&[Scalar]> = None;
+    let mut rank_values: Vec<i64> = Vec::new();
     for (position, row) in rows.iter().enumerate() {
         let new_partition = previous_partition.is_none_or(|partition| !partitions_equal(partition, &row.partition));
         if new_partition {
@@ -599,13 +603,22 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             dense_rank += 1;
             skip_rank = (position - partition_start) as i64 + 1;
         }
-        if row.index == current {
+        if current_rows.contains(&row.index) {
             let value = if rank { if spec.dense { dense_rank } else { skip_rank } } else { (position - partition_start) as i64 + 1 };
-            return Ok(Scalar::Integer(value));
+            if !rank {
+                return Ok(Scalar::Integer(value));
+            }
+            if !rank_values.contains(&value) {
+                rank_values.push(value);
+            }
         }
         previous_keys = Some(&row.keys);
     }
-    Err(EvalError::new(format!("{name} could not locate the current row in the relation")))
+    match rank_values.as_slice() {
+        [value] => Ok(Scalar::Integer(*value)),
+        [] => Err(EvalError::new(format!("{name} could not locate the current row in the relation"))),
+        _ => Err(EvalError::new("RANK/ROWNUMBER current row is ambiguous in the relation")),
+    }
 }
 
 /// Builds the default relation for a window without an explicit relation: the distinct active
@@ -624,21 +637,11 @@ fn default_window_relation(
             KeySource::Column(column) => {
                 selected.insert(column);
             }
-            KeySource::Expr(expr) => {
-                if let Some((table, column)) = column_reference(expr)
-                    && table == relation_table
-                {
-                    selected.insert(column);
-                }
-            }
+            KeySource::Expr(expr) => collect_table_columns(expr, relation_table, &mut selected),
         }
     }
     for expr in partition {
-        if let Some((table, column)) = column_reference(expr)
-            && table == relation_table
-        {
-            selected.insert(column);
-        }
+        collect_table_columns(expr, relation_table, &mut selected);
     }
     let Some(model_table) = ev.model().tables.get(relation_table) else { return base.clone() };
     let mut columns = Vec::new();
@@ -664,16 +667,43 @@ fn default_window_relation(
     TableValue::from_rows(columns, rows, Some(relation_table))
 }
 
+/// Collects every model column of `table` referenced anywhere in a window expression.
+fn collect_table_columns(expr: &BoundExpr, table: usize, selected: &mut BTreeSet<usize>) {
+    match expr {
+        BoundExpr::Column { table: owner, column } if *owner == table => {
+            selected.insert(*column);
+        }
+        BoundExpr::Call { args, .. } => {
+            for arg in args {
+                collect_table_columns(arg, table, selected);
+            }
+        }
+        BoundExpr::Unary { expr, .. } => collect_table_columns(expr, table, selected),
+        BoundExpr::Binary { left, right, .. } => {
+            collect_table_columns(left, table, selected);
+            collect_table_columns(right, table, selected);
+        }
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => {
+            for item in items {
+                collect_table_columns(item, table, selected);
+            }
+        }
+        BoundExpr::VarReturn { vars, body } => {
+            for var in vars {
+                collect_table_columns(&var.expr, table, selected);
+            }
+            collect_table_columns(body, table, selected);
+        }
+        _ => {}
+    }
+}
+
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
 /// the partition (dax.guide documents this default for the `Relation` argument).
 fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
     let mut excluded = BTreeSet::new();
     for expr in partition {
-        if let Some((table_index, column)) = column_reference(expr)
-            && table_index == relation_table
-        {
-            excluded.insert(column);
-        }
+        collect_table_columns(expr, relation_table, &mut excluded);
     }
     let mut seen = BTreeSet::new();
     let mut keys = Vec::new();
@@ -705,22 +735,22 @@ fn evaluate_keys(ev: &Evaluator<'_>, keys: &[OrderKey<'_>], ctx: &mut Context) -
     Ok(values)
 }
 
-/// Identifies the current row by the innermost frame of the relation's table (or by a
-/// single-value filter context when there is no row context).
-fn current_row_index(
+/// Identifies every relation row matching the current row by the innermost frame of the
+/// relation's table (or by a single-value filter context when there is no row context).
+fn current_row_indexes(
     ev: &Evaluator<'_>,
     table: &TableValue,
     relation_table: usize,
     match_by: &[&BoundExpr],
     ctx: &Context,
-) -> Result<usize, EvalError> {
+) -> Result<Vec<usize>, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
     if match_by.is_empty()
         && let Some(frame) = frame
         && let Some(origin) = frame.model_index
         && let Some(position) = table.row_origins.as_ref().and_then(|origins| origins.iter().position(|candidate| *candidate == origin))
     {
-        return Ok(position);
+        return Ok(vec![position]);
     }
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
     if let Some(frame) = frame {
@@ -770,11 +800,7 @@ fn current_row_index(
         .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
         .map(|(index, _)| index)
         .collect();
-    match matches.as_slice() {
-        [only] => Ok(*only),
-        [] => Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")),
-        _ => Err(EvalError::new("RANK/ROWNUMBER current row is ambiguous in the relation")),
-    }
+    if matches.is_empty() { Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")) } else { Ok(matches) }
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
@@ -797,9 +823,18 @@ fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: Blank
             }
         },
         (false, false) => {
-            let ordering = total_order(left, right);
+            let ordering = collation_order(left, right);
             if descending { ordering.reverse() } else { ordering }
         }
+    }
+}
+
+/// Orders two non-blank values using DAX text collation without the raw-string tie-break, so
+/// collation-equal values also tie for sorting and rank grouping.
+fn collation_order(left: &Scalar, right: &Scalar) -> Ordering {
+    match (left, right) {
+        (Scalar::String(_), Scalar::String(_)) => left.compare(right).unwrap_or(Ordering::Equal),
+        _ => total_order(left, right),
     }
 }
 

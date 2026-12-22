@@ -215,6 +215,17 @@ fn summarize_and_groupby_evaluate_extensions_with_empty_group() {
 }
 
 #[test]
+fn summarize_empty_source_restricts_extensions_but_keeps_constants() {
+    let total = eval_table("SUMMARIZE(FILTER(Sales, FALSE()), \"Total\", SUM(Sales[Amount]))").expect("empty total");
+    assert_columns(&total, &["Total"]);
+    assert_eq!(total.rows, vec![vec![Scalar::Blank]], "an empty source keeps a total group with no rows");
+
+    let constant = eval_table("SUMMARIZE(FILTER(Sales, FALSE()), \"N\", 1)").expect("constant extension");
+    assert_columns(&constant, &["N"]);
+    assert_eq!(constant.rows, vec![vec![int(1)]]);
+}
+
+#[test]
 fn summarize_rollup_adds_subtotals_and_grand_total() {
     let table = eval_table("SUMMARIZE(Sales, ROLLUP(Sales[Region], Sales[Product]), \"Amount\", SUM(Sales[Amount]))").expect("rollup");
     assert_columns(&table, &["Region", "Product", "Amount"]);

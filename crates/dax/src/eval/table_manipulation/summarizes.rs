@@ -555,9 +555,7 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
     // the guard's, and implicit filters would break `SUMX(CURRENTGROUP(), ...)` over a
     // cross-column-filtered table argument.
     if !group.current_group {
-        if let Some(lineage) = group.source.lineage
-            && !group.rows.is_empty()
-        {
+        if let Some(lineage) = group.source.lineage {
             let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec()).with_lineage(lineage);
             apply_table_values(ev, &rows, &mut filters);
         }
@@ -578,7 +576,6 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
     // combination the group does not own is a leak.
     if !group.current_group
         && let Some(lineage) = group.source.lineage
-        && !group.rows.is_empty()
     {
         // The table argument may be a projection that reorders or drops columns, so its columns
         // are matched to model columns by name. A column the model does not know cannot

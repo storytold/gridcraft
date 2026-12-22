@@ -268,7 +268,8 @@ fn window_default_relation_and_row_identity_use_collation_and_origins() {
         "the default relation is the distinct projected relation, so 10/20 rank 1/2"
     );
     let rows = eval_table_on(&model, "ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount])))").expect("rownumber table");
-    let numbers: Vec<&Scalar> = rows.rows.iter().filter_map(|row| row.get(1)).collect();
+    let number_column = rows.column_index("N").expect("N column");
+    let numbers: Vec<&Scalar> = rows.rows.iter().filter_map(|row| row.get(number_column)).collect();
     assert_eq!(numbers, vec![&Scalar::Integer(1), &Scalar::Integer(2), &Scalar::Integer(3)], "duplicate source rows keep distinct origins");
     assert_eq!(eval_on(&model, "SUMX(T, RANK(DENSE, T, ORDERBY(T[Name])))"), Ok(Scalar::Decimal(4.0)), "East and east tie under DAX collation");
     assert_eq!(
@@ -280,6 +281,69 @@ fn window_default_relation_and_row_identity_use_collation_and_origins() {
         eval_on(&model, "SUMX(VALUES(T[Value]), ROWNUMBER(T, ORDERBY(T[Value]), FIRST))"),
         Ok(Scalar::Decimal(6.0)),
         "BLANK and zero remain distinct rows when matching the current row"
+    );
+    assert_eq!(
+        eval_on(&model, "SUMX(VALUES(T[Amount]), RANK(DENSE, T, ORDERBY(T[Amount])))"),
+        Ok(Scalar::Decimal(3.0)),
+        "RANK shares the rank of every relation row matching an origin-free frame"
+    );
+
+    let mut duplicate = model.clone();
+    duplicate.tables.push(ModelTable {
+        name: "Dup".into(),
+        columns: vec![
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(10), Scalar::Integer(1)], vec![Scalar::Integer(10), Scalar::Integer(1)]],
+    });
+    duplicate.parse_formulas().expect("duplicate model parses");
+    let duplicate_rows = eval_table_on(&duplicate, "ADDCOLUMNS(Dup, \"N\", ROWNUMBER(Dup, ORDERBY(Dup[Amount])))").expect("duplicate rownumber");
+    let n = duplicate_rows.column_index("N").expect("N column");
+    let values: Vec<&Scalar> = duplicate_rows.rows.iter().filter_map(|row| row.get(n)).collect();
+    assert_eq!(values, vec![&Scalar::Integer(1), &Scalar::Integer(2)], "identical source rows still have distinct occurrences");
+}
+
+#[test]
+fn window_sort_uses_collation_and_collects_nested_expression_columns() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Pair".into(),
+        columns: vec![
+            ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(20)], vec![Scalar::String("east".into()), Scalar::Integer(10)]],
+    });
+    model.tables.push(ModelTable {
+        name: "Nested".into(),
+        columns: vec![
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(10), Scalar::Integer(1)],
+            vec![Scalar::Integer(10), Scalar::Integer(2)],
+            vec![Scalar::Integer(20), Scalar::Integer(3)],
+        ],
+    });
+    model.parse_formulas().expect("model parses");
+
+    let partitioned = eval_table_on(&model, "ADDCOLUMNS(Pair, \"N\", ROWNUMBER(Pair, ORDERBY(Pair[Amount]), PARTITIONBY(Pair[Name])))")
+        .expect("collated partition sort");
+    let n = partitioned.column_index("N").expect("N column");
+    let numbers: Vec<&Scalar> = partitioned.rows.iter().filter_map(|row| row.get(n)).collect();
+    assert_eq!(numbers, vec![&Scalar::Integer(2), &Scalar::Integer(1)], "case-insensitive partition ties sort by the ordering key");
+
+    assert_eq!(
+        eval_on(&model, "SUMX(Nested, RANK(SKIP, ORDERBY(Nested[Amount], ASC, Nested[Key] + 0)))"),
+        Ok(Scalar::Decimal(6.0)),
+        "the default relation retains columns referenced inside nested ordering expressions"
+    );
+    assert_eq!(
+        eval_on(&model, "SUMX(Nested, ROWNUMBER(Nested, ORDERBY(Nested[Amount]), PARTITIONBY(Nested[Key])))"),
+        Ok(Scalar::Decimal(3.0)),
+        "partitioning by a column keeps one row per partition"
     );
 }
 
