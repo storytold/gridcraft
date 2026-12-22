@@ -1,4 +1,4 @@
-use super::descriptive::{arg_pairs, mean, mean_error, moments, slope};
+use super::descriptive::{arg_pairs, difference, mean, mean_error, moments, slope};
 use super::{Arg, C, CellError, R, Value, arg, array_val, as_array, boolean, has, num, num_val};
 
 pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
@@ -16,10 +16,9 @@ pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
         // The distance can overflow where the level line is still a number.
         return num_val(my + level);
     }
-    let run = x - mx;
-    let back = run - x;
-    let lost = (x - (run - back)) - (mx + back) - mean_error(&xs, mx);
-    num_val(my + slope * run + slope * lost + level)
+    let (run, lost) = difference(x, mx);
+    // One rounding for the product and the sum: the product alone can be too coarse or too large.
+    num_val(slope.mul_add(run, my) + slope * (lost - mean_error(&xs, mx)) + level)
 }
 
 pub(super) fn steyx(a: &[Arg], _: C) -> R<Value> {

@@ -236,6 +236,11 @@ fn forecast_takes_a_point_far_from_the_data() {
     assert_eq!(ev("FORECAST.LINEAR", vec![n(1e308), c(&[4.0; 3]), c(&x)]), nv(4.0));
     let far = [1e15, 1e15 + 1.0, 1e15 + 2.0];
     assert_eq!(ev("FORECAST.LINEAR", vec![n(0.0625), c(&far), c(&far)]), nv(0.0625));
+    assert_eq!(ev("FORECAST.LINEAR", vec![n(0.25), c(&far.map(|v| 3.0 * v)), c(&far)]), nv(0.75));
+    // Along the line it is 1.85e308 from the mean of y, too much for a number; the result is not.
+    close_tol(ev("FORECAST.LINEAR", vec![n(-17.0), c(&[8e307, 9e307]), c(&[1.0, 2.0])]), -1e308, 1e-12);
+    // The mean of y, 1/3, is lost beside its two large values.
+    assert_eq!(ev("FORECAST.LINEAR", vec![n(0.0), c(&[1e16, -1e16, 1.0]), c(&[1.0, 1.0, -2.0])]), nv(1.0 / 3.0));
     // A level line, where the distance from the mean of x is too large for a number.
     assert_eq!(ev("FORECAST.LINEAR", vec![n(1.5e308), c(&[4.0; 2]), c(&[-5e307, -4e307])]), nv(4.0));
     // Both means are rounded here: y = x and y = 2x pass through zero.

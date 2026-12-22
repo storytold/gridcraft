@@ -11,11 +11,20 @@ pub(super) fn mean(x: &[f64]) -> R<f64> {
     Ok(x.iter().sum::<f64>() / x.len() as f64)
 }
 
+/// `a - b`, and what its rounding lost.
+pub(super) fn difference(a: f64, b: f64) -> (f64, f64) {
+    let d = a - b;
+    let back = d - a;
+    (d, (a - (d - back)) - (b + back))
+}
+
 /// What the mean `m` of `x` lost by rounding. It is rounded at the size of the data, which under a
 /// large common offset is coarse next to the deviations from it (#4285). Their own mean, which
 /// should be 0, is that error.
 pub(super) fn mean_error(x: &[f64], m: f64) -> f64 {
-    let error = x.iter().map(|v| v - m).sum::<f64>() / x.len() as f64;
+    // Beside a much larger value `m` is lost itself, so what the subtractions lose counts too.
+    let (sum, lost) = x.iter().map(|v| difference(*v, m)).fold((0.0, 0.0), |(sum, lost), (d, l)| (sum + d, lost + l));
+    let error = (sum + lost) / x.len() as f64;
     // The sum can overflow where the deviations themselves fit.
     if error.is_finite() { error } else { 0.0 }
 }
