@@ -6,7 +6,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Cell, DroppedReason, PivotField, PivotFunc, PivotTable, PivotValue, Sheet, Workbook};
+use gridcraft_model::{Cell, DroppedReason, PivotField, PivotFunc, PivotTable, PivotValue, Sheet, StyleId, Workbook};
 
 use super::minimal;
 use crate::{
@@ -2969,6 +2969,55 @@ fn a_kept_pivot_naming_its_cache_by_id_is_updated_in_place() {
     assert!(table.contains("cacheId=\"1\"") && table.contains("ModelPivot"), "{table}");
     let workbook_xml = text(&parts, "xl/workbook.xml");
     assert_eq!(workbook_xml.matches("cacheId=\"1\"").count(), 1, "{workbook_xml}");
+}
+
+#[test]
+fn repairing_a_stale_pivot_at_a_custom_path_is_allowed() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let preserved = Arc::make_mut(wb.preserved.as_mut().unwrap());
+    let table = preserved.parts.iter_mut().find(|part| part.name.starts_with("xl/pivotTables/")).expect("pivot table part");
+    table.name = "xl/custom/p.xml".into();
+    preserved.parts.retain(|part| !part.name.starts_with("xl/pivotCache/"));
+    let sheet = wb.sheet_mut(1).unwrap();
+    let sheet_preserved = Arc::make_mut(sheet.preserved.as_mut().unwrap());
+    for rel in &mut sheet_preserved.rels {
+        if rel.rel_type.ends_with("/pivotTable") {
+            rel.target = "xl/custom/p.xml".into();
+        }
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec_with_fields("Sales", "Product"), &report(), None).expect("replace stale custom-path pivot");
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    assert!(!parts.contains_key("xl/custom/p.xml"), "the stale custom-path definition was removed");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1);
+    assert_eq!(pivots[0].spec.row_fields, vec![field("Sales", "Product")]);
+}
+
+#[test]
+fn reapplying_a_report_preserves_overlapping_styles_and_resets_unformatted_data() {
+    let mut spec = spec();
+    spec.values[0].number_format = Some("0.00".into());
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let bold = wb.styles.derive(StyleId::DEFAULT, |style| style.font.bold = true);
+    for address in ["A3", "A5", "B5"] {
+        wb.sheet_mut(1).unwrap().set_style(at(address), bold);
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let sheet = wb.sheet(1).unwrap();
+    assert_eq!(sheet.style_id(at("A3")), bold, "header style survives reapply");
+    assert_eq!(sheet.style_id(at("A5")), bold, "label style survives reapply");
+    let data_style = wb.styles.get(sheet.style_id(at("B5")));
+    assert!(data_style.font.bold, "data style keeps the previous font");
+    assert_eq!(data_style.num_fmt.as_str(), "0.00");
+    spec.values[0].number_format = None;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let sheet = wb.sheet(1).unwrap();
+    assert_eq!(sheet.style_id(at("A3")), bold);
+    assert_eq!(sheet.style_id(at("A5")), bold);
+    assert_eq!(sheet.style_id(at("B5")), StyleId::DEFAULT, "unformatted data cells intentionally reset to default");
 }
 
 #[test]

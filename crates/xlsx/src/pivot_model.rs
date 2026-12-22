@@ -2318,11 +2318,22 @@ fn attach_model_pivot_view(
     // model, other kept content, or the new live pivot is refused here instead of after attachment.
     let reuses_existing_model = wb.preserved.as_deref().is_some_and(|preserved| !declared_model_parts(preserved).is_empty());
     let before = crate::preserved_names(wb);
+    let replaced_parts: std::collections::BTreeSet<String> = match existing_pivot(wb, &spec.name) {
+        Some(ExistingPivot::Stale { table_part }) => {
+            let mut names = std::collections::BTreeSet::new();
+            names.insert(table_part.to_ascii_lowercase());
+            if let Some((cache, _)) = stale_pivot_cache(wb, &table_part) {
+                names.insert(cache.to_ascii_lowercase());
+            }
+            names
+        }
+        _ => std::collections::BTreeSet::new(),
+    };
     let mut candidate = wb.clone();
     attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, model_data)?;
     let expected = crate::preserved_names(&candidate);
-    // Only PivotTable parts may disappear as an intentional replacement of a stale pivot.
-    if let Some(lost) = before.difference(&expected).find(|name| !(name.starts_with("xl/pivottables/") || name.starts_with("xl/pivotcache/"))) {
+    // Only the exact definition and cache of a stale pivot may disappear as an intentional replacement.
+    if let Some(lost) = before.difference(&expected).find(|name| !replaced_parts.contains(&name.to_ascii_lowercase())) {
         return Err(IoError::Format(format!("attaching the pivot would drop retained content {lost}")));
     }
     let (bytes, written_names) = crate::write_xlsx_with_kept_names(&candidate)?;
@@ -2528,7 +2539,17 @@ fn attach_model_pivot_inner(
     if let Some((old_sheet, old_range)) = previous_report
         && let Some(sheet) = wb.sheet_mut(old_sheet)
     {
-        sheet.take_cells(old_range);
+        let removed = sheet.take_cells(old_range);
+        if old_sheet == sheet_index {
+            for (cell_ref, cell) in removed {
+                let Some(row) = cell_ref.row.checked_sub(location.row) else { continue };
+                let Some(col) = cell_ref.col.checked_sub(location.col) else { continue };
+                let Some(row_cells) = report.cells.get(row as usize) else { continue };
+                if (col as usize) < row_cells.len() && cell.style != StyleId::DEFAULT {
+                    sheet.set_style(cell_ref, cell.style);
+                }
+            }
+        }
     }
     write_report(wb, sheet_index, location, built, report)?;
     wb.preserved = Some(Arc::new(staged));

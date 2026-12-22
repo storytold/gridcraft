@@ -1228,6 +1228,42 @@ fn build_column_write(
     unchanged: bool,
     original_ids: Option<&[u32]>,
 ) -> Result<ColumnWrite> {
+    if unchanged {
+        let ids = match original_ids {
+            Some(original) => {
+                if original.len() != rows {
+                    return Err(ModelFileError::InvalidModel(format!("column {} has inconsistent original ids", model_column.name)));
+                }
+                original.to_vec()
+            }
+            None => vec![2u32; rows],
+        };
+        return Ok(ColumnWrite {
+            storage: column.storage.clone(),
+            row_number: false,
+            unchanged: true,
+            has_payload: column.idf.is_some(),
+            rows,
+            values: model_column.values.clone(),
+            ids,
+            packed_values: 0,
+            rle_runs: 0,
+            others_rle_runs: 0,
+            distinct_incl_null: 0,
+            non_null_distinct: 0,
+            min: 2,
+            min_id: 2,
+            max_id: 2,
+            has_nulls: false,
+            width: 32,
+            idf_name: column.idf.clone(),
+            idf: Vec::new(),
+            hidx: None,
+            dictionary: None,
+            value_base_id: None,
+            hierarchy: None,
+        });
+    }
     let kind = column.kind();
     validate_values(kind, &model_column.values, &model_column.name)?;
     let mut dictionary: Option<(String, Vec<u8>)> = None;
@@ -1411,9 +1447,26 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
             }
             Ok(scaled / 100)
         }
-        (Scalar::Currency(scaled), true) => Ok((*scaled as f64 / 10_000.0).to_bits() as i64),
+        (Scalar::Currency(scaled), true) => {
+            let raw = *scaled as f64 / 100.0;
+            if !raw.is_finite() || round_currency(raw / 100.0) != *scaled {
+                return Err(ModelFileError::InvalidModel("currency value cannot be represented in a real dictionary".into()));
+            }
+            Ok(raw.to_bits() as i64)
+        }
         (Scalar::DateTime(serial), true) => Ok(serial.to_bits() as i64),
-        (Scalar::DateTime(serial), false) => Ok(serial.round() as i64),
+        (Scalar::DateTime(serial), false) => {
+            const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0;
+            const I64_MAX_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
+            let rounded = serial.round();
+            if !serial.is_finite() || *serial < I64_MIN_F64 || *serial >= I64_MAX_EXCLUSIVE_F64 {
+                return Err(ModelFileError::InvalidModel("a date/time value is out of range for a long dictionary".into()));
+            }
+            if (serial - rounded).abs() > 1.0e-6 {
+                return Err(ModelFileError::InvalidModel("a fractional date/time value cannot be stored in a long dictionary".into()));
+            }
+            Ok(rounded as i64)
+        }
         (Scalar::Boolean(flag), true) => Ok((if *flag { 1.0f64 } else { 0.0 }).to_bits() as i64),
         (Scalar::Boolean(flag), false) => Ok(i64::from(*flag)),
         (Scalar::String(_), _) | (Scalar::Blank, _) => Err(ModelFileError::InvalidModel("non-numeric value in a numeric dictionary".into())),
@@ -2138,6 +2191,27 @@ mod tests {
         let primary = build_column_write(&layout, &column, &primary_model, 1, false, None).expect("primary write");
         let relationship = build_relationship_index(&foreign, &primary, "R$index".into()).expect("relationship index");
         assert_eq!(relationship.index[3], 0, "Decimal(1.0) matches the primary Integer(1) row");
+    }
+
+    #[test]
+    fn unchanged_value_column_skips_value_regeneration() -> Result<()> {
+        let layout = empty_layout();
+        let column = value_column();
+        let model = ModelColumnData { name: "Key".into(), data_type: "Double".into(), values: vec![Scalar::Decimal(10_000_000_000_000_000.0)] };
+        let write = build_column_write(&layout, &column, &model, 1, true, Some(&[3]))?;
+        assert_eq!(write.ids, vec![3]);
+        assert_eq!(write.values, model.values);
+        assert!(write.unchanged);
+        Ok(())
+    }
+
+    #[test]
+    fn real_currency_and_fractional_datetime_dictionary_round_trips() {
+        let raw = numeric_raw(&Scalar::Currency(1_000_000), true).expect("real currency raw");
+        assert_eq!(dictionary_scalar(ColumnKind::Currency, true, raw).expect("read real currency"), Scalar::Currency(1_000_000));
+        assert!(matches!(numeric_raw(&Scalar::Currency(9_007_199_254_740_993), true), Err(ModelFileError::InvalidModel(_))));
+        assert!(matches!(numeric_raw(&Scalar::DateTime(45_000.5), false), Err(ModelFileError::InvalidModel(_))));
+        assert_eq!(numeric_raw(&Scalar::DateTime(45_000.0), false).expect("whole date"), 45_000);
     }
 
     #[test]
