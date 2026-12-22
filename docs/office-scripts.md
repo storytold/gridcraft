@@ -194,8 +194,9 @@ leaves the draft alone. Save the draft under a name of its own — check the rec
 name in the list, since a `Recorded Script` that already exists makes the new one `Recorded Script
 2`, and a draft with the same name would replace it — then select the recorded script before
 running it: Run executes the draft, not the recording. A draft that came from a folder-only
-`.osts` file cannot be saved under a new name; copy the code aside, discard the draft (or close it
-without saving), then select the recording. The recording itself is already in the list.
+`.osts` file cannot be saved under a new name; copy the code aside and discard the draft, then
+select the recording. Closing the pane does not discard the draft. The recording itself is already
+in the list.
 
 Anything else becomes a comment naming the command and why it was skipped (including a command
 that used the active selection without naming a range). A command targeting a sheet records the

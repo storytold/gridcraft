@@ -298,13 +298,8 @@ fn has_main(body: &str) -> bool {
             }
             // A regex literal is not a string: keep it whole so a quote inside it does not hide
             // the function after it.
-            '/' if regex_starts(
-                previous,
-                before_previous,
-                &word,
-                word_property,
-                word == "of" && for_paren.is_some() && !word_after_equals && last_word != "const" && last_word != "let" && last_word != "var",
-            ) || (previous == Some('/') && !after_regex) =>
+            '/' if regex_starts(previous, before_previous, &word, word_property, word == "of" && for_paren.is_some() && !word_after_equals)
+                || (previous == Some('/') && !after_regex) =>
             {
                 compact.push('/');
                 let mut class = false;
@@ -352,9 +347,7 @@ fn has_main(body: &str) -> bool {
             }
             c if c.is_whitespace() => gap = true,
             c => {
-                if c != '/' {
-                    after_regex = false;
-                }
+                after_regex = false;
                 compact.push(c);
                 if c == '(' {
                     if word == "for" || for_pending {
@@ -549,12 +542,14 @@ mod tests {
         assert!(has_main("function main(){ for (const s of /\"/.exec('x') || []) {} }"));
         assert!(has_main("const of = 4; const n = of / 2; function main() {}"));
         assert!(has_main("const of = 4; for (let i = of / 2; i < 3; i++) {} function main() {}"));
+        assert!(has_main("const obj = {const: 1}; obj.const; for (const s of /\"/.exec('x') || []) {} function main() {}"));
     }
 
     #[test]
     fn adjacent_slashes_distinguish_division_from_a_regex_terminator() {
         assert!(has_main("const n = 1 / /\"/.test(\"x\"); function main() {}"));
         assert!(has_main("const n = /x/ / 2; function main() {}"));
+        assert!(has_main("const n = /a/ / /\"/.test('x'); function main() {}"));
     }
 
     #[test]
