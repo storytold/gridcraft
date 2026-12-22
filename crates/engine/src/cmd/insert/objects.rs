@@ -170,7 +170,12 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
             dx: 0.0,
             dy: 0.0,
             width: f64_param(p, "width").unwrap_or(144.0) as f32,
-            height: f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 }) as f32,
+            height: f64_param(p, "height").unwrap_or(match (kind, preset) {
+                // A plain horizontal line has no height; diagonal/straight connectors and arrows
+                // use the preset box so they are visible.
+                (ShapeKind::Line, None | Some(gridcraft_shapes::ShapePreset::Line)) => 0.0,
+                _ => 96.0,
+            }) as f32,
             mode: anchor_mode_param(p).unwrap_or_default(),
         },
         fill,

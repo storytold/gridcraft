@@ -165,7 +165,11 @@ impl PictureCache {
                         self.bytes += bytes;
                         self.decoded.insert(key, Some(image));
                     } else {
-                        unretained = Some(image);
+                        // A tiled picture is decoded once and reused; if the remaining share is
+                        // too small, reset the cache to this admitted (already bounded) picture.
+                        self.decoded.clear();
+                        self.bytes = bytes;
+                        self.decoded.insert(key, Some(image));
                     }
                 }
             }
