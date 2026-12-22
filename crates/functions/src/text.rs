@@ -1353,7 +1353,15 @@ mod tests {
         close(ev("SEARCH", vec![t("b"), t("\u{130}b")]), 2.0);
         close(ev("SEARCH", vec![t("B"), t("\u{130}b")]), 2.0);
         close(ev("SEARCH", vec![t("b?"), t("a\u{130}bc")]), 3.0);
-        close(ev("SEARCH", vec![t("i"), t("a\u{130}bc")]), 2.0);
+        // `İ` matches only itself.
+        is_err(ev("SEARCH", vec![t("i"), t("a\u{130}bc")]), CellError::Value);
+        is_err(ev("SEARCH", vec![t("i"), t("q\u{130}q")]), CellError::Value);
+        close(ev("SEARCH", vec![t("\u{130}"), t("q\u{130}q")]), 2.0);
+        // A trailing `~` is dropped, so a lone one is an empty pattern.
+        close(ev("SEARCH", vec![t("b~"), t("abc")]), 2.0);
+        close(ev("SEARCH", vec![t("~"), t("abc")]), 1.0);
+        close(ev("SEARCH", vec![t("~"), t("a~b")]), 1.0);
+        close(ev("SEARCH", vec![t("~~"), t("a~b")]), 2.0);
         is_err(ev("SEARCH", vec![t("b"), t("a\u{130}bc"), n(4.0)]), CellError::Value);
         for f in ["FIND", "SEARCH"] {
             close(ev(f, vec![t(""), t("abc"), n(3.0)]), 3.0);
