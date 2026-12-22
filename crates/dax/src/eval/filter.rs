@@ -75,8 +75,14 @@ enum BlankPlacement {
 }
 
 #[derive(Clone)]
+enum OrderSource {
+    Expr(BoundExpr),
+    Position(usize),
+}
+
+#[derive(Clone)]
 struct OrderKey {
-    expr: BoundExpr,
+    source: OrderSource,
     desc: bool,
 }
 
@@ -326,70 +332,135 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
         Some(relation) => relation,
         None => default_relation(ev, &clause, &ctx.filters)?,
     };
-    if let Some(lineage) = relation.lineage {
-        let partitions: BTreeSet<(usize, usize)> = clause.partitions.iter().copied().collect();
-        if clause.order.is_empty() {
-            for column in &relation.columns {
-                if let Some(model_column) = ev.model().column_index(lineage, &column.name)
-                    && !partitions.contains(&(lineage, model_column))
-                {
-                    clause.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
-                }
-            }
-        }
-        if clause.match_by.is_empty() {
-            let mut referenced = BTreeSet::new();
-            for key in &clause.order {
-                collect_filter_columns(&key.expr, &mut referenced);
-            }
-            for column in &relation.columns {
-                if let Some(model_column) = ev.model().column_index(lineage, &column.name)
-                    && !partitions.contains(&(lineage, model_column))
-                    && !referenced.contains(&(lineage, model_column))
-                {
-                    clause.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
-                }
-            }
-            let mut seen = BTreeSet::new();
-            for row in &relation.rows {
-                let key: Vec<ScalarKey> = row.iter().map(ScalarKey::from).collect();
-                if !seen.insert(key) {
-                    return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
-                }
-            }
-        }
-    }
+    complete_window_ordering(ev, &relation, &mut clause, ctx)?;
     Ok((relation, clause))
 }
 
-fn collect_filter_columns(expr: &BoundExpr, out: &mut BTreeSet<(usize, usize)>) {
-    match expr {
-        BoundExpr::Column { table, column } => {
-            out.insert((*table, *column));
-        }
-        BoundExpr::Call { args, .. } => {
-            for arg in args {
-                collect_filter_columns(arg, out);
-            }
-        }
-        BoundExpr::Unary { expr, .. } => collect_filter_columns(expr, out),
-        BoundExpr::Binary { left, right, .. } => {
-            collect_filter_columns(left, out);
-            collect_filter_columns(right, out);
-        }
-        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => {
-            for item in items {
-                collect_filter_columns(item, out);
-            }
-        }
-        BoundExpr::VarReturn { vars, body } => {
-            for var in vars {
-                collect_filter_columns(&var.expr, out);
-            }
-            collect_filter_columns(body, out);
-        }
-        _ => {}
+fn order_source_value(ev: &Evaluator<'_>, key: &OrderKey, row: &[Scalar], ctx: &mut Context) -> Result<Scalar, EvalError> {
+    match &key.source {
+        OrderSource::Expr(expr) => ev.eval(expr, ctx),
+        OrderSource::Position(position) => Ok(row.get(*position).cloned().unwrap_or(Scalar::Blank)),
     }
+}
+
+/// Builds the default ordering (by position, so relations without lineage work too) and selects
+/// the smallest additional-column set that makes the evaluated ordering keys unique within each
+/// partition. Exact duplicate rows cannot be uniquely ordered and are rejected.
+fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &mut WindowClause, ctx: &mut Context) -> Result<(), EvalError> {
+    let partitions: BTreeSet<(usize, usize)> = clause.partitions.iter().copied().collect();
+    let eligible = |position: usize| {
+        let identity = column_model_identity(ev, relation, position);
+        if relation.lineage.is_some() && identity.is_none() {
+            return false;
+        }
+        !identity.is_some_and(|id| partitions.contains(&id))
+    };
+    if clause.order.is_empty() {
+        for position in 0..relation.columns.len() {
+            if eligible(position) {
+                clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
+            }
+        }
+    }
+    if !clause.match_by.is_empty() {
+        return Ok(());
+    }
+    let mut keyed: Vec<(Vec<ScalarKey>, Vec<Scalar>)> = Vec::with_capacity(relation.rows.len());
+    for (row_index, row) in relation.rows.iter().enumerate() {
+        ctx.rows.push(frame_for(ev, relation, row, row_index));
+        let evaluated = (|| -> Result<(Vec<ScalarKey>, Vec<Scalar>), EvalError> {
+            let mut partition = Vec::with_capacity(clause.partitions.len());
+            for (table, column) in &clause.partitions {
+                let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
+                partition.push(folded_key(&ScalarKey::from(&value)));
+            }
+            let mut order = Vec::with_capacity(clause.order.len());
+            for key in &clause.order {
+                order.push(order_source_value(ev, key, row, ctx)?);
+            }
+            Ok((partition, order))
+        })();
+        ctx.rows.pop();
+        keyed.push(evaluated?);
+    }
+    let pairs: Vec<(usize, usize)> = (0..relation.rows.len())
+        .flat_map(|left| {
+            let keyed = &keyed;
+            let clause = &*clause;
+            ((left + 1)..relation.rows.len()).filter_map(move |right| {
+                if !same_partition(&keyed[left].0, &keyed[right].0) {
+                    return None;
+                }
+                let tied = clause.order.iter().enumerate().all(|(index, _)| {
+                    compare_window_values(Some(&keyed[left].1[index]), Some(&keyed[right].1[index]), false, clause.blanks) == Ordering::Equal
+                });
+                tied.then_some((left, right))
+            })
+        })
+        .collect();
+    let candidates: Vec<usize> = (0..relation.columns.len()).filter(|position| eligible(*position)).collect();
+    let Some(selected) = smallest_tie_columns(&candidates, &relation.rows, &pairs, clause.blanks) else {
+        return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
+    };
+    for position in selected {
+        clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
+    }
+    Ok(())
+}
+
+fn smallest_tie_columns(candidates: &[usize], rows: &[Vec<Scalar>], pairs: &[(usize, usize)], blanks: BlankPlacement) -> Option<Vec<usize>> {
+    if pairs.is_empty() {
+        return Some(Vec::new());
+    }
+    let coverage: Vec<Vec<usize>> = candidates
+        .iter()
+        .map(|position| {
+            pairs
+                .iter()
+                .enumerate()
+                .filter(|(_, (left, right))| {
+                    let a = rows.get(*left).and_then(|row| row.get(*position)).unwrap_or(&Scalar::Blank);
+                    let b = rows.get(*right).and_then(|row| row.get(*position)).unwrap_or(&Scalar::Blank);
+                    compare_window_values(Some(a), Some(b), false, blanks) != Ordering::Equal
+                })
+                .map(|(index, _)| index)
+                .collect()
+        })
+        .collect();
+    let mut covered = vec![false; pairs.len()];
+    let mut best: Option<Vec<usize>> = None;
+    fn search(candidates: &[usize], coverage: &[Vec<usize>], chosen: &mut Vec<usize>, covered: &mut [bool], best: &mut Option<Vec<usize>>) {
+        if best.as_ref().is_some_and(|current| chosen.len() >= current.len()) {
+            return;
+        }
+        let Some(next) = covered.iter().position(|covered| !covered) else {
+            *best = Some(chosen.clone());
+            return;
+        };
+        for (column, covers) in coverage.iter().enumerate() {
+            if chosen.contains(&column) || !covers.contains(&next) {
+                continue;
+            }
+            let mut changed = Vec::new();
+            for &pair in covers {
+                if !covered[pair] {
+                    covered[pair] = true;
+                    changed.push(pair);
+                }
+            }
+            chosen.push(column);
+            search(candidates, coverage, chosen, covered, best);
+            chosen.pop();
+            for pair in changed {
+                covered[pair] = false;
+            }
+        }
+    }
+    search(candidates, &coverage, &mut Vec::new(), &mut covered, &mut best);
+    best.map(|mut columns| {
+        columns.sort_unstable();
+        columns.into_iter().map(|column| candidates[column]).collect()
+    })
 }
 
 fn blank_placement(word: &str) -> Result<Option<BlankPlacement>, EvalError> {
@@ -422,11 +493,11 @@ fn parse_order_by(expr: &BoundExpr) -> Result<Vec<OrderKey>, EvalError> {
         let next = args.get(index + 1).and_then(direction_of);
         match next {
             Some(desc) => {
-                keys.push(OrderKey { expr: key, desc });
+                keys.push(OrderKey { source: OrderSource::Expr(key), desc });
                 index += 2;
             }
             None => {
-                keys.push(OrderKey { expr: key, desc: false });
+                keys.push(OrderKey { source: OrderSource::Expr(key), desc: false });
                 index += 1;
             }
         }
@@ -479,7 +550,10 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, filters: &FilterC
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut seen_columns = BTreeSet::new();
     for key in &clause.order {
-        let column = column_ref(&key.expr, "an ORDERBY expression without a relation")?;
+        let OrderSource::Expr(expr) = &key.source else {
+            return Err(EvalError::new("an ORDERBY expression without a relation needs a fully qualified column reference"));
+        };
+        let column = column_ref(expr, "an ORDERBY expression without a relation")?;
         if seen_columns.insert(column) {
             columns.push(column);
         }
@@ -547,7 +621,7 @@ fn sorted_entries(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowClau
             }
             let mut order = Vec::with_capacity(clause.order.len());
             for key in &clause.order {
-                order.push(ev.eval(&key.expr, ctx)?);
+                order.push(order_source_value(ev, key, row, ctx)?);
             }
             Ok((partition, order))
         })();

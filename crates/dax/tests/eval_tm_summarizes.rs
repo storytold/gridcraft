@@ -346,6 +346,9 @@ fn summarize_columns_multi_table_auto_exist_checks_nonblank_extensions() {
     };
     let result = eval_table_with(&model, "SUMMARIZECOLUMNS(Sales[A], Sales[B], Other[C], \"X\", 1)").expect("multi-table summarize");
     assert_eq!(result.rows.len(), 2, "auto-exist drops combinations absent from Sales: {:?}", result.rows);
+    let cross = eval_table("SUMMARIZECOLUMNS(Sales[Region], Products[Category], \"X\", 1)").expect("cross-table summarize");
+    assert_eq!(cross.rows.len(), 8, "different tables cross-join under their own auto-exist: {:?}", cross.rows);
+    assert!(cross.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Devices")), "West/Devices survives: {:?}", cross.rows);
 }
 
 #[test]

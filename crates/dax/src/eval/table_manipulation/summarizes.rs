@@ -1168,12 +1168,9 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         columns.push(TableColumn { name: name.clone() });
     }
 
-    // The auto-exist rule asks, for every candidate combination, whether the contributing table
-    // still has a row. Scanning the table per combination is quadratic in the domain sizes, so
-    // when every group column belongs to one table that table is materialized once under the
-    // measure filters and the projections of its group values are looked up instead. Multi-table
-    // layouts keep the per-combination scan: there a filter on one table can remove rows from
-    // another over a relationship, which a per-table projection cannot model.
+    // The auto-exist rule applies per table: each contributing table keeps only its own grouped
+    // columns. Precompute each table's grouped projections once under the measure filters so a
+    // combination is an O(1) lookup instead of a full-column scan per combination.
     let single_table = {
         let mut tables = parsed.columns.iter().map(|column| column.table);
         match tables.next() {
@@ -1181,6 +1178,10 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             _ => None,
         }
     };
+    let mut columns_by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, column) in parsed.columns.iter().enumerate() {
+        columns_by_table.entry(column.table).or_default().push(index);
+    }
     let auto_exist_rows = if parsed.rollup_filters.is_empty() {
         single_table.and_then(|table| {
             let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
@@ -1189,6 +1190,28 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             // projection key cannot express; such (ragged) models keep the per-combination check.
             rows.iter().all(|row| row.len() >= width).then_some(rows)
         })
+    } else {
+        None
+    };
+    let multi_table_projections: Option<BTreeMap<usize, (Vec<usize>, BTreeSet<Vec<ScalarKey>>)>> = if single_table.is_none()
+        && parsed.rollup_filters.is_empty()
+    {
+        let mut projections = BTreeMap::new();
+        let mut complete = true;
+        for (table, indices) in &columns_by_table {
+            let width = ev.model().tables.get(*table).map_or(0, |model_table| model_table.columns.len());
+            let rows = ev.table(*table, &measure_filters).rows;
+            if rows.iter().any(|row| row.len() < width) {
+                complete = false;
+                break;
+            }
+            let keys = rows
+                .iter()
+                .map(|row| indices.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect())
+                .collect();
+            projections.insert(*table, (indices.clone(), keys));
+        }
+        complete.then_some(projections)
     } else {
         None
     };
@@ -1311,8 +1334,24 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             let judged: Vec<&Scalar> =
                 parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
             if auto_exist.is_none() {
-                let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                if tables.iter().any(|table| ev.table(*table, &inner.filters).rows.is_empty()) {
+                let exists = if let Some(projections) = &multi_table_projections {
+                    projections.values().all(|(indices, keys)| {
+                        let key: Vec<ScalarKey> =
+                            indices.iter().map(|&index| combination[index].as_ref().map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+                        keys.contains(&key)
+                    })
+                } else {
+                    columns_by_table.iter().all(|(table, indices)| {
+                        let mut own = selection_measure_filters.clone();
+                        for &index in indices {
+                            if let Some(value) = &combination[index] {
+                                own.set(*table, parsed.columns[index].column, [ScalarKey::from(value)]);
+                            }
+                        }
+                        !ev.table(*table, &own).rows.is_empty()
+                    })
+                };
+                if !exists {
                     continue;
                 }
             }

@@ -172,6 +172,37 @@ fn window_default_order_unique_rows_and_outer_partition_coordinates() {
 }
 
 #[test]
+fn window_tie_completion_uses_smallest_sufficient_columns() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Colors".into(),
+        columns: vec![
+            ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(10)],
+            vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(30)],
+            vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(20)],
+        ],
+    });
+    model.tables.push(ModelTable {
+        name: "Signs".into(),
+        columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(-1)]],
+    });
+    model.parse_formulas().expect("model parses");
+
+    let no_lineage = eval_table_on(&model, "INDEX(1, {3,1,2})").expect("default ordering without lineage");
+    assert_eq!(no_lineage.rows, vec![vec![Scalar::Integer(1)]]);
+    let minimal = eval_table_on(&model, "INDEX(1, Colors, ORDERBY(Colors[K]))").expect("minimal tie column");
+    assert_eq!(column(&minimal, "B"), vec![Scalar::Integer(10)]);
+    let referenced = eval_table_on(&model, "INDEX(1, Signs, ORDERBY(ABS(Signs[K])))").expect("referenced tie column");
+    assert_eq!(column(&referenced, "K"), vec![Scalar::Integer(-1)]);
+}
+
+#[test]
 fn outer_partition_coordinates_resolve_mixed_table_column_identities() {
     let total = eval(
         "SUMX ( GENERATE ( VALUES ( Sales[Region] ), VALUES ( Products[Category] ) ), \
