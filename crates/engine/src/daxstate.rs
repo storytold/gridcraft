@@ -831,7 +831,7 @@ impl Writes {
                     }
                     if !compatible {
                         if let Some(&id) = self.current.get(&Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()))
-                            && id > change.write
+                            && id != change.write
                         {
                             if self.is_live(id) {
                                 return Some(Blocker::Wait(id));

@@ -1171,10 +1171,21 @@ fn known_column(model: &DataModel, cmd: &str, table: &str, column: &str) -> Resu
 fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
     // A loaded name may carry surrounding spaces; commands trim their argument, so match the
     // original identifier by its trimmed spelling before failing the lookup.
-    model
-        .measure_index(name)
-        .or_else(|| model.measures.iter().position(|measure| measure.name.trim().eq_ignore_ascii_case(name)))
-        .ok_or_else(|| bad(cmd, format!("unknown measure `{name}`")))
+    if let Some(index) = model.measure_index(name) {
+        return Ok(index);
+    }
+    let matches: Vec<usize> = model
+        .measures
+        .iter()
+        .enumerate()
+        .filter(|(_, measure)| measure.name.trim().eq_ignore_ascii_case(name.trim()))
+        .map(|(index, _)| index)
+        .collect();
+    match matches.as_slice() {
+        [index] => Ok(*index),
+        [] => Err(bad(cmd, format!("unknown measure `{name}`"))),
+        _ => Err(bad(cmd, format!("measure name `{name}` is ambiguous among measures with surrounding spaces"))),
+    }
 }
 
 /// The table-qualified bracketed references in `formula` that do not resolve in `model`;

@@ -311,7 +311,7 @@ impl NumberFormat {
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
     fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
-        self.format_number_parts(n, n, n, sys, full)
+        self.format_number_parts(n, n, n, false, sys, full)
     }
 
     /// Formats with the section chosen by `select`, calendar fields from `date`, and elapsed
@@ -319,10 +319,10 @@ impl NumberFormat {
     /// without changing which section `[=2]` or `[>=0]` selects, and mixed formats keep elapsed
     /// durations measured from the original serial.
     pub fn format_serial(&self, select: f64, date: f64, elapsed: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
-        self.format_number_parts(select, date, elapsed, sys, full)
+        self.format_number_parts(select, date, elapsed, true, sys, full)
     }
 
-    fn format_number_parts(&self, select: f64, date: f64, elapsed: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+    fn format_number_parts(&self, select: f64, date: f64, elapsed: f64, signed_calendar: bool, sys: DateSystem, full: bool) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
@@ -342,7 +342,7 @@ impl NumberFormat {
                 if minus {
                     None
                 } else {
-                    let calendar = if select < 0.0 { date.abs() } else { date };
+                    let calendar = if !signed_calendar && select < 0.0 { date.abs() } else { date };
                     render::render_date_parts(sec, calendar, elapsed.abs(), sys, date != select && select >= 0.0)
                 }
             }

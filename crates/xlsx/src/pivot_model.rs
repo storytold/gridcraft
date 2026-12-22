@@ -1187,7 +1187,7 @@ fn fresh_rel_id(p: &Preserved) -> String {
 /// The relationship of `kind` to `target`, adding it when the workbook has none.
 fn ensure_rel(p: &mut Preserved, kind: &str, target: &str) -> String {
     let ty = rel_uri(kind);
-    if let Some(r) = p.rels.iter().find(|r| r.rel_type == ty && r.target.eq_ignore_ascii_case(target)) {
+    if let Some(r) = p.rels.iter().find(|r| !r.external && r.rel_type == ty && r.target.eq_ignore_ascii_case(target)) {
         return r.id.clone();
     }
     let id = fresh_rel_id(p);
