@@ -55,7 +55,7 @@ pub(super) fn wide_button_h(ui: &mut Ui, icon: Icon, label: &str, tip: &str, dro
         ui.painter().rect_filled(rect, 4.0, t.hover);
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, t.sheet_focus), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.5, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), icon, t.text);
     if !label.is_empty() {

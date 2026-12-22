@@ -102,6 +102,9 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
             } else if button.hovered() {
                 ui.painter().rect_filled(r.shrink(1.0), 2.0, t.hover);
             }
+            if button.has_focus() {
+                ui.painter().rect_stroke(r.shrink(1.0), 2.0, egui::Stroke::new(1.5, ui.visuals().selection.stroke.color), egui::StrokeKind::Inside);
+            }
             icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(10.0, 10.0)), icon, t.text_dim);
             if button.clicked() {
                 *value = (*value + delta).clamp(lo, hi);
