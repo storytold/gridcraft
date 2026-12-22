@@ -193,13 +193,9 @@ fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
             boundary.push((p0, p1));
         }
     }
-    // Intersections are computed independently on each contour, so round coarsely enough to join
-    // the same crossing despite float32 differences at large sizes.
-    let key = |p: [f32; 2]| ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
-    let mut outgoing: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
-    for (i, (a, _)) in boundary.iter().enumerate() {
-        outgoing.entry(key(*a)).or_default().push(i);
-    }
+    // Join boundary pieces by geometric proximity: the same crossing computed on two contours
+    // can differ in the last float32 bits, so rounded hash keys can split the loop.
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() <= 1e-2 && (a[1] - b[1]).abs() <= 1e-2;
     let mut used = vec![false; boundary.len()];
     let mut loops: Vec<Vec<[f32; 2]>> = Vec::new();
     for start in 0..boundary.len() {
@@ -212,28 +208,25 @@ fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
         loop {
             let (a, b) = boundary[current];
             pts.push(b);
-            let end_key = key(b);
             let incoming = (b[0] - a[0], b[1] - a[1]);
             let reverse = incoming.1.atan2(incoming.0) + std::f32::consts::PI;
             let mut best: Option<(usize, f32)> = None;
-            if let Some(candidates) = outgoing.get(&end_key) {
-                for &next in candidates {
-                    if used[next] {
-                        continue;
-                    }
-                    let (na, nb) = boundary[next];
-                    let out = (nb[0] - na[0], nb[1] - na[1]);
-                    let mut turn = (reverse - out.1.atan2(out.0)).rem_euclid(std::f32::consts::TAU);
-                    if turn <= 1e-5 {
-                        turn += std::f32::consts::TAU;
-                    }
-                    if best.is_none_or(|(_, b)| turn < b) {
-                        best = Some((next, turn));
-                    }
+            for next in 0..boundary.len() {
+                if used[next] || !close(boundary[next].0, b) {
+                    continue;
+                }
+                let (na, nb) = boundary[next];
+                let out = (nb[0] - na[0], nb[1] - na[1]);
+                let mut turn = (reverse - out.1.atan2(out.0)).rem_euclid(std::f32::consts::TAU);
+                if turn <= 1e-5 {
+                    turn += std::f32::consts::TAU;
+                }
+                if best.is_none_or(|(_, best_turn)| turn < best_turn) {
+                    best = Some((next, turn));
                 }
             }
             match best {
-                Some((next, _)) if key(boundary[next].0) != key(boundary[start].0) => {
+                Some((next, _)) if !close(boundary[next].0, boundary[start].0) => {
                     used[next] = true;
                     current = next;
                 }
