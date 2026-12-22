@@ -267,6 +267,14 @@ fn measures(args: &[String]) -> Result<(), String> {
     let measures: Vec<ModelMeasure> = serde_json::from_str(&json).map_err(|e| format!("invalid measures JSON: {e}"))?;
     let updated = write_measures(&item_data, &measures).map_err(|e| e.to_string())?;
     let package = replace_zip_entry(&bytes, &entry_name, &updated)?;
+    // Relative external-link targets name files relative to the workbook's folder. Saving the
+    // package to another folder without rebasing would silently point them at a different file,
+    // so refuse until the caller keeps the output beside the source workbook.
+    if output_directory_differs(path, out) && package_has_relative_external_links(&package)? {
+        return Err(format!(
+            "can't write {out}: the workbook contains relative external links, which would name different files in another folder; save the output beside {path}"
+        ));
+    }
     // Refuse to publish a package the workbook reader would open without its Data Model: the
     // output may grow the model past the reader's kept-part/keep-budget limits and push other
     // preserved content over them. Check the exact output bytes before replacing any copy.
@@ -1129,6 +1137,92 @@ fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::
     }
 }
 
+/// Whether two output names live in different folders (true when either parent cannot be resolved).
+fn output_directory_differs(input: &str, output: &str) -> bool {
+    fn parent(path: &str) -> Option<std::path::PathBuf> {
+        let absolute = std::path::absolute(path).ok()?;
+        Some(absolute.parent()?.to_path_buf())
+    }
+    let (Some(left), Some(right)) = (parent(input), parent(output)) else { return true };
+    if left == right {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(left_meta), Ok(right_meta)) = (std::fs::metadata(&left), std::fs::metadata(&right)) {
+            return !(left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino());
+        }
+    }
+    true
+}
+
+/// Whether an external target is relative (not an absolute path or URI scheme).
+fn relative_external_link_target(target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() || target.starts_with('/') || target.starts_with('\\') {
+        return false;
+    }
+    let bytes = target.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\') {
+        return false;
+    }
+    !(target.starts_with("file:") || target.contains("://"))
+}
+
+/// Whether the package's relationship parts contain a relative external-link target.
+fn package_has_relative_external_links(bytes: &[u8]) -> Result<bool, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("can't inspect relative links: {e}"))?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| format!("can't inspect relative links: {e}"))?;
+        let name = entry.name().map_err(|e| format!("can't inspect relative links: {e}"))?.to_string();
+        if !name.ends_with(".rels") {
+            continue;
+        }
+        if entry.size() > MAX_ENTRY_BYTES as u64 {
+            return Err(format!("{name} exceeds the supported size limit"));
+        }
+        let mut content = Vec::new();
+        (&mut entry).take(MAX_ENTRY_BYTES as u64 + 1).read_to_end(&mut content).map_err(|e| format!("can't inspect {name}: {e}"))?;
+        if content.len() > MAX_ENTRY_BYTES {
+            return Err(format!("{name} exceeds the supported size limit"));
+        }
+        let text = String::from_utf8_lossy(&content);
+        let mut reader = quick_xml::Reader::from_str(&text);
+        loop {
+            match reader.read_event().map_err(|e| format!("can't inspect {name}: {e}"))? {
+                quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
+                    if element.local_name().as_ref() != "Relationship" {
+                        continue;
+                    }
+                    let mut ty = None;
+                    let mut target = None;
+                    let mut mode = None;
+                    for attribute in element.attributes().flatten() {
+                        let value =
+                            attribute.normalized_value(quick_xml::XmlVersion::Explicit1_0).map(|value| value.into_owned()).unwrap_or_default();
+                        match attribute.key.as_ref() {
+                            "Type" => ty = Some(value),
+                            "Target" => target = Some(value),
+                            "TargetMode" => mode = Some(value),
+                            _ => {}
+                        }
+                    }
+                    if ty.as_deref().is_some_and(|value| value.ends_with("/externalLinkPath"))
+                        && mode.as_deref().is_some_and(|value| value.eq_ignore_ascii_case("External"))
+                        && target.as_deref().is_some_and(relative_external_link_target)
+                    {
+                        return Ok(true);
+                    }
+                }
+                quick_xml::events::Event::Eof => break,
+                _ => {}
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Opens an input path without blocking if it resolves to a FIFO or another special file, so the
 /// type check below is made on the opened object rather than a racy pathname stat.
 #[cfg(unix)]
@@ -1386,6 +1480,29 @@ mod tests {
         let text = "a".repeat(gridcraft_dax::MAX_QUERY_LEN + 1);
         let Err(error) = parse_any(&text) else { panic!("text past the query limit is refused") };
         assert!(error.contains("query is too long"), "{error}");
+    }
+
+    #[test]
+    fn relative_external_links_refuse_a_different_output_folder() -> Result<(), Box<dyn std::error::Error>> {
+        let archive = |rels: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+            writer.start_file("xl/externalLinks/_rels/externalLink1.xml.rels", SimpleFileOptions::default())?;
+            writer.write_all(rels.as_bytes())?;
+            Ok(writer.finish()?.into_inner())
+        };
+        let relative = archive(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="Book2.xlsx" TargetMode="External"/></Relationships>"#,
+        )?;
+        assert!(package_has_relative_external_links(&relative)?);
+        let absolute = archive(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="file:///C:/Book2.xlsx" TargetMode="External"/></Relationships>"#,
+        )?;
+        assert!(!package_has_relative_external_links(&absolute)?);
+        assert!(relative_external_link_target("Book2.xlsx"));
+        assert!(!relative_external_link_target("file:///C:/Book2.xlsx"));
+        assert!(output_directory_differs("/tmp/source/book.xlsx", "/tmp/output/book.xlsx"));
+        assert!(!output_directory_differs("/tmp/source/book.xlsx", "/tmp/source/out.xlsx"));
+        Ok(())
     }
 
     #[test]

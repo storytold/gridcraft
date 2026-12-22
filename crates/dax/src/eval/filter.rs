@@ -324,7 +324,70 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
         Some(relation) => relation,
         None => default_relation(ev, &clause, &ctx.filters)?,
     };
+    if let Some(lineage) = relation.lineage {
+        let partitions: BTreeSet<(usize, usize)> = clause.partitions.iter().copied().collect();
+        if clause.order.is_empty() {
+            for column in &relation.columns {
+                if let Some(model_column) = ev.model().column_index(lineage, &column.name)
+                    && !partitions.contains(&(lineage, model_column))
+                {
+                    clause.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
+                }
+            }
+        }
+        if clause.match_by.is_empty() {
+            let mut referenced = BTreeSet::new();
+            for key in &clause.order {
+                collect_filter_columns(&key.expr, &mut referenced);
+            }
+            for column in &relation.columns {
+                if let Some(model_column) = ev.model().column_index(lineage, &column.name)
+                    && !partitions.contains(&(lineage, model_column))
+                    && !referenced.contains(&(lineage, model_column))
+                {
+                    clause.order.push(OrderKey { expr: BoundExpr::Column { table: lineage, column: model_column }, desc: false });
+                }
+            }
+            let mut seen = BTreeSet::new();
+            for row in &relation.rows {
+                let key: Vec<ScalarKey> = row.iter().map(ScalarKey::from).collect();
+                if !seen.insert(key) {
+                    return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
+                }
+            }
+        }
+    }
     Ok((relation, clause))
+}
+
+fn collect_filter_columns(expr: &BoundExpr, out: &mut BTreeSet<(usize, usize)>) {
+    match expr {
+        BoundExpr::Column { table, column } => {
+            out.insert((*table, *column));
+        }
+        BoundExpr::Call { args, .. } => {
+            for arg in args {
+                collect_filter_columns(arg, out);
+            }
+        }
+        BoundExpr::Unary { expr, .. } => collect_filter_columns(expr, out),
+        BoundExpr::Binary { left, right, .. } => {
+            collect_filter_columns(left, out);
+            collect_filter_columns(right, out);
+        }
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => {
+            for item in items {
+                collect_filter_columns(item, out);
+            }
+        }
+        BoundExpr::VarReturn { vars, body } => {
+            for var in vars {
+                collect_filter_columns(&var.expr, out);
+            }
+            collect_filter_columns(body, out);
+        }
+        _ => {}
+    }
 }
 
 fn blank_placement(word: &str) -> Result<Option<BlankPlacement>, EvalError> {
@@ -524,18 +587,30 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<S
     let mut values = Vec::with_capacity(clause.partitions.len());
     let mut any_known = false;
     for (table, column) in &clause.partitions {
-        let known = match ctx.filters.filters.get(&(*table, *column)) {
-            Some(keys) if !keys.is_empty() => {
-                let first = keys.iter().next()?.clone();
-                let folded = folded_key(&first);
-                if keys.iter().all(|key| folded_key(key) == folded) {
-                    any_known = true;
-                    Some(first)
-                } else {
-                    None
+        let row_value = ctx
+            .rows
+            .iter()
+            .rev()
+            .find(|frame| frame.lineage == Some(*table) && frame.get(*column).is_some())
+            .and_then(|frame| frame.get(*column))
+            .map(ScalarKey::from);
+        let known = if let Some(value) = row_value {
+            any_known = true;
+            Some(value)
+        } else {
+            match ctx.filters.filters.get(&(*table, *column)) {
+                Some(keys) if !keys.is_empty() => {
+                    let first = keys.iter().next()?.clone();
+                    let folded = folded_key(&first);
+                    if keys.iter().all(|key| folded_key(key) == folded) {
+                        any_known = true;
+                        Some(first)
+                    } else {
+                        None
+                    }
                 }
+                _ => None,
             }
-            _ => None,
         };
         values.push(known);
     }
@@ -919,6 +994,9 @@ fn related_lookup(
 }
 
 fn values_equal(left: &Scalar, right: &Scalar) -> bool {
+    if left.is_blank() || right.is_blank() {
+        return left.is_blank() && right.is_blank();
+    }
     left.strict_eq(right) || matches!(left.compare(right), Some(Ordering::Equal))
 }
 

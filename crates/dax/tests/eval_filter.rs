@@ -128,6 +128,50 @@ fn column(table: &TableValue, name: &str) -> Vec<Scalar> {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+fn window_default_order_unique_rows_and_outer_partition_coordinates() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Simple".into(),
+        columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(3)], vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+    });
+    model.tables.push(ModelTable {
+        name: "Pair".into(),
+        columns: vec![
+            ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Integer(1), Scalar::Integer(20)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+    });
+    model.tables.push(ModelTable {
+        name: "BlankLookup".into(),
+        columns: vec![
+            ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "V".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Blank, Scalar::Integer(7)]],
+    });
+    model.parse_formulas().expect("model parses");
+
+    let default_order = eval_table_on(&model, "INDEX(1, Simple)").expect("default ordering");
+    assert_eq!(column(&default_order, "K"), vec![Scalar::Integer(1)]);
+
+    let completed_order = eval_table_on(&model, "INDEX(1, Pair, ORDERBY(Pair[K]))").expect("completed tie ordering");
+    assert_eq!(column(&completed_order, "V"), vec![Scalar::Integer(10)]);
+
+    let outer_partition = eval_table_on(
+        &model,
+        "ADDCOLUMNS(VALUES(Sales[Region]), \"First\", SUMX(INDEX(1, ALL(Sales), ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[Region])), Sales[Amount]))",
+    )
+    .expect("outer partition coordinates");
+    assert_eq!(column(&outer_partition, "First"), vec![Scalar::Decimal(100.0), Scalar::Decimal(200.0)]);
+
+    let blank_lookup =
+        eval_table_on(&model, "ADDCOLUMNS(BlankLookup, \"Found\", LOOKUPVALUE(BlankLookup[V], BlankLookup[K], 0))").expect("blank lookup");
+    assert_eq!(column(&blank_lookup, "Found"), vec![Scalar::Blank]);
+}
+
+#[test]
 fn index_returns_the_row_at_an_absolute_position() {
     let first = eval_table("INDEX(1, Sales, ORDERBY(Sales[OrderKey]))").expect("INDEX");
     assert_eq!(column(&first, "OrderKey"), vec![Scalar::Integer(1)]);
