@@ -268,7 +268,9 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // One step: the commands' own undo and journal entries are dropped (this command's entry
     // covers them), and if one fails the workbook goes back to how it was.
-    let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.sheet_selections.clone(), d.undo.len(), d.redo.clone()));
+    let before = s
+        .active()
+        .map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.sheet_selections.clone(), d.undo.len(), d.redo.clone(), d.wb.active_sheet.get()));
     let journal_len = s.journal.len();
     // The outer `office.sync` entry is pushed by `execute`; the child commands must not evict
     // older history before the batch knows whether it will be committed.
@@ -281,17 +283,18 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     s.journal_paused = paused_before;
     s.journal.truncate(journal_len);
     if failure.is_none()
-        && let Some((uid, _, _, _, undo_len, _)) = &before
+        && let Some((uid, _, _, _, undo_len, _, _)) = &before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
     {
         // The child commands' own steps collapse into this command's single step.
         d.undo.truncate(*undo_len);
     }
     if failure.is_some()
-        && let Some((uid, wb, sel, selections, undo_len, redo)) = before
+        && let Some((uid, mut wb, sel, selections, undo_len, redo, active)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);
+        wb.active_sheet.set(active);
         d.wb = wb;
         d.selection = sel;
         d.sheet_selections = selections;

@@ -112,10 +112,15 @@ fn main() -> ExitCode {
         }
     };
     // Plugins named with --plugin, then those in GRIDCRAFT_PLUGIN_PATH. Each starts on first use.
+    let mut plugin_failed = false;
     for (dir, r) in gridcraft_engine::plugin::autoload(&plugin_dirs) {
         if let Err(e) = r {
             eprintln!("gridcraft-cli: plugin {}: {e}", dir.display());
+            plugin_failed = true;
         }
+    }
+    if plugin_failed {
+        return ExitCode::FAILURE;
     }
     let rest = args.get(1..).unwrap_or_default();
     let r = match args.first().map(String::as_str) {

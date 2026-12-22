@@ -247,7 +247,10 @@ impl DialogState {
                             Json::String(s) => s == &clean,
                             Json::Number(_) => match (f.value.as_i64(), clean.parse::<i64>().ok()) {
                                 (Some(a), Some(b)) => a == b,
-                                _ => f.value.as_u64() == clean.parse::<u64>().ok(),
+                                _ => match (f.value.as_u64(), clean.parse::<u64>().ok()) {
+                                    (Some(a), Some(b)) => a == b,
+                                    _ => false,
+                                },
                             },
                             _ => false,
                         };

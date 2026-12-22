@@ -135,11 +135,14 @@ pub fn write_diff(txn: &mut TransactionMut, base: &Chat, cur: &Chat) {
         if let Some(c) = cur.cleared_at {
             let meta = txn.get_or_insert_map(META);
             meta.insert(txn, "clearedAt", num(c));
-            let mut removed: Vec<String> =
-                string(meta.get(txn, "clearedIds")).and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default();
+            let mut removed: std::collections::HashSet<String> = string(meta.get(txn, "clearedIds"))
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
             for m in &base.messages {
-                if !cur.messages.iter().any(|c| c.id == m.id) && !removed.contains(&m.id) {
-                    removed.push(m.id.clone());
+                if !cur.messages.iter().any(|c| c.id == m.id) {
+                    removed.insert(m.id.clone());
                 }
             }
             meta.insert(txn, "clearedIds", Json::Array(removed.into_iter().map(Json::String).collect()).to_string().as_str());
