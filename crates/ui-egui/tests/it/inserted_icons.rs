@@ -20,8 +20,14 @@ fn an_icon_without_artwork_shows_its_name() {
     );
     h.run_steps(4);
     let shapes = &h.output().shapes;
-    let named = |name: &str| shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.job.text == name));
-    assert!(!named("line chart") && named("tomorrow"));
+    let label = |name: &str| {
+        shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == name => Some(t.pos),
+            _ => None,
+        })
+    };
+    assert_eq!(label("line chart"), None);
+    let label = label("tomorrow").expect("the name of the icon");
     let red = egui::Color32::from_rgb(0xC0, 0, 0);
-    assert!(shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == red)), "the rectangle the name is on");
+    assert!(shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == red && r.rect.contains(label))), "the name is on a rectangle");
 }
