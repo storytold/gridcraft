@@ -321,6 +321,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 }
             }
             pg.restore();
+            // The equation branch draws its own text: release the room reserved for it so later
+            // shapes' decorative copies are not starved by a page that holds an equation.
+            reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
             continue;
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h), &mut reserve);
@@ -762,9 +765,15 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         }
     }
     if shp.format.three_d.is_some() {
-        // Depth reaches around the painted text too, not only the anchor.
+        // Depth reaches around the painted text too, not only the anchor; a fill-less glyph
+        // extrusion also draws a top-bevel fringe up and left, up to 4 page points regardless
+        // of depth (the same rim term pagination reserves).
         let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
-        let reach = f64::from(depth.abs() * 1.1);
+        let mut reach = f64::from(depth.abs() * 1.1);
+        let bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some());
+        if bevel && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && !shp.text.is_empty() {
+            reach += 4.0 / f64::from(k).max(1e-6);
+        }
         x0 -= reach;
         y0 -= reach;
         x1 += reach;

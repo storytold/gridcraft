@@ -2488,6 +2488,38 @@ fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
 }
 
 #[test]
+fn a_rotated_flat_face_paginates_its_shape_rotation_not_the_camera() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(2, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::Rectangle,
+            anchor: Anchor { cell: CellRef::new(2, 1), width: 1000.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: String::new(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d::default(),
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 90.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row - r.start.row > 20, "the flat face paints its 1000 px width vertically: {r:?}");
+}
+
+#[test]
 fn right_to_left_paginates_a_rotated_unwrapped_text_box_above_its_anchor() {
     use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
     let start_row = |rotation: f32| {

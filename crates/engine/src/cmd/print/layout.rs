@@ -216,12 +216,19 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
             if rtl { [-qx, qy] } else { [qx, qy] }
         };
+        // The flat face takes the shape rotation alone; the camera projects the card and text.
+        let shape_turn = |[px, py]: [f64; 2]| -> [f64; 2] {
+            let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+            let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+            let (dx, dy) = (mx - pcx, my - pcy);
+            let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+            if rtl { [-qx, qy] } else { [qx, qy] }
+        };
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
         let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
-        // The renderer paints the flat face with the shape rotation alone, even for empty shapes.
         for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let [px, py] = project(p);
+            let [px, py] = shape_turn(p);
             x0 = x0.min(px);
             y0 = y0.min(py);
             x1 = x1.max(px);
