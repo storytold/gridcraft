@@ -3358,9 +3358,12 @@ dependencies = [
 name = "gridcraft-parquet"
 version = "0.20.0"
 dependencies = [
+ "brotli",
  "bytes",
+ "flate2",
  "gridcraft-core",
  "gridcraft-model",
+ "lz4_flex",
  "parquet",
  "thiserror 2.0.21",
 ]

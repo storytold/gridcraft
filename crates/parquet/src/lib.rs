@@ -21,6 +21,7 @@ use std::{
 };
 
 mod limits;
+mod payload;
 #[cfg(test)]
 mod tests;
 
@@ -150,7 +151,8 @@ fn decode(bytes: Bytes, footer_start: usize, mut text_budget: usize, columns: Op
     // The record reader resolves columns by their physical paths. Use the same paths
     // for preflight so only pages that can reach the decoder count toward the budget.
     let selected = columns.map(|names| names.iter().map(String::as_str).collect::<HashSet<_>>());
-    limits::pages(&bytes, metadata, footer_start, selected.as_ref())?;
+    let delta = limits::pages(&bytes, metadata, footer_start, selected.as_ref())?;
+    payload::delta_pages(&reader, &delta)?;
     let mut wb = Workbook::new();
     let mut sheet = Sheet::new("Sheet1");
     for (col, field) in fields.iter().enumerate() {
@@ -356,5 +358,11 @@ pub fn write(sheet: &Sheet) -> Result<Vec<u8>> {
         }
         group.close()?;
     }
-    Ok(writer.into_inner()?)
+    let bytes = writer.into_inner()?;
+    // Long column names can fill a footer past what the reader accepts.
+    let footer = bytes.last_chunk::<8>().and_then(|tail| tail.first_chunk::<4>()).map_or(0, |n| u32::from_le_bytes(*n) as usize);
+    if footer > limits::MAX_FOOTER {
+        return Err(invalid("The column names are too long to export as Parquet; shorten them first"));
+    }
+    Ok(bytes)
 }
