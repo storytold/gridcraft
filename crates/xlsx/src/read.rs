@@ -450,7 +450,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
 
 /// Ribbon and chat are optional metadata: a damaged or oversized part must not poison the
 /// package's shared inflation budget for later required parts.
-const OPTIONAL_PART_MAX: u64 = 16 * 1024 * 1024;
+const OPTIONAL_PART_MAX: u64 = crate::package::MAX_PART;
 
 /// The document chat (`/craft/chat.json`, craft-collab `docs/chat.md`). A damaged part is
 /// skipped with a warning; it never stops the file from opening.

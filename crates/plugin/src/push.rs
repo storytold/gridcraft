@@ -119,7 +119,8 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
             .iter()
             .position(|m| matches!(&m.pushed.incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) != Some("collab/leave")))
         else {
-            break;
+            log::warn!("plugin {plugin}: the push queue holds only close notifications; the new message was dropped");
+            return;
         };
         let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);

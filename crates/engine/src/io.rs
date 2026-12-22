@@ -1136,10 +1136,12 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
 }
 
 /// Writes a file that must not replace one published since the caller's check.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_file_new(path: &str, bytes: &[u8]) -> Result<()> {
     write_file_inner(path, bytes, false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_file_inner(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
@@ -1283,6 +1285,11 @@ fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
 pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
     script_sandbox_check(path)?;
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_file_new(path: &str, _bytes: &[u8]) -> Result<()> {
+    write_file(path, _bytes)
 }
 
 pub fn base64_encode(data: &[u8]) -> String {

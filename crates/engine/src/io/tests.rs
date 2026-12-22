@@ -92,7 +92,7 @@ fn atomic_save_uses_the_pinned_parent_after_a_directory_swap() {
     let (parent, name) = crate::file_access::write_parent(dest.to_str().unwrap(), roots.as_deref()).unwrap();
     std::fs::rename(dir.join("allowed/sub"), dir.join("allowed/retained-sub")).unwrap();
     std::os::unix::fs::symlink(dir.join("outside"), dir.join("allowed/sub")).unwrap();
-    atomic_write(&parent, &name, b"inside saved", parent.metadata(&name)).unwrap();
+    atomic_write(&parent, &name, b"inside saved", parent.metadata(&name), true).unwrap();
     assert_eq!(std::fs::read(dir.join("outside/book.xlsx")).unwrap(), b"outside sentinel");
     assert_eq!(std::fs::read(dir.join("allowed/retained-sub/book.xlsx")).unwrap(), b"inside saved");
     assert_eq!(std::fs::read_dir(dir.join("outside")).unwrap().count(), 1);
@@ -1249,7 +1249,7 @@ fn failed_destination_metadata_does_not_widen_a_saved_copy() {
     let dangling = selected.join("sub/lost.xlsx");
     std::os::unix::fs::symlink("missing.xlsx", &dangling).unwrap();
     let dir = cap_std::fs::Dir::open_ambient_dir(selected.join("sub"), cap_std::ambient_authority()).unwrap();
-    assert!(atomic_write(&dir, std::ffi::OsStr::new("lost.xlsx"), b"new saved copy", dir.metadata("lost.xlsx")).is_err());
+    assert!(atomic_write(&dir, std::ffi::OsStr::new("lost.xlsx"), b"new saved copy", dir.metadata("lost.xlsx"), true).is_err());
     assert!(std::fs::symlink_metadata(dangling).unwrap().file_type().is_symlink());
 }
 

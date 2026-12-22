@@ -757,7 +757,7 @@ impl LiveClient {
         if self.has_unsaved_changes(s) {
             // The room would be replaced by the saved file. Refuse and keep the local edits
             // recoverable instead of dropping them.
-            self.fail("this workbook has edits that aren't in Nextcloud yet; reconnect without reseeding to keep them");
+            self.notice("warning", "This workbook has edits that aren't in Nextcloud yet; keeping the local session instead of reseeding");
             return;
         }
         self.disconnect(1000, "seeding");

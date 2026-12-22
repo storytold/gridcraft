@@ -343,38 +343,45 @@ impl Ctx {
             }
             let new_key = key(&next);
             let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
-            let moved: Vec<(String, String)> = self
-                .cache
-                .keys()
-                .filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},")))
-                .map(|k| {
-                    let to = if *k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
-                    (k.clone(), to)
-                })
-                .collect();
-            let previous: HashMap<String, Map<String, Json>> = self
-                .cache
-                .iter()
-                .filter(|(k, _)| **k == new_key || k.starts_with(&format!("{new_prefix},")))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let mut owned = Vec::new();
-            for (from, to) in &moved {
-                if let Some(entry) = self.cache.remove(from) {
-                    for prop in entry.keys() {
-                        let fk = format!("{from}::{prop}");
-                        owned.push((from.clone(), to.clone(), prop.clone(), self.cache_gen.get(&fk).copied().unwrap_or(0)));
-                        if let Some(g) = self.cache_gen.remove(&fk) {
-                            self.cache_gen.insert(format!("{to}::{prop}"), g);
-                        }
-                        if let Some(w) = self.latest_write.remove(&fk) {
-                            self.latest_write.insert(format!("{to}::{prop}"), w);
-                        }
-                    }
-                    self.cache.entry(to.clone()).or_default().extend(entry);
+            if old_key != new_key {
+                if let Some(args) = next.last_mut().and_then(|last| last.get_mut("a")).and_then(Json::as_array_mut)
+                    && let Some(first) = args.get_mut(0)
+                {
+                    *first = json!(new);
                 }
+                let moved: Vec<(String, String)> = self
+                    .cache
+                    .keys()
+                    .filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},")))
+                    .map(|k| {
+                        let to = if *k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
+                        (k.clone(), to)
+                    })
+                    .collect();
+                let previous: HashMap<String, Map<String, Json>> = self
+                    .cache
+                    .iter()
+                    .filter(|(k, _)| **k == new_key || k.starts_with(&format!("{new_prefix},")))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let mut owned = Vec::new();
+                for (from, to) in &moved {
+                    if let Some(entry) = self.cache.remove(from) {
+                        for prop in entry.keys() {
+                            let fk = format!("{from}::{prop}");
+                            owned.push((from.clone(), to.clone(), prop.clone(), self.cache_gen.get(&fk).copied().unwrap_or(0)));
+                            if let Some(g) = self.cache_gen.remove(&fk) {
+                                self.cache_gen.insert(format!("{to}::{prop}"), g);
+                            }
+                            if let Some(w) = self.latest_write.remove(&fk) {
+                                self.latest_write.insert(format!("{to}::{prop}"), w);
+                            }
+                        }
+                        self.cache.entry(to.clone()).or_default().extend(entry);
+                    }
+                }
+                self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, owned, previous });
             }
-            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, owned, previous });
             worksheet_new = Some(next);
         }
         if prop == "name"

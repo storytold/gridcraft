@@ -210,7 +210,7 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
     if let Some((uid, wb, saved, sel, selections, active, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
-        if !query {
+        if !query || r.is_err() {
             d.undo.truncate(undo_len);
         }
         if r.is_err() {

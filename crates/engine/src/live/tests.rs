@@ -537,7 +537,10 @@ fn seed_join_converge_and_save() {
     assert!(p["peers"].as_array().unwrap().iter().any(|x| x["self"] == true && x["user"]["id"] == "ada"));
 
     // Bob presses Save: the room asks an editor for the file, which uploads it.
-    w.c(bob).live.save_now();
+    {
+        let c = w.c(bob);
+        c.live.save_now(&mut c.s);
+    }
     w.settle();
     let (name, bytes) = w.room.uploads.last().unwrap().clone();
     assert_eq!(name, "Budget.xlsx");
@@ -736,7 +739,10 @@ fn a_viewer_reads_and_never_saves() {
     assert_eq!(w.fp(ada), w.fp(vic));
     assert!(crate::collab::read_only(&w.c(vic).s).unwrap().contains("view"));
     assert!(w.c(vic).s.execute("cell.set", json!({"cell": "A1", "input": "x"})).is_err());
-    w.c(vic).live.save_now();
+    {
+        let c = w.c(vic);
+        c.live.save_now(&mut c.s);
+    }
     w.settle();
     assert!(!w.room.controls_in.iter().any(|c| c["type"] == "saveNow"));
     let lines = w.c(vic).live.summary();

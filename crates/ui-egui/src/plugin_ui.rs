@@ -424,7 +424,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
             egui::ScrollArea::vertical().max_height((ui.available_height() - 80.0).max(120.0)).show(ui, |ui| {
                 egui::Grid::new("plugin_dialog_form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (i, f) in fields.iter().enumerate() {
-                        ui.label(egui::RichText::new(&f.label).color(t.text));
+                        let label_id = ui.label(egui::RichText::new(&f.label).color(t.text)).id;
                         match st.values.get_mut(i) {
                             Some(FieldValue::Text(text)) if f.multiline => {
                                 // Protocol 2.2: several lines (Enter is a new line), monospace for code,
@@ -442,7 +442,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .id_salt(("plugin_dialog_multiline", i))
                                     .max_height(line_h * f32::from(f.rows) + 12.0)
                                     .show(ui, |ui| {
-                                        let label_id = ui.label(&label).id;
+                                        let _ = &label;
                                         ui.add(edit).labelled_by(label_id);
                                     });
                             }
@@ -451,8 +451,7 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                                     .desired_width(280.0)
                                     .char_limit(plugin::dialog::MAX_FIELD_TEXT)
                                     .password(f.kind == plugin::dialog::FieldKind::Secret);
-                                let label = f.label.clone();
-                                let label_id = ui.label(&label).id;
+                                let _ = &f.label;
                                 ui.add(edit).labelled_by(label_id);
                             }
                             Some(FieldValue::Check(b)) => {
