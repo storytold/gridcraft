@@ -141,14 +141,6 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
 
 /// A series' swatch colour: its solid fill, else its gradient/pattern midpoint, else the
 /// caller's default (the series colour).
-fn series_swatch_color(chart: &Chart, series: usize, color: Rgba) -> Rgba {
-    let Some(spec) = chart.format.series.get(&series) else { return color };
-    spec.fill_color
-        .or_else(|| spec.gradient.as_ref().map(fill::mid_color))
-        .or_else(|| spec.pattern.as_ref().and_then(pattern::mid_color))
-        .unwrap_or(color)
-}
-
 /// The legend's own painted colour: its solid fill, else the pattern or gradient midpoint.
 /// `None` when the legend has no colour fill (a picture fill is not one).
 fn legend_fill(chart: &Chart) -> Option<Rgba> {
@@ -266,14 +258,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 for &(i, iw) in row {
                     if let Some(e) = entries.get(i) {
                         let start = ctx.out.len();
-                        draw_swatch(
-                            ctx,
-                            e.2,
-                            x,
-                            yc,
-                            s,
-                            if i < series_count && matches!(e.2, Swatch::Box) { series_swatch_color(chart, i, e.1) } else { e.1 },
-                        );
+                        draw_swatch(ctx, e.2, x, yc, s, e.1);
                         if i < series_count {
                             style_series(ctx, start, chart.format.series.get(&i), e.1);
                         }
@@ -307,7 +292,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
             for (i, e) in entries.iter().take(n).enumerate() {
                 let yc = y0 + i as f32 * row_h + row_h / 2.0;
                 let start = ctx.out.len();
-                draw_swatch(ctx, e.2, x0, yc, s, if i < series_count { series_swatch_color(chart, i, e.1) } else { e.1 });
+                draw_swatch(ctx, e.2, x0, yc, s, e.1);
                 if i < series_count {
                     style_series(ctx, start, chart.format.series.get(&i), e.1);
                 }
