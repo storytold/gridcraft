@@ -272,6 +272,9 @@ fn has_main(body: &str) -> bool {
     let mut paren_depth = 0usize;
     let mut for_paren: Option<usize> = None;
     let mut for_pending = false;
+    let mut last_word = String::new();
+    let mut after_regex = false;
+    let mut word_after_equals = false;
     while let Some(c) = chars.next() {
         match c {
             '/' if chars.peek() == Some(&'/') => {
@@ -295,7 +298,14 @@ fn has_main(body: &str) -> bool {
             }
             // A regex literal is not a string: keep it whole so a quote inside it does not hide
             // the function after it.
-            '/' if regex_starts(previous, before_previous, &word, word_property, word == "of" && for_paren.is_some()) => {
+            '/' if regex_starts(
+                previous,
+                before_previous,
+                &word,
+                word_property,
+                word == "of" && for_paren.is_some() && !word_after_equals && last_word != "const" && last_word != "let" && last_word != "var",
+            ) || (previous == Some('/') && !after_regex) =>
+            {
                 compact.push('/');
                 let mut class = false;
                 while let Some(n) = chars.next() {
@@ -317,6 +327,7 @@ fn has_main(body: &str) -> bool {
                 word.clear();
                 word_property = false;
                 gap = false;
+                after_regex = true;
             }
             // A comment marker inside a literal is text, not a comment: keep the literal whole.
             quote @ ('"' | '\'' | '`') => {
@@ -341,6 +352,9 @@ fn has_main(body: &str) -> bool {
             }
             c if c.is_whitespace() => gap = true,
             c => {
+                if c != '/' {
+                    after_regex = false;
+                }
                 compact.push(c);
                 if c == '(' {
                     if word == "for" || for_pending {
@@ -361,6 +375,7 @@ fn has_main(body: &str) -> bool {
                             for_pending = true;
                         }
                         word.clear();
+                        word_after_equals = previous == Some('=');
                         word_property = previous == Some('.');
                         gap = false;
                     }
@@ -371,6 +386,9 @@ fn has_main(body: &str) -> bool {
                     if c != '!' {
                         if word == "for" {
                             for_pending = true;
+                        }
+                        if !word.is_empty() {
+                            last_word = word.clone();
                         }
                         word.clear();
                         word_property = false;
@@ -530,6 +548,13 @@ mod tests {
     fn for_of_regex_and_identifier_of_are_distinguished() {
         assert!(has_main("function main(){ for (const s of /\"/.exec('x') || []) {} }"));
         assert!(has_main("const of = 4; const n = of / 2; function main() {}"));
+        assert!(has_main("const of = 4; for (let i = of / 2; i < 3; i++) {} function main() {}"));
+    }
+
+    #[test]
+    fn adjacent_slashes_distinguish_division_from_a_regex_terminator() {
+        assert!(has_main("const n = 1 / /\"/.test(\"x\"); function main() {}"));
+        assert!(has_main("const n = /x/ / 2; function main() {}"));
     }
 
     #[test]
