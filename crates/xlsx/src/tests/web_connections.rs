@@ -1427,6 +1427,25 @@ fn the_model_connection_joins_a_connections_part_of_another_name() {
 }
 
 #[test]
+fn the_model_connection_adds_no_second_relationship_to_the_connections_part() {
+    // The transitional and the strict relationship types name the same part.
+    let mut parts = unzip(&file_with(&feed()));
+    let name = "xl/_rels/workbook.xml.rels";
+    let text = String::from_utf8(parts[name].clone()).unwrap();
+    let strict = text.replace(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/connections",
+    );
+    assert_ne!(strict, text);
+    parts.insert(name.into(), strict.into_bytes());
+    let (mut wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    attach_model(&mut wb, 1);
+    let rels = String::from_utf8(unzip(&write_xlsx(&wb).unwrap()).remove(name).unwrap()).unwrap();
+    assert_eq!(rels.matches("relationships/connections\"").count(), 1, "{rels}");
+}
+
+#[test]
 fn removing_the_last_web_connection_keeps_the_model_connection() {
     let mut wb = workbook();
     attach_model(&mut wb, 1);

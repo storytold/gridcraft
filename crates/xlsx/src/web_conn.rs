@@ -360,8 +360,9 @@ fn table_refs(wb: &Workbook) -> HashSet<u32> {
     let caches = wb.preserved.as_deref().into_iter().flat_map(|p| {
         // A cache no kept PivotTable uses any more is not written, so it holds on to nothing.
         let used = used_pivot_caches(wb, p);
+        let parts = parts_by_name(p);
         let rels = p.rels.iter().filter(move |r| !r.external && is_kind(&r.rel_type, "pivotCacheDefinition") && used.contains(&normalize(&r.target)));
-        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target)))
+        rels.filter_map(move |r| parts.get(&normalize(&r.target)).copied())
             .filter_map(|q| xml::first_start(&xml::to_utf8(&q.data), "cacheSource").and_then(|e| e.attr_u32("connectionId")))
     });
     sheet_refs(wb).chain(caches).collect()
@@ -382,10 +383,21 @@ fn sheet_refs(wb: &Workbook) -> impl Iterator<Item = u32> + '_ {
     let tables = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| written(t));
     let tables = tables.flat_map(move |t| written_connection_id(t).into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
     let kept = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(move |p| {
+        let parts = parts_by_name(p);
         let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "queryTable"));
-        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target))).filter_map(move |q| query(&q.data))
+        rels.filter_map(move |r| parts.get(&normalize(&r.target)).copied()).filter_map(move |q| query(&q.data))
     });
     tables.chain(kept)
+}
+
+/// The kept parts by normalized name, the first of a name, so that following many relationships
+/// does not search every part for each.
+fn parts_by_name(p: &Preserved) -> HashMap<String, &PreservedPart> {
+    let mut parts = HashMap::with_capacity(p.parts.len());
+    for part in &p.parts {
+        parts.entry(normalize(&part.name)).or_insert(part);
+    }
+    parts
 }
 
 /// The connections part of a workbook whose file had none. `names` holds the name each worksheet
@@ -465,9 +477,13 @@ pub(crate) fn write(wb: &Workbook, out: &mut Out, wb_rels: &mut Rels) -> Result<
 /// Refuses a save when a connection read from the file under one of `read`, and not `live` any
 /// more, is still used by a table, query table or kept PivotTable, which would point at nothing.
 /// A reference the file already left dangling is not this save's doing.
-fn removed_in_use(wb: &Workbook, mut read: impl Iterator<Item = u32>, live: &HashSet<u32>) -> Result<(), IoError> {
+fn removed_in_use(wb: &Workbook, read: impl Iterator<Item = u32>, live: &HashSet<u32>) -> Result<(), IoError> {
+    let removed: Vec<u32> = read.filter(|id| !live.contains(id)).collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
     let refs = table_refs(wb);
-    if read.any(|id| refs.contains(&id) && !live.contains(&id)) {
+    if removed.iter().any(|id| refs.contains(id)) {
         return Err(IoError::Format(
             "a web connection that was removed is still used by a table, query table or PivotTable; unlink it from the connection first, then remove the connection"
                 .into(),
