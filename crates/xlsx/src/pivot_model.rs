@@ -664,7 +664,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
             .map(|h| h.caption.clone())
             .unwrap_or_else(|| filter.field.column.clone());
         let mut allowed = filter.allowed.clone();
-        if filter.include_blank && !allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)) {
+        if !filter.all && filter.include_blank && !allowed.iter().any(|v| matches!(v, ModelPivotScalar::Blank)) {
             allowed.push(ModelPivotScalar::Blank);
         }
         add(&filter.field.table, &filter.field.column, &caption, false, Some(allowed), &mut fields);

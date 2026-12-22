@@ -1694,7 +1694,7 @@ fn related_key_column(
 /// one table and/or one column. Hidden columns are searched too: `find` looks at the model.
 fn find(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.find";
-    let query = required_str(p, CMD, "query")?;
+    let query = required_identifier(p, CMD, "query")?;
     let case = bool_param(p, "case").unwrap_or(false);
     let needle = if case { query.to_string() } else { query.to_lowercase() };
     let table_scope = optional_string(p, "table").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
