@@ -2521,7 +2521,8 @@ fn sorting_reopened_table_reapplies_the_table_filter() {
     {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.autofilter = None;
-        sh.tables[0].filter = vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
+        sh.tables[0].filter =
+            vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
         for r in 1..=5u32 {
             sh.rows.entry(r).or_default().hidden = sh.value(CellRef::new(r, 1)) != Value::from("Keep");
         }
