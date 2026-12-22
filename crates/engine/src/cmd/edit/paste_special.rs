@@ -3,6 +3,7 @@ use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
 };
+use gridcraft_model::LineInfo;
 
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
@@ -451,16 +452,19 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
-            // copied rows land in columns and all take the last copied column's width).
-            let cols = cx.sheet_mut(dest_sheet)?;
+            // copied rows land in columns and all take the last copied column's width). Its formats
+            // and outline group are no part of the width and stay.
+            let sh = cx.sheet_mut(dest_sheet)?;
+            // What a column without a width of its own has, where the two sheets differ in it.
+            let standard = Some(src_sheet.default_col_width).filter(|w| *w != sh.default_col_width);
             for dc in 0..pasted.width() {
-                let info = if transpose {
-                    (0..src.width()).rev().find_map(|c| src_sheet.cols.get(&(src.start.col + c)).copied())
-                } else {
-                    src_sheet.cols.get(&(src.start.col + dc % w)).copied()
-                };
-                if let Some(info) = info {
-                    cols.cols.insert(pasted.start.col + dc, info);
+                let from = if transpose { src.end.col } else { src.start.col + dc % w };
+                let copied = src_sheet.cols.get(&from).copied().unwrap_or_default();
+                let to = pasted.start.col + dc;
+                let own = sh.cols.remove(&to).unwrap_or_default();
+                let info = LineInfo { size: copied.size.or(standard), style: own.style, outline: own.outline, collapsed: own.collapsed, ..copied };
+                if info != LineInfo::default() {
+                    sh.cols.insert(to, info);
                 }
             }
         }
