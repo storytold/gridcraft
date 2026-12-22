@@ -209,7 +209,7 @@ fn backdrop_contents_survive_a_save_and_raw_markup_does_not() {
     let mut shape = word_art(None);
     shape.format.three_d = Some(Shape3d {
         scene: Some(Scene3d {
-            backdrop: Some("<a:anchor x=\"100\" y=\"200\" z=\"0\"/><a:norm x=\"0\" y=\"0\" z=\"1\"/><a:up x=\"0\" y=\"1\" z=\"0\"/>".into()),
+            backdrop: Some("<a:anchor x=\"100\" y=\"200\" z=\"0\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/>".into()),
             ..Scene3d::default()
         }),
         ..Shape3d::default()

@@ -498,6 +498,38 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     }
 }
 
+/// A rectangle or text box's flat paint.
+struct BoxPaint {
+    fill: Color32,
+    line: Color32,
+    stroke_w: f32,
+}
+
+/// A rectangle or text box: its flat fill/border, replaced by the projected card when a camera
+/// rotation draws one, plus a text box's 3-D letters (their rim returns for the text pass).
+fn paint_box_shape(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, paint: BoxPaint) -> Vec<egui::Shape> {
+    let BoxPaint { fill, line, stroke_w } = paint;
+    // A rotated 3-D TextBox's front is painted by the projected card; painting the original
+    // rectangle too leaves its flat fill and border beside the solid.
+    let projected_card = sp.kind == ShapeKind::TextBox
+        && sp
+            .format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    if !projected_card {
+        p.rect_filled(r, 0.0, fill);
+        p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+    }
+    if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
+        paint_textbox_3d(p, wb, sp, r, z, fill, Stroke::new(stroke_w, line))
+    } else {
+        Vec::new()
+    }
+}
+
 /// A text box's 3-D form: the extruded card/letters plus, for a camera rotation, the projected
 /// frame (the card faces themselves have no stroke).
 fn paint_textbox_3d(
@@ -643,28 +675,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 }
             }
             ShapeKind::Rectangle | ShapeKind::TextBox => {
-                // A rotated 3-D TextBox's front is painted by the projected card; painting the
-                // original rectangle too leaves its flat fill and border beside the solid.
-                let projected_card = sp.kind == ShapeKind::TextBox
-                    && sp
-                        .format
-                        .three_d
-                        .as_ref()
-                        .and_then(|td| td.scene.as_ref())
-                        .and_then(|s| s.camera.rotation.as_ref())
-                        .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-                if !projected_card {
-                    p.rect_filled(r, 0.0, fill);
-                    p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
-                }
-                // A text box's 3-D format offers the same controls and now shows on canvas,
-                // through the same extruder the print path uses (a fill-less one extrudes its
-                // letters; a filled one keeps its card).
-                if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
-                    rim = paint_textbox_3d(p, wb, sp, r, geo.z, fill, Stroke::new(stroke_w, line));
-                }
-                p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+                rim = paint_box_shape(p, wb, sp, r, geo.z, BoxPaint { fill, line, stroke_w });
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);

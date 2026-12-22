@@ -507,10 +507,14 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
     let backdrop = el.child("backdrop")?;
     // The schema needs anchor, norm and up as leaf elements: a partial backdrop, or one whose
     // required child would be dropped by the leaf filter, is invalid.
-    for name in ["anchor", "norm", "up"] {
-        match backdrop.child(name) {
-            Some(child) if child.children.is_empty() => {}
-            _ => return None,
+    for (name, attrs) in [("anchor", ["x", "y", "z"]), ("norm", ["dx", "dy", "dz"]), ("up", ["dx", "dy", "dz"])] {
+        let child = backdrop.child(name)?;
+        if !child.children.is_empty() {
+            return None;
+        }
+        for attr in attrs {
+            let value = child.attr(attr)?;
+            value.trim().parse::<i64>().ok()?;
         }
     }
     // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on
@@ -533,7 +537,8 @@ fn write_shape_3d(s: &mut String, td: &Shape3d) {
 }
 
 fn emu(v: f32) -> i64 {
-    (f64::from(v) * EMU_PER_PT).round() as i64
+    // DrawingML's 32-bit signed maximum; the f32 conversion can round past it.
+    (f64::from(v) * EMU_PER_PT).round().clamp(0.0, 2_147_483_647.0) as i64
 }
 
 fn rotation_xml(r: &Rotation3d) -> String {

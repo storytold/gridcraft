@@ -30,7 +30,12 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
         if gridcraft_pdf::width_is_char_sum(font, para, direction) {
             wrap_summed_paragraph(para, font, size, width, direction, &mut out);
         } else {
-            let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
+            let fits = |s: &str| {
+                let w = gridcraft_pdf::text_width_with_direction(font, size, s, direction);
+                // A shaping failure reports 0 width; an oversized paragraph must not be taken
+                // wholesale just because it could not be measured.
+                !(!s.is_empty() && w <= 0.0) && w <= width
+            };
             wrap_measured_paragraph(para, &fits, direction, &mut out);
         }
         if out.len() > MAX_WRAP_LINES {

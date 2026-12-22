@@ -36,6 +36,10 @@ pub(super) struct PicCache {
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
     /// so a workbook-controlled anchor over thousands of pages would multiply them without bound.
     pub(super) chart_prims: usize,
+    /// Charts prepared for the label reservation but not yet charged for this page.
+    prepared: std::collections::HashSet<(usize, usize)>,
+    /// Cost of the prepared charts, counted against the budget until they are charged.
+    prepared_cost: usize,
 }
 
 impl PicCache {
@@ -67,12 +71,24 @@ impl PicCache {
         if self.rejected_charts.contains(&key) {
             return None;
         }
-        self.charts.entry(key).or_insert_with(|| {
-            let prims = render();
-            let cost = super::chart_cost(&prims);
-            (prims, cost)
-        });
-        Some(&self.charts.get(&key)?.0)
+        if self.prepared.contains(&key) {
+            return Some(&self.charts.get(&key)?.0);
+        }
+        let (prims, cost) = match self.charts.remove(&key) {
+            Some(cached) => cached,
+            None => {
+                let prims = render();
+                let cost = super::chart_cost(&prims);
+                (prims, cost)
+            }
+        };
+        if self.chart_prims.saturating_add(self.prepared_cost).saturating_add(cost) > super::MAX_CHART_PRIMS {
+            self.rejected_charts.insert(key);
+            return None;
+        }
+        self.prepared_cost = self.prepared_cost.saturating_add(cost);
+        self.prepared.insert(key);
+        Some(&self.charts.entry(key).or_insert((prims, cost)).0)
     }
 
     /// The chart's primitives for one more page, or `None` once they no longer fit
@@ -90,6 +106,9 @@ impl PicCache {
                 (prims, cost)
             }
         };
+        if self.prepared.remove(&key) {
+            self.prepared_cost = self.prepared_cost.saturating_sub(cost);
+        }
         if self.chart_prims.saturating_add(cost) > super::MAX_CHART_PRIMS {
             self.rejected_charts.insert(key);
             return None;
@@ -707,10 +726,14 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
         let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
-        let left = match align {
-            ShapeTextAlign::Left => x + pad,
-            ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
-            ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+        let left = if rtl {
+            x + w - pad - f64::from(widest)
+        } else {
+            match align {
+                ShapeTextAlign::Left => x + pad,
+                ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
+                ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+            }
         };
         let top = match anchor {
             ShapeTextAnchor::Top => y + pad,
@@ -722,11 +745,7 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             f64::from(widest) + f64::from(outline_half) * 2.0 + f64::from(shadow),
             f64::from(height) + f64::from(outline_half) * 2.0 + f64::from(shadow),
         );
-        let mut corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]].to_vec();
-        if rtl {
-            // The mirrored anchor places the box on the other side of the anchor centre.
-            corners.extend(corners.clone().into_iter().map(|[px, py]| [2.0 * cx - px, py]));
-        }
+        let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
         for [px, py] in corners {
             let [qx, qy] = match camera {
                 Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),

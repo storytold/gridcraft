@@ -264,12 +264,16 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
             let pad = 2.0;
-            // The renderer mirrors the anchor first and then aligns inside it.
-            let bx = if sh.right_to_left { 2.0 * cx - (x + w) } else { x };
-            let left = match align {
-                gridcraft_model::ShapeTextAlign::Left => bx + pad,
-                gridcraft_model::ShapeTextAlign::Center => bx + (w - f64::from(widest)) / 2.0,
-                gridcraft_model::ShapeTextAlign::Right => bx + w - pad - f64::from(widest),
+            // On a right-to-left sheet the renderer starts the label at the page-left padded
+            // origin, so its overflow runs toward lower logical columns.
+            let left = if sh.right_to_left {
+                x + w - pad - f64::from(widest)
+            } else {
+                match align {
+                    gridcraft_model::ShapeTextAlign::Left => x + pad,
+                    gridcraft_model::ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
+                    gridcraft_model::ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+                }
             };
             let top = match anchor {
                 gridcraft_model::ShapeTextAnchor::Top => y + pad,
