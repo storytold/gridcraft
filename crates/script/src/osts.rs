@@ -273,7 +273,7 @@ fn has_main(body: &str) -> bool {
         match c {
             '/' if chars.peek() == Some(&'/') => {
                 for c in chars.by_ref() {
-                    if c == '\n' || c == '\r' {
+                    if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                         break;
                     }
                 }
@@ -350,7 +350,11 @@ fn has_main(body: &str) -> bool {
                     }
                     word.push(c);
                 } else {
-                    word.clear();
+                    // A postfix `!` follows a value; keep the word so a keyword before it
+                    // (`return !/…/`) still classifies the slash.
+                    if c != '!' {
+                        word.clear();
+                    }
                     word_property = false;
                     gap = false;
                 }
@@ -359,7 +363,10 @@ fn has_main(body: &str) -> bool {
             }
         }
     }
-    compact.contains("functionmain(") || compact.contains("main=(") || compact.contains("main=function")
+    let token = |needle: &str| {
+        compact.match_indices(needle).any(|(i, _)| compact[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$'))))
+    };
+    token("functionmain(") || token("main=(") || token("main=function")
 }
 
 /// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
@@ -476,6 +483,14 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn line_and_word_boundaries_keep_main_detection_honest() {
+        assert!(has_main("// note\u{2028}function main(workbook) {}"));
+        assert!(!has_main("const domain = () => { return 1; };"));
+        assert!(has_main("const value = 4; const n = value! / 2; function main() {}"));
+        assert!(has_main("const test = () => { return !/\"/.test('x'); }; function main() {}"));
     }
 
     #[test]
