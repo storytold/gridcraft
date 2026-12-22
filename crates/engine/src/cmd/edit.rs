@@ -323,8 +323,11 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             cx.changed.extend(cells.iter().map(|(c, _)| (sheet, *c)));
             let mut cells = cells;
             if what == "contents" {
-                for (_, cell) in cells.iter_mut() {
+                for (c, cell) in cells.iter_mut() {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
+                    if cell.formula.is_some() {
+                        cell.style = crate::links::typed_style(&mut cx.wb, sheet, *c, None);
+                    }
                     cell.formula = None;
                     cell.py = None;
                     if checkbox && uncheck_only {

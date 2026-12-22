@@ -10333,17 +10333,44 @@ fn a_typed_link_formula_looks_like_a_link() {
     // Clicking this one follows no link.
     set(&mut s, "B2", "=IF(TRUE,HYPERLINK(\"https://example.com\"))");
     assert_eq!(look(&s, "B2"), plain, "inside another function");
-    for input in ["5", "", "text", "=1+1", "=TODAY()"] {
-        set(&mut s, "B3", go);
-        set(&mut s, "B3", input);
-        assert_eq!(look(&s, "B3"), plain, "replaced by {input:?}");
+    for (cell, input) in [("B3", "5"), ("B3", ""), ("B3", "text"), ("B3", "=1+1"), ("B9", "=TODAY()")] {
+        set(&mut s, cell, go);
+        set(&mut s, cell, input);
+        assert_eq!(look(&s, cell), plain, "replaced by {input:?}");
     }
+    for (command, params) in [
+        ("edit.clearContents", json!({"range": "B3"})),
+        ("range.setValues", json!({"range": "B3", "values": [[5]]})),
+        ("range.setValues", json!({"range": "B3", "values": [[true]]})),
+        ("range.setValues", json!({"range": "B3", "values": [["text"]], "parse": false})),
+        // A1 has a link of its own, which stays.
+        ("range.fill", json!({"range": "A1:B3", "input": "text"})),
+        ("cell.set", json!({"input": "text", "array": true})),
+        ("cell.set", json!({"input": "=1+1", "array": true})),
+    ] {
+        set(&mut s, "B3", go);
+        s.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
+        s.execute(command, params.clone()).unwrap();
+        assert_eq!((look(&s, "A1"), look(&s, "B3")), (link, plain), "{command} {params}");
+        s.execute("edit.clearContents", json!({"range": "A1:B3"})).unwrap();
+    }
+    set(&mut s, "B3", go);
+    s.execute("home.numberFormat", json!({"range": "B3", "code": "@"})).unwrap();
+    set(&mut s, "B3", "=1+1");
+    assert_eq!(look(&s, "B3"), plain, "a formula kept as text");
 
     // A look that the cell was given stays.
     s.execute("home.fontColor", json!({"range": "B4", "color": "#FF0000"})).unwrap();
     let red = look(&s, "B4");
     set(&mut s, "B4", go);
     assert_eq!(look(&s, "B4"), red, "a red cell");
+    s.execute("home.underline", json!({"range": "B5", "on": true})).unwrap();
+    let underlined = look(&s, "B5");
+    for input in [go, "text"] {
+        set(&mut s, "B5", input);
+        assert_eq!(look(&s, "B5"), underlined, "an underlined cell");
+    }
+    set(&mut s, "B1", go);
     s.execute("edit.clearFormats", json!({"range": "B1"})).unwrap();
     let cleared = look(&s, "B1");
     set(&mut s, "B1", "=HYPERLINK(\"https://example.com\",\"Site\")");

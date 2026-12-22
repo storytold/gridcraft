@@ -11,7 +11,7 @@
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Color, Hyperlink, StyleId, Underline, Workbook};
+use gridcraft_model::{Color, Hyperlink, Sheet, StyleId, Underline, Workbook};
 use serde_json::{Value as Json, json};
 
 use crate::{EngineError, Result, Session, UiRequest};
@@ -127,21 +127,25 @@ pub(crate) fn remove_hyperlink_style(wb: &mut Workbook, base: StyleId, inherited
     })
 }
 
-/// The style of a cell whose contents are typed over with the formula `typed`, or with anything else
+/// The style of a cell whose contents are replaced by the formula `typed`, or by anything else
 /// (`None`): a formula that makes the cell a link ([`cell_link`]) gives it a link's look, and the look
 /// goes with the formula. A colour or an underline that the cell has already stays (#4484).
-pub(crate) fn typed_style(wb: &mut Workbook, sheet: usize, at: CellRef, typed: Option<&Expr>, style: StyleId) -> StyleId {
-    let Some(sh) = wb.sheet(sheet) else { return style };
-    let was_link = sh.cell(at).and_then(|c| c.formula.as_ref()?.with_expr(|e| link_target(e).is_some())).unwrap_or(false);
+pub(crate) fn typed_style(wb: &mut Workbook, sheet: usize, at: CellRef, typed: Option<&Expr>) -> StyleId {
+    let Some((style, inherited, was_link)) = wb.sheet(sheet).map(|sh| typed_over(sh, at)) else { return StyleId::DEFAULT };
     let is_link = typed.is_some_and(|e| link_target(e).is_some());
-    let inherited = sh.inherited_style_id(at);
-    let (font, normal) = (&wb.styles.get(style).font, &wb.styles.get(StyleId::DEFAULT).font);
-    let plain = font.color == normal.color && font.underline == normal.underline;
+    let look = |id| (wb.styles.get(id).font.color, wb.styles.get(id).font.underline);
     match (was_link, is_link) {
-        (false, true) if plain => hyperlink_style(wb, style),
-        (true, false) => remove_hyperlink_style(wb, style, inherited),
+        (false, true) if look(style) == look(StyleId::DEFAULT) => hyperlink_style(wb, style),
+        (true, false) if look(style) == (HYPERLINK_COLOR, HYPERLINK_UNDERLINE) => remove_hyperlink_style(wb, style, inherited),
         _ => style,
     }
+}
+
+/// What the format of a cell's next contents depends on besides them (see [`typed_style`]): its
+/// style, that of its line, and whether its formula makes it a link.
+pub(crate) fn typed_over(sh: &Sheet, at: CellRef) -> (StyleId, StyleId, bool) {
+    let was_link = sh.cell(at).and_then(|c| c.formula.as_ref()?.with_expr(|e| link_target(e).is_some())).unwrap_or(false);
+    (sh.style_id(at), sh.inherited_style_id(at), was_link)
 }
 
 /// The target of a formula that makes its cell a link: `HYPERLINK(target, …)` and nothing around it.
