@@ -11,14 +11,19 @@ pub(super) fn mean(x: &[f64]) -> R<f64> {
     Ok(x.iter().sum::<f64>() / x.len() as f64)
 }
 
-/// Deviations of `x` from its mean `m`. `m` is rounded at the size of the data, which under a large
-/// common offset is coarse next to the deviations (#4285): their own mean, which should be 0, is
-/// that rounding error, so it is taken off again.
-fn deviations(x: &[f64], m: f64) -> impl Iterator<Item = f64> {
-    let rest = x.iter().map(|v| v - m).sum::<f64>() / x.len() as f64;
+/// What the mean `m` of `x` lost by rounding. It is rounded at the size of the data, which under a
+/// large common offset is coarse next to the deviations from it (#4285). Their own mean, which
+/// should be 0, is that error.
+pub(super) fn mean_error(x: &[f64], m: f64) -> f64 {
+    let error = x.iter().map(|v| v - m).sum::<f64>() / x.len() as f64;
     // The sum can overflow where the deviations themselves fit.
-    let rest = if rest.is_finite() { rest } else { 0.0 };
-    x.iter().map(move |v| (v - m) - rest)
+    if error.is_finite() { error } else { 0.0 }
+}
+
+/// Deviations of `x` from its mean `m`, without the rounding error of `m`.
+fn deviations(x: &[f64], m: f64) -> impl Iterator<Item = f64> {
+    let error = mean_error(x, m);
+    x.iter().map(move |v| (v - m) - error)
 }
 
 pub(crate) fn devsq(x: &[f64]) -> f64 {

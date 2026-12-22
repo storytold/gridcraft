@@ -228,6 +228,16 @@ fn slope_survives_deviations_whose_sum_overflows() {
     close_tol(ev("SLOPE", vec![c(&[-1.2e308, -5e307, 1.6e308, 1.7e308]), c(&[2.0, 2.0, 1.0, 3.0])]), 5e306, 1e-12);
 }
 
+/// A point far from the data keeps its own digits, and the distance to it does not overflow.
+#[test]
+fn forecast_takes_a_point_far_from_the_data() {
+    let x = [0.0, 1.0, 2.0];
+    assert_eq!(ev("FORECAST.LINEAR", vec![n(1e308), c(&x), c(&x)]), nv(1e308));
+    assert_eq!(ev("FORECAST.LINEAR", vec![n(1e308), c(&[4.0; 3]), c(&x)]), nv(4.0));
+    let far = [1e15, 1e15 + 1.0, 1e15 + 2.0];
+    assert_eq!(ev("FORECAST.LINEAR", vec![n(0.0625), c(&far), c(&far)]), nv(0.0625));
+}
+
 #[test]
 fn min_max_order() {
     close(ev("MIN", vec![c(&[3.0, -1.0, 2.0]), n(0.0)]), -1.0);

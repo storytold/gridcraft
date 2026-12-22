@@ -1,4 +1,4 @@
-use super::descriptive::{arg_pairs, mean, moments, slope};
+use super::descriptive::{arg_pairs, mean, mean_error, moments, slope};
 use super::{Arg, C, CellError, R, Value, arg, array_val, as_array, boolean, has, num, num_val};
 
 pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
@@ -7,10 +7,14 @@ pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
     if ys.is_empty() {
         return Err(CellError::Div0);
     }
-    // The line passes through the means. The distance from the mean of `xs` is taken value by value,
-    // because under a large common offset the mean itself is rounded too coarsely (#4285).
-    let run = xs.iter().map(|v| x - v).sum::<f64>() / xs.len() as f64;
-    num_val(mean(&ys)? + slope(&ys, &xs)? * run)
+    // The line passes through the means. Under a large common offset the distance from the mean of
+    // `xs` is rounded too coarsely (#4285), so what it lost is added on its own: in the subtraction,
+    // when `x` is far from the data, and in the mean.
+    let (mx, slope) = (mean(&xs)?, slope(&ys, &xs)?);
+    let run = x - mx;
+    let back = run - x;
+    let lost = (x - (run - back)) - (mx + back) - mean_error(&xs, mx);
+    num_val(mean(&ys)? + slope * run + slope * lost)
 }
 
 pub(super) fn steyx(a: &[Arg], _: C) -> R<Value> {
