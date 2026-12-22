@@ -1156,6 +1156,14 @@ impl Saved {
     }
 }
 
+/// Shows the sheet the run started from again. A rollback leaves the active sheet alone, and an
+/// answer to the run's question must find the start the question was about.
+fn show_start_sheet(s: &Session, p: &Prepared) {
+    if let Some(d) = s.docs.iter().find(|d| d.uid == p.doc) {
+        d.wb.set_active_sheet(p.sheet);
+    }
+}
+
 /// Runs the macro in dry-run mode on its workbook, puts everything back, and says what it would
 /// change. The dry run spends from `run`'s budget: its clock and time limit, its steps and the
 /// bytes of parameters it passed.
@@ -1179,6 +1187,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     };
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    show_start_sheet(s, p);
     let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     let (after, touched) = if matches!(m.stopped, Some((_, true))) { (before.clone(), Vec::new()) } else { (after, touched) };
@@ -1474,18 +1483,22 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     if rule == OnConflict::Overwrite {
         // Only a reply naming a stored question may consume it: the entry
         // must carry the reply's `confirmId` and still match the workbook.
-        // A missing entry, a mismatched id or a changed workbook re-asks
-        // with a fresh question, so a delayed or repeated reply never runs
+        // A missing or outdated entry is asked afresh, and a reply to
+        // another question leaves a current one to be answered, so a delayed or repeated reply never runs
         // against a question it did not answer. A fresh overwrite request
         // (no `confirmReply`) runs as before, pending entries untouched.
         if b.confirm_reply {
             let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
                 return Err(EngineError::NoDocument);
             };
-            let asked = s.macro_confirmations.remove(&key);
-            if !asked.is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current, &b.prepared)) {
-                let question = s.next_overwrite_question(&current, &b.prepared);
-                s.macro_confirmations.insert(key, question);
+            let pending = s.macro_confirmations.get(&key).filter(|q| q.matches(&current, &b.prepared)).map(|q| q.id);
+            if pending.is_some() && pending == b.confirm_id {
+                s.macro_confirmations.remove(&key);
+            } else {
+                if pending.is_none() {
+                    let question = s.next_overwrite_question(&current, &b.prepared);
+                    s.macro_confirmations.insert(key, question);
+                }
                 return Err(EngineError::Confirm(format!(
                     "The question you answered about macro '{}' is no longer current. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
                     m.name
@@ -1592,6 +1605,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
         Ok(result) => {
             if result.is_err() {
                 (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            }
+            if matches!(result, Err(EngineError::Confirm(_))) {
+                show_start_sheet(s, &b.prepared);
             }
             result
         }
