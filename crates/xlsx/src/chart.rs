@@ -2309,6 +2309,7 @@ pub(crate) fn read_surface_with(sp: Option<&El>, pictures: PictureLookup<'_>) ->
     let mut surface = gridcraft_model::ChartSurface::default();
     if let Some(sp) = sp {
         surface.effects = read_effects(sp.child("effectLst"));
+        surface.effects_explicit = sp.child("effectLst").is_some();
         // One fill slot, in precedence order: a picture, a pattern, a gradient, then a solid fill.
         if let Some(picture) = read_picture_fill(sp.child("blipFill"), pictures) {
             surface.picture = Some(picture);

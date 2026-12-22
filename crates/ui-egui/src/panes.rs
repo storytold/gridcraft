@@ -1875,7 +1875,9 @@ fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects) -> bool {
             changed |= chart_effect_transparency(ui, "Reflection Start Transparency (%)", &mut reflection.start_alpha);
             changed |= chart_effect_transparency(ui, "Reflection End Transparency (%)", &mut reflection.end_alpha);
             changed |= chart_number_f32(ui, "Reflection Size (%)", &mut reflection.size_y);
-            changed |= chart_number_f32(ui, "Reflection Horizontal Size (%)", &mut reflection.size_x);
+            ui.add_enabled_ui(false, |ui| {
+                chart_number_f32(ui, "Reflection Horizontal Size (%)", &mut reflection.size_x);
+            });
             changed |= chart_number_f32(ui, "Reflection Distance (pt)", &mut reflection.distance);
             changed |= chart_number_f32(ui, "Reflection Blur (pt)", &mut reflection.blur);
         }
