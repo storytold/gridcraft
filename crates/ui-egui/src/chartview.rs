@@ -448,9 +448,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 hit = true;
                 fill.or_else(|| stroke.map(|(c, _)| c))
             }
+            Prim::Rect { .. } if drawing.is_legend(index) => return remember(ChartElement::Legend),
             Prim::Rect { x, y, w, h, fill, .. }
                 if drawing.owner(index).is_none()
-                    && !drawing.is_legend(index)
                     && *fill == chart.format.plot_area.fill
                     && *w < chart.anchor.width
                     && *w > chart.anchor.width * 0.3
