@@ -4,7 +4,7 @@ use super::geo::Geo;
 use super::interact::{hidden_col_edge, hidden_row_edge};
 #[cfg(test)]
 use super::show::hidden_around;
-use super::{CellRef, Color32, Painter, RangeRef, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, json, pos2, vec2};
+use super::{CellRef, Color32, Painter, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, StrokeKind, Tokens, json, pos2, vec2};
 
 /// Where the active cell is on screen: the whole merged cell when it is part of one.
 fn active_rect(geo: &Geo, sh: &Sheet, sel: &gridcraft_engine::Selection) -> Rect {
@@ -134,8 +134,54 @@ pub fn outline_sides(cells: Rect, ppp: f32, mirror: Option<f32>) -> [Rect; 4] {
     ]
 }
 
-/// The selection's outline round `cells` as it is painted: the sides of [`outline_sides`], cut to
-/// `clip` (a little beyond it).
+/// The sides of an outline round `cells` (left, top, right and bottom, as [`outline_sides`] gives
+/// them, `None` for one left out), moved into `pane` where their cell edge lies against its edge.
+/// `pane` is where their painter is clipped to, before a right-to-left sheet's painting is
+/// reflected across `mirror`.
+///
+/// A side reaches outward from its gridline, so against the pane's edge (A1 under the column
+/// headers, the first row under frozen rows, the last frozen row) the clip would hide it, or all
+/// but a pixel of it. It is moved in by as much as the clip cuts off and shows whole, on the
+/// cells' side of the edge. A side whose cell edge has been scrolled out of the pane stays where
+/// it is, hidden with the rest of that cell.
+pub(crate) fn sides_in_pane(sides: [Option<Rect>; 4], cells: Rect, ppp: f32, mirror: Option<f32>, pane: Rect) -> [Option<Rect>; 4] {
+    if !cells.is_finite() || !pane.is_finite() {
+        return sides;
+    }
+    let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    // Where the clip cuts: on whole device pixels, once the painting has been reflected.
+    let snap = |at: f32| (at * ppp).round() / ppp;
+    let (left, right) = match mirror {
+        Some(axis) => (axis - snap(axis - pane.left()), axis - snap(axis - pane.right())),
+        None => (snap(pane.left()), snap(pane.right())),
+    };
+    let (top, bottom) = (snap(pane.top()), snap(pane.bottom()));
+    // An edge counts as in the pane when no more than half a pixel of its cell is cut off.
+    let (near, cut) = (0.5 / ppp, 1e-3);
+    let [l, t, r, b] = sides;
+    [
+        l.map(|s| {
+            let moved = cells.left() >= pane.left() - near && s.left() < left - cut;
+            if moved { Rect::from_min_max(pos2(left, s.top()), pos2(left + s.width(), s.bottom())) } else { s }
+        }),
+        t.map(|s| {
+            let moved = cells.top() >= pane.top() - near && s.top() < top - cut;
+            if moved { Rect::from_min_max(pos2(s.left(), top), pos2(s.right(), top + s.height())) } else { s }
+        }),
+        r.map(|s| {
+            let moved = cells.right() <= pane.right() + near && s.right() > right + cut;
+            if moved { Rect::from_min_max(pos2(right - s.width(), s.top()), pos2(right, s.bottom())) } else { s }
+        }),
+        b.map(|s| {
+            let moved = cells.bottom() <= pane.bottom() + near && s.bottom() > bottom + cut;
+            if moved { Rect::from_min_max(pos2(s.left(), bottom - s.height()), pos2(s.right(), bottom)) } else { s }
+        }),
+    ]
+}
+
+/// The selection's outline round `cells` as it is painted in a pane clipped to `clip`: the sides
+/// of [`outline_sides`], moved into the pane where they lie against its edge
+/// ([`sides_in_pane`]), and cut to `clip` (a little beyond it).
 ///
 /// A side that spans a whole column (20 million points tall) loses its precision in the
 /// tessellator and vanishes; sides that stay near the viewport do not. Sides wholly outside
@@ -144,12 +190,9 @@ pub(crate) fn outline_bands(cells: Rect, ppp: f32, mirror: Option<f32>, clip: Re
     if !cells.is_finite() || !clip.is_finite() {
         return Vec::new();
     }
+    let sides = sides_in_pane(outline_sides(cells, ppp, mirror).map(Some), cells, ppp, mirror, clip);
     let clip = clip.expand(OUTLINE_W * 2.0);
-    outline_sides(cells, ppp, mirror)
-        .into_iter()
-        .map(|s| s.intersect(clip))
-        .filter(|s| s.is_finite() && s.width() > 0.0 && s.height() > 0.0)
-        .collect()
+    sides.into_iter().flatten().map(|s| s.intersect(clip)).filter(|s| s.is_finite() && s.width() > 0.0 && s.height() > 0.0).collect()
 }
 
 /// `outline` is where the current area's border is drawn this frame (see `selection_glide`).
@@ -266,15 +309,67 @@ fn toggled_ranges(mut ranges: Vec<String>, clicked: String, add: bool) -> Vec<St
     ranges
 }
 
+/// An arrow (or Page Up/Down, Ctrl+arrow) in Add mode. Without Shift the active cell moves and the
+/// selected areas stay, the cell it lands on becoming a provisional last area that the next arrow
+/// moves again; with Shift that area grows from its anchor and is kept, so the next arrow starts
+/// another one.
+pub(super) fn add_mode_move(app: &mut SheetApp, dr: i64, dc: i64, shift: bool, jump: bool) {
+    app.grid.ensure_visible = true;
+    app.grid.reveal_moving_end = shift;
+    if shift {
+        let _ = app.run("selection.move", json!({"dr": dr, "dc": dc, "extend": true, "jump": jump}));
+        app.grid.add_pending = None;
+        return;
+    }
+    let Some(mut keep) = app.session.active().map(|d| d.selection.ranges.clone()) else { return };
+    // Only the provisional area this mode made is dropped, and only while it is still the last area.
+    if let Some(p) = app.grid.add_pending.take()
+        && keep.last() == Some(&p)
+    {
+        keep.pop();
+    }
+    // The engine works out where the cell lands (hidden rows, merged cells, Ctrl+arrow jumps).
+    let _ = app.run("selection.move", json!({"dr": dr, "dc": dc, "extend": false, "jump": jump}));
+    let Some((area, active)) = app.session.active().map(|d| (d.selection.current(), d.selection.active)) else { return };
+    // Landing on an area already kept leaves it kept: the next arrow doesn't drop it.
+    let kept = keep.contains(&area);
+    keep.retain(|r| *r != area);
+    keep.push(area);
+    let range = keep.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",");
+    let _ = app.run("selection.set", json!({"range": range, "active": active.a1()}));
+    app.grid.add_pending = (!kept).then_some(area);
+}
+
+/// The active sheet's areas in Add mode, as `selection.set` takes them; empty in other modes.
+pub(super) fn add_mode_base(app: &SheetApp) -> Vec<String> {
+    if app.grid.selection_mode != SelectionMode::Add {
+        return Vec::new();
+    }
+    let mut ranges = app.session.active().map(|d| d.selection.ranges.iter().map(|x| x.a1()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(pending) = app.grid.add_pending
+        && ranges.last().is_some_and(|range| range == &pending.a1())
+    {
+        ranges.pop();
+    }
+    ranges
+}
+
 pub(super) fn select_ranges(app: &mut SheetApp, r: RangeRef, add: bool, active: CellRef) {
-    let current: Vec<String> =
-        if add { app.session.active().map(|d| d.selection.ranges.iter().map(|x| x.a1()).collect()).unwrap_or_default() } else { vec![] };
+    // A clicked area is kept: the next Add mode arrow starts a new one.
+    app.grid.add_pending = None;
+    let current: Vec<RangeRef> = if add { app.session.active().map(|d| d.selection.ranges.clone()).unwrap_or_default() } else { vec![] };
     let clicked = r.a1();
-    let ranges = toggled_ranges(current, clicked.clone(), add);
+    // A click on a cell inside a larger kept area removes that area, as a click on a single-cell area does.
+    let inside =
+        (add && current.len() > 1 && r.start == r.end).then(|| current.iter().position(|x| x.a1() != clicked && x.contains(r.start))).flatten();
+    let ranges: Vec<String> = match inside {
+        Some(i) => current.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, x)| x.a1()).collect(),
+        None => toggled_ranges(current.iter().map(|x| x.a1()).collect(), clicked.clone(), add),
+    };
     // A removed area takes the active cell with it; `selection.set` then puts it at the start of the last area.
     let params =
         if ranges.contains(&clicked) { json!({"range": ranges.join(","), "active": active.a1()}) } else { json!({"range": ranges.join(",")}) };
-    let _ = app.session.run("selection.set", params);
+    let _ = app.run("selection.set", params);
 }
 
 #[cfg(test)]
@@ -500,6 +595,59 @@ mod outline_band_tests {
         // In view, it is the four sides of `outline_sides`, as they are.
         let cells = Rect::from_min_max(pos2(100.0, 40.0), pos2(180.0, 60.0));
         assert_eq!(outline_bands(cells, 1.5, None, clip), outline_sides(cells, 1.5, None).to_vec());
+    }
+
+    #[test]
+    fn a_side_against_the_panes_edge_is_moved_into_it_and_one_scrolled_out_is_not() {
+        let pane = Rect::from_min_max(pos2(40.0, 20.0), pos2(800.0, 600.0));
+        let whole = |sides: [Option<Rect>; 4]| sides.map(|s| s.unwrap_or(Rect::NOTHING));
+        for ppp in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let on_pixels = |x: f32| (x * ppp - (x * ppp).round()).abs() < 1e-3;
+            // Inside the pane across its width, and as wide as it was. (Along its length it may
+            // still reach out of the pane at a corner, where the clip trims it.)
+            let inside = |now: Rect, was: Rect, side: usize| {
+                let across = if side.is_multiple_of(2) {
+                    now.left() >= pane.left() && now.right() <= pane.right()
+                } else {
+                    now.top() >= pane.top() && now.bottom() <= pane.bottom()
+                };
+                across && (now.size() - was.size()).length() < 1e-3
+            };
+            // A1, under the headers: the left and top sides go inside the pane, whole.
+            let a1 = Rect::from_min_max(pane.min, pos2(104.0, 40.0));
+            let sides = outline_sides(a1, ppp, None);
+            let moved = whole(sides_in_pane(sides.map(Some), a1, ppp, None, pane));
+            for side in 0..2 {
+                assert!(inside(moved[side], sides[side], side), "{ppp}: {:?} moved to {:?}", sides[side], moved[side]);
+            }
+            assert_eq!(moved[2..], sides[2..], "{ppp}: the far sides are inside already");
+            // A cell against the pane's far edges: its right and bottom sides go inside.
+            let corner = Rect::from_min_max(pos2(736.0, 580.0), pane.max);
+            let sides = outline_sides(corner, ppp, None);
+            let moved = whole(sides_in_pane(sides.map(Some), corner, ppp, None, pane));
+            assert_eq!(moved[..2], sides[..2], "{ppp}");
+            for side in 2..4 {
+                assert!(inside(moved[side], sides[side], side), "{ppp}: {:?} moved to {:?}", sides[side], moved[side]);
+            }
+            // Scrolled half out at the top: its top edge has gone, and no side is brought back
+            // for it. A side left out stays out.
+            let half = a1.translate(vec2(0.0, -10.0));
+            let sides = outline_sides(half, ppp, None);
+            assert_eq!(sides_in_pane(sides.map(Some), half, ppp, None, pane)[1], Some(sides[1]), "{ppp}");
+            assert_eq!(sides_in_pane([None; 4], a1, ppp, None, pane), [None; 4]);
+            // Right to left: A1 is painted at the left and reflected to the right. Its left side,
+            // reflected, is inside the reflected pane and on whole pixels.
+            let axis = 900.0;
+            let sides = outline_sides(a1, ppp, Some(axis));
+            let left = whole(sides_in_pane(sides.map(Some), a1, ppp, Some(axis), pane))[0];
+            let (from, to) = (axis - left.right(), axis - left.left());
+            assert!(from >= axis - pane.right() && to <= axis - pane.left() + 0.5 / ppp, "{ppp}: {from}..{to}");
+            assert!(on_pixels(from) && on_pixels(to) && ((to - from) - sides[0].width()).abs() < 1e-3, "{ppp}: {from}..{to}");
+        }
+        // Numbers that make no sense leave the sides as they are.
+        let sides = outline_sides(Rect::from_min_max(pane.min, pos2(104.0, 40.0)), 1.0, None).map(Some);
+        assert_eq!(sides_in_pane(sides, Rect::NAN, 1.0, None, pane), sides);
+        assert_eq!(sides_in_pane(sides, pane, 1.0, None, Rect::NAN), sides);
     }
 
     #[test]

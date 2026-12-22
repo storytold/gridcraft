@@ -4,7 +4,8 @@
 //!
 //! The grid works out where the renderer will put each gridline (`grid::gridline_span`). These
 //! tests ask the renderer itself, by tessellating what was painted, so a renderer that changes
-//! how it moves a line onto device pixels is noticed here.
+//! how it moves a line onto device pixels is noticed here. What shows of a side is what its clip
+//! lets through: a side against the edge of its pane is moved into the pane to show.
 
 use egui::epaint::{ClippedShape, Primitive};
 use egui::{Rect, Shape};
@@ -24,9 +25,17 @@ fn harness(ppp: f32, select: &str) -> Harness {
 }
 
 fn harness_on(ppp: f32, select: &str, right_to_left: bool) -> Harness {
+    harness_frozen(ppp, select, right_to_left, None)
+}
+
+/// With the rows above and the columns left of `freeze` frozen, when it is given.
+fn harness_frozen(ppp: f32, select: &str, right_to_left: bool, freeze: Option<&str>) -> Harness {
     let mut session = Session::new();
     session.new_workbook();
     session.execute("view.rightToLeft", json!({"on": right_to_left})).unwrap();
+    if let Some(cell) = freeze {
+        session.execute("view.freezePanes", json!({"cell": cell})).unwrap();
+    }
     session.execute("selection.set", json!({"range": select})).unwrap();
     harness_with(builder().with_size(egui::vec2(900.0, 600.0)).with_pixels_per_point(ppp), app(session), 4)
 }
@@ -44,17 +53,18 @@ fn cells(h: &Harness, a1: &str) -> Rect {
     geo(h).range_rect(sheet, RangeRef::parse(a1).unwrap())
 }
 
-/// The shapes of the last frame, in the order they were painted.
-fn painted(h: &Harness) -> Vec<&Shape> {
-    fn flat<'a>(shape: &'a Shape, out: &mut Vec<&'a Shape>) {
+/// The shapes of the last frame, in the order they were painted, each with the clip it was
+/// painted in.
+fn painted(h: &Harness) -> Vec<(&Shape, Rect)> {
+    fn flat<'a>(shape: &'a Shape, clip: Rect, out: &mut Vec<(&'a Shape, Rect)>) {
         match shape {
-            Shape::Vec(inner) => inner.iter().for_each(|s| flat(s, out)),
-            other => out.push(other),
+            Shape::Vec(inner) => inner.iter().for_each(|s| flat(s, clip, out)),
+            other => out.push((other, clip)),
         }
     }
     let mut out = Vec::new();
     for clipped in &h.output().shapes {
-        flat(&clipped.shape, &mut out);
+        flat(&clipped.shape, clipped.clip_rect, &mut out);
     }
     out
 }
@@ -90,10 +100,10 @@ fn gridline(h: &Harness, edge: f32, upright: bool) -> (f32, f32) {
 fn gridline_near(h: &Harness, centre: f32, upright: bool) -> (f32, f32) {
     let colour = Tokens::get(&h.ctx).gridline;
     let along = |points: &[egui::Pos2; 2]| if upright { (points[0].x, points[1].x) } else { (points[0].y, points[1].y) };
-    let found = painted(h)
+    let (found, _) = painted(h)
         .into_iter()
-        .filter(|shape| matches!(shape, Shape::LineSegment { points, stroke } if stroke.color == colour && along(points).0 == along(points).1))
-        .min_by(|a, b| {
+        .filter(|(shape, _)| matches!(shape, Shape::LineSegment { points, stroke } if stroke.color == colour && along(points).0 == along(points).1))
+        .min_by(|(a, _), (b, _)| {
             let off = |shape: &Shape| match shape {
                 Shape::LineSegment { points, .. } => (along(points).0 - centre).abs(),
                 _ => f32::INFINITY,
@@ -107,17 +117,47 @@ fn gridline_near(h: &Harness, centre: f32, upright: bool) -> (f32, f32) {
     pixels(if upright { middle.x } else { middle.y }, stroke.width, h.ctx.pixels_per_point())
 }
 
-/// A side of the outline as the renderer draws it: its pixels across its width.
+/// The device pixels across a band `width` points wide that the renderer draws and its clip lets
+/// show: the first, and the one past the last. None show when the second is not past the first.
+fn shown_pixels(h: &Harness, shape: &Shape, clip: Rect, width: f32, upright: bool) -> (f32, f32) {
+    let ppp = h.ctx.pixels_per_point();
+    let middle = rendered(h, shape).center();
+    let (first, past) = pixels(if upright { middle.x } else { middle.y }, width, ppp);
+    // The renderer cuts at the clip's edges rounded to whole pixels.
+    let (from, to) = if upright { (clip.left(), clip.right()) } else { (clip.top(), clip.bottom()) };
+    (first.max((from * ppp).round()), past.min((to * ppp).round()))
+}
+
+/// A side of the outline as it shows: its pixels across its width.
 fn side_pixels(h: &Harness, side: Rect, upright: bool) -> (f32, f32) {
     let green = Tokens::get(&h.ctx).sel_border;
     let near = |a: Rect, b: Rect| (a.min - b.min).length() < 0.01 && (a.max - b.max).length() < 0.01;
-    let shape = painted(h)
+    let (shape, clip) = painted(h)
         .into_iter()
-        .find(|shape| matches!(shape, Shape::Rect(r) if r.fill == green && near(r.rect, side)))
+        .find(|(shape, _)| matches!(shape, Shape::Rect(r) if r.fill == green && near(r.rect, side)))
         .unwrap_or_else(|| panic!("the side {side:?} is painted"));
-    let middle = rendered(h, shape).center();
-    let ppp = h.ctx.pixels_per_point();
-    if upright { pixels(middle.x, side.width(), ppp) } else { pixels(middle.y, side.height(), ppp) }
+    shown_pixels(h, shape, clip, if upright { side.width() } else { side.height() }, upright)
+}
+
+/// The side of the outline along edge `side` (left, top, right, bottom) of `at`, where the cells
+/// are on screen, as it shows: the green band painted along that edge nearest it, its pixels
+/// across its width.
+fn shown_side(h: &Harness, at: Rect, side: usize) -> (f32, f32) {
+    let green = Tokens::get(&h.ctx).sel_border;
+    let upright = side.is_multiple_of(2);
+    let edge = [at.left(), at.top(), at.right(), at.bottom()][side];
+    let off = |r: &Rect| ((if upright { r.center().x } else { r.center().y }) - edge).abs();
+    let (shape, clip, band) = painted(h)
+        .into_iter()
+        .filter_map(|(shape, clip)| match shape {
+            Shape::Rect(r) if r.fill == green => Some((shape, clip, r.rect)),
+            _ => None,
+        })
+        // Not the fill handle, a square in a corner.
+        .filter(|(_, _, r)| if upright { r.width() < 5.0 && r.height() >= at.height() } else { r.height() < 5.0 && r.width() >= at.width() })
+        .min_by(|a, b| off(&a.2).total_cmp(&off(&b.2)))
+        .unwrap_or_else(|| panic!("a band is painted along side {side} of {at:?}"));
+    shown_pixels(h, shape, clip, if upright { band.width() } else { band.height() }, upright)
 }
 
 #[test]
@@ -204,4 +244,22 @@ fn the_outline_goes_round_the_inside_of_the_cells() {
     assert_eq!((top.top(), top.bottom()), (t - 2.0, t));
     assert_eq!((right.left(), right.right()), (r - 1.0, r + 1.0));
     assert_eq!((bottom.top(), bottom.bottom()), (b - 1.0, b + 1.0));
+}
+
+#[test]
+fn a_cell_against_the_edge_of_its_pane_shows_every_side_of_its_outline() {
+    // A1's left and top edges are the pane's: its sides there would reach out of the pane, where
+    // the pane's clip hides them. So would the sides of a cell beside a freeze line, on either side.
+    let cases = [("A1", false, None), ("A1:B3", false, None), ("A1", true, None), ("B2", false, Some("B2")), ("A1", false, Some("B2"))];
+    for ppp in SCALES {
+        for (select, right_to_left, freeze) in cases {
+            let h = harness_frozen(ppp, select, right_to_left, freeze);
+            let at = geo(&h).mirror_rect(cells(&h, select));
+            let what = format!("{select} at {ppp} pixels a point, right to left {right_to_left}, frozen at {freeze:?}");
+            for side in 0..4 {
+                let (first, past) = shown_side(&h, at, side);
+                assert_eq!(past - first, (2.0 * ppp).round(), "{what}: side {side} shows {first}..{past}, the whole of it");
+            }
+        }
+    }
 }
