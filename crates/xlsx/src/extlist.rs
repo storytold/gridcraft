@@ -121,7 +121,12 @@ fn calc_features(ext: &El) -> Option<String> {
 /// binder-facing metadata that the model part only references.
 fn data_model(ext: &El) -> Option<String> {
     let model = ext.child("dataModel")?;
-    let attrs = |el: &El| -> String { el.attrs.iter().map(|(name, value)| format!(" {name}=\"{}\"", esc_attr(value))).collect() };
+    // Attribute names are stored without namespaces, so two source attributes can share a local
+    // name. Emit only the first of each name: repeating one would make the saved XML malformed.
+    let attrs = |el: &El| -> String {
+        let mut seen = std::collections::HashSet::new();
+        el.attrs.iter().filter(|(name, _)| seen.insert(name.clone())).map(|(name, value)| format!(" {name}=\"{}\"", esc_attr(value))).collect()
+    };
     let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel{}>", attrs(model));
     for (group, item) in [("modelTables", "modelTable"), ("modelRelationships", "modelRelationship")] {
         let Some(entries) = model.child(group) else { continue };

@@ -1108,6 +1108,12 @@ fn required_str<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<&'a str> {
     str_param(p, key).map(str::trim).filter(|value| !value.is_empty()).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
 }
 
+/// A required identifier parameter: blank input is refused, but surrounding spaces are kept so an
+/// existing measure named `" M "` is not confused with `M`.
+fn required_identifier<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<&'a str> {
+    str_param(p, key).filter(|value| !value.trim().is_empty()).ok_or_else(|| bad(cmd, format!("`{key}` is required")))
+}
+
 /// An optional string parameter; absent and JSON `null` both mean "none".
 fn optional_string(p: &Json, key: &str) -> Option<String> {
     p.get(key).and_then(Json::as_str).map(str::to_string)
@@ -1405,7 +1411,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
 /// refused while another measure's formula still references the old name.
 fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.updateMeasure";
-    let name = required_str(p, CMD, "name")?;
+    let name = required_identifier(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
     let old_name = model.measures[index].name.clone();
@@ -1453,7 +1459,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
 /// references it.
 fn delete_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.deleteMeasure";
-    let name = required_str(p, CMD, "name")?;
+    let name = required_identifier(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
     let stored = model.measures[index].name.clone();
