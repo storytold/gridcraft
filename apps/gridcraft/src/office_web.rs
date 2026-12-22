@@ -263,7 +263,8 @@ impl Host {
 
 /// Whether an allowed navigation is a new document (not the web view's initial load).
 fn new_document(initial: &std::cell::Cell<bool>, loaded: &str, url: &str) -> bool {
-    !(initial.replace(false) && url == loaded)
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    !(initial.replace(false) && same(url, loaded))
 }
 
 /// The web view's physical bounds for a pane rectangle at the window's effective scale.

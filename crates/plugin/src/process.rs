@@ -235,7 +235,7 @@ mod native {
                                 // flight: it belongs on the main loop, not in the active request's
                                 // reply inbox (protocol 1.1 calls stay). `host/message` belongs to
                                 // the request that is busy (a macro or event), which shows it.
-                                let anytime = method.is_some_and(|m| matches!(m, "host/log"));
+                                let anytime = method.is_some_and(|m| matches!(m, "host/log" | "host/functions/invalidate"));
                                 // Protocol 2: what the plugin says on its own goes to the app's
                                 // main loop; other `host/…` requests during an app request are
                                 // answered by that request.

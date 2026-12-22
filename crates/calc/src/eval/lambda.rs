@@ -60,7 +60,10 @@ impl<'h> Evaluator<'h> {
                     None => Tail::Done(err(CellError::Name)),
                 },
                 Ev::V(Value::Error(x)) => Tail::Done(err(x)),
-                _ => Tail::Done(err(CellError::Name)),
+                _ => match crate::external::get(name) {
+                    Some(f) => Tail::Done(self.external(name, f.as_ref(), args)),
+                    None => Tail::Done(err(CellError::Name)),
+                },
             },
             Expr::Invoke(callee, args) => match self.eval(callee) {
                 Ev::L(l) => self.tail_call(l, args),
