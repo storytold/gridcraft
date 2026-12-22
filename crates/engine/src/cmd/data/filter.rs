@@ -800,24 +800,20 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     }
 }
 
-/// The filters a sort of `body` can change: the sheet's AutoFilter, or, when the sheet has none (a
-/// reopened file keeps its criteria only on the tables), every filtered table with a header row.
-/// Every table is kept whatever rows the sort covers: a criteria formula can read the sorted cells
-/// from outside its table.
+/// The filters a sort of `body` can change: the sheet's AutoFilter and every filtered table with a
+/// header row. A sheet can hold both (a reopened file keeps its criteria on the tables), so a sort
+/// must consider each. Every table is kept whatever rows the sort covers: a criteria formula can
+/// read the sorted cells from outside its table.
 fn filter_targets(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
-    if let Some(af) = &sh.autofilter {
-        return vec![(af.range, af.criteria.clone())];
-    }
-    sh.tables
-        .iter()
-        .filter_map(|t| {
-            let data = t.data_range()?;
-            if !t.header_row || t.filter.is_empty() {
-                return None;
-            }
-            Some((RangeRef::new(t.range.start, CellRef::new(data.end.row, t.range.end.col)), t.filter.clone()))
-        })
-        .collect()
+    let sheet_filter = sh.autofilter.iter().map(|af| (af.range, af.criteria.clone()));
+    let tables = sh.tables.iter().filter_map(|t| {
+        let data = t.data_range()?;
+        if !t.header_row || t.filter.is_empty() {
+            return None;
+        }
+        Some((RangeRef::new(t.range.start, CellRef::new(data.end.row, t.range.end.col)), t.filter.clone()))
+    });
+    sheet_filter.chain(tables).collect()
 }
 
 /// Whether a criterion reads cell values, so a formula it reads can change its result. Colour
@@ -882,11 +878,29 @@ pub(crate) fn sort_changes_filter(wb: &Workbook, sheet: usize, body: RangeRef) -
     filter_targets(sh).iter().any(|(range, criteria)| sort_changes_criteria(wb, sheet, *range, criteria, body))
 }
 
+/// The rows the sheet's active filters hide as `wb` stands. A sort takes this before it moves cells,
+/// so the refresh can tell a row a filter hid from one the user hid by hand: hidden flags stay with
+/// their row positions across a sort.
+pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collections::HashSet<u32> {
+    let mut hidden = std::collections::HashSet::new();
+    let Some(sh) = wb.sheet(sheet) else { return hidden };
+    for (range, criteria) in collect_sheet_filters(sh) {
+        let prepared = PreparedFilter::new(wb, sh, range, &criteria);
+        hidden.extend((prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|row| !prepared.row_passes(wb, sh, *row, false)));
+    }
+    hidden
+}
+
 /// Reapply the filters a sort of `body` changed, once the sort's formulas have recalculated, so the
 /// criteria read are the post-sort results. A row stays hidden while any active filter on the sheet
-/// excludes it, so reapplying one table never reveals a row another table hides.
-pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef) {
+/// excludes it, so reapplying one table never reveals a row another table hides. `filter_hidden_before`
+/// is `rows_hidden_by_filters` taken before the sort: a row hidden by hand, that no filter hid, stays
+/// hidden. A sheet that does not allow Use AutoFilter keeps its rows as they were.
+pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef, filter_hidden_before: &std::collections::HashSet<u32>) {
     let Some(sh) = wb.sheet(sheet) else { return };
+    if sh.protection.as_ref().is_some_and(|p| !p.autofilter) {
+        return;
+    }
     let affected: Vec<RangeRef> = filter_targets(sh)
         .into_iter()
         .filter(|(range, criteria)| sort_changes_criteria(wb, sheet, *range, criteria, body))
@@ -900,7 +914,10 @@ pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef
     let mut hide: Vec<(u32, bool)> = Vec::new();
     for range in &affected {
         for row in range.start.row.saturating_add(1)..=range.end.row {
-            hide.push((row, prepared.iter().any(|p| !p.row_passes(wb, sh, row, false))));
+            // Hidden flags are per row and a sort never moves them, so a flag that no filter set
+            // before the sort is the user's, and the refresh keeps it.
+            let by_hand = sh.is_row_hidden(row) && !filter_hidden_before.contains(&row);
+            hide.push((row, by_hand || prepared.iter().any(|p| !p.row_passes(wb, sh, row, false))));
         }
     }
     let Some(shm) = wb.sheet_mut(sheet) else { return };

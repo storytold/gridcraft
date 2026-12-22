@@ -399,8 +399,9 @@ pub struct Ctx<'a> {
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
-    /// Sorts (sheet, sorted body) whose filter must reapply after formulas recalculate.
-    pub filter_resorts: Vec<(usize, RangeRef)>,
+    /// Sorts (sheet, sorted body, rows the filters hid before the sort) whose filter must reapply
+    /// after formulas recalculate.
+    pub filter_resorts: Vec<(usize, RangeRef, std::collections::HashSet<u32>)>,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -485,8 +486,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         name_readers::recalc_after_name_changes(&mut d.calc, &mut wb, &d.wb, seeds);
     }
     if !filter_resorts.is_empty() {
-        for (si, body) in filter_resorts {
-            data::reapply_after_sort(&mut wb, si, body);
+        for (si, body, hidden_before) in filter_resorts {
+            data::reapply_after_sort(&mut wb, si, body, &hidden_before);
         }
         // Hiding or showing rows changes SUBTOTAL and AGGREGATE results, which the recalculation
         // above read before the filter moved.

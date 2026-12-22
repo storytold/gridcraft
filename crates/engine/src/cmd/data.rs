@@ -27,7 +27,8 @@ pub use filter::{
     FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_selection, filter_values,
 };
 pub(crate) use filter::{
-    apply_filter, grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, slicer_identity_token, slicer_tile_text, sort_changes_filter,
+    apply_filter, grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, rows_hidden_by_filters, slicer_identity_token, slicer_tile_text,
+    sort_changes_filter,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
