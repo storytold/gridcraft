@@ -450,8 +450,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     } else if !changed.is_empty() {
         d.calc.cells_changed(&mut wb, &changed);
     }
-    for (si, body) in filter_resorts {
-        data::reapply_after_sort(&mut wb, si, body);
+    if !filter_resorts.is_empty() {
+        for (si, body) in filter_resorts {
+            data::reapply_after_sort(&mut wb, si, body);
+        }
+        // Hiding or showing rows changes SUBTOTAL and AGGREGATE results, which the recalculation
+        // above read before the filter moved.
+        d.calc.recalc_all(&mut wb);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
