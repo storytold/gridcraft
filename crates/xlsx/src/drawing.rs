@@ -344,7 +344,9 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     // Another application that changes the text or the outline of the rectangle can leave the
     // extension on it; the shape is then what it shows, not the icon it was.
     let rectangle = kind == ShapeKind::Rectangle && prst == "rect" && sp.child("custGeom").is_none();
-    let kind = if rectangle && icon_name(obj) == Some(text.as_str()) { ShapeKind::Icon } else { kind };
+    // `body_text` leaves out line breaks and fields, which the rectangle shows as well.
+    let runs_only = tb.is_none_or(|tb| tb.kids("p").flat_map(|p| &p.children).all(|x| matches!(x.name.as_str(), "pPr" | "r" | "endParaRPr")));
+    let kind = if rectangle && runs_only && icon_name(obj) == Some(text.as_str()) { ShapeKind::Icon } else { kind };
     let mut format = read_text_format(obj.child("txBody"));
     format.no_fill = sp.child("noFill").is_some();
     format.no_line = outline.no_line;

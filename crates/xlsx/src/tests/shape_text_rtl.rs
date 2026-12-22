@@ -196,6 +196,12 @@ fn an_icon_reopens_as_an_icon_unless_it_was_changed_elsewhere() {
         read_drawing(&saved.replace(from, to)).sheet(0).unwrap().shapes.iter().map(|s| (s.kind, s.text.clone())).collect::<Vec<_>>()
     };
     assert_eq!(changed("<a:t>line chart</a:t>", "<a:t>Sales</a:t>"), vec![(ShapeKind::Rectangle, "Sales".to_string()); 2]);
+    // The name may be split into runs, but not by a line break, and nothing may follow it.
+    let split = |between: &str| changed("<a:t>line chart</a:t>", &format!("<a:t>line </a:t></a:r>{between}<a:r><a:t>chart</a:t>"));
+    assert_eq!(split("").iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), [ShapeKind::Icon, ShapeKind::Rectangle]);
+    assert_eq!(split("<a:br/>")[0].0, ShapeKind::Rectangle);
+    let field = r#"<a:t>line chart</a:t></a:r><a:fld id="{0}" type="slidenum"><a:t>1</a:t></a:fld><a:r><a:t/>"#;
+    assert_eq!(changed("<a:t>line chart</a:t>", field)[0].0, ShapeKind::Rectangle);
     assert_eq!(changed(r#"prst="rect""#, r#"prst="ellipse""#), vec![(ShapeKind::Ellipse, "line chart".to_string()); 2]);
     let preset = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
     let freeform = "<a:custGeom><a:pathLst/></a:custGeom>";
