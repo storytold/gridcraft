@@ -223,6 +223,12 @@ pub fn run(app: &mut SheetApp) {
         app.office_scripts.status = Some(Status::failed("Write or select a script first."));
         return;
     }
+    // A pending cell edit is part of what the person sees: settle it before the script reads
+    // the workbook, or a script would run against the pre-edit value.
+    if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
+        app.office_scripts.status = Some(Status::failed("Finish the cell edit first."));
+        return;
+    }
     let code = app.office_scripts.code.clone();
     match app.run("script.run", json!({"code": code})) {
         Ok(result) => {

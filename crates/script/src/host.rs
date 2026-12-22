@@ -20,6 +20,8 @@ pub struct RunReport {
     pub calls: usize,
     /// `console.log` lines, oldest first, already bounded by [`Limits::max_output_bytes`].
     pub output: Vec<String>,
+    /// Bridge refusals the script saw, so a caught error still leaves a diagnostic in the run.
+    pub refusals: Vec<String>,
 }
 
 /// The bounds on one run. Every one of them is a hard stop: a script that reaches one fails and

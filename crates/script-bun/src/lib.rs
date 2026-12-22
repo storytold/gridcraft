@@ -241,8 +241,12 @@ fn pump(mut reader: impl BufRead, stdin: &mut impl Write, exec: &mut dyn BridgeE
         } else {
             match exec.execute(&call) {
                 Ok(value) => gridcraft_script::Response::ok(request.id, value),
-                // The runtime throws this at the call's line; a script may catch it.
-                Err(error) => gridcraft_script::Response::failed(request.id, error),
+                // The runtime throws this at the call's line; a script may catch it, but the
+                // refusal stays in the run report so a caught error is still visible.
+                Err(error) => {
+                    report.refusals.push(format!("{}: {}", call.method, error));
+                    gridcraft_script::Response::failed(request.id, error)
+                }
             }
         };
         let line = reply.to_line();
