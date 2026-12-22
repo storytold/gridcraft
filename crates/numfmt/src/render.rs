@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::DateSystem;
-use gridcraft_core::date::{datetime_from_serial, max_serial};
+use gridcraft_core::date::{datetime_from_serial, datetime_from_serial_signed, max_serial};
 
 use crate::calendar::Calendar;
 use crate::decimal::{decimal_digits, fixed, fixed_from_digits};
@@ -120,7 +120,7 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
     {
         return None;
     }
-    let dt = if sec.needs_date { datetime_from_serial(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
+    let dt = if sec.needs_date { datetime_from_serial_signed(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
     let ampm = sec.ampm;
     let hour = ms / 3_600_000;
     let minute = (ms / 60_000) % 60;

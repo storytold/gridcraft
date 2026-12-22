@@ -543,8 +543,13 @@ fn estimated_nodes(spec: &ModelPivotSpec) -> (usize, usize) {
     let values_structural = spec.values.len().saturating_mul(4).saturating_add(64);
     let table_nodes =
         table_items.saturating_add(table_tuples).saturating_add(structural).saturating_add(axis_structural).saturating_add(values_structural);
-    let cache_nodes =
-        cache_items.saturating_add(structural).saturating_add(axis_structural).saturating_add(64).saturating_add(spec.tables.len().saturating_mul(8));
+    let relationship_nodes = spec.relationships.len().saturating_mul(2).saturating_add(spec.tables.len());
+    let cache_nodes = cache_items
+        .saturating_add(relationship_nodes)
+        .saturating_add(structural)
+        .saturating_add(axis_structural)
+        .saturating_add(64)
+        .saturating_add(spec.tables.len().saturating_mul(8));
     (table_nodes, cache_nodes)
 }
 
