@@ -347,6 +347,7 @@ fn has_main(body: &str) -> bool {
                         for_paren = Some(paren_depth);
                     }
                     for_pending = false;
+                    word.clear();
                     paren_depth += 1;
                 } else if c == ')' {
                     if for_paren == Some(paren_depth.saturating_sub(1)) {
@@ -381,17 +382,17 @@ fn has_main(body: &str) -> bool {
             }
         }
     }
-    let top_level = |i: usize| {
-        let mut depth = 0i32;
-        for c in compact[..i].chars() {
-            match c {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
+    let mut depth_at = vec![0i32; compact.len() + 1];
+    let mut depth = 0i32;
+    for (i, c) in compact.bytes().enumerate() {
+        match c {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
         }
-        depth == 0
-    };
+        depth_at[i + 1] = depth;
+    }
+    let top_level = |i: usize| depth_at.get(i).copied().unwrap_or(depth) == 0;
     let token = |needle: &str| {
         compact.match_indices(needle).any(|(i, _)| {
             top_level(i)

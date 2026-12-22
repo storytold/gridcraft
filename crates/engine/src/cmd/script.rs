@@ -312,7 +312,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         s.script_recording_confined = false;
         s.script_recording_end = None;
         s.script_recording_doc = None;
-        s.script_recording_doc = None;
+        s.script_recording_pending = None;
         return Ok(json!({"recording": false, "discarded": true}));
     }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
@@ -330,6 +330,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             s.script_recording_confined = is_confined();
             s.script_recording_end = None;
             s.script_recording_doc = None;
+            s.script_recording_pending = None;
             s.script_recording_doc = s.doc().ok().map(|d| d.uid);
         }
         return Ok(json!({"recording": true}));
@@ -419,7 +420,10 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let base = str_param(p, "name").unwrap_or("Recorded Script");
     let mut base = base.to_string();
     let saved = loop {
-        let name = store.free_name(&base).map_err(|e| store_error("script.record", e))?;
+        let name = store.free_name(&base).map_err(|e| {
+            s.script_recording_pending = Some(steps.clone());
+            store_error("script.record", e)
+        })?;
         match store.save_checked(&name, &recording.code, Some("")) {
             Ok(saved) => break saved,
             // Another process took the name between the lookup and the save: pick the next
@@ -991,6 +995,9 @@ fn export(s: &mut Session, p: &Json) -> Result<Json> {
         None => gridcraft_script::OstsFile::for_script(&record.name, &record.code),
     };
     let text = file.without_record().to_json();
+    if text.len() > gridcraft_script::osts::MAX_OSTS_BYTES {
+        return Err(bad("script.export", "the exported script would be too large"));
+    }
     // The parent is made and the file written through the retained write root: validation,
     // temporary-file creation and rename all happen relative to the pinned directory, so a
     // folder swapped for an escaping symlink after the check is never followed.
