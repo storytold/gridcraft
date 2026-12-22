@@ -443,17 +443,19 @@ fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
 /// Whether an OS/2 table of `version` with this `fsType` allows embedding a subset of the face's
 /// outlines, which is what the Type3 fonts here are. Restricted-licence faces can't be embedded at
 /// all; faces marked "no subsetting" or "bitmap embedding only" can't be embedded as outline
-/// subsets; those two flags exist from version 2, and versions 0 and 1 ignore bits 4–15. From
-/// version 3 the usage permission (bits 0–3) must be exactly one value, and any other combination
-/// is refused; in versions 0–2 several may be set and the least restrictive applies, as the
-/// OpenType specification says. Bit 0 is reserved and grants nothing.
+/// subsets. The OpenType specification defines those two flags from version 2 and has readers ignore
+/// them before that; this writer refuses such a face on any version, because the flags state what
+/// the font's maker wants and another face or a warning can take its place. From version 3 the
+/// usage permission (bits 0–3) must be exactly one value, and any other combination is refused; in
+/// versions 0–2 several may be set and the least restrictive applies, as the specification says.
+/// Bit 0 is reserved and grants nothing.
 fn outline_subset_allowed(version: u16, fs_type: u16) -> bool {
     const RESTRICTED: u16 = 0x0002;
     const PREVIEW_AND_PRINT: u16 = 0x0004;
     const EDITABLE: u16 = 0x0008;
     const NO_SUBSETTING: u16 = 0x0100;
     const BITMAP_ONLY: u16 = 0x0200;
-    if version >= 2 && fs_type & (NO_SUBSETTING | BITMAP_ONLY) != 0 {
+    if fs_type & (NO_SUBSETTING | BITMAP_ONLY) != 0 {
         return false;
     }
     let usage = fs_type & 0x000f;
@@ -1091,10 +1093,11 @@ mod tests {
         ] {
             assert_eq!(super::outline_subset_allowed(1, fs_type), allowed, "version 1, {fs_type:#06x}: {what}");
         }
-        // The subsetting and bitmap flags exist from version 2; versions 0 and 1 ignore bits 4–15.
-        for fs_type in [0x0108, 0x0204] {
-            assert!(super::outline_subset_allowed(1, fs_type), "version 1 ignores {fs_type:#06x}'s high bits");
-            assert!(!super::outline_subset_allowed(2, fs_type), "version 2 honours {fs_type:#06x}'s high bits");
+        // The subsetting and bitmap flags refuse a face on every version, older tables included.
+        for version in 0..=5 {
+            for fs_type in [0x0100, 0x0108, 0x0200, 0x0204] {
+                assert!(!super::outline_subset_allowed(version, fs_type), "version {version}, {fs_type:#06x}");
+            }
         }
     }
 
