@@ -22,7 +22,8 @@ use gridcraft_pdf::{Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirectio
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, split_sheet, str_param, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, list_param, split_sheet, str_param, target_sheet,
+    u32_param,
 };
 
 mod draw;
@@ -402,7 +403,7 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::String(t)) => Some(Some(RangeRef::parse(split_sheet(t).1).ok_or_else(|| bad(CMD, format!("`printArea` is not a range: `{t}`")))?)),
         Some(_) => return Err(bad(CMD, "`printArea` must be a range like \"A1:F50\"")),
     };
-    let row_breaks: Option<Vec<u32>> = p.get("rowBreaks").and_then(Json::as_array).map(|a| {
+    let row_breaks: Option<Vec<u32>> = list_param(p, CMD, "rowBreaks")?.map(|a| {
         let mut v: Vec<u32> = a
             .iter()
             .filter_map(|x| x.as_u64().or_else(|| x.as_str().and_then(|t| t.trim().parse().ok())))
@@ -414,7 +415,7 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
         v.dedup();
         v
     });
-    let col_breaks: Option<Vec<u32>> = p.get("colBreaks").and_then(Json::as_array).map(|a| {
+    let col_breaks: Option<Vec<u32>> = list_param(p, CMD, "colBreaks")?.map(|a| {
         let mut v: Vec<u32> = a
             .iter()
             .filter_map(|x| match x {

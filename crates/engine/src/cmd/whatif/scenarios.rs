@@ -1,6 +1,6 @@
 use super::{
     Cell, CellRef, DefinedName, Deserialize, EngineError, HashMap, Json, Result, Serialize, Session, Sheet, StyleId, Trial, Value, Workbook, bad,
-    bool_param, cell_list, edit, json, json_value, str_param, value_json,
+    bool_param, cell_list, edit, json, json_value, list_param, str_param, value_json,
 };
 
 // ---------------------------------------------------------------- scenarios
@@ -110,7 +110,7 @@ pub(super) fn scenario_add(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, "no changing cells"));
     }
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
-    let values: Vec<Json> = match p.get("values").and_then(Json::as_array) {
+    let values: Vec<Json> = match list_param(p, CMD, "values")? {
         Some(a) => {
             if a.len() != cells.len() {
                 return Err(bad(CMD, format!("{} values for {} changing cells", a.len(), cells.len())));

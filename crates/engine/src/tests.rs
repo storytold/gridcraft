@@ -3351,6 +3351,47 @@ fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
     assert_eq!(report(&s), std::array::from_fn(|_| Value::Error(gridcraft_core::CellError::Ref)));
 }
 
+/// A parameter that takes an array is refused when it holds something else. Passed over, it took a
+/// column's filter away or left duplicates in, with a report of success (#5860).
+#[test]
+fn an_array_parameter_takes_nothing_else() {
+    let mut s = s();
+    for (command, params) in [
+        ("range.setValues", json!({"range": "A1", "values": [["Name", "Qty"], ["a", 3], ["b", 1], ["a", 2]]})),
+        ("insert.chart", json!({"range": "A1:B4"})),
+        ("data.filter", json!({"range": "A1:B4"})),
+        ("data.filterBy", json!({"column": "A", "values": ["a"]})),
+    ] {
+        s.execute(command, params).unwrap();
+    }
+    let before = s.doc().unwrap().wb.clone();
+    for (command, key, mut params) in [
+        ("data.sort", "keys", json!({"range": "A1:B4"})),
+        ("data.removeDuplicates", "columns", json!({"range": "A1:B4"})),
+        ("data.subtotal", "columns", json!({"range": "A1:B4"})),
+        ("data.filterBy", "values", json!({"column": "A"})),
+        ("data.textToColumns", "delimiters", json!({"range": "A2:A4"})),
+        ("data.textToColumns", "fixedWidths", json!({"range": "A2:A4"})),
+        ("data.scenarioAdd", "values", json!({"name": "Low", "changing": "B2"})),
+        ("insert.pivotTable", "rows", json!({"source": "A1:B4", "destination": "Sheet1!F1"})),
+        ("insert.pivotTable", "values", json!({"source": "A1:B4", "destination": "Sheet1!F1"})),
+        ("pageLayout.pageSetup", "rowBreaks", json!({})),
+        ("pageLayout.pageSetup", "colBreaks", json!({})),
+        ("pageLayout.theme", "colors", json!({})),
+        ("chart.changeColors", "colors", json!({})),
+        ("chart.selectData", "removeSeries", json!({"range": "A1:B4"})),
+    ] {
+        params[key] = json!({"column": "B"});
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.ends_with(&format!("`{key}` must be an array")), "{command}: {error}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().wb));
+    // Not given and null are the same, and one PivotTable field can go without the brackets.
+    s.execute("data.removeDuplicates", json!({"range": "A1:B4", "columns": null})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "A1:B4", "destination": "Sheet1!F1", "rows": "Name"})).unwrap();
+    assert_eq!(v(&s, "F2"), "a".into());
+}
+
 #[test]
 fn structured_refs_to_columns_with_edge_spaces() {
     let mut s = s();

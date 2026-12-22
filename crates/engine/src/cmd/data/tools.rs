@@ -1,6 +1,6 @@
 use super::{
     Cell, CellRef, EngineError, Json, RangeRef, Result, Session, bad, bool_param, cell_param_on, col_param, data_target, edit, guess_header, json,
-    ok, str_param, target_range, target_sheet,
+    list_param, ok, str_param, target_range, target_sheet,
 };
 
 // ---------------------------------------------------------------- tools
@@ -16,9 +16,7 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     // columns compared a million blank rows and reported them as removed duplicates).
     let r = sh.used_range().and_then(|u| r.intersection(&u)).unwrap_or(RangeRef::cell(r.start));
     let header = bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r));
-    let cols: Vec<u32> = p
-        .get("columns")
-        .and_then(Json::as_array)
+    let cols: Vec<u32> = list_param(p, "data.removeDuplicates", "columns")?
         .map(|a| a.iter().filter_map(|c| col_param(Some(c), r.start.col)).collect())
         .unwrap_or_else(|| (r.start.col..=r.end.col).collect());
     // With no column to compare, every row key is empty: the first row would survive and every
@@ -115,16 +113,14 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let r = target_range(s, p)?;
     let sheet = target_sheet(s, p)?;
-    let mut delims: Vec<char> = p
-        .get("delimiters")
-        .and_then(Json::as_array)
+    let mut delims: Vec<char> = list_param(p, "data.textToColumns", "delimiters")?
         .map(|a| a.iter().filter_map(|d| d.as_str().and_then(|x| x.chars().next())).collect())
         .unwrap_or_else(|| vec!['\t']);
     if let Some(o) = str_param(p, "other").and_then(|o| o.chars().next()) {
         delims.push(o);
     }
     let fixed: Option<Vec<usize>> =
-        p.get("fixedWidths").and_then(Json::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as usize)).collect());
+        list_param(p, "data.textToColumns", "fixedWidths")?.map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as usize)).collect());
     let consecutive = bool_param(p, "treatConsecutive").unwrap_or(false);
     let quote = str_param(p, "textQualifier").and_then(|q| q.chars().next()).unwrap_or('"');
     let dest = cell_param_on(s, p, "destination", sheet)?.unwrap_or(r.start);

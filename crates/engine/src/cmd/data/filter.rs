@@ -1,7 +1,7 @@
 use super::sort::sort_key;
 use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
-    data_target, edit, json,
+    data_target, edit, json, list_param,
 };
 use std::collections::HashMap;
 
@@ -175,7 +175,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let off = col - af.range.start.col;
     let crit = if bool_param(p, "clear").unwrap_or(false) {
         None
-    } else if let Some(vals) = p.get("values").and_then(Json::as_array) {
+    } else if let Some(vals) = list_param(p, "data.filterBy", "values")? {
         let mut values: Vec<String> = vals.iter().map(crate::cmd::edit::json_to_input).collect();
         let identities: Vec<String> = p
             .get("identities")
