@@ -700,6 +700,7 @@ fn is_constant_expr(expr: &BoundExpr) -> bool {
         BoundExpr::Literal(_) => true,
         BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
         BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
+        BoundExpr::Call { args, .. } => !args.is_empty() && args.iter().all(is_constant_expr),
         _ => false,
     }
 }
@@ -894,6 +895,9 @@ fn current_row_index(
             wanted.push((column, value));
         }
         for expr in partition {
+            if is_constant_expr(expr) {
+                continue;
+            }
             let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
             if partition_table != relation_table {
                 return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
