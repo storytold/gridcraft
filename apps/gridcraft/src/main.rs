@@ -76,6 +76,10 @@ impl eframe::App for App {
             windows.logic(app, ctx);
             app.close_path(ctx);
         });
+        // Hidden windows still get logic ticks: keep the add-in web views and queued eval
+        // scripts serviced without requiring a UI pass.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        office_web::flush(_frame, ctx);
     }
     /// Forwards raw input to the shared app, then opens every non-empty dropped file path as a workbook.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {

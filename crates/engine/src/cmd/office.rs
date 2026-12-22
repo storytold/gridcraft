@@ -290,7 +290,7 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
         d.undo.truncate(*undo_len);
     }
     if failure.is_some()
-        && let Some((uid, mut wb, sel, selections, undo_len, redo, active)) = before
+        && let Some((uid, wb, sel, selections, undo_len, redo, active)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);

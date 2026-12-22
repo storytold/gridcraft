@@ -234,18 +234,25 @@ fn two_and_three_people_chatting_at_once_converge() {
     // Bob edits and deletes his own; Ann's copy follows; Bob can't touch Ann's.
     let bobs = msgs.iter().find(|m| m.text.as_deref() == Some("1:1")).unwrap().id.clone();
     let anns = msgs.iter().find(|m| m.text.as_deref() == Some("0:0")).unwrap().id.clone();
+    drop(msgs);
+    // A fresh receiver starts clean; only the following remote edit may dirty it.
+    let mut watcher = Session::new();
+    watcher.collab_join_in_memory(json!({"room": "chat-room", "mode": "join", "user": user("u-8", "Watcher", "#7A5AF8")})).unwrap();
+    r.people.push(watcher);
+    r.exchange();
+    assert!(!r.people[3].doc().unwrap().is_dirty(), "a fresh receiver starts clean");
     r.people[1].execute("chat.edit", json!({"id": bobs, "text": "1:1 (better)"})).unwrap();
     assert!(r.people[1].execute("chat.delete", json!({"id": anns})).is_err());
     r.exchange();
     assert!(r.texts(0).contains(&"1:1 (better)".to_string()));
-    assert!(r.people[0].doc().unwrap().is_dirty(), "others' messages mark the workbook modified");
+    assert!(r.people[3].doc().unwrap().is_dirty(), "others' messages mark a clean workbook modified");
     // A newcomer gets the room's chat.
     let mut d = Session::new();
     d.collab_join_in_memory(json!({"room": "chat-room", "mode": "join", "user": user("u-9", "Dee", "#9B4FD0")})).unwrap();
     r.people.push(d);
-    r.deliver(3, vec![json!({"jsonrpc": "2.0", "method": "collab/status", "params": {"room": "chat-room", "state": "online"}})]);
+    r.deliver(4, vec![json!({"jsonrpc": "2.0", "method": "collab/status", "params": {"room": "chat-room", "state": "online"}})]);
     r.exchange();
-    assert_eq!(r.texts(3), r.texts(0));
+    assert_eq!(r.texts(4), r.texts(0));
     // Undo in a session is per person and leaves the chat alone.
     r.people[0].execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
     r.people[0].execute("chat.send", json!({"text": "after x"})).unwrap();
