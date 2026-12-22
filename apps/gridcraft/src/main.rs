@@ -57,6 +57,11 @@ struct App {
     nightly: nightly_session::Shared,
     /// Whether this window already told the user the previous session did not finish.
     nightly_notice_shown: bool,
+    /// Tracks macOS app activation state for Dock reactivation (#5580). When the user closes
+    /// the last window, the app keeps running windowless. Clicking the Dock icon activates the
+    /// app; this field detects the inactive→active transition and restores the window.
+    #[cfg(target_os = "macos")]
+    was_active: bool,
 }
 
 impl eframe::App for App {
@@ -70,6 +75,15 @@ impl eframe::App for App {
                 m.poll(&mut self.app, ctx, self.windows.focused_viewport());
             }
             apple_events::poll(&self.apple_events, &mut self.app, ctx);
+            // macOS Dock reactivation (#5580): when the user closes the last window, the app
+            // keeps running windowless. Clicking the Dock icon makes the app active again; detect
+            // the inactive→active transition and restore the window with a new workbook.
+            let is_active = apple_events::is_app_active();
+            if is_active && !self.was_active && self.windows.is_root_hidden() {
+                self.windows.restore_after_reactivation(&mut self.app);
+                apple_events::bring_app_forward();
+            }
+            self.was_active = is_active;
         }
         // While input an agent sent is being applied, the passes run with the agent folders.
         let windows = &mut self.windows;
@@ -763,6 +777,8 @@ fn main() -> eframe::Result<()> {
                     apple_events: apple_events.connect(&cc.egui_ctx),
                     nightly: session_watch.clone(),
                     nightly_notice_shown,
+                    #[cfg(target_os = "macos")]
+                    was_active: true,
                 }))
             }),
         )
