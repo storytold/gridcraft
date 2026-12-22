@@ -1272,6 +1272,26 @@ fn sorting_elsewhere_keeps_rows_hidden_by_hand_in_filter() {
     assert_eq!(hidden, vec![2, 3, 4]);
 }
 
+/// Sorting only the Amount cells of a filtered table leaves the criteria column (Group) in place,
+/// so no row changes its match. A row hidden by hand that still matches must stay hidden.
+#[test]
+fn sorting_amount_cells_keeps_rows_hidden_by_hand_in_filter() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "Keep", 30], ["R02", "Hide", 10], ["R03", "Keep", 20], ["R04", "Hide", 40], ["R05", "Keep", 5]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+
+    s.execute("data.sort", json!({"range": "C2:C6", "header": false, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let hidden: Vec<u32> = sh.rows.iter().filter(|(_, row)| row.hidden).map(|(row, _)| *row).collect();
+    // Rows are 0-based: the filter hides rows 2 and 4 (Excel 3 and 5), and the row hidden by hand
+    // is row 1 (Excel 2), which matches Keep. All three stay hidden.
+    assert_eq!(hidden, vec![1, 2, 4]);
+}
+
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
 /// Excel (#1419); rows hidden by hand are cleared with the rest.
 #[test]
