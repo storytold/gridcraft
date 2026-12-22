@@ -272,7 +272,6 @@ fn has_main(body: &str) -> bool {
     let mut paren_depth = 0usize;
     let mut for_paren: Option<usize> = None;
     let mut for_pending = false;
-    let mut last_word = String::new();
     let mut after_regex = false;
     let mut word_after_equals = false;
     while let Some(c) = chars.next() {
@@ -380,9 +379,6 @@ fn has_main(body: &str) -> bool {
                         if word == "for" {
                             for_pending = true;
                         }
-                        if !word.is_empty() {
-                            last_word = word.clone();
-                        }
                         word.clear();
                         word_property = false;
                     }
@@ -404,14 +400,17 @@ fn has_main(body: &str) -> bool {
         depth_at[i + 1] = depth;
     }
     let top_level = |i: usize| depth_at.get(i).copied().unwrap_or(depth) == 0;
-    let token = |needle: &str| {
+    let token = |needle: &str, allow_digit: bool| {
         compact.match_indices(needle).any(|(i, _)| {
             top_level(i)
                 && (compact[..i].ends_with("async")
-                    || compact[..i].chars().next_back().is_none_or(|c| c.is_ascii_digit() || !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))))
+                    || compact[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| (allow_digit && c.is_ascii_digit()) || !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))))
         })
     };
-    token("functionmain(") || token("main=(") || token("main=function")
+    token("functionmain(", true) || token("main=(", false) || token("main=function", false)
 }
 
 /// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
@@ -524,6 +523,7 @@ mod tests {
         assert!(!has_main("const helper = () => { function main() {} };"));
         assert!(has_main("async function main(workbook) {}"));
         assert!(has_main("const x = 1\nfunction main() {}"));
+        assert!(!has_main("const sub1main = function () {};"));
     }
 
     #[test]
