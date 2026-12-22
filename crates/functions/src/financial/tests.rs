@@ -530,6 +530,16 @@ fn yieldmat_zero_30_360_days_is_zero() {
     is_err(ev("YIELDMAT", vec![d(2025, 1, 30), d(2025, 1, 30), d(2025, 1, 29), n(0.05), n(100.0), n(4.0)]), CellError::Num);
 }
 
+/// Settling on the 31st, a direct 30/360 count to maturity the next day is 1, but both dates are
+/// 2 days after the issue on the 29th, so no days are left and the yield is 0 at any price (#5719).
+#[test]
+fn yieldmat_settling_on_the_31st_has_no_days_left_to_the_1st() {
+    for price in [100.0, 95.0] {
+        let y = ev("YIELDMAT", vec![d(2025, 1, 31), d(2025, 2, 1), d(2025, 1, 29), n(0.05), n(price), n(0.0)]);
+        close_tol(y, 0.0, 0.0);
+    }
+}
+
 /// #4076: Excel solves YIELD and ODDFYIELD with Newton's method. Where a step lands at or next to
 /// a yield of -frequency, Excel returns #NUM! even though a negative root exists. Nearby negative
 /// and positive yields still solve (values observed in Excel 16.0, as reported in the issue).
