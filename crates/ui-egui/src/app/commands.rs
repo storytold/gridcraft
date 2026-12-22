@@ -19,7 +19,9 @@ impl SheetApp {
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
         // A window's Office Scripts draft lives only in that window's pane: closing it without a
         // save or a Discard would lose the work (File › Close and quitting pass `force`).
-        if id == "file.open" && self.has_script_draft() {
+        // Only opening into a single blank document can replace the window that holds a draft;
+        // with two documents open the window swap keeps the draft's window alive.
+        if id == "file.open" && self.session.documents().len() <= 1 && self.has_script_draft() {
             if let Some(window) = self.parked_window_with_script_draft() {
                 self.show_script_draft_window(window);
             }
