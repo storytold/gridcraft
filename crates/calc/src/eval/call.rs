@@ -380,6 +380,19 @@ impl<'h> Evaluator<'h> {
             {
                 criteria = Some(*area);
             }
+            // A stack takes each area of a reference (one per sheet for `First:Last!A1:B9`) as a block.
+            if matches!(spec.name, "VSTACK" | "HSTACK")
+                && let Ev::R(areas) = &ev
+                && areas.len() > 1
+            {
+                let blocks: Vec<Arg> = areas.iter().map(|area| self.block(area)).collect();
+                // The areas are one argument, however many there are.
+                for blocks in blocks.chunks(255) {
+                    let value = gridcraft_functions::call(spec, blocks, &mut FnCtx { ev: self, criteria: None, lambda: None });
+                    evaluated.push(Arg { value, from_ref: false, blank_value: false });
+                }
+                continue;
+            }
             if resizes_sum_range(name, args.len()) {
                 if i == 0 {
                     criteria_shape = ev_shape(&ev);
@@ -424,6 +437,14 @@ impl<'h> Evaluator<'h> {
             return err(CellError::Calc);
         }
         Ev::V(v)
+    }
+
+    /// One area as an array argument. A single cell is one too, so an error in it is a value of the
+    /// array; an error in place of an array means the area could not be read.
+    fn block(&mut self, area: &Area) -> Arg {
+        let value = self.area_value(area);
+        let value = if area.range.is_single() { Value::from(Array::scalar(value)) } else { value };
+        Arg { value, from_ref: false, blank_value: false }
     }
 
     /// Performs aggregation operations without copying its ranges: blocks are folded over the stored
