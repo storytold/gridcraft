@@ -226,6 +226,9 @@ pub fn run(app: &mut SheetApp) {
     // A pending cell edit is part of what the person sees: settle it before the script reads
     // the workbook, or a script would run against the pre-edit value.
     if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
+        app.office_scripts.calls = 0;
+        app.office_scripts.output.clear();
+        app.office_scripts.error_line = None;
         app.office_scripts.status = Some(Status::failed("Finish the cell edit first."));
         return;
     }

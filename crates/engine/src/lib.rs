@@ -566,6 +566,8 @@ pub struct Session {
     pub(crate) script_recording_doc: Option<u64>,
     /// The steps of a failed Stop, retained so a retry does not depend on journal retention.
     pub(crate) script_recording_pending: Option<Vec<gridcraft_script::recorder::JournalStep>>,
+    /// `journal_dropped` when this capture started, so Stop can report what eviction removed.
+    pub(crate) script_recording_dropped: u64,
     /// The document each journal entry ran in, aligned with the journal.
     pub(crate) journal_docs: Vec<u64>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a

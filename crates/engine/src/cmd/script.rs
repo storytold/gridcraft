@@ -295,6 +295,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let mut out = json!({
         "calls": report.calls,
         "output": crate::script::capped_output(report.output),
+        "refusals": report.refusals,
     });
     if let Some(id) = id {
         out["id"] = Json::String(id);
@@ -316,6 +317,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         s.script_recording_end = None;
         s.script_recording_doc = None;
         s.script_recording_pending = None;
+        s.script_recording_dropped = 0;
         return Ok(json!({"recording": false, "discarded": true}));
     }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
@@ -335,6 +337,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             s.script_recording_doc = None;
             s.script_recording_pending = None;
             s.script_recording_doc = s.doc().ok().map(|d| d.uid);
+            s.script_recording_dropped = s.journal_dropped;
         }
         return Ok(json!({"recording": true}));
     }
@@ -351,7 +354,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     s.script_recording_end = Some(end);
 
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
-    let dropped = start.saturating_sub(s.journal.len());
+    let dropped = s.journal_dropped.saturating_sub(s.script_recording_dropped).min(start as u64);
     let start = start.min(s.journal.len());
     // A recorded `cell.set` replays what its own command stored, not the typed text: each step
     // carries the value its command read back when it ran (like `range.setValues`' capture), so
@@ -453,6 +456,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     s.script_recording_end = None;
     s.script_recording_doc = None;
     s.script_recording_pending = None;
+    s.script_recording_dropped = 0;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,

@@ -7,8 +7,7 @@ use egui::vec2;
 /// Opens the Office Scripts pane, or says what happened in a message box when another dialog is
 /// open: that dialog's fields may be unsaved, so it is never replaced.
 fn open_pane_or_message(app: &mut SheetApp, text: String) {
-    // Opening (or failing to open) the pane must not lose why the ribbon action failed.
-    app.office_scripts.pending_error = Some(text.clone());
+    // The caller decides whether this text is a failure; a successful run must stay `pending_ok`.
     if app.dialog.is_some() {
         app.message = Some(("Office Scripts".to_string(), text));
     } else {
@@ -104,6 +103,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
             if let Some(status) = app.office_scripts.status.as_ref().filter(|status| status.error) {
                 let text = status.text.clone();
                 // `open_pane_or_message` already keeps an open dialog and uses a message box.
+                app.office_scripts.pending_error = Some(text.clone());
                 open_pane_or_message(app, text);
             }
         }
