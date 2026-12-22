@@ -3762,6 +3762,37 @@ fn autosum_of_a_single_cell_stops_at_a_blank_cell() {
 }
 
 #[test]
+fn autosum_of_a_range_on_another_sheet_totals_it_there() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1", "values": [[10], [20]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("range.setValues", json!({"range": "B1", "values": [[1, 5], [2, 6]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let first = s.doc().unwrap().wb.sheets[0].clone();
+    let total = |s: &Session, at: &str| {
+        let sh = s.doc().unwrap().wb.sheet(1).unwrap();
+        let cell = sh.cell(CellRef::parse(at).unwrap())?;
+        Some((cell.formula.as_ref()?.text.clone(), cell.value.clone()))
+    };
+    s.execute("formulas.autoSum", json!({"range": "Two!B1:B2"})).unwrap();
+    assert_eq!(total(&s, "B3"), Some(("SUM(B1:B2)".into(), Value::Number(3.0))));
+    // One cell: the numbers above it are that sheet's too.
+    s.execute("formulas.autoSum", json!({"range": "Two!C3"})).unwrap();
+    assert_eq!(total(&s, "C3"), Some(("SUM(C1:C2)".into(), Value::Number(11.0))));
+    assert!(s.execute("formulas.autoSum", json!({"range": "Three!B1:B2"})).is_err(), "no such sheet");
+    let d = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&d.wb.sheets[0], &first), "the active sheet is left alone");
+    assert_eq!(d.wb.active_sheet(), 0);
+    // Left to be completed, the formula is typed into the active cell: that has to be the one asked for.
+    for (at, params) in [("B4", json!({"range": "Two!B4", "enter": false})), ("F9", json!({"range": "Two!F9"}))] {
+        s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        s.execute("formulas.autoSum", params).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!((d.wb.active_sheet(), d.selection.a1()), (1, at.to_string()));
+    }
+}
+
+#[test]
 fn autosum_over_a_row_totals_it_to_the_right() {
     // As in Excel: a row selected and AutoSum puts one total to its right, not a one-cell total
     // under each of its cells.
