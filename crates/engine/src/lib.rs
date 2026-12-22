@@ -881,6 +881,7 @@ impl Session {
         self.sheet_names.truncate(keep);
         self.write_values.truncate(keep);
         self.cell_inputs.truncate(keep);
+        self.insert_positions.truncate(keep);
         self.journal_docs.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
         self.script_recording = self.script_recording.map(|r| r.min(self.journal.len()));
