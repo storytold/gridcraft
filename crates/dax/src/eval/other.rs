@@ -700,7 +700,36 @@ fn is_constant_expr(expr: &BoundExpr) -> bool {
         BoundExpr::Literal(_) => true,
         BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
         BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
-        BoundExpr::Call { args, .. } => !args.is_empty() && args.iter().all(is_constant_expr),
+        BoundExpr::Call { spec, args } if !args.is_empty() && args.iter().all(is_constant_expr) => matches!(
+            spec.name.to_ascii_uppercase().as_str(),
+            "ABS"
+                | "SIGN"
+                | "INT"
+                | "TRUNC"
+                | "ROUND"
+                | "CEILING"
+                | "FLOOR"
+                | "POWER"
+                | "SQRT"
+                | "EXP"
+                | "LN"
+                | "LOG"
+                | "LOG10"
+                | "MOD"
+                | "IF"
+                | "AND"
+                | "OR"
+                | "NOT"
+                | "SWITCH"
+                | "CONCATENATE"
+                | "UPPER"
+                | "LOWER"
+                | "LEN"
+                | "LEFT"
+                | "RIGHT"
+                | "MID"
+                | "TRIM"
+        ),
         _ => false,
     }
 }
