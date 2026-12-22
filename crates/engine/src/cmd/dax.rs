@@ -576,6 +576,15 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     // the original serial, so `[=2]` keeps selecting the same section, and elapsed totals keep
     // measuring the original serial (CodeRabbit, #3412).
     if let Scalar::DateTime(serial) = value
+        && serial.floor() == 60.0
+        && number_format.is_date()
+        && !number_format.selected_has_calendar(*serial)
+    {
+        // A clock-only section has no calendar fields, so Excel's fictitious day 60 has nothing
+        // to reject; render its clock from the fractional day while keeping elapsed totals.
+        return number_format.format_serial(*serial, serial.fract(), *serial, DateSystem::D1900, false).0.text;
+    }
+    if let Scalar::DateTime(serial) = value
         && *serial < 61.0
         && number_format.selected_has_calendar(*serial)
     {

@@ -2648,6 +2648,12 @@ fn read_table(
         }
     }
     spec.tables = tables;
+    let endpoints = |table: &str, column: &str| {
+        spec.tables.iter().any(|candidate| candidate.name == table && candidate.columns.iter().any(|known| known.name == column))
+    };
+    spec.relationships.retain(|relationship| {
+        endpoints(&relationship.from_table, &relationship.from_column) && endpoints(&relationship.to_table, &relationship.to_column)
+    });
     if !spec.measures.is_empty() {
         report.warn(format!("model PivotTable \"{}\": DAX formulas live in xl/model/item.data; measure formulas were not read", spec.name));
     }

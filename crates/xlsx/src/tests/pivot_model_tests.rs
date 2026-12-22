@@ -699,7 +699,7 @@ fn excel_shaped_cache_and_table_are_understood() {
     assert_eq!(products.columns, vec![column("Category", "Category", ModelPivotDataType::Text)]);
     let sales = spec.tables.iter().find(|t| t.name == "Sales").unwrap();
     assert_eq!(sales.columns, vec![column("Region", "Region", ModelPivotDataType::Text), column("Amount", "Amount", ModelPivotDataType::Number)]);
-    assert_eq!(spec.relationships.len(), 1);
+    assert!(spec.relationships.is_empty(), "relationships whose endpoints the cache does not declare are dropped");
 }
 
 #[test]
