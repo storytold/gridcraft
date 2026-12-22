@@ -388,7 +388,7 @@ fn chart_selection_focus(ctx: &egui::Context, id: u32) {
         memory.request_focus(target);
         // The combo owns its arrow keys, like the grid does; otherwise the next arrow starts
         // egui's directional focus movement instead of reaching the control.
-        memory.set_focus_lock_filter(target, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false });
+        memory.set_focus_lock_filter(target, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false });
     });
 }
 /// Handles a key press in the grid. Returns whether it was a shortcut.

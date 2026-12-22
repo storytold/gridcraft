@@ -2910,7 +2910,7 @@ fn chart_number_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>) -> bool {
     let mut n = value.and_then(|v| v.to_string().parse::<f64>().ok());
     if chart_number(ui, label, &mut n) {
         match n {
-            Some(v) if !(v as f32).is_finite() => false,
+            Some(v) if !v.is_finite() || !(v as f32).is_finite() => false,
             _ => {
                 *value = n.map(|v| v as f32);
                 true

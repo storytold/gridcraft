@@ -40,7 +40,7 @@ impl SheetApp {
         let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut style = if data_labels { chart.format.data_label_style() } else { chart.format.text_style(role) };
         style.size.get_or_insert(Self::chart_font_default_size(role, chart.anchor.height));
-        style.name.get_or_insert(doc.wb.theme.minor_font.clone());
+        style.name.get_or_insert_with(|| gridcraft_engine::model::DEFAULT_FONT.to_string());
         Some(style)
     }
 
