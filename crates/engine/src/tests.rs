@@ -9625,6 +9625,47 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
     }
 }
 
+/// #5872: the range and the look of a table are kept beside the cells, and a protected sheet
+/// guards them too. The look goes by the permission to format cells.
+#[test]
+fn a_protected_sheet_keeps_its_tables() {
+    for may_format in [false, true] {
+        let mut s = s();
+        for (command, params) in [
+            ("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 1], ["West", 2]]})),
+            ("range.setValues", json!({"range": "D1", "values": [["Region", "Sales"], ["East", 1]]})),
+            ("insert.table", json!({"range": "A1:B3"})),
+            ("review.protectSheet", json!({"formatCells": may_format})),
+        ] {
+            s.execute(command, params).unwrap();
+        }
+        let before = s.doc().unwrap().wb.clone();
+        for (command, params) in [
+            ("insert.table", json!({"range": "D1:E2"})),
+            ("home.formatAsTable", json!({"range": "D1:E2"})),
+            ("table.headerRow", json!({})),
+            ("table.resize", json!({"range": "A1:B2"})),
+            ("table.convertToRange", json!({})),
+        ] {
+            let error = s.execute(command, params).unwrap_err().to_string();
+            assert!(error.starts_with("Changing tables isn't allowed on this protected sheet"), "{command}: {error}");
+        }
+        for (command, params) in [
+            ("table.style", json!({"style": "TableStyleDark3"})),
+            ("home.formatAsTable", json!({"range": "A1:B3", "style": "TableStyleDark1"})),
+            ("table.bandedRows", json!({})),
+            ("table.bandedColumns", json!({})),
+            ("table.firstColumn", json!({})),
+            ("table.lastColumn", json!({})),
+        ] {
+            let refused = s.execute(command, params).err().map(|e| e.to_string());
+            assert_eq!(refused.is_none(), may_format, "{command}");
+            assert!(refused.is_none_or(|e| e.starts_with("Formatting cells isn't allowed on this protected sheet")), "{command}");
+        }
+        assert_eq!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().wb), !may_format);
+    }
+}
+
 #[test]
 fn an_edit_range_limited_to_windows_users_stays_locked() {
     use gridcraft_model::EditRange;
