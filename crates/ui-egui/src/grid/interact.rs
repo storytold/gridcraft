@@ -664,6 +664,8 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
         }
         if app.ui.edit_directly_in_cells {
             app.begin_edit(None, false);
+            // The cell is under the pointer. If the sheet moved, a third click would hit another.
+            app.grid.ensure_visible = false;
         } else {
             let anchor = sh.merge_at(c).map_or(c, |range| range.start);
             match app.run("formulas.selectPrecedents", json!({"cell": anchor.a1(), "allowEmpty": true})) {

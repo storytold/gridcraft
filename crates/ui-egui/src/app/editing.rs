@@ -92,6 +92,8 @@ impl SheetApp {
         self.grid.list_picker_items = None;
         self.editor = Some(ed);
         self.session.mode = if replace { gridcraft_engine::Mode::Enter } else { gridcraft_engine::Mode::Edit };
+        // The cell may be scrolled out of sight, and an edit in it with it.
+        self.grid.ensure_visible |= !from_formula_bar;
     }
 
     /// Commits the edit; `then` moves the selection (dr, dc) afterwards.
