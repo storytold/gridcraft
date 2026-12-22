@@ -34,6 +34,7 @@ mod richdata_tests;
 mod roundtrip;
 mod shape_outline;
 mod shape_text_rtl;
+mod shape_without_path;
 mod shared_media;
 mod sheet_data_pin;
 mod sheet_names;
