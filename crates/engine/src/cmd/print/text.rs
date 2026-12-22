@@ -247,7 +247,7 @@ const MAX_FILL_REPEATS: usize = 8192;
 
 /// `text` with its `*x` repeat fill (the character and its byte position) widened to `width`, or
 /// as one space when there is no width to fill.
-fn with_fill(text: String, fill: Option<(char, usize)>, width: Option<f32>, measure: impl Fn(&str) -> f32) -> String {
+pub(super) fn with_fill(text: String, fill: Option<(char, usize)>, width: Option<f32>, measure: impl Fn(&str) -> f32) -> String {
     match (fill, width) {
         (None, _) => text,
         (Some((_, pos)), None) => with_repeats(text, (' ', pos), 1),
@@ -255,11 +255,14 @@ fn with_fill(text: String, fill: Option<(char, usize)>, width: Option<f32>, meas
     }
 }
 
-fn widened_fill(text: String, (ch, pos): (char, usize), width: f32, measure: impl Fn(&str) -> f32) -> String {
-    let base = measure(&text);
-    // Measured inside the text: next to Arabic, a character is drawn from the Arabic face.
-    let filler = measure(&with_repeats(text.clone(), (ch, pos), 1)) - base;
-    with_repeats(text, (ch, pos), fill_repeats(width - base, filler))
+fn widened_fill(text: String, fill: (char, usize), width: f32, measure: impl Fn(&str) -> f32) -> String {
+    let filled = |count| with_repeats(text.clone(), fill, count);
+    // Arabic letters join, so only a repeat between two others has the width of the next ones.
+    let (two, three) = (measure(&filled(2)), measure(&filled(3)));
+    if two > width {
+        return filled(usize::from(measure(&filled(1)) <= width));
+    }
+    filled(2 + fill_repeats(width - two, three - two))
 }
 
 /// `text` with `count` characters `ch` at byte `pos`.

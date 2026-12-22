@@ -2443,6 +2443,21 @@ fn repeat_fill_widens_to_the_printed_column() {
 }
 
 #[test]
+fn repeat_fill_measures_arabic_letters_joined() {
+    let measure = |t: &str| gridcraft_pdf::text_width_with_direction(Font::Helvetica, 11.0, t, TextDirection::RightToLeft);
+    for text in ["12.50", "محمد"] {
+        for filler in ['ـ', 'ب', '-'] {
+            for (pos, width) in [(0, 60.0), (0, 100.0), (text.len(), 60.0), (text.len(), 100.0)] {
+                let filled = super::text::with_fill(text.to_owned(), Some((filler, pos)), Some(width), measure);
+                let mut wider = filled.clone();
+                wider.insert(pos, filler);
+                assert!(measure(&filled) <= width + 0.01 && measure(&wider) > width, "{filled:?} is not the longest in {width} pt");
+            }
+        }
+    }
+}
+
+#[test]
 fn repeat_fill_leaves_a_number_too_wide_for_its_column_as_hashes() {
     let text = printed_cell(&mut formatted_cell(1_234_567.5, ACCOUNTING, 40.0));
     assert!(!text.is_empty() && text.chars().all(|c| c == '#'), "{text:?}");
