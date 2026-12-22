@@ -47,7 +47,7 @@ impl Script {
         let mut arabic_block = false;
         for ch in text.chars() {
             if Self::Arabic.has(ch) {
-                if ch.is_alphabetic() {
+                if is_letter(ch) {
                     return Some(Self::Arabic);
                 }
                 arabic_block = true;
@@ -114,12 +114,22 @@ impl Script {
     }
 }
 
+/// A letter in the Unicode sense (general category L*). `char::is_alphabetic` also accepts combining
+/// marks such as the Arabic fatha, which must not give a Hebrew text the Arabic face.
+fn is_letter(ch: char) -> bool {
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    matches!(get_general_category(ch), G::UppercaseLetter | G::LowercaseLetter | G::TitlecaseLetter | G::ModifierLetter | G::OtherLetter)
+}
+
 pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
     let Some(script) = Script::of(text).filter(|_| font != Font::Symbol) else {
         return Shaping::Plain;
     };
     match face(script, bold(font)) {
         Ok(None) => Shaping::NoFont(script),
+        // A Hebrew face that cannot be read or is invalid falls back like a missing one, so Latin text
+        // with a shekel sign still exports (through the CID font, with the missing-font warning).
+        Err(_) if script == Script::Hebrew => Shaping::NoFont(script),
         Ok(Some(_)) | Err(_) => Shaping::Shaped,
     }
 }

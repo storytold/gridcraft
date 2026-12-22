@@ -15,6 +15,7 @@ craft-stream-codecs.workspace = true
 harfrust = "=0.12.0"
 skrifa = { workspace = true }
 unicode-bidi = "=0.3.18"
+unicode-general-category = "1.1"
 
 [build-dependencies]
 sha2 = { workspace = true }

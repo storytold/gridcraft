@@ -1072,6 +1072,8 @@ fn arabic_indic_digits_alone_keep_the_arabic_face() {
     assert_eq!(arabic::Script::of("١٢٣"), Some(arabic::Script::Arabic));
     assert_eq!(arabic::Script::of("abc"), None);
     assert_eq!(arabic::Script::of("שלום ابج"), Some(arabic::Script::Arabic), "Arabic letters win over Hebrew, as before");
+    assert_eq!(arabic::Script::of("שלום\u{064E}"), Some(arabic::Script::Hebrew), "an Arabic combining mark is not an Arabic letter");
+    assert_eq!(arabic::Script::of("\u{064E}"), Some(arabic::Script::Arabic), "an Arabic-only mark run keeps the Arabic face");
 }
 
 #[test]
@@ -1086,12 +1088,24 @@ fn hebrew_points_are_drawn_on_their_letters_from_the_hebrew_face() {
     assert!(pointed.items.len() > plain.items.len(), "each point is a glyph of its own");
     assert!((pointed.width - plain.width).abs() < 1.0, "the points sit on their letters and add no width");
     // Which arm the dot sits over is what tells shin from sin, so it shows the points are placed and not only drawn.
-    // A face may draw the letter and its dot as one glyph, which leaves no dot to place.
+    // A face may draw the letter and its dot as one glyph, which leaves no dot to place; that glyph must
+    // then differ from the plain letter's, so a dropped dot fails instead of passing unmeasured.
+    let glyphs = |text: &str| {
+        let layout = arabic::layout(Font::Helvetica, text, TextDirection::Auto).unwrap();
+        layout.items.into_iter().filter_map(|item| if let arabic::Item::Glyph { id, .. } = item { Some(id) } else { None }).collect::<Vec<_>>()
+    };
+    let plain_shin = glyphs("ש");
     let dot_from_letter = |text: &str| {
         let mut spans = arabic::ink_spans(Font::Helvetica, text).unwrap();
         spans.sort_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
-        let [dot, letter] = spans[..] else { return None };
-        Some((dot[0] + dot[1]) / 2.0 - (letter[0] + letter[1]) / 2.0)
+        match spans[..] {
+            [dot, letter] => Some((dot[0] + dot[1]) / 2.0 - (letter[0] + letter[1]) / 2.0),
+            [_] => {
+                assert_ne!(glyphs(text), plain_shin, "{text}: the one glyph drawn is the plain letter, so the dot was dropped");
+                None
+            }
+            _ => panic!("{text}: expected the letter and its dot, got {} glyphs", spans.len()),
+        }
     };
     assert!(dot_from_letter("שׁ").is_none_or(|x| x > 0.0), "the shin dot is over the right arm");
     assert!(dot_from_letter("שׂ").is_none_or(|x| x < 0.0), "the sin dot is over the left arm");
