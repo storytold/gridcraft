@@ -45,9 +45,9 @@ impl SheetApp {
             }
             other => *other = json!({"path": path}),
         }
-        match self.run("file.exportPdf", params) {
-            Ok(result) => self.truncated_notice(&result, "export"),
-            Err(e) => self.alert(e),
+        // `deliver_pdf` already applied the truncation notice for this export.
+        if let Err(e) = self.run("file.exportPdf", params) {
+            self.alert(e);
         }
     }
 

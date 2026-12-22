@@ -397,9 +397,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         .and_then(|td| td.scene.as_ref())
         .and_then(|sc| sc.camera.rotation.as_ref())
         .is_some_and(|r| r.x != 0.0 || r.y != 0.0 || r.z != 0.0);
-    let pre_bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some());
-    let pre_depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * b.scale;
-    let replaces_flat = pre_card && pre_camera && pre_depth <= 0.0 && !pre_bevel;
+    // A camera-turned card replaces the flat face at every depth and bevel: the projected card
+    // (with its configured border) is the shape's only solid.
+    let replaces_flat = pre_card && pre_camera;
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
@@ -555,7 +555,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
                 pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.side, &l.text, l.direction);
             }
-            if ext.rim > 0.0 && steps > 0 {
+            if ext.rim > 0.0 {
                 let (dx, dy) = (-ext.rim, -ext.rim * 1.2);
                 let origin = Point::new(fx + cs * dx - sn * dy, fy + sn * dx + cs * dy);
                 pg.text_transformed_artifact(Affine { linear, origin }, size, font, ext.top, &l.text, l.direction);
@@ -905,7 +905,9 @@ struct TextExtrusion {
 fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
     use craft_drawingml::chart3d::render;
     let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).max(0.0);
-    if depth <= 0.0 {
+    let rim = td.format.bevel_top.as_ref().map_or(0.0, |bevel| (bevel.width.min(bevel.height) * scale / 3.0).clamp(0.25, 4.0));
+    // A top bevel draws its fringe even at zero depth, as the card path does.
+    if depth <= 0.0 && rim <= 0.0 {
         return None;
     }
     let (shape, scene) = drawing_3d(td, scale);
@@ -913,8 +915,7 @@ fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> O
     let rgba = [base[0], base[1], base[2], 255];
     let side = shading.color(rgba, render::FaceKind::Side);
     let top = render::shade(shading.color(rgba, render::FaceKind::Top), 1.12);
-    let steps = ((depth / 1.2).ceil() as usize).clamp(2, 24);
-    let rim = td.format.bevel_top.as_ref().map_or(0.0, |bevel| (bevel.width.min(bevel.height) * scale / 3.0).clamp(0.25, 4.0));
+    let steps = if depth <= 0.0 { 0 } else { ((depth / 1.2).ceil() as usize).clamp(2, 24) };
     Some(TextExtrusion { steps, dx: depth * 0.35, dy: depth, side: [side[0], side[1], side[2]], top: [top[0], top[1], top[2]], rim })
 }
 
