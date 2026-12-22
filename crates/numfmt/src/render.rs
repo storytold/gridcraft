@@ -120,7 +120,12 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
     {
         return None;
     }
-    let dt = if sec.needs_date { datetime_from_serial_signed(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
+    let mut dt = if sec.needs_date { datetime_from_serial_signed(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
+    if sys == DateSystem::D1900 && day == 0 && elapsed != v {
+        dt.year = 1899;
+        dt.month = 12;
+        dt.day = 31;
+    }
     let ampm = sec.ampm;
     let hour = ms / 3_600_000;
     let minute = (ms / 60_000) % 60;

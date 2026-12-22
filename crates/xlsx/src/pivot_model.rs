@@ -57,7 +57,7 @@
 //! PivotTable definition. Calculated members, value filters, grouping and member properties are
 //! reported as warnings, following the range-pivot reader's style.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -2489,14 +2489,18 @@ fn member_from_name(name: &str, field: &ModelPivotFieldRef) -> Option<String> {
 }
 
 /// Reads one `<x15:dataModel>` element into the model tables and relationships.
-fn collect_model_extension(model: &El, tables: &mut BTreeMap<String, ModelPivotTable>, relationships: &mut Vec<ModelPivotRelationship>) {
+fn collect_model_extension(model: &El, tables: &mut Vec<ModelPivotTable>, relationships: &mut Vec<ModelPivotRelationship>) {
     if let Some(list) = model.child("modelTables") {
         for t in list.kids("modelTable") {
             let name = t.attr("name").unwrap_or("").to_string();
             if name.is_empty() {
                 continue;
             }
-            tables.insert(name.clone(), ModelPivotTable { name, connection: t.attr("connection").unwrap_or("").to_string(), columns: Vec::new() });
+            let table = ModelPivotTable { name: name.clone(), connection: t.attr("connection").unwrap_or("").to_string(), columns: Vec::new() };
+            match tables.iter().position(|existing| existing.name == name) {
+                Some(index) => tables[index] = table,
+                None => tables.push(table),
+            }
         }
     }
     if let Some(list) = model.child("modelRelationships") {
@@ -2517,7 +2521,7 @@ fn read_model_extension(
     wb_rels: &[crate::package::Rel],
 ) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>, bool) {
     let _ = pkg;
-    let mut tables: BTreeMap<String, ModelPivotTable> = BTreeMap::new();
+    let mut tables: Vec<ModelPivotTable> = Vec::new();
     let mut relationships = Vec::new();
     let mut saw_model = false;
     if let Some(exts) = wb_xml.child("extLst") {
@@ -2528,12 +2532,12 @@ fn read_model_extension(
         }
     }
     let _ = wb_rels;
-    (tables.into_values().collect(), relationships, saw_model)
+    (tables, relationships, saw_model)
 }
 
 /// The workbook's kept `x15:dataModel` extension, read without serializing the package.
 fn kept_model_extension(wb: &Workbook) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>, bool) {
-    let mut tables: BTreeMap<String, ModelPivotTable> = BTreeMap::new();
+    let mut tables: Vec<ModelPivotTable> = Vec::new();
     let mut relationships = Vec::new();
     let mut saw_model = false;
     let Some(preserved) = wb.preserved.as_deref() else { return (Vec::new(), Vec::new(), false) };
@@ -2543,7 +2547,7 @@ fn kept_model_extension(wb: &Workbook) -> (Vec<ModelPivotTable>, Vec<ModelPivotR
         saw_model = true;
         collect_model_extension(model, &mut tables, &mut relationships);
     }
-    (tables.into_values().collect(), relationships, saw_model)
+    (tables, relationships, saw_model)
 }
 
 fn read_table(
@@ -2614,25 +2618,25 @@ fn read_table(
     spec.grand_totals = x.flag("rowGrandTotals", true) || x.flag("colGrandTotals", true);
 
     // Columns from the cache hierarchies, grouped into tables.
-    let mut tables: BTreeMap<String, ModelPivotTable> = BTreeMap::new();
-    for table in model_tables {
-        tables.insert(table.name.clone(), table.clone());
-    }
+    let mut tables: Vec<ModelPivotTable> = model_tables.to_vec();
     for h in cache.hierarchies.iter().flatten() {
         if h.measure {
             spec.measures.push(ModelPivotMeasure { table: h.table.clone(), name: h.name.clone(), formula: String::new(), number_format: None });
             continue;
         }
-        let entry = tables.entry(h.table.clone()).or_insert_with(|| ModelPivotTable {
-            name: h.table.clone(),
-            connection: String::new(),
-            columns: Vec::new(),
-        });
+        let index = match tables.iter().position(|table| table.name == h.table) {
+            Some(index) => index,
+            None => {
+                tables.push(ModelPivotTable { name: h.table.clone(), connection: String::new(), columns: Vec::new() });
+                tables.len() - 1
+            }
+        };
+        let entry = &mut tables[index];
         if let Some(column) = &h.column {
             entry.columns.push(ModelPivotColumn { name: column.clone(), caption: h.caption.clone(), data_type: h.data_type });
         }
     }
-    spec.tables = tables.into_values().collect();
+    spec.tables = tables;
     if !spec.measures.is_empty() {
         report.warn(format!("model PivotTable \"{}\": DAX formulas live in xl/model/item.data; measure formulas were not read", spec.name));
     }
