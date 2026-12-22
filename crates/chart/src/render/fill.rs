@@ -408,7 +408,14 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     if sx <= 0.0 || sy <= 0.0 {
         return Some(Vec::new());
     }
-    let (tw, th) = ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE));
+    // Tiling is laid out from the picture's native pixel size, not the shape it fills.
+    let native = image::ImageFormat::from_mime_type(&picture.mime)
+        .and_then(|format| image::ImageReader::with_format(std::io::Cursor::new(picture.data.as_slice()), format).into_dimensions().ok())
+        .map(|(w, h)| (w as f32, h as f32));
+    let (tw, th) = match native {
+        Some((w, h)) => ((w * sx).max(MIN_TILE), (h * sy).max(MIN_TILE)),
+        None => ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE)),
+    };
     let (ax, ay) = tile_align(tile.align.as_deref());
     let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0);
     let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0);
