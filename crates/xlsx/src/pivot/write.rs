@@ -305,12 +305,11 @@ fn header_text(v: &Value) -> String {
     }
 }
 
-fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
-    let mut fields: Vec<CField> = Vec::new();
+fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterator<Item = String> + '_ {
     // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
     let mut taken = std::collections::HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    for (k, c) in (r.start.col..=r.end.col).enumerate() {
+    (r.start.col..=r.end.col).enumerate().map(move |(k, c)| {
         let mut h = header_text(&sh.value(CellRef::new(r.start.row, c)).scalar());
         if h.is_empty() {
             h = format!("Column{}", k + 1);
@@ -323,8 +322,31 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
         }
         next_suffix.insert(h.to_lowercase(), i);
         taken.insert(n.to_lowercase());
-        fields.push(CField {
-            name: n,
+        n
+    })
+}
+
+/// Finds a calculated field whose name is already claimed by a worksheet source in XLSX.
+///
+/// The cache uses raw cell values and disambiguates duplicate headers, which can differ from
+/// the displayed names used by the engine. Check the names the writer will actually emit.
+pub fn pivot_calculated_source_cache_conflict<'a>(
+    sh: &gridcraft_model::Sheet,
+    range: RangeRef,
+    calculated_fields: &'a [PivotCalcField],
+) -> Option<&'a str> {
+    if calculated_fields.is_empty() {
+        return None;
+    }
+    let names: std::collections::HashSet<_> = source_cache_headers(sh, range).map(|name| name.to_lowercase()).collect();
+    calculated_fields.iter().find(|field| names.contains(&field.name.to_lowercase())).map(|field| field.name.as_str())
+}
+
+fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
+    source_cache_headers(sh, r)
+        .enumerate()
+        .map(|(k, name)| CField {
+            name,
             col: Some(k as u32),
             stats: Stats::default(),
             items: vec![],
@@ -332,9 +354,8 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
             itemized: false,
             group: None,
             formula: None,
-        });
-    }
-    fields
+        })
+        .collect()
 }
 
 fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem, calculated_fields: &[PivotCalcField]) {
@@ -740,6 +761,17 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
         if let Some(i) = binding {
             values.push((i, v));
         }
+    }
+    // A selected calculation may depend on any of the unselected calculations in this cache.
+    // Refuse the export when a database field has taken a calculated field's name.
+    if pt.values.iter().any(|value| value.origin == PivotValueOrigin::Calculated)
+        && let Some(field) =
+            pt.calculated_fields.iter().find(|calc| c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name)))
+    {
+        return Err(IoError::Format(format!(
+            "cannot save PivotTable `{}`: calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
+            pt.name, field.name
+        )));
     }
     let layout = PivotTableLayout { row_fields, column_fields, hidden_fields: hidden, page_fields: pages, values };
 

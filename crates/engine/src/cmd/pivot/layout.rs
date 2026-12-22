@@ -299,7 +299,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         let old = wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).ok_or_else(|| other("There's no such PivotTable."))?;
         pv::resolve_source(wb, &old.source, si).and_then(|(sheet, range)| pv::source_headers(wb, sheet, range)).ok()
     };
-    update_with_source(s, p, Some(&source), |pt, src, _| {
+    update_with_source(s, p, Some(&source), |pt, src, wb| {
         let calculated = validate_replacement_calculated_fields(pt, src)?;
         for value in &pt.values {
             let calculation = calculated.index(&value.source_col).and_then(|i| pt.calculated_fields.get(i));
@@ -318,6 +318,14 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             if ambiguous {
                 return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
             }
+        }
+        if let Some(sheet) = wb.sheet(src.sheet)
+            && let Some(field) = gridcraft_xlsx::pivot_calculated_source_cache_conflict(sheet, src.range, &pt.calculated_fields)
+        {
+            return Err(bad(
+                C,
+                format!("calculated field `{field}` conflicts with an XLSX source field name. Rename the source header or calculated field"),
+            ));
         }
         let mut dropped: Vec<String> = vec![];
         let keep = |name: &str, dropped: &mut Vec<String>| {

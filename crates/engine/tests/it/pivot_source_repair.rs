@@ -290,11 +290,12 @@ fn repaired_calculated_value_survives_xlsx_date_group_name_collision() {
     s.execute("pivot.calculatedField", json!({"pivot": "DateRepair", "name": "Years", "formula": "=Amount*2"})).unwrap();
     s.execute("pivot.calculatedField", json!({"pivot": "DateRepair", "name": "yEaRs2", "formula": "=Years*2", "values": false})).unwrap();
 
+    let definitions = s.doc().unwrap().wb.active().unwrap().pivots[0].calculated_fields.clone();
     let replacement = "Sheet1!$I$1:$J$3";
     let repair = s.execute("pivot.changeSource", json!({"pivot": "DateRepair", "source": replacement})).unwrap();
     assert_eq!(repair["dropped"], json!([]));
     let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
-    let definitions = pt.calculated_fields.clone();
+    assert_eq!(pt.calculated_fields, definitions, "the repair must keep both formulas, including the unselected field");
     let total = pt.last_range.unwrap().end.a1();
     assert_eq!(value(&s, &total), Value::Number(88.0));
 
@@ -307,6 +308,61 @@ fn repaired_calculated_value_survives_xlsx_date_group_name_collision() {
     s.execute("cell.set", json!({"cell": "J2", "input": "23"})).unwrap();
     s.execute("pivot.refresh", json!({"pivot": "DateRepair"})).unwrap();
     assert_eq!(value(&s, &total), Value::Number(96.0));
+}
+
+/// A formatted number can pass repair and still shadow a calculated dependency in the XLSX cache.
+#[test]
+fn repaired_calculated_dependency_cannot_be_shadowed_by_raw_xlsx_header() {
+    let mut s = source();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "F3");
+    s.execute("pivot.calculatedField", json!({"pivot": "Repair1", "name": "1", "formula": "=Amount*2", "values": false})).unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot": "Repair1", "name": "Double", "formula": "='1'*2"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "I1", "values": [["Month", "Status", "Amount", 1], ["2026-01", "Open", 19, 8], ["2026-02", "Open", 25, 12]]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range": "L1", "code": "0.00"})).unwrap();
+    let replacement = "Sheet1!$I$1:$L$3";
+    let repair_params = json!({"pivot": "Repair1", "source": replacement});
+    let conflict = "calculated field `1` conflicts with an XLSX source field name";
+    assert_eq!(value(&s, "L1"), Value::Number(1.0));
+    rejects_without_edit(&mut s, "pivot.changeSource", repair_params.clone(), conflict);
+    assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+
+    s.execute("cell.set", json!({"cell": "L1", "input": "Units"})).unwrap();
+    let repaired = s.execute("pivot.changeSource", repair_params).unwrap();
+    assert_eq!(repaired["dropped"], json!([]));
+    assert_eq!(pivot_source(&s, "Repair1"), replacement);
+    assert_eq!(value(&s, "H6"), Value::Number(176.0), "the repaired pivot uses the calculated dependency");
+
+    // A later worksheet edit can create the same collision without running Change Data Source.
+    s.execute("cell.set", json!({"cell": "L1", "input": "1"})).unwrap();
+    let d = s.doc().unwrap();
+    let before = Arc::clone(&d.wb);
+    let definitions = d.wb.active().unwrap().pivots[0].calculated_fields.clone();
+    let history = (d.undo.len(), d.redo.len(), d.is_dirty());
+    let error = match s.execute("file.saveBytes", json!({"format": "xlsx"})) {
+        Err(error) => error.to_string(),
+        Ok(saved) => {
+            let mut reopened = Session::new();
+            reopened.execute("file.open", json!({"name": "numeric-header.xlsx", "base64": saved["base64"]})).unwrap();
+            let pt = &reopened.doc().unwrap().wb.active().unwrap().pivots[0];
+            panic!("XLSX save succeeded with a conflicting cache name; reopened definitions: {:?}", pt.calculated_fields);
+        }
+    };
+    assert!(error.contains(conflict), "{error}");
+    let d = s.doc().unwrap();
+    assert!(Arc::ptr_eq(&before, &d.wb));
+    assert_eq!((d.undo.len(), d.redo.len(), d.is_dirty()), history);
+
+    // A distinct source header lets both formulas round-trip and recalculate normally.
+    s.execute("cell.set", json!({"cell": "L1", "input": "Units"})).unwrap();
+    let mut s = reopen(&mut s);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].calculated_fields, definitions);
+    s.execute("cell.set", json!({"cell": "K2", "input": "23"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+    assert_eq!(value(&s, "H6"), Value::Number(192.0));
 }
 
 /// Reject replacement headers that shadow calculated fields, or break their dependencies.

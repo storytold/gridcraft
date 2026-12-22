@@ -114,6 +114,11 @@ loses a required field or becomes cyclic. This avoids replacing a formula result
 an unrelated source column or silently deleting a still-valid value. Rejected edits
 preserve the source, rendered values, workbook identity and undo/redo history.
 
+Repair also checks the names the XLSX cache will write. A numeric header displayed as
+`1.00` can still produce a cache field named `1`. If that name belongs to a calculated
+field, use a distinct source header before retrying. If a later edit creates the same
+conflict, XLSX save refuses to drop the definition from a report with calculated values.
+
 Two generated regressions cover direct/chained calculated values across undo, save/open
 and refresh, plus collisions and missing dependencies. Both fail before the correction.
 
