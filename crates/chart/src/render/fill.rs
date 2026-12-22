@@ -55,14 +55,15 @@ pub(crate) fn bands(rect: Bx, gradient: &ChartGradient) -> Option<Vec<Prim>> {
         return None;
     }
     let step = (hi - lo) / BANDS as f32;
+    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::with_capacity(BANDS);
     for i in 0..BANDS {
         let start = lo + step * i as f32;
         let end = if i + 1 == BANDS { hi } else { start + step };
         // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
         // shared boundary cannot sum to less than one and show a background seam.
-        let t0 = if i == 0 { start } else { start - 0.5 };
-        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let t0 = if i == 0 { start } else { start - seam };
+        let t1 = if i + 1 == BANDS { end } else { end + seam };
         let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         if let Some(prim) = band_prim(rect, dir, t0, t1, fill) {
             out.push(prim);
@@ -94,14 +95,15 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
     let centre: Vec<f32> = top.iter().take(n).zip(base.iter().take(n)).map(|(t, b)| (t[1] + b[1]) * 0.5).collect();
     let idx = sampled_indices(n, &height, &centre);
     let step = (hi - lo) / BANDS as f32;
+    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::new();
     for i in 0..BANDS {
         let start = lo + step * i as f32;
         let end = if i + 1 == BANDS { hi } else { start + step };
         // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
         // shared boundary cannot sum to less than one and show a background seam.
-        let t0 = if i == 0 { start } else { start - 0.5 };
-        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let t0 = if i == 0 { start } else { start - seam };
+        let t1 = if i + 1 == BANDS { end } else { end + seam };
         let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         for w in idx.windows(2) {
             let (ia, ib) = (w[0], w[1]);
@@ -147,14 +149,15 @@ pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
         return None;
     }
     let step = (hi - lo) / BANDS as f32;
+    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::new();
     for i in 0..BANDS {
         let start = lo + step * i as f32;
         let end = if i + 1 == BANDS { hi } else { start + step };
         // Adjacent bands overlap by half a chart unit so independent antialiased coverage at the
         // shared boundary cannot sum to less than one and show a background seam.
-        let t0 = if i == 0 { start } else { start - 0.5 };
-        let t1 = if i + 1 == BANDS { end } else { end + 0.5 };
+        let t0 = if i == 0 { start } else { start - seam };
+        let t1 = if i + 1 == BANDS { end } else { end + seam };
         let fill = color_at(&stops, ((start + end) * 0.5 - lo) / (hi - lo));
         let band = clip(&clip(&poly, dir, t0, true), dir, t1, false);
         if band.len() >= 3 {

@@ -107,7 +107,7 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
     let stroke = match p.line_color {
         Some(c) => {
             // A point that changes only the colour keeps the series marker-border width.
-            let width = spec.and_then(|s| s.marker_border_width.or(s.border_width)).unwrap_or(1.0);
+            let width = p.line_width.or_else(|| spec.and_then(|s| s.marker_border_width.or(s.border_width))).unwrap_or(1.0);
             (width > 0.0).then_some((c, width))
         }
         None => {

@@ -168,7 +168,7 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
         }
         // `text_role` may upper-case the label; fit the text it will actually paint.
         let shown = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t.clone() };
-        let fitted = ctx.fit_weight(&shown, size, plot.w - 8.0, bold);
+        let fitted = ctx.fit_weight_font(&shown, size, plot.w - 8.0, bold, style.name.as_deref());
         ctx.text_role("trendline", plot.right() - 4.0, y, &fitted, size, TEXT, HAlign::Right, VAlign::Top);
     }
     if let Some(position) = ctx.format.trendline_label_position {

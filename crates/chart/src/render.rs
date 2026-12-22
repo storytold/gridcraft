@@ -239,7 +239,9 @@ pub(crate) fn point_label<'a>(
         (Some(group), Some(local)) => {
             let mut merged = group.clone();
             merged.merge_label_overlay(local);
-            merged.effects = merge_effects(&group.effects, &local.effects);
+            if !local.effects_explicit {
+                merged.effects = merge_effects(&group.effects, &local.effects);
+            }
             Some(merged)
         }
     };
@@ -453,7 +455,7 @@ impl Ctx<'_> {
                 .unwrap_or(color)
         });
         if let Some(surface) = surface {
-            let w = self.tw_weight(&text, size, bold) + 4.0;
+            let w = self.tw_weight_font(&text, size, bold, style.name.as_deref()) + 4.0;
             let h = size * 1.3 + 2.0;
             let x0 = x - match align {
                 HAlign::Left => 0.0,
@@ -1149,11 +1151,17 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
                 *x += dx;
                 *y += dy;
             }
-            Prim::Image { x, y, clip, .. } => {
+            Prim::Image { x, y, clip, fallback_clip, .. } => {
                 *x += dx;
                 *y += dy;
                 if let Some(clip) = clip {
                     for point in std::sync::Arc::make_mut(clip) {
+                        point[0] += dx;
+                        point[1] += dy;
+                    }
+                }
+                if let Some(fallback) = fallback_clip {
+                    for point in fallback {
                         point[0] += dx;
                         point[1] += dy;
                     }

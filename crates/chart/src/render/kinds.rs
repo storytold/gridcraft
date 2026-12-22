@@ -844,7 +844,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
     let from = ctx.out.len();
     for (j, v, b) in squarify(&items, area) {
-        let fill = point_color(data, j);
+        let fill = super::points::point_fill(chart, 0, j, point_color(data, j), None).0;
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
         if b.w > 24.0 && b.h > LABEL_SIZE * 1.6 {
             let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);

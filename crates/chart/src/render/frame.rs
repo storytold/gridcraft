@@ -514,7 +514,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
-            tick(ctx, xx, x0, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+            tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
             if grid {
                 ctx.vline(xx, plot.y, plot.bottom(), gx, gwx);
             }
