@@ -80,7 +80,8 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Res
         out.push(PreservedRel {
             id: id.to_string(),
             rel_type: r.attr("Type").unwrap_or("").to_string(),
-            target: if external { target.to_string() } else { package::resolve(dir, target) },
+            // A target that is only a fragment (`#Data!A1`, a link to a cell) names no part.
+            target: if external || target.starts_with('#') { target.to_string() } else { package::resolve(dir, target) },
             external,
         });
     }
@@ -109,6 +110,15 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
         }
     }
     out
+}
+
+/// A sheet's drawing part with the groups found in it, on their way from the drawing reader to
+/// [`KeptReader::groups`].
+pub struct DrawingGroups {
+    pub part: String,
+    pub xml: Vec<u8>,
+    /// Which child of the drawing's root holds the group, and its object number in messages.
+    pub found: Vec<(usize, usize)>,
 }
 
 /// Collects kept content while a package is read.
@@ -198,7 +208,7 @@ impl KeptReader {
     /// The parts reachable from `root` that aren't in `seen` yet. Fails (and keeps nothing) when the
     /// graph reaches rewritten content, a missing or damaged part, or a size limit.
     fn closure(&mut self, cx: &mut Ctx<'_>, root: &PreservedRel, seen: &HashSet<String>, through: &[&str]) -> Result<Vec<PreservedPart>, String> {
-        if root.external {
+        if root.external || root.target.starts_with('#') {
             return Ok(vec![]);
         }
         let blocked = |r: &PreservedRel| rewritten(r) && !through.iter().any(|k| k.eq_ignore_ascii_case(kind(&r.rel_type)));
@@ -440,6 +450,69 @@ impl KeptReader {
             p.charts = kept;
             sheet.preserved = Some(Arc::new(p));
         }
+    }
+
+    /// Keeps the groups of the sheet's drawing (`Ctx::groups`), each whole or not at all, and says
+    /// which.
+    pub fn groups(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet) {
+        let Some(DrawingGroups { part, xml, found }) = cx.groups.take() else { return };
+        let text = xml::to_utf8(&xml);
+        let source = std::str::from_utf8(&text).ok().filter(|_| self.on).and_then(drawing_children);
+        let rels = raw_rels(cx, &part).unwrap_or_default();
+        let mut by_id: HashMap<&str, &PreservedRel> = HashMap::new();
+        for r in &rels {
+            by_id.entry(r.id.as_str()).or_insert(r);
+        }
+        let (mut d, mut seen) = (Preserved::default(), HashSet::new());
+        for (child, n) in found {
+            let kept = source
+                .as_ref()
+                .is_some_and(|(decls, children)| children.get(child).is_some_and(|x| self.group(cx, &mut d, x, decls, &by_id, &mut seen).is_ok()));
+            if kept {
+                cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
+            } else {
+                cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
+            }
+        }
+        if !d.is_empty() {
+            let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+            p.drawing = Some(Box::new(d));
+            sheet.preserved = Some(Arc::new(p));
+        }
+    }
+
+    /// Keeps `child` of a drawing's root and the parts it refers to through `rels`. An error
+    /// leaves `d` as it was.
+    fn group(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        d: &mut Preserved,
+        child: &str,
+        decls: &[(String, String)],
+        rels: &HashMap<&str, &PreservedRel>,
+        seen: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        let size = decls.iter().fold(child.len(), |n, (k, v)| n.saturating_add(k.len() + v.len()));
+        // Each group takes a part slot too, so the number of them is bounded.
+        if size > MAX_FRAGMENT.min(self.budget) || self.parts_left == 0 {
+            return Err("it is too large".into());
+        }
+        let xml = cut_group(child, decls)?;
+        let mut roots: Vec<PreservedRel> = vec![];
+        let mut ids = HashSet::new();
+        map_rel_ids(&xml, &mut |id| {
+            // An empty id is an action without a target.
+            if !id.is_empty() && ids.insert(id.to_string()) {
+                roots.push((*rels.get(id)?).clone());
+            }
+            Some(id.to_string())
+        })
+        .ok_or("it refers to a missing relationship")?;
+        self.keep_through(cx, d, &roots, seen, CHART_GRAPH)?;
+        self.budget = self.budget.saturating_sub(xml.len());
+        self.parts_left = self.parts_left.saturating_sub(1);
+        d.elements.push(PreservedXml { slot: "group".into(), xml });
+        Ok(())
     }
 
     /// The caches of the kept PivotTables, each with its `<pivotCache>` entry (original `cacheId`
@@ -767,10 +840,8 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
             Event::Start(e) if !in_root => {
                 in_root = true;
                 for a in e.attributes().with_checks(false).flatten() {
-                    if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
-                        && !a.value.contains('"')
-                    {
-                        decls.push((p.to_string(), a.value.to_string()));
+                    if a.key.as_ref().starts_with("xmlns:") && !a.value.contains('"') {
+                        decls.push((a.key.as_ref().to_string(), a.value.to_string()));
                     }
                 }
             }
@@ -834,16 +905,95 @@ fn push_fragment(out: &mut SheetScan, frag: &str, local: &str, decls: &[(String,
     }
 }
 
-/// Adds the root's namespace declarations a fragment doesn't declare itself.
+/// The attributes a drawing's root holds for its children, and the text of each child.
+type DrawingChildren<'a> = (Vec<(String, String)>, Vec<&'a str>);
+
+/// The attributes of a drawing's root that hold for its children (the namespace declarations and
+/// the markup-compatibility lists) and the text of each child element, in order. `None` when the
+/// XML is damaged or has a document type, whose entities a fragment would lose.
+fn drawing_children(text: &str) -> Option<DrawingChildren<'_>> {
+    let mut reader = Reader::from_str(text);
+    let (mut decls, mut children, mut in_root) = (vec![], vec![], false);
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event().ok()? {
+            Event::Start(e) if !in_root => {
+                in_root = true;
+                for a in e.attributes().with_checks(false).flatten() {
+                    let scoped = a.key.as_ref().starts_with("xmlns") || matches!(a.key.local_name().as_ref(), "Ignorable" | "ProcessContent");
+                    if scoped && !a.value.contains('"') {
+                        decls.push((a.key.as_ref().to_string(), a.value.to_string()));
+                    }
+                }
+            }
+            Event::Start(e) => {
+                reader.read_to_end(e.name()).ok()?;
+                children.push(text.get(start..usize::try_from(reader.buffer_position()).ok()?)?);
+            }
+            Event::Empty(_) if in_root => children.push(text.get(start..usize::try_from(reader.buffer_position()).ok()?)?),
+            Event::End(_) => return Some((decls, children)),
+            Event::DocType(_) | Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// `child` of a drawing's root as XML that stands on its own, with those of the root's attributes
+/// `decls` it needs. Only those: what a save declares on the root must not pile up on the groups.
+fn cut_group(child: &str, decls: &[(String, String)]) -> Result<String, String> {
+    let (scopes, lists): (Vec<_>, Vec<_>) = decls.iter().cloned().partition(|(k, _)| k.starts_with("xmlns"));
+    let xml = with_decls(child, &lists);
+    let missing = undeclared(&xml).ok_or("its XML is damaged")?;
+    let needed: Vec<_> = scopes.into_iter().filter(|(k, _)| k.strip_prefix("xmlns:").is_none_or(|p| missing.contains(p))).collect();
+    let xml = with_decls(&xml, &needed);
+    let tree = strict_relationships().parse(xml.as_bytes()).map_err(|e| e.to_string())?;
+    if !undeclared(&xml).is_some_and(|missing| missing.is_empty()) {
+        return Err("a namespace prefix has no declaration".into());
+    }
+    if tree.descendants().any(|e| GROUP_TIES.contains(&e.local())) {
+        return Err("it belongs to content that is rewritten".into());
+    }
+    Ok(xml)
+}
+
+/// The namespace prefixes `x` uses without declaring them. `None` when the XML is damaged.
+fn undeclared(x: &str) -> Option<HashSet<String>> {
+    let mut reader = NsReader::from_str(x);
+    let mut out = HashSet::new();
+    loop {
+        let e = match reader.read_event().ok()? {
+            Event::Eof => return Some(out),
+            Event::Start(e) | Event::Empty(e) => e,
+            _ => continue,
+        };
+        let scope = reader.resolver();
+        let mut note = |r: ResolveResult<'_>| {
+            if let ResolveResult::Unknown(p) = r {
+                out.insert(p);
+            }
+        };
+        note(scope.resolve_element(e.name()).0);
+        for a in e.attributes().with_checks(false) {
+            let a = a.ok()?;
+            note(scope.resolve_attribute(a.key).0);
+            // The value is a list of prefixes, or of names with one.
+            if matches!(a.key.local_name().as_ref(), "Requires" | "Ignorable" | "ProcessContent") {
+                a.value.split_whitespace().for_each(|p| note(scope.resolve_attribute(QName(&format!("{p}:"))).0));
+            }
+        }
+    }
+}
+
+/// Adds the root's attributes (namespace declarations) a fragment doesn't have itself.
 fn with_decls(frag: &str, decls: &[(String, String)]) -> String {
     let Some(name_end) = frag.char_indices().skip(1).find(|(_, c)| c.is_whitespace() || *c == '/' || *c == '>').map(|(i, _)| i) else {
         return frag.to_string();
     };
     let head = frag.get(..frag.find('>').unwrap_or(frag.len())).unwrap_or("");
     let mut add = String::new();
-    for (p, v) in decls {
-        if !head.contains(&format!("xmlns:{p}=")) {
-            let _ = write!(add, " xmlns:{p}=\"{v}\"");
+    for (k, v) in decls {
+        if !head.contains(&format!("{k}=")) {
+            let _ = write!(add, " {k}=\"{v}\"");
         }
     }
     format!("{}{add}{}", frag.get(..name_end).unwrap_or(""), frag.get(name_end..).unwrap_or(""))

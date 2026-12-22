@@ -1366,6 +1366,7 @@ mod tests {
             google_sheets_fallbacks: Default::default(),
             python: Default::default(),
             chart_parts: vec![],
+            groups: None,
             cells: 0,
             shared_formula_bytes: 0,
             legacy_formulas: vec![],

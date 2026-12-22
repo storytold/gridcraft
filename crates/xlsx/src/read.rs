@@ -66,6 +66,9 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
+    /// The current sheet's drawing when it holds grouped shapes, which are kept for saving (see
+    /// `passthrough`).
+    pub groups: Option<crate::passthrough::DrawingGroups>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
 }
@@ -460,6 +463,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],
+        groups: None,
         cells: 0,
     };
     let root_rels = cx.pkg.rels("")?;
@@ -571,6 +575,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
+        // Before the charts, which can be written from the model when no keep budget is left.
+        kept.groups(&mut cx, &mut sheet);
         kept.charts(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,

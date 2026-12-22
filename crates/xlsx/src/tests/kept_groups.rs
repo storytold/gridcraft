@@ -1,0 +1,309 @@
+//! Grouped shapes are not shown, but a save writes them back as they were, with the pictures and
+//! charts in them. Packages are built in code.
+
+use std::collections::HashSet;
+
+use super::make_zip;
+use crate::package::Package;
+use crate::passthrough::{KEPT_TOTAL_FOR_TEST, MAX_KEPT_TOTAL};
+use crate::xml::El;
+use crate::{read_xlsx, write_xlsx};
+
+const NS_XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+/// A namespace no reader knows, as a later drawing feature has.
+const NS_LATER: &str = "urn:example:later-drawing";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n a logo";
+const CHART: &str = r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1:$A$2</c:f></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+const LOGO: (&str, &str, &str) = ("rId7", "image", "../media/image1.png");
+const PLOT: (&str, &str, &str) = ("rId3", "chart", "../charts/chart1.xml");
+const KEPT: &str = "kept for saving as XLSX";
+const SKIPPED: &str = "grouped shapes are not supported and were skipped";
+
+fn relationships(items: &[(&str, &str, &str)]) -> String {
+    let mut s = String::from(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+    for (id, kind, target) in items {
+        let ty = if kind.starts_with("http") { kind.to_string() } else { format!("{NS_R}/{kind}") };
+        let mode = if target.contains("://") { r#" TargetMode="External""# } else { "" };
+        s.push_str(&format!(r#"<Relationship Id="{id}" Type="{ty}" Target="{target}"{mode}/>"#));
+    }
+    s + "</Relationships>"
+}
+
+/// A workbook whose sheet "Data" has the drawing part `drawing` with the relationships `rels`.
+fn package(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)]) -> Vec<u8> {
+    let ct = "application/vnd.openxmlformats-officedocument";
+    let types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/xl/charts/chart1.xml" ContentType="{ct}.drawingml.chart+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="{ct}.drawing+xml"/></Types>"#
+    );
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let workbook = format!(r#"<workbook xmlns="{ns}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let sheet = format!(
+        r#"<worksheet xmlns="{ns}" xmlns:r="{NS_R}"><sheetData><row r="1"><c r="A1"><v>4</v></c></row><row r="2"><c r="A2"><v>9</v></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#
+    );
+    make_zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", relationships(&[("rId1", root_rel, "xl/workbook.xml")]).as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", relationships(&[("rId1", "worksheet", "worksheets/sheet1.xml")]).as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", relationships(&[("rId1", "drawing", "../drawings/drawing1.xml")]).as_bytes()),
+        ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", relationships(rels).as_bytes()),
+        ("xl/media/image1.png", PNG),
+        ("xl/charts/chart1.xml", CHART.as_bytes()),
+    ])
+}
+
+/// A drawing part: `body` in a root with the usual declarations and the attributes `more`.
+fn drawing(more: &str, body: &str) -> String {
+    format!(r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="{NS_XDR}" xmlns:a="{NS_A}" {more}>{body}</xdr:wsDr>"#)
+}
+
+fn anchor(row: u32, object: &str) -> String {
+    let at = |name: &str, row: u32| {
+        format!("<xdr:{name}><xdr:col>1</xdr:col><xdr:colOff>9525</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{name}>")
+    };
+    format!(
+        r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{object}<xdr:clientData fLocksWithSheet="0"/></xdr:twoCellAnchor>"#,
+        at("from", row),
+        at("to", row + 5)
+    )
+}
+
+fn shape(id: u32, text: &str) -> String {
+    format!(
+        r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="Box {id}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#
+    )
+}
+
+fn picture(id: u32, rel: &str) -> String {
+    format!(
+        r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="Logo {id}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="{NS_R}" r:embed="{rel}"/></xdr:blipFill><xdr:spPr/></xdr:pic>"#
+    )
+}
+
+fn frame(id: u32) -> String {
+    format!(
+        r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="Plot {id}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="{NS_C}"><c:chart xmlns:c="{NS_C}" xmlns:r="{NS_R}" r:id="rId3"/></a:graphicData></a:graphic></xdr:graphicFrame>"#
+    )
+}
+
+fn group(id: u32, content: &str) -> String {
+    format!(
+        r#"<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="{id}" name="Group {id}"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr/>{content}</xdr:grpSp>"#
+    )
+}
+
+/// A group with two boxes, a connector from one to the other, a picture in a group of its own and
+/// a chart (ids 2 to 8).
+fn cover() -> String {
+    let connector = r#"<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="5" name="Line"/><xdr:cNvCxnSpPr><a:stCxn id="3" idx="2"/><a:endCxn id="4" idx="0"/></xdr:cNvCxnSpPr></xdr:nvCxnSpPr><xdr:spPr/></xdr:cxnSp>"#;
+    let content = [shape(3, "R &amp; D &lt;2026&gt; "), shape(4, "Plan"), connector.into(), group(6, &picture(7, "rId7")), frame(8)].concat();
+    anchor(2, &group(2, &content))
+}
+
+/// The drawing part of the only sheet of a saved workbook: its tree and its text.
+fn saved_drawing(bytes: &[u8]) -> (El, String) {
+    let mut p = Package::open(bytes).unwrap();
+    let rel = p.rels("xl/worksheets/sheet1.xml").unwrap().into_iter().find(|r| r.kind == "drawing").expect("the sheet has a drawing");
+    let text = String::from_utf8(p.read(&rel.target).unwrap().unwrap()).unwrap();
+    (crate::xml::parse(text.as_bytes()).unwrap(), text)
+}
+
+/// The bytes the drawing's relationship `id` leads to.
+fn behind(bytes: &[u8], id: &str) -> Vec<u8> {
+    let mut p = Package::open(bytes).unwrap();
+    let rel = p.rels("xl/drawings/drawing1.xml").unwrap().into_iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no relationship {id}"));
+    p.read(&rel.target).unwrap().unwrap_or_else(|| panic!("no part {}", rel.target))
+}
+
+fn all<'a>(e: &'a El, name: &str, out: &mut Vec<&'a El>) {
+    if e.name == name {
+        out.push(e);
+    }
+    e.children.iter().for_each(|c| all(c, name, out));
+}
+
+fn attrs(e: &El, element: &str, attr: &str) -> Vec<String> {
+    let mut found = vec![];
+    all(e, element, &mut found);
+    found.iter().filter_map(|e| e.attr(attr)).map(str::to_string).collect()
+}
+
+/// `e` without what a save may change: relationship ids.
+fn without_rel_ids(e: &El) -> El {
+    let rel = |k: &str| k == "embed" || (k == "id" && matches!(e.name.as_str(), "chart" | "hlinkClick"));
+    El {
+        attrs: e.attrs.iter().filter(|(k, _)| !rel(k) && k != "Ignorable").cloned().collect(),
+        children: e.children.iter().map(without_rel_ids).collect(),
+        ..e.clone()
+    }
+}
+
+/// Saves `bytes` after opening it; the messages of opening it come along.
+fn resaved(bytes: &[u8]) -> (Vec<u8>, Vec<String>) {
+    let (wb, report) = read_xlsx(bytes).unwrap();
+    (write_xlsx(&wb).unwrap(), report.warnings)
+}
+
+fn part_names(bytes: &[u8]) -> Vec<String> {
+    let mut names = Package::open(bytes).unwrap().names();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_group_is_written_back_with_its_picture_and_chart() {
+    let source = drawing("", &cover());
+    let (saved, warnings) = resaved(&package("officeDocument", &source, &[LOGO, PLOT]));
+    assert!(warnings.iter().any(|w| w.contains(KEPT)) && !warnings.iter().any(|w| w.contains(SKIPPED)), "{warnings:?}");
+
+    let (tree, _) = saved_drawing(&saved);
+    let before = crate::xml::parse(source.as_bytes()).unwrap();
+    assert_eq!(without_rel_ids(&tree).children, without_rel_ids(&before).children);
+    assert_eq!(behind(&saved, &attrs(&tree, "blip", "embed")[0]), PNG);
+    assert_eq!(behind(&saved, &attrs(&tree, "chart", "id")[0]), CHART.as_bytes());
+
+    // A second save has the same parts and the same drawing: nothing is lost and nothing piles up.
+    let (again, warnings) = resaved(&saved);
+    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert_eq!(saved_drawing(&again).1, saved_drawing(&saved).1);
+    assert_eq!(part_names(&again), part_names(&saved));
+}
+
+#[test]
+fn objects_beside_a_group_get_ids_the_group_does_not_use() {
+    let objects = [cover(), anchor(10, &picture(9, "rId7")), anchor(20, &frame(10)), anchor(30, &shape(11, "Note"))].concat();
+    let source = package("officeDocument", &drawing("", &objects), &[LOGO, PLOT]);
+    let (wb, _) = read_xlsx(&source).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    assert_eq!((sheet.images.len(), sheet.charts.len(), sheet.shapes.len()), (1, 1, 1));
+
+    let saved = write_xlsx(&wb).unwrap();
+    let (tree, text) = saved_drawing(&saved);
+    let ids = attrs(&tree, "cNvPr", "id");
+    assert_eq!(ids.len(), 10, "{ids:?}");
+    assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len(), "{ids:?}");
+    // The connector still joins the two boxes it joined.
+    let mut boxes = vec![];
+    all(&tree, "nvSpPr", &mut boxes);
+    let name_of = |id: &str| boxes.iter().find_map(|b| b.child("cNvPr").filter(|p| p.attr("id") == Some(id))?.attr("name")).unwrap();
+    assert_eq!((name_of(&attrs(&tree, "stCxn", "id")[0]), name_of(&attrs(&tree, "endCxn", "id")[0])), ("Box 3", "Box 4"));
+    // The group is behind the objects that are shown.
+    assert!(tree.children[0].child("grpSp").is_some());
+
+    // The declarations the objects need on the drawing's root don't pile up on the group.
+    let (again, _) = resaved(&saved);
+    assert_eq!(saved_drawing(&again).1, text);
+}
+
+#[test]
+fn a_group_that_cannot_be_kept_whole_is_skipped() {
+    let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
+    let normal = "officeDocument";
+    let own = |content: &str| anchor(2, &group(2, content));
+    let slicer =
+        r#"<xdr:graphicFrame><a:graphic><a:graphicData uri="s"><s:slicer xmlns:s="s" name="Region"/></a:graphicData></a:graphic></xdr:graphicFrame>"#;
+    let mixed = format!(
+        r#"<mc:AlternateContent xmlns:mc="{NS_MC}"><mc:Choice Requires="xdr">{}{}</mc:Choice></mc:AlternateContent>"#,
+        own(&shape(3, "a")),
+        anchor(12, &picture(4, "rId7"))
+    );
+    let entity = drawing("", &own(&shape(3, "a"))).replacen("<xdr:wsDr", "<!DOCTYPE x><xdr:wsDr", 1);
+    for (case, root, source, rels, budget) in [
+        ("a missing part", normal, drawing("", &own(&picture(3, "rId8"))), vec![LOGO, ("rId8", "image", "../media/none.png")], MAX_KEPT_TOTAL),
+        ("a missing relationship", normal, drawing("", &own(&picture(3, "rId9"))), vec![LOGO], MAX_KEPT_TOTAL),
+        ("content that is rewritten", normal, drawing("", &own(slicer)), vec![LOGO], MAX_KEPT_TOTAL),
+        ("an undeclared prefix", normal, drawing("", &own("<none:sp/>")), vec![LOGO], MAX_KEPT_TOTAL),
+        ("a document type", normal, entity, vec![LOGO], MAX_KEPT_TOTAL),
+        ("no budget left", normal, drawing("", &own(&shape(3, "a"))), vec![LOGO], 10),
+        ("a Strict file", strict, drawing("", &own(&shape(3, "a"))), vec![LOGO], MAX_KEPT_TOTAL),
+        ("an object read from the same alternative", normal, drawing("", &mixed), vec![LOGO], MAX_KEPT_TOTAL),
+    ] {
+        // Besides the group, a picture that is read as before.
+        let source = source.replace("</xdr:wsDr>", &format!("{}</xdr:wsDr>", anchor(10, &picture(20, "rId7"))));
+        KEPT_TOTAL_FOR_TEST.with(|c| c.set(budget));
+        let (wb, report) = read_xlsx(&package(root, &source, &rels)).unwrap();
+        KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
+        let messages = |what: &str| report.warnings.iter().filter(|w| w.contains(what)).count();
+        assert_eq!((messages(SKIPPED), messages(KEPT)), (1, 0), "{case}: {:?}", report.warnings);
+        let pictures = 1 + usize::from(case.starts_with("an object"));
+        assert_eq!(wb.sheet(0).unwrap().images.len(), pictures, "{case}");
+        let (tree, _) = saved_drawing(&write_xlsx(&wb).unwrap());
+        assert_eq!(tree.children.len(), pictures, "{case}");
+        assert!(attrs(&tree, "cNvPr", "name").iter().all(|n| n.starts_with("Picture")), "{case}");
+    }
+}
+
+#[test]
+fn a_group_in_alternate_content_is_kept_with_its_alternatives() {
+    let boxes = group(2, &shape(3, "a"));
+    let empty = format!(r#"<mc:Choice Requires="later">{boxes}</mc:Choice><mc:Fallback/>"#);
+    let whole = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="later">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+        anchor(2, &boxes),
+        anchor(2, &shape(4, "instead"))
+    );
+    for body in [whole, anchor(2, &format!("<mc:AlternateContent>{empty}</mc:AlternateContent>"))] {
+        let source = drawing(&format!(r#"xmlns:mc="{NS_MC}" xmlns:later="{NS_LATER}" mc:Ignorable="later""#), &body);
+        let (saved, warnings) = resaved(&package("officeDocument", &source, &[]));
+        assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+        let (tree, text) = saved_drawing(&saved);
+        assert_eq!(without_rel_ids(&tree).children, without_rel_ids(&crate::xml::parse(source.as_bytes()).unwrap()).children);
+        // What the root said about the alternatives still holds for them.
+        assert_eq!(tree.children[0].attr("Ignorable"), Some("later"));
+        assert!(text.contains(&format!(r#"xmlns:later="{NS_LATER}""#)), "{text}");
+        assert_eq!(saved_drawing(&resaved(&saved).0).1, text);
+    }
+}
+
+#[test]
+fn a_group_keeps_the_default_namespace_of_its_drawing() {
+    let source = drawing("", &anchor(2, &group(2, &shape(3, "a")))).replace("xdr:", "").replace("xmlns:xdr", "xmlns");
+    assert!(source.contains(&format!(r#"<wsDr xmlns="{NS_XDR}""#)), "{source}");
+    let (saved, _) = resaved(&package("officeDocument", &source, &[]));
+    // The reader goes by namespaces, so it finds the group again only when they are the same.
+    let (again, warnings) = resaved(&saved);
+    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    assert_eq!(attrs(&saved_drawing(&again).0, "cNvPr", "name"), ["Group 2", "Box 3"]);
+}
+
+#[test]
+fn links_in_a_group_keep_their_targets() {
+    let link = |id: u32, rel: &str| {
+        let props = format!(r#"<xdr:cNvPr id="{id}" name="Box {id}"><a:hlinkClick xmlns:r="{NS_R}" r:id="{rel}"/></xdr:cNvPr>"#);
+        shape(id, "go").replace(&format!(r#"<xdr:cNvPr id="{id}" name="Box {id}"/>"#), &props)
+    };
+    let body = anchor(2, &group(2, &[link(3, "rId1"), link(4, "rId2"), link(5, "")].concat()));
+    let rels = [("rId1", "hyperlink", "#Data!A1"), ("rId2", "hyperlink", "https://example.com/plan")];
+    let (saved, warnings) = resaved(&package("officeDocument", &drawing("", &body), &rels));
+    assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
+    let mut p = Package::open(&saved).unwrap();
+    let written = p.read_xml("xl/drawings/_rels/drawing1.xml.rels").unwrap().unwrap();
+    let links: Vec<_> = attrs(&saved_drawing(&saved).0, "hlinkClick", "id")
+        .iter()
+        .map(|id| written.kids("Relationship").find(|r| r.attr("Id") == Some(id)).map(|r| (r.attr("Target").unwrap(), r.attr("TargetMode"))))
+        .collect();
+    assert_eq!(links, [Some(("#Data!A1", None)), Some(("https://example.com/plan", Some("External"))), None]);
+}
+
+#[test]
+fn a_group_is_kept_before_a_chart_that_can_be_written_again() {
+    let body = [anchor(2, &group(2, &frame(3))), anchor(20, &frame(4))].concat();
+    let source = package("officeDocument", &drawing("", &body), &[PLOT]);
+    let kept = |total: usize| {
+        KEPT_TOTAL_FOR_TEST.with(|c| c.set(total));
+        let (wb, _) = read_xlsx(&source).unwrap();
+        KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
+        let p = wb.sheet(0).unwrap().preserved.clone().unwrap();
+        (p.drawing.as_ref().map(|d| d.byte_len() + d.elements[0].xml.len()), p.charts.len())
+    };
+    let (size, charts) = kept(MAX_KEPT_TOTAL);
+    assert_eq!(charts, 1);
+    // Room for the group alone.
+    assert_eq!(kept(size.unwrap()), (size, 0));
+}

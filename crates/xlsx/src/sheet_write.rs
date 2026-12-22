@@ -508,7 +508,8 @@ fn write_sheet_notes_frag(
 }
 
 fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Option<String> {
-    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() {
+    let groups = sheet.preserved.as_deref().and_then(|p| p.drawing.as_deref());
+    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() && groups.is_none() {
         return None;
     }
     out.drawings += 1;
@@ -554,7 +555,9 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     for sh in &sheet.shapes {
         objs.push(Obj::Shape(sh));
     }
-    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_drawing(sheet, &wb.theme, &objs).into_bytes());
+    let groups = groups.map(|d| crate::passthrough::write_groups(d, &mut drels, out)).unwrap_or_default();
+    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs, &groups);
+    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), xml.into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());
     }

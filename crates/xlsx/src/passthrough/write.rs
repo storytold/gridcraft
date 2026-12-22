@@ -146,7 +146,7 @@ pub fn finish_style_ids(out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
 pub(super) type NameMap = HashMap<String, String>;
 
 fn rel_target(r: &PreservedRel, names: &NameMap) -> Option<String> {
-    if r.external { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
+    if r.external || r.target.starts_with('#') { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
 }
 
 /// A kept part's relationships, ids unchanged, targets renamed.
@@ -516,6 +516,30 @@ pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, ou
 pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels, out: &mut Out) -> String {
     write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
     drawing_rels.add("chart", &format!("/{name}"))
+}
+
+/// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
+/// relationships to them. Returns the groups' anchors, for the drawing part.
+pub fn write_groups(d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
+    let names = write_parts(out, &d.parts);
+    let mut ids = attach(drawing_rels, &d.rels, &names);
+    ids.insert(String::new(), String::new());
+    d.elements.iter().filter_map(|e| remap(&e.xml, &ids)).collect()
+}
+
+/// The ids of the drawing objects in a kept group (`cNvPr id`), which its connectors refer to.
+pub fn object_ids(x: &str) -> Vec<usize> {
+    let mut reader = Reader::from_str(x);
+    let mut ids = vec![];
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => return ids,
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "cNvPr" => {
+                ids.extend(e.try_get_attribute("id").ok().flatten().and_then(|a| a.value.trim().parse::<usize>().ok()));
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
