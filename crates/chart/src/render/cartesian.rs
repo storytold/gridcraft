@@ -1120,12 +1120,22 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                             x.zip(s.values[j]).map(|(x, y)| (xs.frac_raw_f64(x), 1.0 - ys.frac_raw_f64(y)))
                         })
                         .collect();
+                    let mut outgoing: Vec<Vec<Option<(f64, f64)>>> = Vec::new();
+                    let original = units.clone();
                     for j in 1..units.len() {
                         if points::point(chart, i, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some()) {
                             units[j] = None;
+                            if let (Some(a), Some(b)) = (original[j], original.get(j + 1).copied().flatten()) {
+                                outgoing.push(vec![Some(a), Some(b)]);
+                            }
                         }
                     }
                     draw_clipped_units(ctx, &units, s.color, plot, false);
+                    // Removing the incoming segment also removed the outgoing one from the
+                    // polyline; redraw the outgoing segment with the series stroke.
+                    for run in outgoing {
+                        draw_clipped_units(ctx, &run, s.color, plot, false);
+                    }
                 }
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {

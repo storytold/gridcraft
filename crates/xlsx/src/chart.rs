@@ -2833,6 +2833,11 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.horizontal_gridline.width);
     sanitize_width(&mut format.vertical_gridline.width);
     sanitize_width(&mut format.border_width);
+    sanitize_width(&mut format.legend.border_width);
+    for axis in [&mut format.x_axis, &mut format.y_axis] {
+        sanitize_width(&mut axis.line.width);
+        sanitize_width(&mut axis.tick_line.width);
+    }
     sanitize_width(&mut format.chart_area.border_width);
     sanitize_width(&mut format.plot_area.border_width);
     format.legend.gradient = format.legend.gradient.take().and_then(|gradient| gradient.sanitized());

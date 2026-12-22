@@ -195,7 +195,7 @@ fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
     }
     // Intersections are computed independently on each contour, so round coarsely enough to join
     // the same crossing despite float32 differences at large sizes.
-    let key = |p: [f32; 2]| ((p[0] * 1_000.0).round() as i64, (p[1] * 1_000.0).round() as i64);
+    let key = |p: [f32; 2]| ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
     let mut outgoing: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
     for (i, (a, _)) in boundary.iter().enumerate() {
         outgoing.entry(key(*a)).or_default().push(i);

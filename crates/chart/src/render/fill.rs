@@ -55,7 +55,7 @@ pub(crate) fn bands(rect: Bx, gradient: &ChartGradient) -> Option<Vec<Prim>> {
         return None;
     }
     let step = (hi - lo) / BANDS as f32;
-    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
+    let seam = if stops.iter().all(|stop| stop_rgba(stop)[3] == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::with_capacity(BANDS);
     for i in 0..BANDS {
         let start = lo + step * i as f32;
@@ -95,7 +95,7 @@ pub(crate) fn area_bands(top: &[[f32; 2]], base: &[[f32; 2]], gradient: &ChartGr
     let centre: Vec<f32> = top.iter().take(n).zip(base.iter().take(n)).map(|(t, b)| (t[1] + b[1]) * 0.5).collect();
     let idx = sampled_indices(n, &height, &centre);
     let step = (hi - lo) / BANDS as f32;
-    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
+    let seam = if stops.iter().all(|stop| stop_rgba(stop)[3] == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::new();
     for i in 0..BANDS {
         let start = lo + step * i as f32;
@@ -149,7 +149,7 @@ pub(crate) fn wedge_bands(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32,
         return None;
     }
     let step = (hi - lo) / BANDS as f32;
-    let seam = if stops.iter().all(|stop| stop.alpha.unwrap_or(stop.color[3]) == 255) { 0.5 } else { 0.0 };
+    let seam = if stops.iter().all(|stop| stop_rgba(stop)[3] == 255) { 0.5 } else { 0.0 };
     let mut out = Vec::new();
     for i in 0..BANDS {
         let start = lo + step * i as f32;

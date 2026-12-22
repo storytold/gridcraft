@@ -386,7 +386,7 @@ fn swoosh_arrow(w: f32, h: f32) -> Vec<Path> {
 ///
 /// `p2` is the centre of the head's base and `head_len` the tip distance along the end tangent.
 fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, head_len: f32, head_half: f32) -> Vec<Path> {
-    const SEGMENTS: usize = 24;
+    const SEGMENTS: usize = 64;
     let centre: Vec<[f32; 2]> = (0..=SEGMENTS).map(|i| quadratic(p0, p1, p2, i as f32 / SEGMENTS as f32)).collect();
     let end = centre[SEGMENTS];
     let previous = centre[SEGMENTS - 1];
