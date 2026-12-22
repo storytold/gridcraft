@@ -403,67 +403,74 @@ impl Ctx {
             }
             let old_key = key(path);
             let new_key = key(&new_path);
-            let previous = self.cache.get(&new_key).cloned().unwrap_or_default();
-            let previous_gen: HashMap<String, u64> = previous
-                .keys()
-                .map(|prop_name| {
-                    let generation = self.cache_gen.get(&format!("{new_key}::{prop_name}")).copied().unwrap_or(0);
-                    (prop_name.clone(), generation)
-                })
-                .collect();
-            // Move the table's cached properties and those of its descendants (`getRange()`,
-            // `getCell()`, `format`…): their keys share the table's JSON-path prefix.
-            let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
-            let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
-            let subtree: Vec<String> = self.cache.keys().filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},"))).cloned().collect();
-            let descendants: Vec<(String, String)> =
-                subtree.iter().filter(|k| **k != old_key).map(|k| (k.clone(), format!("{new_prefix}{}", &k[old_prefix.len()..]))).collect();
-            let destination_keys: Vec<String> =
-                self.cache.keys().filter(|k| **k == new_key || k.starts_with(&format!("{new_prefix},"))).cloned().collect();
-            let destination: HashMap<String, Map<String, Json>> = destination_keys.iter().map(|k| (k.clone(), self.cache[k].clone())).collect();
-            let destination_gen: HashMap<String, HashMap<String, u64>> = destination_keys
-                .iter()
-                .map(|k| {
-                    let gens =
-                        self.cache[k].keys().map(|prop| (prop.clone(), self.cache_gen.get(&format!("{k}::{prop}")).copied().unwrap_or(0))).collect();
-                    (k.clone(), gens)
-                })
-                .collect();
-            let moved = self.cache.remove(&old_key).unwrap_or_default();
-            let mut moved_gen = HashMap::new();
-            for k in subtree {
-                let to = if k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
-                let entry = self.cache.remove(&k).unwrap_or_default();
-                for prop in entry.keys() {
-                    let from_gen = format!("{k}::{prop}");
-                    if let Some(g) = self.cache_gen.remove(&from_gen) {
-                        self.cache_gen.insert(format!("{to}::{prop}"), g);
+            if old_key == new_key {
+                renamed_to = Some(new_path);
+            } else {
+                let previous = self.cache.get(&new_key).cloned().unwrap_or_default();
+                let previous_gen: HashMap<String, u64> = previous
+                    .keys()
+                    .map(|prop_name| {
+                        let generation = self.cache_gen.get(&format!("{new_key}::{prop_name}")).copied().unwrap_or(0);
+                        (prop_name.clone(), generation)
+                    })
+                    .collect();
+                // Move the table's cached properties and those of its descendants (`getRange()`,
+                // `getCell()`, `format`…): their keys share the table's JSON-path prefix.
+                let old_prefix = old_key.strip_suffix(']').unwrap_or(&old_key).to_string();
+                let new_prefix = new_key.strip_suffix(']').unwrap_or(&new_key).to_string();
+                let subtree: Vec<String> =
+                    self.cache.keys().filter(|k| **k == old_key || k.starts_with(&format!("{old_prefix},"))).cloned().collect();
+                let descendants: Vec<(String, String)> =
+                    subtree.iter().filter(|k| **k != old_key).map(|k| (k.clone(), format!("{new_prefix}{}", &k[old_prefix.len()..]))).collect();
+                let destination_keys: Vec<String> =
+                    self.cache.keys().filter(|k| **k == new_key || k.starts_with(&format!("{new_prefix},"))).cloned().collect();
+                let destination: HashMap<String, Map<String, Json>> = destination_keys.iter().map(|k| (k.clone(), self.cache[k].clone())).collect();
+                let destination_gen: HashMap<String, HashMap<String, u64>> = destination_keys
+                    .iter()
+                    .map(|k| {
+                        let gens = self.cache[k]
+                            .keys()
+                            .map(|prop| (prop.clone(), self.cache_gen.get(&format!("{k}::{prop}")).copied().unwrap_or(0)))
+                            .collect();
+                        (k.clone(), gens)
+                    })
+                    .collect();
+                let moved = self.cache.remove(&old_key).unwrap_or_default();
+                let mut moved_gen = HashMap::new();
+                for k in subtree {
+                    let to = if k == old_key { new_key.clone() } else { format!("{new_prefix}{}", &k[old_prefix.len()..]) };
+                    let entry = self.cache.remove(&k).unwrap_or_default();
+                    for prop in entry.keys() {
+                        let from_gen = format!("{k}::{prop}");
+                        if let Some(g) = self.cache_gen.remove(&from_gen) {
+                            self.cache_gen.insert(format!("{to}::{prop}"), g);
+                        }
+                        let from_write = format!("{k}::{prop}");
+                        if let Some(w) = self.latest_write.remove(&from_write) {
+                            self.latest_write.insert(format!("{to}::{prop}"), w);
+                        }
                     }
-                    let from_write = format!("{k}::{prop}");
-                    if let Some(w) = self.latest_write.remove(&from_write) {
-                        self.latest_write.insert(format!("{to}::{prop}"), w);
-                    }
+                    self.cache.entry(to).or_default().extend(entry);
                 }
-                self.cache.entry(to).or_default().extend(entry);
+                self.cache.entry(new_key.clone()).or_default().extend(moved.clone());
+                for moved_prop in moved.keys() {
+                    let generation = self.touch_cache(&new_path, moved_prop);
+                    moved_gen.insert(moved_prop.clone(), generation);
+                }
+                self.batch_renames.push(SpeculativeRename {
+                    op,
+                    old_path: path.to_vec(),
+                    new_path: new_path.clone(),
+                    moved,
+                    moved_gen,
+                    previous,
+                    previous_gen,
+                    descendants,
+                    destination,
+                    destination_gen,
+                });
+                renamed_to = Some(new_path);
             }
-            self.cache.entry(new_key.clone()).or_default().extend(moved.clone());
-            for moved_prop in moved.keys() {
-                let generation = self.touch_cache(&new_path, moved_prop);
-                moved_gen.insert(moved_prop.clone(), generation);
-            }
-            self.batch_renames.push(SpeculativeRename {
-                op,
-                old_path: path.to_vec(),
-                new_path: new_path.clone(),
-                moved,
-                moved_gen,
-                previous,
-                previous_gen,
-                descendants,
-                destination,
-                destination_gen,
-            });
-            renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().or(worksheet_new.as_deref()).unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);

@@ -822,9 +822,12 @@ impl Session {
         {
             return r;
         }
+        let office_load_only = id == "office.sync"
+            && params.get("actions").and_then(Json::as_array).is_some_and(|a| a.iter().all(|x| x.get("op").and_then(Json::as_str) == Some("load")));
         if !self.collab.rooms.is_empty()
             && let Some(spec) = find_command(id)
             && spec.undoable
+            && !office_load_only
             && let Some(why) = collab::read_only(self)
         {
             return Err(EngineError::Disabled(id.to_string(), why));

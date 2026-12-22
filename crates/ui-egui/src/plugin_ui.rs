@@ -840,7 +840,9 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
     };
     let (dir, old, token) = match fetched.unpack_keep_old(&root) {
         Ok(v) => v,
-        Err(e) => return Err(restore(app, e)),
+        // The unpack failed before this installer owned the managed path; do not reload whatever
+        // another installer may have published there.
+        Err(e) => return Err(e),
     };
     match load_unpacked(app, &dir, force) {
         Ok(info) => {
