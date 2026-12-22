@@ -1,32 +1,17 @@
 //! How cells look as text: number formats applied, for the grid, clipboard, CSV and agents.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellRef, RangeRef, Region, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
 
-/// Parsed number formats are cached by code.
+/// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
-    static CACHE: std::sync::LazyLock<Mutex<HashMap<String, NumberFormat>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
     // A code of more bytes than 4 × the character limit can't be within it: it shows as General
     // without being hashed or scanned again for every cell that shares it.
     if code.len() > 4 * gridcraft_numfmt::MAX_FORMAT_CODE_CHARS {
         return NumberFormat::parse("General");
     }
-    let lock = || CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(f) = lock().get(code) {
-        return f.clone();
-    }
-    // Parse outside the lock, so a slow code never blocks the other threads' lookups.
-    let f = NumberFormat::parse(code);
-    let mut m = lock();
-    if m.len() > 4096 {
-        m.clear();
-    }
-    m.insert(code.to_string(), f.clone());
-    f
+    NumberFormat::parse_cached(code)
 }
 
 /// The parsed format of `code`; one longer than the character limit is a General format that keeps
@@ -40,7 +25,12 @@ pub fn number_format(code: &str) -> NumberFormat {
 
 /// Formats a value with a format code.
 pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
-    format_value(v, &parsed(code), wb.date_system)
+    format_in(v, code, wb, wb.region)
+}
+
+/// [`format`] in an explicit region instead of the workbook's.
+pub fn format_in(v: &Value, code: &str, wb: &Workbook, region: &Region) -> Formatted {
+    format_value_in(v, &parsed(code), wb.date_system, region)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
@@ -51,12 +41,16 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
     if t.is_empty() {
         return false;
     }
-    let mut chars = t.chars();
-    let (first, second) = (chars.next(), chars.next());
+    let first = t.chars().next();
     if matches!(first, Some('=' | '\'')) {
         return true;
     }
-    if matches!(first, Some('+' | '-')) && second.is_some_and(|c| c.is_ascii_alphabetic() || c == '(') {
+    // A `+` or `-` entry that reads as a formula becomes one (`+5+4`, `-abc`); one that doesn't
+    // stays text (`--`, `+49 170 1234567`), as `input_to_cell` decides it.
+    if matches!(first, Some('+' | '-'))
+        && gridcraft_core::parse::starts_formula(t)
+        && crate::cmd::edit::parse_typed_formula(t).is_ok_and(|e| crate::cmd::edit::check_arg_counts(&e).is_ok())
+    {
         return true;
     }
     !matches!(gridcraft_core::parse::parse_input(t, sys).value, Value::Text(ref x) if x.as_ref() == t)
@@ -116,28 +110,75 @@ pub fn formula_hidden(wb: &Workbook, sheet: &Sheet, c: CellRef) -> bool {
     wb.styles.get(sheet.style_id(at)).protection.hidden
 }
 
-/// The text a cell shows (full precision General; the grid narrows General to fit the column).
+/// Only text values and visible formula text can wrap across lines. A number format does not
+/// turn a numeric value into text for layout.
+pub fn cell_can_wrap(wb: &Workbook, sheet: &Sheet, c: CellRef, value: &Value) -> bool {
+    matches!(value, Value::Text(_))
+        || (sheet.show_formulas && sheet.cell(c).is_some_and(|cell| cell.formula.is_some()) && !formula_hidden(wb, sheet, c))
+}
+
+/// The text a cell shows (General up to the 11-character cell width; the grid narrows General
+/// further to fit the column).
 pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    cell_text_in(wb, sheet, c, wb.region)
+}
+
+/// [`cell_text`] in an explicit region.
+pub fn cell_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
     if sheet.show_formulas
         && let Some(f) = sheet.cell(c).and_then(|x| x.formula.as_ref())
         && !formula_hidden(wb, sheet, c)
     {
         return format!("={}", f.text);
     }
-    value_text(wb, sheet, c)
+    shown_text_in(wb, sheet, c, region)
 }
 
 /// A cell's value with its number format applied, independent of column width: no `#####`
-/// and no General narrowing (Save As CSV/Text writes this). Formulas give their result.
+/// and no General narrowing (Save As CSV/Text writes this). Formulas give their result. A number
+/// shown as General (also through a coloured or sectioned General, or a Text format) is written
+/// as [`format_value_full`] writes it, never with an exponent: `&`'s 15 significant digits below
+/// 1E+15 (`124412140710`, not `1.24412E+11`), the shortest round-trip digits from 1E+15 (every
+/// integer below 1e16 exactly). Excel writes the cell display. Always en-US, whatever the
+/// workbook's region: CSV is read back with en-US rules, so a region's separators must not reach it.
 pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    let style = wb.styles.get(sheet.style_id(c));
-    value_text_as(wb, &sheet.value(c), style.num_fmt.as_str())
+    value_text_of(wb, sheet, c, &sheet.value(c))
 }
 
-/// [`value_text`] for a value and a format code given apart from a cell (print takes the code
-/// from the cell's effective look, which a conditional format can override).
+/// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
+/// through the cell's number format.
+pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
+    let style = wb.styles.get(sheet.style_id(c));
+    with_fill_space(format_value_full(v, &parsed(style.num_fmt.as_str()), wb.date_system))
+}
+
+/// A cell's value through its number format in `region`, General at the 11-character cell width.
+fn shown_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
+    let style = wb.styles.get(sheet.style_id(c));
+    value_text_as_in(wb, &sheet.value(c), style.num_fmt.as_str(), region)
+}
+
+/// A value through a format code given apart from a cell, as a cell shows it (General at the
+/// 11-character cell width). Print takes the code from the cell's effective look, which a
+/// conditional format can override.
 pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
-    let f = format(v, code, wb);
+    value_text_as_in(wb, v, code, wb.region)
+}
+
+/// [`value_text_as`] in an explicit region.
+pub fn value_text_as_in(wb: &Workbook, v: &Value, code: &str, region: &Region) -> String {
+    with_fill_space(format_in(v, code, wb, region))
+}
+
+/// A value through a format code given apart from a cell, not narrowed to the cell width: a number
+/// shown as General keeps every digit (`124412140710`, not `1.24412E+11`), as [`format_value_full`]
+/// writes it. For comparing values, where the display text's rounding would merge two of them.
+pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String {
+    with_fill_space(format_value_full(v, &parsed(code), wb.date_system))
+}
+
+/// The formatted text with a single space where a `*x` repeat fill would expand.
+fn with_fill_space(f: Formatted) -> String {
     match f.fill {
         Some((_, pos)) => {
             let mut t = f.text;
@@ -150,7 +191,9 @@ pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
     }
 }
 
-/// Tab-separated text of a range, as the system clipboard gets it.
+/// Tab-separated text of a range, as the system clipboard gets it. Always en-US, whatever the
+/// workbook's region: `edit.paste` and Get Data from a range read it back the en-US way, so a
+/// regional `1.234,50` would come back as text.
 pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
     let Some(sh) = wb.sheet(sheet) else { return String::new() };
     let mut out = String::new();
@@ -165,7 +208,7 @@ pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
                 out.push('\t');
             }
             first = false;
-            let t = cell_text(wb, sh, CellRef::new(row, col));
+            let t = cell_text_in(wb, sh, CellRef::new(row, col), &gridcraft_core::region::EN_US);
             // Like Excel, only text with a tab or line break is quoted (its quotes doubled);
             // `say "hi"` is copied as it is (#2225).
             if t.contains(['\t', '\n', '\r']) {
