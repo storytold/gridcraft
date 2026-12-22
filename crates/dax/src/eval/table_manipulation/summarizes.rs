@@ -447,41 +447,52 @@ fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
     Ok(GroupLayout { columns, levels })
 }
 
+struct GroupDetail {
+    values: Vec<Scalar>,
+    rows: Vec<Vec<Scalar>>,
+    /// The model row each group row came from, when the source table records origins.
+    origins: Option<Vec<usize>>,
+}
+
 /// Groups the rows of `table` by `columns`; each entry holds the group values and the source rows.
-#[allow(clippy::type_complexity)]
-// Each entry pairs the group's key values with the rows that fall in it.
-fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef]) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
+fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef]) -> Result<Vec<GroupDetail>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column)).collect();
     let mut related_keys: BTreeMap<usize, RelatedKeyMap> = BTreeMap::new();
-    let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
-    for row in &table.rows {
+    let mut groups: BTreeMap<Vec<ScalarKey>, GroupDetail> = BTreeMap::new();
+    for (row_index, row) in table.rows.iter().enumerate() {
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
             values.push(group_value(ev, row, access, &mut related_keys)?);
         }
         let key: Vec<ScalarKey> = values.iter().map(distinct_key).collect();
-        groups.entry(key).or_insert_with(|| (values, Vec::new())).1.push(row.clone());
+        let group =
+            groups.entry(key).or_insert_with(|| GroupDetail { values, rows: Vec::new(), origins: table.row_origins.as_ref().map(|_| Vec::new()) });
+        group.rows.push(row.clone());
+        if let (Some(origins), Some(origin)) = (&mut group.origins, table.model_index(row_index)) {
+            origins.push(origin);
+        }
     }
     if groups.len() > MAX_GROUP_ROWS {
         return Err(EvalError::new("grouping produced too many groups"));
     }
-    let mut details: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = groups.into_values().collect();
-    details.sort_by(|left, right| compare_values(&left.0, &right.0));
+    let mut details: Vec<GroupDetail> = groups.into_values().collect();
+    details.sort_by(|left, right| compare_values(&left.values, &right.values));
     Ok(details)
 }
 
 /// The subtotal rows of a rollup: for each level boundary from the finest to the coarsest, the
 /// rolled-up columns are blank and excluded from the measure filter context.
-fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayout) -> Vec<SummaryRow> {
+fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Vec<SummaryRow> {
     let count = layout.levels.len();
     let mut rows: Vec<SummaryRow> = Vec::new();
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
     for depth in 1..=count {
         let rolled: BTreeSet<usize> = layout.levels[count - depth..].iter().flat_map(|(start, len)| *start..start + len).collect();
         let mut prefixes: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-        for (values, _) in details {
+        for detail in details {
+            let values = &detail.values;
             let prefix: Vec<ScalarKey> =
                 values.iter().enumerate().filter(|(index, _)| !rolled.contains(index)).map(|(_, value)| distinct_key(value)).collect();
             if !prefixes.insert(prefix) {
@@ -502,15 +513,16 @@ fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayo
                 // A subtotal covers the union of its groups' source rows.
                 let covered: Vec<Vec<Scalar>> = details
                     .iter()
-                    .filter(|(values, _)| {
+                    .filter(|detail| {
                         active.iter().enumerate().all(|(index, on)| {
-                            !on || values
+                            !on || detail
+                                .values
                                 .get(index)
                                 .zip(subtotal.get(index))
                                 .is_some_and(|(left, right)| folded_key(&ScalarKey::from(left)) == folded_key(&ScalarKey::from(right)))
                         })
                     })
-                    .flat_map(|(_, rows)| rows.iter().cloned())
+                    .flat_map(|detail| detail.rows.iter().cloned())
                     .collect();
                 rows.push((subtotal, active, covered));
             }
@@ -613,11 +625,29 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let parsed = parse_summarize_args(ev, args, "SUMMARIZE")?;
     let layout = group_layout(&parsed.group)?;
     if layout.columns.is_empty() {
-        return Ok(table.distinct_rows());
+        if parsed.expressions.is_empty() {
+            return Ok(table.distinct_rows());
+        }
+        let group_rows = table.rows.clone();
+        let mut row = Vec::with_capacity(parsed.expressions.len());
+        {
+            let _guard = SubtotalGuard::push(Vec::new());
+            for (_, expression) in &parsed.expressions {
+                row.push(eval_in_group(
+                    ev,
+                    ctx,
+                    expression,
+                    &GroupContext { columns: &[], values: &[], active: &[], source: &table, rows: &group_rows, current_group: false },
+                    "SUMMARIZE",
+                )?);
+            }
+        }
+        let columns: Vec<TableColumn> = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
+        return Ok(TableValue::new(columns, vec![row]));
     }
     let details = group_details(ev, &table, &layout.columns)?;
     let mut rows: Vec<SummaryRow> =
-        details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
+        details.iter().map(|detail| (detail.values.clone(), vec![true; layout.columns.len()], detail.rows.clone())).collect();
     if !layout.levels.is_empty() {
         rows.extend(subtotal_rows(&details, &layout));
     }
@@ -674,7 +704,27 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
     }
     if columns.is_empty() {
-        return Ok(table.distinct_rows());
+        if parsed.expressions.is_empty() {
+            return Ok(table.distinct_rows());
+        }
+        let group_rows = table.rows.clone();
+        let current =
+            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_row_origins_if(table.row_origins.clone());
+        let mut row = Vec::with_capacity(parsed.expressions.len());
+        {
+            let _guard = CurrentGroupGuard::push(current);
+            for (_, expression) in &parsed.expressions {
+                row.push(eval_in_group(
+                    ev,
+                    ctx,
+                    expression,
+                    &GroupContext { columns: &[], values: &[], active: &[], source: &table, rows: &group_rows, current_group: true },
+                    "GROUPBY",
+                )?);
+            }
+        }
+        let columns: Vec<TableColumn> = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
+        return Ok(TableValue::new(columns, vec![row]));
     }
     for (index, column) in columns.iter().enumerate() {
         if columns[..index].iter().any(|other| other.table == column.table && other.column == column.column) {
@@ -688,8 +738,11 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     }
     let active = vec![true; columns.len()];
     let mut rows = Vec::with_capacity(details.len());
-    for (values, group_rows) in &details {
-        let current = TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage);
+    for detail in &details {
+        let values = &detail.values;
+        let group_rows = &detail.rows;
+        let current =
+            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_row_origins_if(detail.origins.clone());
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -1509,13 +1562,22 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     }
     scored.sort_by(|left, right| compare_scores(&left.0, &right.0, &keys));
 
-    // TOPNSKIP returns exactly Rows rows after Skip, in order: unlike TOPN it has no ties
-    // parameter and does not expand equal keys (Excel returns the requested count). Each row
-    // keeps its model row, so a visual calculation over the reordered result still names its own
-    // occurrence among duplicate rows.
+    // TOPNSKIP takes Rows rows after Skip, in order, and extends the result through every row
+    // tied with the last requested boundary. Equal fully-duplicate rows therefore stay together.
+    // Each selected row keeps its model origin, so a visual calculation over the reordered result
+    // still names its own occurrence among duplicate rows.
     let mut selected = Vec::with_capacity(rows.min(scored.len()));
     let mut origins = Vec::with_capacity(selected.capacity());
-    for (_, row, origin) in scored.into_iter().skip(skip).take(rows) {
+    let mut boundary: Option<Vec<Scalar>> = None;
+    for (scores, row, origin) in scored.into_iter().skip(skip) {
+        let within = selected.len() < rows;
+        let tied = !within && boundary.as_ref().is_some_and(|boundary| compare_scores(boundary, &scores, &keys) == Ordering::Equal);
+        if !within && !tied {
+            break;
+        }
+        if within && selected.len() + 1 == rows {
+            boundary = Some(scores);
+        }
         selected.push(row);
         if let Some(origin) = origin {
             origins.push(origin);

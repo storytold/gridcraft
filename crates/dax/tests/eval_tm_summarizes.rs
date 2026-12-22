@@ -196,6 +196,25 @@ fn summarize_without_group_columns_returns_distinct_rows() {
 }
 
 #[test]
+fn summarize_and_groupby_evaluate_extensions_with_empty_group() {
+    let summarize = eval_table("SUMMARIZE(Sales, \"N\", 1)").expect("summarize extension");
+    assert_columns(&summarize, &["N"]);
+    assert_eq!(summarize.rows, vec![vec![int(1)]]);
+
+    let aggregate = eval_table("SUMMARIZE(Sales, \"Total\", SUM(Sales[Amount]))").expect("summarize aggregate");
+    assert_columns(&aggregate, &["Total"]);
+    assert_eq!(aggregate.rows, vec![vec![money(122.0)]]);
+
+    let grouped =
+        eval_table("GROUPBY(Sales, \"Rows\", COUNTROWS(CURRENTGROUP()), \"Total\", SUMX(CURRENTGROUP(), Sales[Amount]))").expect("groupby extension");
+    assert_columns(&grouped, &["Rows", "Total"]);
+    assert_eq!(grouped.rows, vec![vec![int(6), money(122.0)]]);
+
+    let plain = eval_table("GROUPBY(Sales)").expect("groupby without extensions");
+    assert_eq!(plain.rows.len(), 6);
+}
+
+#[test]
 fn summarize_rollup_adds_subtotals_and_grand_total() {
     let table = eval_table("SUMMARIZE(Sales, ROLLUP(Sales[Region], Sales[Product]), \"Amount\", SUM(Sales[Amount]))").expect("rollup");
     assert_columns(&table, &["Region", "Product", "Amount"]);
@@ -568,17 +587,49 @@ fn topnskip_skips_then_takes_ordered_rows() {
 }
 
 #[test]
-fn topnskip_returns_exactly_the_requested_rows() {
+fn topnskip_extends_boundary_ties_and_keeps_origins() {
     let empty = eval_table("TOPNSKIP(0, 0, Scores, Scores[Score], 0)").expect("zero rows");
     assert!(empty.rows.is_empty());
     assert_eq!(header(&empty), vec!["Team".to_string(), "Score".to_string()]);
 
-    // Unlike TOPN, TOPNSKIP has no ties parameter: equal keys do not expand the result.
+    // The requested boundary includes both rows tied at the top score.
     let first = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0)").expect("first row");
-    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]], "boundary ties are retained");
 
     let skip = eval_table("TOPNSKIP(1, 2, Scores, Scores[Score], 0)").expect("skip rows");
     assert_eq!(skip.rows, vec![vec![text("C"), int(8)]]);
+
+    let mut model = DataModel {
+        tables: vec![table(
+            "Dup",
+            vec![column("Team", "String"), column("Score", "Int64")],
+            vec![vec![text("A"), int(10)], vec![text("A"), int(10)]],
+        )],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let duplicate = eval_table_with(&model, "TOPNSKIP(1, 0, Dup, Dup[Score], 0)").expect("fully duplicate rows");
+    assert_eq!(duplicate.rows, vec![vec![text("A"), int(10)], vec![text("A"), int(10)]]);
+    assert_eq!(duplicate.row_origins, Some(vec![0, 1]));
+}
+
+#[test]
+fn groupby_currentgroup_keeps_source_row_origins() {
+    let mut model = DataModel {
+        tables: vec![table(
+            "Sales",
+            vec![column("Month", "String"), column("Amount", "Double")],
+            vec![vec![text("Jan"), money(10.0)], vec![text("Jan"), money(10.0)], vec![text("Mar"), money(30.0)]],
+        )],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let table =
+        eval_table_with(&model, "GROUPBY(Sales, Sales[Month], \"R\", SUMX(CURRENTGROUP(), RUNNINGSUM(Sales[Amount])))").expect("groupby running sum");
+    assert_columns(&table, &["Month", "R"]);
+    assert_eq!(table.rows, vec![vec![text("Jan"), money(30.0)], vec![text("Mar"), money(50.0)]]);
 }
 
 #[test]
