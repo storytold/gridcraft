@@ -249,6 +249,12 @@ fn stroke_paths(pts: &[[f32; 2]], width: f32, dash: bool, closed: bool) -> Vec<P
 /// Decodes a picture fill for the rasteriser, honouring its MIME type and bounding the decoder
 /// (an untrusted blob must not ask for a gigapixel allocation). `None`, with a logged reason, for
 /// formats this build does not decode, such as EMF/WMF.
+fn picture_bytes(data: &[u8], mime: &str) -> Option<u64> {
+    let format = image::ImageFormat::from_mime_type(mime)?;
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(data), format).into_dimensions().ok()?;
+    Some(u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4))
+}
+
 fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
     let Some(format) = image::ImageFormat::from_mime_type(mime) else {
         log::warn!("chart picture {mime} cannot be rasterised; leaving it out");
@@ -465,12 +471,13 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _, fallback_clip: _, decorative: _ } => {
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
+                    // Admit from the header dimensions before decoding the whole payload.
+                    let Some(bytes) = picture_bytes(data, mime) else { return None };
+                    if retained.saturating_add(bytes) > image_budget {
+                        return None;
+                    }
                     let image = decode_picture(data, mime);
-                    if let Some(image) = &image {
-                        let bytes = (image.width() as u64).saturating_mul(image.height() as u64).saturating_mul(4);
-                        if retained.saturating_add(bytes) > image_budget {
-                            return None;
-                        }
+                    if image.is_some() {
                         retained = retained.saturating_add(bytes);
                     }
                     image
