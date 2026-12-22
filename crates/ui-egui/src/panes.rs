@@ -1124,9 +1124,14 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     chart_type_controls(app, ui, chart);
     let names = app.session.active().map(|d| gridcraft_chart::series_names(&d.wb, d.wb.active_sheet(), chart)).unwrap_or_default();
     let mut selected = selected_element(ui.ctx(), id);
-    let selection_response = ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
-        .selected_text(crate::widgets::tr(ui, selected.label()))
-        .show_ui(ui, |ui| {
+    let selected_text = match selected {
+        ChartElement::Series(i) => {
+            format!("{} {}", crate::widgets::tr(ui, "Series"), names.get(i).filter(|name| !name.is_empty()).map(String::as_str).unwrap_or("#?"))
+        }
+        _ => crate::widgets::tr(ui, selected.label()).to_string(),
+    };
+    let selection_response =
+        ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection")).selected_text(selected_text).show_ui(ui, |ui| {
             for e in [
                 ChartElement::ChartArea,
                 ChartElement::PlotArea,

@@ -201,25 +201,25 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     return stored.clone();
                 };
                 let sp = grid.child("spPr");
-                let mut surface = crate::chart::read_surface(sp);
+                let surface = crate::chart::read_surface(sp);
                 let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
-                if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
-                    surface.border = None;
+                let mut out = stored.clone();
+                if hidden {
+                    // noFill hides the stroke but preserves the stored colour and width.
+                    if surface.border_width.is_some() {
+                        out.width = surface.border_width;
+                    }
+                } else {
+                    if let Some(color) = surface.border {
+                        // Native files write automatic grey explicitly; only treat it as
+                        // automatic when no explicit colour was stored.
+                        out.color = if color == [191, 191, 191, 255] && stored.color.is_none() { None } else { Some(color) };
+                    }
+                    if let Some(width) = surface.border_width {
+                        out.width = (width != 0.75).then_some(width);
+                    }
                 }
-                if hidden && surface.border.is_none() {
-                    // `noFill` states only that the stroke is hidden: keep the stored colour so
-                    // showing the line again does not lose it.
-                    surface.border = stored.color;
-                }
-                // Native files write the automatic gridline grey explicitly; treat it as
-                // automatic only on a visible stroke so a hidden gridline's stored colour stays.
-                if !hidden && surface.border == Some([191, 191, 191, 255]) && stored.color.is_none() {
-                    surface.border = None;
-                }
-                if surface.border_width == Some(0.75) {
-                    surface.border_width = None;
-                }
-                gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
+                out
             };
             let vertical_stored = format.vertical_gridline.clone();
             let horizontal_stored = format.horizontal_gridline.clone();
