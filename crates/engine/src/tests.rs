@@ -1733,13 +1733,35 @@ fn rich_clipboard_copies_selected_displayed_cells_and_styles() {
 }
 
 #[test]
+fn one_copied_cell_has_no_line_break_after_its_text() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["AB-1234", "two\nlines"], [42, null]]})).unwrap();
+    for (range, text) in [
+        ("A1", "AB-1234"),
+        ("A2", "42"),
+        ("B1", "\"two\nlines\""),
+        ("B2", "\n"), // Something has to be on the clipboard.
+        ("A1:B1", "AB-1234\t\"two\nlines\"\n"),
+        ("A1:A2", "AB-1234\n42\n"),
+    ] {
+        for command in ["edit.copy", "edit.cut"] {
+            assert_eq!(s.execute(command, json!({"range": range})).unwrap()["text"], text, "{command} {range}");
+        }
+    }
+    // It is still recognized as the cut cell when it comes back from the system clipboard.
+    let text = s.execute("edit.cut", json!({"range": "A2"})).unwrap()["text"].clone();
+    s.execute("edit.paste", json!({"at": "D4", "text": text})).unwrap();
+    assert_eq!((v(&s, "A2"), v(&s, "D4")), (Value::Empty, Value::Number(42.0)));
+}
+
+#[test]
 fn copy_and_cut_return_html_only_when_requested() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
     for cmd in ["edit.copy", "edit.cut"] {
         for params in [json!({"range": "A1"}), json!({"range": "A1", "html": false})] {
             let r = s.execute(cmd, params).unwrap();
-            assert_eq!(r["text"], "x\n");
+            assert_eq!(r["text"], "x");
             assert!(r.get("html").is_none(), "{cmd} must not bloat programmatic responses with HTML");
         }
         let r = s.execute(cmd, json!({"range": "A1", "html": true})).unwrap();
