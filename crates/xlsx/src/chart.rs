@@ -4250,7 +4250,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         PictureSlot::None,
     ));
     if a.id <= 2 {
-        let role = if matches!(a.pos, "b" | "t") { "x_axis" } else { "y_axis" };
+        let role = if x_roles { "x_axis" } else { "y_axis" };
         s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink, PictureSlot::Text(role.to_string())));
     }
     let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });
