@@ -3386,6 +3386,10 @@ fn an_array_parameter_takes_nothing_else() {
         assert!(error.ends_with(&format!("`{key}` must be an array")), "{command}: {error}");
     }
     assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().wb));
+    // Nor does it leave the buttons of a filter that it was the first to need.
+    s.execute("data.filter", json!({})).unwrap();
+    assert!(s.execute("data.filterBy", json!({"column": "A", "values": "a"})).is_err());
+    assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
     // Not given and null are the same, and one PivotTable field can go without the brackets.
     s.execute("data.removeDuplicates", json!({"range": "A1:B4", "columns": null})).unwrap();
     s.execute("insert.pivotTable", json!({"source": "A1:B4", "destination": "Sheet1!F1", "rows": "Name"})).unwrap();
