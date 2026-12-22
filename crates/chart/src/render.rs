@@ -137,7 +137,7 @@ fn merge_surface(base: &ChartSurface, over: &ChartSurface) -> ChartSurface {
         merged.border_width = over.border_width;
     }
     merged.effects = if over.effects_explicit { over.effects.clone() } else { merge_effects(&base.effects, &over.effects) };
-    merged.effects_explicit = over.effects_explicit;
+    merged.effects_explicit = over.effects_explicit || base.effects_explicit;
     merged
 }
 

@@ -16,10 +16,20 @@ pub fn triangles(points: &[[f32; 2]]) -> Vec<[[f32; 2]; 3]> {
     // per ear, so decimate before triangulating and map the corners back to the original points.
     let stride = (points.len() / 512).max(1);
     if stride > 1 {
-        let sampled: Vec<[f32; 2]> = points.iter().step_by(stride).copied().collect();
+        let mut indices: Vec<usize> = (0..points.len()).step_by(stride).collect();
+        let extremes = [
+            (0..points.len()).min_by(|a, b| points[*a][0].total_cmp(&points[*b][0])),
+            (0..points.len()).max_by(|a, b| points[*a][0].total_cmp(&points[*b][0])),
+            (0..points.len()).min_by(|a, b| points[*a][1].total_cmp(&points[*b][1])),
+            (0..points.len()).max_by(|a, b| points[*a][1].total_cmp(&points[*b][1])),
+        ];
+        indices.extend(extremes.into_iter().flatten());
+        indices.sort_unstable();
+        indices.dedup();
+        let sampled: Vec<[f32; 2]> = indices.iter().map(|&i| points[i]).collect();
         return triangle_indices(&sampled)
             .into_iter()
-            .map(|[a, b, c]| [points[a as usize * stride], points[b as usize * stride], points[c as usize * stride]])
+            .map(|[a, b, c]| [points[indices[a as usize]], points[indices[b as usize]], points[indices[c as usize]]])
             .collect();
     }
     triangle_indices(points).into_iter().map(|[a, b, c]| [points[a as usize], points[b as usize], points[c as usize]]).collect()

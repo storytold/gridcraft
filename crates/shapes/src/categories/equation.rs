@@ -195,7 +195,17 @@ fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
     }
     // Join boundary pieces by geometric proximity: the same crossing computed on two contours
     // can differ in the last float32 bits, so rounded hash keys can split the loop.
-    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() <= 1e-2 && (a[1] - b[1]).abs() <= 1e-2;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for poly in polys {
+        for p in poly {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+    }
+    let tolerance = (max_x - min_x).max(max_y - min_y).max(1.0) * 1e-5;
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() <= tolerance && (a[1] - b[1]).abs() <= tolerance;
     let mut used = vec![false; boundary.len()];
     let mut loops: Vec<Vec<[f32; 2]>> = Vec::new();
     for start in 0..boundary.len() {
