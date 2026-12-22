@@ -2,10 +2,10 @@
 //!
 //! Spreadsheets put an HTML table on the clipboard next to the tab-separated text. The text holds
 //! what each cell *shows* ("Rp10,000.00"), which en-US input parsing can't always turn back into a
-//! number. The HTML of the common sources also carries the underlying number as a cell attribute:
-//! `x:num="10000"` (Excel, Excel for the web) and `sdval="10000"` (LibreOffice Calc). Paste uses
-//! it to keep such cells numeric (#257). Only the table structure, the cell text and these two
-//! attributes are read; everything else in the markup is ignored.
+//! number. Clipboard import reads the underlying numeric value from cell attributes such as
+//! `x:num="10000"` or `sdval="10000"` (#257). File import can also supply text-format classes.
+
+use std::collections::HashSet;
 
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
 const MAX_HTML: usize = 16 * 1024 * 1024;
@@ -24,6 +24,7 @@ pub(crate) struct HtmlCell {
     pub text: String,
     pub num: Option<f64>,
     pub header: bool,
+    pub literal_text: bool,
 }
 
 /// The cells of the first table in `html`, row by row, read no further than `max_rows` rows of
@@ -32,6 +33,10 @@ pub(crate) struct HtmlCell {
 /// from above holds an empty cell, so positions line up with the tab-separated text. Empty when
 /// there is no table.
 pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<Vec<HtmlCell>> {
+    table_cells_with_text_classes(html, max_rows, max_cols, &HashSet::new())
+}
+
+pub(crate) fn table_cells_with_text_classes(html: &str, max_rows: usize, max_cols: usize, text_classes: &HashSet<&str>) -> Vec<Vec<HtmlCell>> {
     let mut grid = Grid::new(max_rows, max_cols);
     if html.len() > MAX_HTML {
         return grid.rows;
@@ -90,7 +95,9 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                 let num = attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
                 let colspan = span(attrs, "colspan", MAX_SPAN);
                 let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                cell = Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan });
+                let literal_text = !text_classes.is_empty()
+                    && attr(attrs, "class").is_some_and(|classes| classes.split_ascii_whitespace().any(|class| text_classes.contains(class)));
+                cell = Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th", literal_text }, colspan, rowspan });
             }
             ("td" | "th", true) | ("tr", true) => grid.finish(&mut cell),
             ("br", _) => {
@@ -103,6 +110,42 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
     }
     grid.finish(&mut cell);
     grid.rows
+}
+
+/// Whether a worksheet's head links the standard sibling stylesheet.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
+    let Some(start) = find_ci(html, "<head>") else { return false };
+    let mut rest = &html[start + "<head>".len()..];
+    let mut worksheet = false;
+    let mut linked = false;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        let Some(end) = tag_end(rest) else { return false };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name_end = tag.find(char::is_whitespace).unwrap_or(tag.len());
+        let (name, attrs) = tag.split_at(name_end);
+        if name.eq_ignore_ascii_case("/head") {
+            return worksheet && linked;
+        }
+        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
+            let close = if name.eq_ignore_ascii_case("script") { "</script" } else { "</style" };
+            rest = find_ci(rest, close).map_or("", |start| &rest[start..]);
+        } else if name.eq_ignore_ascii_case("meta") {
+            worksheet |= attr(attrs, "name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
+                && attr(attrs, "content").and_then(|v| v.split_once('.')).is_some_and(|(producer, kind)| {
+                    !producer.is_empty() && producer.bytes().all(|b| b.is_ascii_alphanumeric()) && kind.eq_ignore_ascii_case("Sheet")
+                });
+        } else if name.eq_ignore_ascii_case("link") {
+            linked |= attr(attrs, "rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet")) && attr(attrs, "href") == Some("stylesheet.css");
+        }
+    }
+    false
 }
 
 /// A `colspan`/`rowspan` attribute: at least 1, at most `max` (the sheet's extent), so a hostile
