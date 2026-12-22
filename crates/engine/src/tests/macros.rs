@@ -2675,3 +2675,23 @@ fn overwrite_reply_cannot_follow_an_unqualified_address_to_another_sheet() {
     assert!(matches!(session.execute("macro.run", reply), Err(EngineError::Confirm(_))));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
 }
+
+#[test]
+fn a_macro_that_switches_sheets_asks_once_and_a_late_reply_keeps_the_current_question() {
+    let mut session = s();
+    session.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    set(&mut session, "A1", "old");
+    session.execute("sheet.activate", json!({"sheet":"Sheet1"})).unwrap();
+    let steps = json!([{"command":"sheet.activate","params":{"sheet":"Other"}},{"command":"cell.set","params":{"cell":"A1","input":"new"}}]);
+    put(&mut session, json!({"name":"Fill","steps":steps}));
+    let doc = session.doc().unwrap().uid;
+    let mut ask = || {
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+        session.overwrite_question_id(doc, "Fill").unwrap()
+    };
+    let (first, second) = (ask(), ask());
+    let reply = |id: u64| json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    assert!(matches!(session.execute("macro.run", reply(first)), Err(EngineError::Confirm(_))));
+    session.execute("macro.run", reply(second)).unwrap();
+    assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("new"));
+}
