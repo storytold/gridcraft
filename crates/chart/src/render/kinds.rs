@@ -964,14 +964,21 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         style_series(ctx, from, chart.format.series.get(&si), s.color);
         // The segment ending at a point takes the point's line style, but only when the series
         // draws a line at all; a point's own marker stays independent.
-        if !chart.format.series.get(&si).is_some_and(|style| style.no_line) {
+        let series_style = chart.format.series.get(&si);
+        if !series_style.is_some_and(|style| style.no_line) {
+            let base_color = series_style.and_then(|style| style.line_color).unwrap_or(s.color);
+            let base_width = series_style.and_then(|style| style.line_width).unwrap_or(2.0);
+            let dashed = series_style.is_some_and(|style| style.dashed);
             for j in 0..ncat {
                 let Some(point) = points::point(chart, si, j) else { continue };
                 if point.line_color.is_none() && point.line_width.is_none() {
                     continue;
                 }
                 if let (Some(from), Some(to)) = (pts.get(if j == 0 { ncat - 1 } else { j - 1 }).copied(), pts.get(j).copied()) {
-                    ctx.line(vec![from, to], point.line_color.unwrap_or(s.color), point.line_width.unwrap_or(2.0));
+                    let width = point.line_width.unwrap_or(base_width);
+                    if width > 0.0 {
+                        ctx.out.push(Prim::Line { pts: vec![from, to], color: point.line_color.unwrap_or(base_color), width, dash: dashed });
+                    }
                 }
             }
         }
