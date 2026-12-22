@@ -397,6 +397,18 @@ impl Writes {
 
     /// Marks writes that no open group can take back, so blocked rollbacks do not keep them alive.
     pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
+        self.mark_permanent_with(writes, None, None, None);
+    }
+
+    /// Marks permanent writes while the committed head is available, so a pending measure
+    /// removal waiting on a formula that just became reference-free is retried instead of retired.
+    pub(crate) fn mark_permanent_with(
+        &mut self,
+        writes: &[Change],
+        mut model: Option<&mut Option<DataModel>>,
+        mut metadata: Option<&mut ModelMetadata>,
+        mut view: Option<&mut ModelView>,
+    ) {
         let mut released = Vec::new();
         let mut retired = Vec::new();
         for change in writes {
@@ -425,6 +437,13 @@ impl Writes {
         let mut queue = released;
         queue.extend(retired);
         while let Some(change) = queue.pop() {
+            let pending_removal =
+                matches!((&change.key, &change.before, &change.after), (Key::Measure(_), Entity::Measure(None), Entity::Measure(Some(_))));
+            if pending_removal && let (Some(model), Some(metadata), Some(view)) = (model.as_deref_mut(), metadata.as_deref_mut(), view.as_deref_mut())
+            {
+                self.revert(&change, model, metadata, view);
+                continue;
+            }
             self.supersede(&change, &mut done, &mut queue);
         }
         self.prune_permanent();
