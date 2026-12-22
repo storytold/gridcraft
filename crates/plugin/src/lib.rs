@@ -1618,6 +1618,12 @@ fn recover_replaced(root: &Path, entries: &[PathBuf]) {
         let Some(rest) = name.strip_prefix(".replaced-") else { continue };
         let Some((id, _pid)) = rest.rsplit_once('-') else { continue };
         if !id.is_empty() && !root.join(id).exists() && !install_is_live(root, id) {
+            // Hold the install lock through the restore: a competing installer must not observe
+            // the missing target and start publishing between the check and the rename.
+            let Ok(_lock) = install_lock(root, id) else { continue };
+            if root.join(id).exists() {
+                continue;
+            }
             let _ = std::fs::rename(path, root.join(id));
         }
     }
