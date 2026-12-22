@@ -4290,6 +4290,40 @@ fn save_as_a_csv_makes_it_the_windows_file() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A CSV holds one sheet, but the window keeps the whole workbook: saving it as .xlsx again
+/// writes every sheet and formula (#2907).
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as_xlsx_after_a_csv_keeps_every_sheet_and_formula() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-csv-then-xlsx-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (csv, book) = (dir.join("Book.csv"), dir.join("Back.xlsx"));
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1*3"})).unwrap();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+
+    s.execute("file.saveAs", json!({"path": csv})).unwrap();
+    assert_eq!(std::fs::read_to_string(&csv).unwrap().trim_end(), "2,6");
+    s.execute("file.saveAs", json!({"path": book})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.path.as_deref(), Some(book.to_str().unwrap()));
+    assert!(!d.is_dirty());
+
+    s.execute("file.close", json!({"force": true})).unwrap();
+    s.execute("file.open", json!({"path": book})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    assert_eq!(wb.sheets.len(), 2);
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    let b1 = s.execute("cell.get", json!({"cell": "B1"})).unwrap();
+    assert!(b1.to_string().contains("15"), "the formula survived: {b1}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Open a `;` CSV by path (a double-click), edit, Save: the file keeps its `;` separator.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
