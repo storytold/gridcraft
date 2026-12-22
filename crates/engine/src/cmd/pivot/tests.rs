@@ -948,6 +948,40 @@ fn pivot_chart_follows_the_report() {
 }
 
 #[test]
+fn a_pivot_chart_copied_with_its_sheet_follows_the_copied_pivot_table() {
+    // #5776: it stayed linked to the PivotTable on the original sheet, whose report it showed
+    // after the next refresh.
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+    s.execute("insert.pivotChart", json!({})).unwrap();
+    s.execute("sheet.move", json!({"copy": true, "to": 2})).unwrap();
+    s.execute("data.refreshAll", json!({})).unwrap();
+    let shown = |s: &mut Session, sheet: &str| {
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        let ch = pivot_chart(s);
+        (ch.pivot.unwrap_or_default(), ch.series[0].values.clone(), ch.series.len())
+    };
+    let copied = |values: &str, series| ("'Sheet2 (2)'!PivotTable1".to_string(), format!("'Sheet2 (2)'!{values}"), series);
+    let original = |values: &str, series| ("Sheet2!PivotTable1".to_string(), format!("Sheet2!{values}"), series);
+    assert_eq!(shown(&mut s, "Sheet2"), original("$B$4:$B$6", 1));
+    assert_eq!(shown(&mut s, "Sheet2 (2)"), copied("$B$4:$B$6", 1));
+    // A field added to the copied PivotTable reaches its own chart only.
+    s.execute("pivot.addField", json!({"field": "Product", "area": "columns"})).unwrap();
+    assert_eq!(shown(&mut s, "Sheet2 (2)"), copied("$B$5:$B$7", 3));
+    assert_eq!(shown(&mut s, "Sheet2"), original("$B$4:$B$6", 1));
+
+    // A PivotChart on a sheet without its PivotTable stays linked to it in a copy of that sheet.
+    s.execute("chart.move", json!({"sheet": "Sheet1", "at": "H2"})).unwrap();
+    s.execute("sheet.move", json!({"sheet": "Sheet1", "copy": true, "to": 3})).unwrap();
+    assert_eq!(shown(&mut s, "Sheet1 (2)"), original("$B$4:$B$6", 1));
+
+    // The copy keeps its PivotChart when the original PivotTable goes.
+    s.execute("sheet.activate", json!({"sheet": "Sheet2"})).unwrap();
+    s.execute("pivot.delete", json!({})).unwrap();
+    assert_eq!(shown(&mut s, "Sheet2 (2)"), copied("$B$5:$B$7", 3));
+}
+
+#[test]
 fn pivot_chart_errors() {
     let mut s = sales();
     // No PivotTable yet.
