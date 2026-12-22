@@ -291,23 +291,9 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     if increment <= 0.0 {
         return Err(EvalError::new("GENERATESERIES increment must be a positive value"));
     }
-    let columns = vec![TableColumn { name: "Value".into() }];
-    if end < start {
-        return Ok(TableValue::new(columns, Vec::new()));
-    }
-    // `0.3 / 0.1` is 2.9999999999999996; a relative tolerance keeps an end value the series
-    // actually reaches.
-    let raw = (end - start) / increment;
-    let steps = (raw + raw.abs().max(1.0) * 1e-12).floor();
-    if !steps.is_finite() || steps < 0.0 || steps > MAX_GENERATED_ROWS as f64 {
-        return Err(EvalError::new("GENERATESERIES result is too large"));
-    }
-    let count = steps as usize + 1;
-    if count > MAX_GENERATED_ROWS {
-        return Err(EvalError::new("GENERATESERIES result is too large"));
-    }
     // The result type follows the arguments: dates stay dates, all-integer arguments stay
-    // integers, anything else is a decimal.
+    // integers, anything else is a decimal. Check the exact integer branch before converting to
+    // f64: large i64 endpoints round and would otherwise estimate one extra row.
     let date = matches!(values.first(), Some(Scalar::DateTime(_)));
     let integer = matches!(values.first(), Some(Scalar::Integer(_)))
         && matches!(values.get(1), Some(Scalar::Integer(_)))
@@ -342,6 +328,21 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             rows.push(vec![Scalar::Integer(value)]);
         }
         return Ok(TableValue::new(columns, rows));
+    }
+    let columns = vec![TableColumn { name: "Value".into() }];
+    if end < start {
+        return Ok(TableValue::new(columns, Vec::new()));
+    }
+    // `0.3 / 0.1` is 2.9999999999999996; a relative tolerance keeps an end value the series
+    // actually reaches.
+    let raw = (end - start) / increment;
+    let steps = (raw + raw.abs().max(1.0) * 1e-12).floor();
+    if !steps.is_finite() || steps < 0.0 || steps > MAX_GENERATED_ROWS as f64 {
+        return Err(EvalError::new("GENERATESERIES result is too large"));
+    }
+    let count = steps as usize + 1;
+    if count > MAX_GENERATED_ROWS {
+        return Err(EvalError::new("GENERATESERIES result is too large"));
     }
     let mut rows = Vec::with_capacity(count);
     for step in 0..count {

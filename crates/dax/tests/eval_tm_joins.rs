@@ -202,6 +202,11 @@ fn generate_series_integer_and_boundaries() {
     let values: Vec<Scalar> = result.rows.iter().map(|row| row[0].clone()).collect();
     assert_eq!(values, vec![Scalar::Integer(9007199254740992), Scalar::Integer(9007199254740993)]);
 
+    let large = table("GENERATESERIES ( 9007199254740993, 9007199255740992, 1 )");
+    assert_eq!(large.rows.len(), 1_000_000);
+    assert_eq!(large.rows[0][0], Scalar::Integer(9007199254740993));
+    assert_eq!(large.rows[999_999][0], Scalar::Integer(9007199255740992));
+
     let single = table("GENERATESERIES ( 5, 5 )");
     assert_eq!(single.rows, vec![vec![Scalar::Integer(5)]]);
 

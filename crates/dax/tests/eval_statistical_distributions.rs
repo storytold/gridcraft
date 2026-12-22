@@ -274,6 +274,13 @@ fn linestx_matches_linest() {
 }
 
 #[test]
+fn non_finite_distribution_results_are_rejected() {
+    for src in ["CHISQ.DIST(1e10, 1e10, TRUE())", "CHISQ.DIST.RT(1e10, 1e10)", "BETA.INV(0.5, 1e308, 1e308)"] {
+        assert!(eval(src).is_err(), "{src} must not return a finite result from non-converged math");
+    }
+}
+
+#[test]
 fn domain_errors() {
     for (src, expected) in [
         ("BETA.DIST(0.5, 0, 2, TRUE)", "Alpha and Beta must be positive"),

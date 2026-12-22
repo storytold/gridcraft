@@ -887,13 +887,18 @@ fn gamma_series(a: f64, x: f64) -> f64 {
     let mut ap = a;
     let mut sum = 1.0 / a;
     let mut delta = sum;
+    let mut converged = false;
     for _ in 0..10_000 {
         ap += 1.0;
         delta *= x / ap;
         sum += delta;
         if delta.abs() < sum.abs() * 1e-17 {
+            converged = true;
             break;
         }
+    }
+    if !converged {
+        return f64::NAN;
     }
     sum * (-x + a * x.ln() - ln_gamma(a)).exp()
 }
@@ -1114,6 +1119,9 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             break;
         }
         let f_mid = f(mid) - target;
+        if !f_mid.is_finite() {
+            return f64::NAN;
+        }
         if f_mid == 0.0 {
             return mid;
         }
