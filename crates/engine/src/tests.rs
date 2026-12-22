@@ -1846,7 +1846,9 @@ fn copied_merge_does_not_replace_a_destination_merge_reaching_past_the_paste() {
     s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
     s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "skipBlanks": true})).unwrap();
 
-    let want = vec![gridcraft_core::RangeRef::parse("E2:F2").unwrap()];
+    // The source merge A2:B2 stays where it is (copy leaves its sheet alone), and the copied merge
+    // is not placed at D2:E2 over the destination merge that reaches past the paste.
+    let want = vec![gridcraft_core::RangeRef::parse("A2:B2").unwrap(), gridcraft_core::RangeRef::parse("E2:F2").unwrap()];
     assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, want, "the merge reaching past the paste stays");
     assert_eq!(v(&s, "E2"), Value::from("keep"), "its value is not written");
 }
