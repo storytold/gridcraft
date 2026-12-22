@@ -486,11 +486,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // The outline groups stay the destination's.
         if lines_too {
             let from = live_source.as_ref().unwrap_or(src_sheet);
-            // A row hidden by a filter would stay hidden where that filter doesn't reach. One that a
-            // filter hides where it lands stays so until that filter is applied again.
-            let filtered = super::filtered_rows(from, src);
-            let filtered_there = cx.wb.sheet(dest_sheet).map(|sh| super::filtered_rows(sh, pasted)).unwrap_or_default();
             for rows in whole_lines(src) {
+                // What a filter or a collapsed group hides shows where it lands, as neither could
+                // show it again there. What one hides there stays hidden until that filter or group
+                // is changed.
+                let covered = covered_lines(from, src, rows);
+                let covered_there = cx.wb.sheet(dest_sheet).map(|sh| covered_lines(sh, pasted, rows)).unwrap_or_default();
                 let (copied, records) = (span(src, rows), if rows { &from.rows } else { &from.cols });
                 // What a line without a size of its own has, where the two sheets differ in it. The
                 // sheet takes that over when all its lines are pasted.
@@ -521,10 +522,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     info = if what == What::Formats {
                         LineInfo { style: info.style, ..own }
                     } else {
-                        // The same goes for a group that is collapsed, here or there.
-                        let hidden = (info.hidden && info.outline == 0 && !(rows && filtered.contains(&source_line)))
-                            || (own.hidden && own.outline > 0)
-                            || (rows && filtered_there.contains(&line));
+                        if covered.contains(&source_line) {
+                            info.hidden = false;
+                            // Some files give a hidden line no size.
+                            if info.size == Some(0.0) {
+                                info.set_size(None);
+                            }
+                        }
+                        let hidden = info.hidden || covered_there.contains(&line);
                         // A row's height would follow the sheet's own with the next edit.
                         let custom = info.custom || (rows && standard.is_some());
                         LineInfo { size: info.size.or(standard), custom, hidden, outline: own.outline, collapsed: own.collapsed, ..info }
@@ -624,6 +629,14 @@ fn without_rows(range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Vec<
 /// The kinds of lines a copied range holds whole, as `rows`: columns, rows, or both for a sheet.
 fn whole_lines(copied: RangeRef) -> impl Iterator<Item = bool> {
     [(false, copied.is_full_cols()), (true, copied.is_full_rows())].into_iter().filter(|(_, whole)| *whole).map(|(rows, _)| rows)
+}
+
+/// The lines of `range` that a filter hides, and those of the sheet that a collapsed group hides.
+/// Lines hidden by hand aren't among them, also not in a group that is open.
+fn covered_lines(sh: &gridcraft_model::Sheet, range: RangeRef, rows: bool) -> std::collections::BTreeSet<u32> {
+    let (mut covered, lines) = if rows { (super::filtered_rows(sh, range), &sh.rows) } else { (Default::default(), &sh.cols) };
+    covered.extend(crate::outline::groups(lines).into_iter().filter(|g| g.collapsed).flat_map(|g| g.start..=g.end));
+    covered
 }
 
 /// The rows or columns of a range.

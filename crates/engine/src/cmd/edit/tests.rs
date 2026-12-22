@@ -1524,22 +1524,37 @@ fn rows_a_filter_hides_show_where_they_are_moved() -> Result<()> {
 }
 
 /// What a collapsed group hides shows where it is pasted, because no group could show it again
-/// there, and stays hidden when other lines are pasted onto it (#5786).
+/// there, and stays hidden when other lines are pasted onto it. An open group makes no difference to
+/// a line hidden by hand (#5786).
 #[test]
 fn a_collapsed_group_hides_only_its_own_lines() -> Result<()> {
-    for (rows, group, copied, away, over) in [(true, "2:3", "1:3", "A11", ("21:23", "A1")), (false, "B:C", "A:C", "K1", ("U:W", "A1"))] {
+    for (rows, group, by_hand, copied, away, over) in
+        [(true, "2:3", "2:2", "1:3", "A11", ("21:23", "A1")), (false, "B:C", "B:B", "A:C", "K1", ("U:W", "A1"))]
+    {
         let lines = if rows { "rows" } else { "cols" };
         let mut s = Session::new();
         s.new_workbook();
         s.execute("data.group", json!({lines: group}))?;
         s.execute("data.hideDetail", json!({lines: group}))?;
-        for (copied, at) in [(copied, away), over] {
+        // As in files that give a hidden line no size.
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?;
+        if rows { &mut sh.rows } else { &mut sh.cols }.entry(1).or_default().set_size(Some(0.0));
+        let paste = |s: &mut Session, copied: &str, at: &str| {
             s.execute("edit.copy", json!({"range": copied}))?;
-            s.execute("edit.paste", json!({"at": at}))?;
-        }
-        let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
-        let hidden: Vec<u32> = if rows { &sh.rows } else { &sh.cols }.iter().filter(|(_, info)| info.hidden).map(|(line, _)| *line).collect();
-        assert_eq!(hidden, [1, 2], "{lines}");
+            s.execute("edit.paste", json!({"at": at}))
+        };
+        let shown =
+            |s: &Session, line: u32| s.doc().unwrap().wb.sheet(0).is_some_and(|sh| if rows { sh.row_height(line) } else { sh.col_width(line) } > 0.0);
+        paste(&mut s, copied, away)?;
+        paste(&mut s, over.0, over.1)?;
+        assert_eq!([1, 2, 10, 11, 12].map(|line| shown(&s, line)), [false, false, true, true, true], "{lines}");
+
+        s.execute("data.showDetail", json!({lines: group}))?;
+        s.execute(if rows { "home.hideRows" } else { "home.hideColumns" }, json!({lines: by_hand}))?;
+        paste(&mut s, by_hand, away)?;
+        assert_eq!([1, 2, 10].map(|line| shown(&s, line)), [false, true, false], "{lines} hidden by hand");
+        paste(&mut s, over.0, over.1)?;
+        assert!(shown(&s, 1), "{lines} pasted onto it");
     }
     Ok(())
 }
