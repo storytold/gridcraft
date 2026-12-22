@@ -2422,7 +2422,12 @@ fn printed_cell(s: &mut Session) -> String {
 #[test]
 fn repeat_fill_widens_to_the_printed_column() {
     // #4918: the fill printed as one space, so the $ stood against the number.
-    let cases = [(12.5, ACCOUNTING, " $", ' ', "12.50 "), (-1234.5, ACCOUNTING, " $", ' ', "(1,234.50)"), (5.0, "0*-", "5", '-', "")];
+    let cases = [
+        (12.5, ACCOUNTING, " $", ' ', "12.50 "),
+        (-1234.5, ACCOUNTING, " $", ' ', "(1,234.50)"),
+        (5.0, "0*-", "5", '-', ""),
+        (5.0, "*-", "", '-', ""),
+    ];
     for (value, code, before, filler, after) in cases {
         for width in [120.0, 200.0] {
             let mut s = formatted_cell(value, code, width);

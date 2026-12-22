@@ -367,13 +367,13 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
     }
-    if text.is_empty() {
-        return;
-    }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     // Only text laid out along `fit_width` can fill it, not other rotated or wrapped text.
     let fill_width = (!wrap && (rot == 0 || upright_number.is_some())).then_some(fit_width);
     text = with_fill(text, fill, fill_width, |s| gridcraft_pdf::text_width_with_direction(font, size, s, direction));
+    if text.is_empty() {
+        return;
+    }
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);
