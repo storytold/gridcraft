@@ -209,6 +209,8 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     } else if probability == 0.5 && alpha == beta {
         // Equal shapes are symmetric about 0.5, including beyond the continued-fraction range.
         0.5
+    } else if alpha >= 1.0e4 && beta >= 1.0e4 {
+        return Err(domain("BETA.INV", "large-shape beta inverse is not accurate without an asymptotic expansion"));
     } else {
         let z = invert(|value| reg_inc_beta(value, alpha, beta), probability, 0.0, 1.0, 1.0);
         if !z.is_finite() {
@@ -1356,6 +1358,9 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     }
     if x == 0.5 && a == b {
         return 0.5;
+    }
+    if a >= 1.0e4 && b >= 1.0e4 {
+        return f64::NAN;
     }
     let front = (-ln_beta(a, b) + a * x.ln() + b * (-x).ln_1p()).exp();
     if x < (a + 1.0) / (a + b + 2.0) { front * beta_cf(a, b, x) / a } else { 1.0 - front * beta_cf(b, a, 1.0 - x) / b }
