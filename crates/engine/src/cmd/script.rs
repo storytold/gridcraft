@@ -431,8 +431,10 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let store = match write_store(s) {
         Ok(store) => store,
         Err(e) => {
+            if s.script_recording_pending.is_none() {
+                s.script_recording_pending_dropped = s.script_recording_lost;
+            }
             s.script_recording_pending = Some(steps.clone());
-            s.script_recording_pending_dropped = s.script_recording_lost;
             return Err(e);
         }
     };
@@ -440,8 +442,10 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let mut base = base.to_string();
     let saved = loop {
         let name = store.free_name(&base).map_err(|e| {
+            if s.script_recording_pending.is_none() {
+                s.script_recording_pending_dropped = s.script_recording_lost;
+            }
             s.script_recording_pending = Some(steps.clone());
-            s.script_recording_pending_dropped = s.script_recording_lost;
             store_error("script.record", e)
         })?;
         match store.save_checked(&name, &recording.code, Some("")) {
@@ -453,8 +457,10 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
                 continue;
             }
             Err(e) => {
+                if s.script_recording_pending.is_none() {
+                    s.script_recording_pending_dropped = s.script_recording_lost;
+                }
                 s.script_recording_pending = Some(steps.clone());
-                s.script_recording_pending_dropped = s.script_recording_lost;
                 return Err(store_error("script.record", e));
             }
         }

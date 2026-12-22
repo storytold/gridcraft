@@ -156,7 +156,6 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         input = format!("'{rest}");
     }
     let array = bool_param(p, "array").unwrap_or(false);
-    let decode_marker = bool_param(p, "decode").unwrap_or(false);
     let verbatim = bool_param(p, "verbatim").unwrap_or(false);
 
     if array && verbatim {
