@@ -424,14 +424,18 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // A merge is not a border, so All except Borders moves covered destination merges like All.
         // Only the rows the paste writes count: merges on rows a filter hides are left alone.
-        if matches!(what, What::All | What::AllExceptBorders | What::Formats) {
-            let written = without_rows(pasted, &skip_rows);
-            // A merge with no written cell (all of them under blank source cells Skip Blanks left
-            // alone) is not covered by the paste, and stays.
-            let touched = |m: &RangeRef| {
-                (m.start.row..=m.end.row).any(|r| wrote_cells.range(CellRef::new(r, m.start.col)..=CellRef::new(r, m.end.col)).next().is_some())
-            };
-            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !(written.iter().any(|r| r.contains_range(m)) && (!check_merge_writes || touched(m))));
+        let merges_move = matches!(what, What::All | What::AllExceptBorders | What::Formats);
+        let written = without_rows(pasted, &skip_rows);
+        // A merge with no written cell (all of them under blank source cells Skip Blanks left
+        // alone) is not covered by the paste, and stays.
+        let touched = |m: &RangeRef| {
+            !check_merge_writes
+                || (m.start.row..=m.end.row).any(|r| wrote_cells.range(CellRef::new(r, m.start.col)..=CellRef::new(r, m.end.col)).next().is_some())
+        };
+        // A destination merge the paste clears: fully inside the written cells, and written into.
+        let removable = |m: &RangeRef| written.iter().any(|r| r.contains_range(m)) && touched(m);
+        if merges_move {
+            cx.sheet_mut(dest_sheet)?.merges.retain(|m| !removable(m));
         }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
@@ -449,13 +453,20 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         // Merged areas inside the copied block travel with it.
-        if matches!(what, What::All | What::AllExceptBorders | What::Formats) && !transpose {
+        if merges_move {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
             for m in merges {
-                let dr = at.row as i64 - src.start.row as i64;
-                let dc = at.col as i64 - src.start.col as i64;
-                if let (Some(a), Some(b)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
+                // Transposed, the copied rows land in columns: each corner's offsets swap.
+                let place = |c: CellRef| {
+                    let (dr, dc) = (c.row as i64 - src.start.row as i64, c.col as i64 - src.start.col as i64);
+                    if transpose { at.offset(dc, dr) } else { at.offset(dr, dc) }
+                };
+                if let (Some(a), Some(b)) = (place(m.start), place(m.end)) {
                     let nm = RangeRef::new(a, b);
+                    // A merge the paste writes no cell of (Skip Blanks left its cells alone) is not placed.
+                    if !touched(&nm) {
+                        continue;
+                    }
                     let sh = cx.sheet_mut(dest_sheet)?;
                     // A table can't hold merged cells (Excel removes the table on open): the
                     // cells are pasted there unmerged.
@@ -465,6 +476,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // A merge on a row the paste skips (a hidden row of a filtered target) would
                     // put a merge where no cell is written: it is left out.
                     if skip_rows.range(nm.start.row..=nm.end.row).next().is_some() {
+                        continue;
+                    }
+                    // A destination merge the paste does not clear (it reaches past the written
+                    // cells, or Skip Blanks wrote none of it) stays, so the copied merge is not laid over it.
+                    if sh.merges.iter().any(|x| x.intersects(&nm) && !removable(x)) {
                         continue;
                     }
                     sh.merges.retain(|x| !x.intersects(&nm));

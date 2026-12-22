@@ -1817,6 +1817,56 @@ fn filtered_target_does_not_add_a_source_merge_on_a_hidden_row() {
     assert_eq!(v(&s, "A4"), Value::from("David"), "undo restores the visible row");
 }
 
+/// Skip Blanks under a blank merged source writes none of the merged area, so a destination merge
+/// over that area stays and the copied merge is not laid over it.
+#[test]
+fn skip_blanks_blank_source_merge_keeps_an_unwritten_destination_merge() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A2:B3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D3:E3"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "skipBlanks": true})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.merges.contains(&gridcraft_core::RangeRef::parse("D3:E3").unwrap()), "the unwritten destination merge stays: {:?}", sh.merges);
+    assert_eq!(v(&s, "D1"), Value::number(10.0), "the non-blank source cell is pasted");
+}
+
+/// A destination merge that reaches past the pasted cells stays when a copied merge overlaps it,
+/// and the copied merge is not laid over it.
+#[test]
+fn copied_merge_does_not_replace_a_destination_merge_reaching_past_the_paste() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "x"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A2:B2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E2", "input": "keep"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "E2:F2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "skipBlanks": true})).unwrap();
+
+    let want = vec![gridcraft_core::RangeRef::parse("E2:F2").unwrap()];
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, want, "the merge reaching past the paste stays");
+    assert_eq!(v(&s, "E2"), Value::from("keep"), "its value is not written");
+}
+
+/// Transpose lays the copied merge down transposed, so a destination merge it matches is cleared
+/// by the paste and restored by the copy.
+#[test]
+fn transposed_paste_restores_the_copied_merge_over_the_cleared_destination_merge() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:D2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "D1", "what": "all", "transpose": true})).unwrap();
+
+    let want = vec![gridcraft_core::RangeRef::parse("A1:B1").unwrap(), gridcraft_core::RangeRef::parse("D1:D2").unwrap()];
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges, want, "the transposed copy is merged");
+    assert_eq!(v(&s, "D1"), Value::number(10.0));
+}
+
 #[test]
 fn copy_paste_shifts_formulas() {
     let mut s = s();
