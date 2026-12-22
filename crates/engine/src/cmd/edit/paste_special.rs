@@ -120,6 +120,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
+    // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a
+    // paste with an operation keep them, as they keep the cell's format.
+    let replace_notes = what == What::All && !link && op == "none";
+    let unlocked = s.doc()?.unlocked_ranges.clone();
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -174,10 +178,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-            let held =
-                cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
-                    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                });
+            let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                // A cell holding only a note or hyperlink joins the visit only when the paste
+                // replaces those; otherwise a blank source would write into it (an operation
+                // turns empty plus empty into 0).
+                let notes = replace_notes.then(|| sh.comments.keys().chain(sh.hyperlinks.keys())).into_iter().flatten();
+                sh.cells
+                    .iter_range(pasted)
+                    .map(|(c, _)| c)
+                    .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(notes.copied().filter(|c| pasted.contains(*c)))
+            });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
                 let local = (dr % h, dc % w);
@@ -386,18 +397,39 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         }
                     }
                     let hyperlink = if what == What::All { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
+                    let src_note = src_sheet.comments.get(&sc).cloned();
+                    // The protection check after the edit compares cell contents only, so removing
+                    // a locked cell's note or link is refused here, as Clear does.
+                    if replace_notes
+                        && let Some(sh) = cx.wb.sheet(dest_sheet)
+                        && sh.is_protected()
+                        && ((src_note.is_none() && sh.comments.contains_key(&dest)) || (hyperlink.is_none() && sh.hyperlinks.contains_key(&dest)))
+                        && cx.wb.styles.get(sh.style_id(dest)).protection.locked
+                        && let Some(m) = super::locked_cell_error(sh, dest, &unlocked)
+                    {
+                        return Err(EngineError::Other(m));
+                    }
                     if hyperlink.is_some() || writes_content {
                         let inherits_style = !matches!(what, What::All | What::AllExceptBorders);
-                        update_pasted_hyperlink(cx, dest_sheet, dest, hyperlink, Some(&mut new), inherits_style)?;
+                        update_pasted_hyperlink(cx, dest_sheet, dest, hyperlink.clone(), Some(&mut new), inherits_style)?;
                     }
-                    if what == What::Comments && notes_locked && src_sheet.comments.contains_key(&sc) {
+                    if what == What::Comments && notes_locked && src_note.is_some() {
                         return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
                     }
                     let sh = cx.sheet_mut(dest_sheet)?;
-                    if matches!(what, What::All | What::Comments)
-                        && let Some(comment) = src_sheet.comments.get(&sc).cloned()
-                    {
-                        sh.comments.insert(dest, comment);
+                    if replace_notes && hyperlink.is_none() {
+                        sh.hyperlinks.remove(&dest);
+                    }
+                    if matches!(what, What::All | What::Comments) {
+                        match src_note {
+                            Some(comment) => {
+                                sh.comments.insert(dest, comment);
+                            }
+                            None if replace_notes => {
+                                sh.comments.remove(&dest);
+                            }
+                            None => {}
+                        }
                     }
                     if what != What::Comments {
                         sh.set_cell(dest, new);

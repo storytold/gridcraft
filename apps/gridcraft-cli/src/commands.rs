@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gridcraft_engine::Session;
+use gridcraft_engine::{Session, core::Region};
 use serde_json::{Value, json};
 
 use crate::args::{CatArgs, Command, ConvertArgs, EvalArgs, FunctionsArgs, InfoArgs, ListArgs, McpArgs, RunArgs, RunStep, SendArgs};
@@ -43,20 +43,29 @@ fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, 
     r
 }
 
-fn open(io: &mut Io, path: &std::path::Path) -> Result<Session, CliError> {
+fn open(io: &mut Io, path: &std::path::Path, region: Option<&'static Region>) -> Result<Session, CliError> {
     let mut s = Session::new();
+    if let Some(region) = region {
+        s.set_region_override(region);
+    }
     exec(io, &mut s, "file.open", json!({"path": unicode(path)?}))?;
     Ok(s)
 }
 
-fn sample(io: &mut Io, name: &str) -> Result<Session, CliError> {
+fn sample(io: &mut Io, name: &str, region: Option<&'static Region>) -> Result<Session, CliError> {
     let mut s = Session::new();
+    if let Some(region) = region {
+        s.set_region_override(region);
+    }
     exec(io, &mut s, "file.new", json!({"sample": name}))?;
     Ok(s)
 }
 
-fn blank() -> Session {
+fn blank(region: Option<&'static Region>) -> Session {
     let mut s = Session::new();
+    if let Some(region) = region {
+        s.set_region_override(region);
+    }
     s.new_workbook();
     s
 }
@@ -124,7 +133,7 @@ fn csv_field(s: &str, delim: char) -> String {
 
 fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
     let path = unicode(&a.file)?;
-    let mut s = open(io, &a.file)?;
+    let mut s = open(io, &a.file, a.region)?;
     let v = exec(io, &mut s, "document.inspect", json!({}))?;
     if a.json {
         outln!(io, "{}", pretty(&v));
@@ -199,7 +208,7 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     if !pdf && gridcraft_engine::io::FileKind::from_path(out).is_none() {
         return Err(CliError::OutputFormat { out: out.to_owned() });
     }
-    let mut s = open(io, &a.input)?;
+    let mut s = open(io, &a.input, a.region)?;
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     if pdf {
         let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
@@ -221,8 +230,8 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
 
 fn eval(a: &EvalArgs, io: &mut Io) -> Result<(), CliError> {
     let mut s = match &a.input {
-        Some(p) => open(io, p)?,
-        None => blank(),
+        Some(p) => open(io, p, a.region)?,
+        None => blank(a.region),
     };
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     let formula = if a.formula.starts_with('=') { a.formula.clone() } else { format!("={}", a.formula) };
@@ -286,7 +295,7 @@ fn print_range(io: &mut Io, s: &mut Session, range: Option<&str>, sheet: Option<
 }
 
 fn cat(a: &CatArgs, io: &mut Io) -> Result<(), CliError> {
-    let mut s = open(io, &a.file)?;
+    let mut s = open(io, &a.file, a.region)?;
     print_range(io, &mut s, a.range.as_deref(), a.sheet.as_deref(), a.formulas, a.csv)
 }
 
@@ -295,9 +304,9 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
         refuse_replace(input, out, a.overwrite)?;
     }
     let mut s = match (&a.input, &a.sample) {
-        (Some(p), _) => open(io, p)?,
-        (None, Some(name)) => sample(io, name)?,
-        (None, None) => blank(),
+        (Some(p), _) => open(io, p, a.region)?,
+        (None, Some(name)) => sample(io, name, a.region)?,
+        (None, None) => blank(a.region),
     };
     let mut step = 0usize;
     for item in &a.steps {
@@ -400,9 +409,9 @@ const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and wil
 /// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
 fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     match (&a.input, &a.sample) {
-        (Some(p), _) => open(io, p),
-        (None, Some(name)) => sample(io, name),
-        (None, None) => Ok(blank()),
+        (Some(p), _) => open(io, p, a.region),
+        (None, Some(name)) => sample(io, name, a.region),
+        (None, None) => Ok(blank(a.region)),
     }
 }
 
@@ -416,7 +425,7 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_mcp::{Backend, Headless, Server};
     // The roots are checked before anything is opened or connected to.
     let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
-    let headless_only = a.headless || a.input.is_some() || a.sample.is_some();
+    let headless_only = a.headless || a.input.is_some() || a.sample.is_some() || a.region.is_some();
     let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
         (Some(c), _) => {
             errln!(io, "{CONNECT_DEPRECATED}");
@@ -501,7 +510,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("links.xlsx");
         let output = dir.join("links.pdf");
-        let mut s = blank();
+        let mut s = blank(None);
         s.execute("insert.link", json!({"cell": "A1", "target": "https://example.org"})).unwrap();
         let bytes = gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, input.to_str().unwrap()).unwrap();
         gridcraft_engine::io::write_file(input.to_str().unwrap(), &bytes).unwrap();

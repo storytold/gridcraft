@@ -637,6 +637,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             ("formatCells", p.format_cells),
             ("formatColumns", p.format_columns),
             ("formatRows", p.format_rows),
+            ("insertHyperlinks", p.insert_hyperlinks),
             ("insertColumns", p.insert_columns),
             ("insertRows", p.insert_rows),
             ("deleteColumns", p.delete_columns),
