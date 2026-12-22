@@ -1193,9 +1193,8 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     } else {
         None
     };
-    let multi_table_projections: Option<BTreeMap<usize, (Vec<usize>, BTreeSet<Vec<ScalarKey>>)>> = if single_table.is_none()
-        && parsed.rollup_filters.is_empty()
-    {
+    type AutoExistProjections = BTreeMap<usize, (Vec<usize>, BTreeSet<Vec<ScalarKey>>)>;
+    let multi_table_projections: Option<AutoExistProjections> = if single_table.is_none() && parsed.rollup_filters.is_empty() {
         let mut projections = BTreeMap::new();
         let mut complete = true;
         for (table, indices) in &columns_by_table {

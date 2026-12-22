@@ -429,7 +429,7 @@ fn smallest_tie_columns(candidates: &[usize], rows: &[Vec<Scalar>], pairs: &[(us
         .collect();
     let mut covered = vec![false; pairs.len()];
     let mut best: Option<Vec<usize>> = None;
-    fn search(candidates: &[usize], coverage: &[Vec<usize>], chosen: &mut Vec<usize>, covered: &mut [bool], best: &mut Option<Vec<usize>>) {
+    fn search(coverage: &[Vec<usize>], chosen: &mut Vec<usize>, covered: &mut [bool], best: &mut Option<Vec<usize>>) {
         if best.as_ref().is_some_and(|current| chosen.len() >= current.len()) {
             return;
         }
@@ -449,14 +449,14 @@ fn smallest_tie_columns(candidates: &[usize], rows: &[Vec<Scalar>], pairs: &[(us
                 }
             }
             chosen.push(column);
-            search(candidates, coverage, chosen, covered, best);
+            search(coverage, chosen, covered, best);
             chosen.pop();
             for pair in changed {
                 covered[pair] = false;
             }
         }
     }
-    search(candidates, &coverage, &mut Vec::new(), &mut covered, &mut best);
+    search(&coverage, &mut Vec::new(), &mut covered, &mut best);
     best.map(|mut columns| {
         columns.sort_unstable();
         columns.into_iter().map(|column| candidates[column]).collect()
