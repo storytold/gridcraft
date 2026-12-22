@@ -333,15 +333,7 @@ fn has_main(body: &str) -> bool {
             quote @ ('"' | '\'' | '`') => {
                 // Literal contents are not code: do not let a string's text look like `main`.
                 compact.push(' ');
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        chars.next();
-                        continue;
-                    }
-                    if c == quote {
-                        break;
-                    }
-                }
+                skip_literal(&mut chars, quote);
                 before_previous = previous;
                 previous = Some(quote);
                 word.clear();
@@ -425,6 +417,30 @@ fn has_main(body: &str) -> bool {
         })
     };
     token("functionmain(", true) || token("main=(", false) || token("main=function", false)
+}
+
+/// Skips one quoted literal, following template interpolations (including nested literals and
+/// templates) so a quote inside `${…}` cannot end the outer template.
+fn skip_literal(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, quote: char) {
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if quote == '`' && c == '$' && chars.peek() == Some(&'{') {
+            chars.next();
+            let mut depth = 1usize;
+            while depth > 0 {
+                match chars.next() {
+                    Some('{') => depth += 1,
+                    Some('}') => depth -= 1,
+                    Some(q @ ('"' | '\'' | '`')) => skip_literal(chars, q),
+                    Some(_) => {}
+                    None => return,
+                }
+            }
+        } else if c == quote {
+            return;
+        }
+    }
 }
 
 /// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
@@ -568,6 +584,11 @@ mod tests {
         assert!(has_main("const n = 1 / /\"/.test(\"x\"); function main() {}"));
         assert!(has_main("const n = /x/ / 2; function main() {}"));
         assert!(has_main("const n = /a/ / /\"/.test('x'); function main() {}"));
+    }
+
+    #[test]
+    fn template_interpolations_do_not_hide_main() {
+        assert!(has_main("const marker = `outer ${`\"`}`; function main() {}"));
     }
 
     #[test]

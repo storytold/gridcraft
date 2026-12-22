@@ -246,7 +246,7 @@ impl Scan {
             self.word.as_str(),
             "return" | "typeof" | "case" | "delete" | "void" | "in" | "new" | "throw" | "else" | "do" | "instanceof" | "yield" | "await"
         );
-        let postfix_bang = c == '!' && self.ends_expression && !keyword_before;
+        let postfix_bang = c == '!' && self.ends_expression && !keyword_before && !self.after_control;
         let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
@@ -653,6 +653,8 @@ mod tests {
     fn a_control_condition_and_a_property_keyword_still_divide_or_start_a_regex() {
         // `if (...)` is followed by a statement, so `/"/` is a regex literal there.
         assert!(check("function main() { if (true) /\"/.test(\"x\"); }").is_ok());
+        // A prefix negation after a control condition stays a prefix, not a postfix assertion.
+        assert!(check("function main() { if (true) !/\"/.test(\"x\"); }").is_ok());
         // An expression parenthesis is followed by division, and a property named like a keyword
         // (`x.of`) is not an expression keyword.
         assert!(check("function main() { const d = (1 + 2) / 2; const x = {of: 4}; const n = x.of / 2; }").is_ok());
