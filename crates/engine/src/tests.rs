@@ -1299,6 +1299,17 @@ fn entering_the_fallback_error_over_a_cell_picture_replaces_the_picture() {
 }
 
 #[test]
+fn entering_nothing_into_an_absent_cell_of_a_formatted_column_is_a_noop() {
+    let mut s = s();
+    s.execute("home.bold", json!({"range": "A:A"})).unwrap();
+    let undo_len = s.doc().unwrap().undo.len();
+    let wb = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": ""})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_len);
+}
+
+#[test]
 fn redo_selects_the_redone_cell() {
     // #1855: type into A1..A3, click A1, undo, redo: the selection follows the edit to A3.
     let mut s = s();

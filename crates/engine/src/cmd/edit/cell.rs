@@ -149,13 +149,18 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     if !array && d.touched.is_none() {
         let mut probe = (*d.wb).clone();
         let cell = input_to_cell(&input, sheet, at, &mut probe)?;
-        let has_picture = d.wb.sheet(sheet).is_some_and(|sh| sh.cell_pictures.contains_key(&at));
-        let same = match (&cell, d.wb.sheet(sheet).and_then(|sh| sh.cell(at))) {
+        let sh = d.wb.sheet(sheet);
+        let has_picture = sh.is_some_and(|sh| sh.cell_pictures.contains_key(&at));
+        let same = match (&cell, sh.and_then(|sh| sh.cell(at))) {
             (Some(new), Some(old)) => new.formula.is_none() && old.formula.is_none() && new == old && !has_picture,
+            // An absent cell reads as empty in its row's or column's style.
+            (Some(new), None) => *new == Cell { style: sh.map(|sh| sh.style_id(at)).unwrap_or_default(), ..Cell::default() } && !has_picture,
             (None, None) => true,
             _ => false,
         };
-        if same {
+        // Retyping a value right next to a table or AutoFilter takes it in, so that needs the edit.
+        let takes_in = cell.as_ref().is_some_and(|c| !c.value.is_empty()) && sh.is_some_and(|sh| crate::tables::entry_may_grow(sh, at));
+        if same && !takes_in {
             let v = d.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
             return Ok(json!({"cell": at.a1(), "value": v.display()}));
         }
