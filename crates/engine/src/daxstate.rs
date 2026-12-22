@@ -615,7 +615,7 @@ impl Writes {
             let name = name.to_ascii_lowercase();
             for key in [Key::Table(table.clone()), Key::ColumnType(table.clone(), name.clone()), Key::Measure(name.clone()), Key::Model] {
                 if let Some(&id) = self.current.get(&key)
-                    && id > change.write
+                    && id != change.write
                     && self.is_live(id)
                 {
                     wait = Some(wait.map_or(id, |current| current.max(id)));
@@ -641,10 +641,17 @@ impl Writes {
 
     /// Keeps a restored measure out when its formula would close a cycle with a later write.
     fn restored_measure_cycle_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>) -> Option<Blocker> {
-        let (Entity::Measure(Some(measure)), Entity::Measure(None)) = (&change.before, &change.after) else { return None };
+        let Entity::Measure(Some(measure)) = &change.before else { return None };
+        if !matches!(&change.after, Entity::Measure(None | Some(_))) {
+            return None;
+        }
         let model = model.as_ref()?;
         let mut candidate = model.clone();
-        candidate.measures.insert(change.at.min(candidate.measures.len()), measure.clone());
+        if let Some(index) = candidate.measure_index(&measure.name) {
+            candidate.measures[index] = measure.clone();
+        } else {
+            candidate.measures.insert(change.at.min(candidate.measures.len()), measure.clone());
+        }
         let missing = crate::cmd::dax::formula_missing_references(&candidate, &measure.formula);
         if !missing.is_empty() {
             return Some(self.missing_reference_blocker(change, &missing));

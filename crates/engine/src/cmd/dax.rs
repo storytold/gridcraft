@@ -1174,15 +1174,22 @@ pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Ve
         if reference.name.style != NameStyle::Bracketed {
             return;
         }
-        if let Some(table) = &reference.table
-            && let Some(index) = model.table_index(&table.text)
-        {
-            let found = model.column_index(index, &reference.name.text).is_some()
-                || model
-                    .measure_index(&reference.name.text)
-                    .is_some_and(|measure| model.measures[measure].table.as_deref().and_then(|home| model.table_index(home)) == Some(index));
-            if !found {
-                missing.push((table.text.clone(), reference.name.text.clone()));
+        if let Some(table) = &reference.table {
+            if let Some(index) = model.table_index(&table.text) {
+                let found = model.column_index(index, &reference.name.text).is_some()
+                    || model
+                        .measure_index(&reference.name.text)
+                        .is_some_and(|measure| model.measures[measure].table.as_deref().and_then(|home| model.table_index(home)) == Some(index));
+                if !found {
+                    missing.push((table.text.clone(), reference.name.text.clone()));
+                }
+            }
+        } else {
+            let is_measure = model.measure_index(&reference.name.text).is_some();
+            let is_column =
+                model.tables.iter().any(|table| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text)));
+            if !is_measure && !is_column {
+                missing.push((String::new(), reference.name.text.clone()));
             }
         }
     });
