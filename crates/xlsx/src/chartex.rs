@@ -8,7 +8,7 @@ use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
 use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
 
-use crate::drawing::srgb;
+use crate::drawing::{body_text, srgb};
 use crate::xml::{El, esc, esc_attr};
 
 pub const CT_CHARTEX: &str = "application/vnd.ms-office.chartex+xml";
@@ -56,9 +56,7 @@ fn chartex_text(tx: &El) -> Option<String> {
         }
         return d.child("v").map(|v| crate::chart::literal_name_from_file(v.text.clone()));
     }
-    let rich = tx.child("rich")?;
-    let paras: Vec<String> = rich.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect()).collect();
-    let s = paras.join("\n");
+    let s = body_text(tx.child("rich")?);
     if s.is_empty() { None } else { Some(crate::chart::literal_name_from_file(s)) }
 }
 
@@ -166,19 +164,16 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         if let Some(v) = title.path(&["tx", "txData", "v"]).map(|v| v.text.trim()).filter(|t| !t.is_empty()) {
             return Some(v.to_string());
         }
-        let rich = title.path(&["tx", "rich"])?;
-        let text: String = rich
-            .kids("p")
-            .map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = body_text(title.path(&["tx", "rich"])?);
         (!text.trim().is_empty()).then_some(text)
     };
+    // The shared reader leaves out the line breaks of a title.
+    let broken = root.and_then(|r| r.path(&["chart", "title", "tx", "rich"])).filter(|t| t.kids("p").any(|p| p.child("br").is_some()));
     Some(Chart {
         id: 0,
         kind,
         anchor: Default::default(),
-        title: dc.title,
+        title: broken.map(body_text).or(dc.title),
         series,
         legend,
         data_labels: dc.data_labels,

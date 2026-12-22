@@ -531,9 +531,17 @@ fn plain_paragraphs(text: &str, rpr: &str) -> String {
     text.split('\n').map(|line| format!("<a:p><a:pPr algn=\"ctr\"/><a:r>{rpr}<a:t>{}</a:t></a:r></a:p>", esc(line))).collect()
 }
 
-/// The text of a text body: the runs of each paragraph, paragraphs joined with newlines.
-fn body_text(tb: &El) -> String {
-    tb.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
+/// The text of a text body: the runs of each paragraph, with a newline for each line break in it
+/// and between the paragraphs.
+pub(crate) fn body_text(tb: &El) -> String {
+    fn piece(c: &El) -> &str {
+        match c.name.as_str() {
+            "r" => c.child("t").map_or("", |t| &t.text),
+            "br" => "\n",
+            _ => "",
+        }
+    }
+    tb.kids("p").map(|p| p.children.iter().map(piece).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
 /// A rejected Office Math box still needs its visible run text. Do not reinterpret
@@ -557,6 +565,8 @@ fn math_body_text(tb: &El) -> String {
         }
         if e.name == "t" {
             append(&e.text, out);
+        } else if e.name == "br" {
+            append("\n", out);
         } else if e.name == "AlternateContent" {
             // Choice and fallback describe the same content, not two text runs.
             if let Some(c) = e.child("Fallback").or_else(|| e.child("Choice")) {
@@ -884,8 +894,8 @@ mod math_fallback_tests {
 
     #[test]
     fn fallback_uses_one_alternative_and_ignores_properties() {
-        let tb = crate::xml::parse(br#"<txBody><p><rPr><t>hidden</t></rPr><r><t>before </t></r><AlternateContent><Choice><r><t>choice</t></r></Choice><Fallback><r><t>fallback</t></r></Fallback></AlternateContent><r><t> after</t></r></p><p><r><t>next</t></r></p></txBody>"#).unwrap();
-        assert_eq!(math_body_text(&tb), "before fallback after\nnext");
+        let tb = crate::xml::parse(br#"<txBody><p><rPr><t>hidden</t></rPr><r><t>before </t></r><AlternateContent><Choice><r><t>choice</t></r></Choice><Fallback><r><t>fallback</t></r></Fallback></AlternateContent><r><t> after</t></r></p><p><r><t>next</t></r><br><rPr/></br><r><t>last</t></r></p></txBody>"#).unwrap();
+        assert_eq!(math_body_text(&tb), "before fallback after\nnext\nlast");
     }
 
     #[test]

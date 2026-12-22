@@ -161,6 +161,18 @@ fn an_explicit_no_warp_on_a_filled_ellipse_stays_an_ellipse() {
     assert_eq!(read_drawing(&bare).sheet(0).unwrap().shapes[0].kind, ShapeKind::WordArt);
 }
 
+#[test]
+fn a_line_break_in_a_paragraph_starts_a_new_line() {
+    let run = r#"<a:r><a:rPr lang="ar-SA" sz="1100"/><a:t>مرحبا بالعالم</a:t></a:r>"#;
+    let lines = r#"<a:r><a:t>Pay by</a:t></a:r><a:br><a:rPr lang="en-US"/></a:br><a:r><a:t>Friday</a:t></a:r>"#;
+    assert!(ARABIC_TEXT_BOX.contains(run));
+    let wb = read_drawing(&ARABIC_TEXT_BOX.replace(run, lines));
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    for wb in [wb, reopened] {
+        assert_eq!(wb.sheet(0).unwrap().shapes[0].text, "Pay by\nFriday");
+    }
+}
+
 /// #2170: a shape font typeface holding `"`, `<` or `&` is escaped as an attribute, so it can't
 /// close the `typeface` attribute early and inject others; it survives a save and reopen.
 #[test]
