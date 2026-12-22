@@ -1956,12 +1956,16 @@ fn fnv1a(s: &str) -> u64 {
 
 /// The `(cacheId, relationship id)` of one kept `<pivotCache>` registration.
 fn cache_registration(xml: &str) -> Option<(u32, String)> {
-    let at = xml.find("<pivotCache ")?;
-    let tail = xml.get(at..)?;
-    let end = tail.find('>')?;
-    let tag = tail.get(..end)?;
-    let cache_id = tag.split("cacheId=\"").nth(1)?.split('"').next()?.trim().parse().ok()?;
-    let rid = tag.split(" r:id=\"").nth(1).or_else(|| tag.split(" id=\"").nth(1))?.split('"').next()?;
+    let root = crate::xml::parse(xml.as_bytes()).ok()?;
+    let cache = if root.name.eq_ignore_ascii_case("pivotCache") {
+        &root
+    } else if root.name.eq_ignore_ascii_case("pivotCaches") {
+        root.kids("pivotCache").next()?
+    } else {
+        return None;
+    };
+    let cache_id = cache.attr_u32("cacheId")?;
+    let rid = cache.attr("r:id").or_else(|| cache.attr("id"))?;
     Some((cache_id, rid.to_string()))
 }
 
