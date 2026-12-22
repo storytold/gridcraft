@@ -482,7 +482,7 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
 
 /// A report cell in a custom style from the file: the style's whole-table format, then the format
 /// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
-/// doesn't set stays plain, as in Excel; the report filters take no whole-table format. The
+/// doesn't set stays plain; the report filters take no whole-table format. The
 /// layout's alignment, indent and number format are kept.
 pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid: Style) -> Style {
     if rk == RowKind::Placeholder {
@@ -557,7 +557,7 @@ fn lay_over(s: &mut Style, e: &Style) {
     }
 }
 
-/// A cell's own style with the report style `report` under it, as Excel shows a PivotTable style
+/// A cell's own style with the report style `report` under it, the way a PivotTable style shows
 /// beneath a cell's formatting: the report's fill, font colour, borders, bold, italic, strike and
 /// underline show where the cell sets none. `plain`, the font colour of unformatted cells, sets
 /// none. The rest (number format, alignment, font face and size) stays the cell's.

@@ -656,7 +656,7 @@ fn a_report_a_file_brought_shows_its_style_under_the_cells_own_formatting() {
     }
     edit_pt(&mut s, |pt| pt.style = "Ours".into());
     assert_eq!(text(&s, "A3"), "Row Labels");
-    // As Excel saves it: the style is not in the cells, which keep only their own formatting.
+    // As a saved file holds it: the style is not in the cells, which keep only their own formatting.
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
@@ -2464,7 +2464,7 @@ fn a_saved_report_whose_lines_moved_is_left_unstyled_on_open() {
         let si = wb.active_sheet();
         let sh = wb.sheet_mut(si).unwrap();
         let area = sh.pivots[0].last_range.unwrap();
-        // As Excel saves it: no style in the cells.
+        // As a saved file holds it: no style in the cells.
         for c in area.iter().collect::<Vec<_>>() {
             sh.set_style(c, Default::default());
         }
