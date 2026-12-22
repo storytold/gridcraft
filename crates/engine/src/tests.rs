@@ -10320,7 +10320,7 @@ fn a_typed_link_formula_looks_like_a_link() {
     let look = |s: &Session, cell: &str| {
         let wb = &s.doc().unwrap().wb;
         let style = wb.styles.get(wb.sheet(0).unwrap().style_id(CellRef::parse(cell).unwrap()));
-        (style.font.color, style.font.underline, style.fill.clone())
+        (style.font.color, style.font.underline, style.fill)
     };
     let set = |s: &mut Session, cell: &str, input: &str| s.execute("cell.set", json!({"cell": cell, "input": input})).map(drop).unwrap();
     s.execute("home.fillColor", json!({"range": "A:B", "color": "#FFFF00"})).unwrap();
