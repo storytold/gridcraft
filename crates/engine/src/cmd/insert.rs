@@ -20,7 +20,7 @@ mod chart;
 mod cond_format;
 pub(super) mod links;
 mod objects;
-mod table;
+pub(super) mod table;
 
 pub(super) use chart::update_data_table;
 pub use chart::{build_chart, chart_kind, recommend_charts, scatter_x_from_first, series_from_range};

@@ -38,6 +38,7 @@ mod region_loading;
 mod row_autofit;
 mod saved_formula_values;
 mod sheet_copy_spill;
+mod sheet_copy_tables;
 mod sheet_name_quoting;
 mod sparse_clear_invalidation;
 mod stored_list_shape;

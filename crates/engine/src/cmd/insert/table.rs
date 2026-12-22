@@ -347,6 +347,97 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// A table of a copied sheet: the name it was copied from and the name its copy has.
+pub(in crate::cmd) struct CopiedTable {
+    old: String,
+    new: String,
+    /// The bare name `old` is a defined name on the copy, not the table.
+    shadowed: bool,
+}
+
+/// Makes the tables of `sh`, a copy of sheet `from` not yet in `wb`, tables of their own: free
+/// names, also in their stored formulas and in the slicers and PivotTables that name a table. The
+/// caller gives them ids and applies the result to the copy's other references with [`retarget`].
+pub(in crate::cmd) fn own_copied_tables(wb: &gridcraft_model::Workbook, from: usize, sh: &mut Sheet) -> Vec<CopiedTable> {
+    let mut taken: std::collections::HashSet<String> =
+        wb.sheets.iter().flat_map(|s| s.tables.iter().map(|t| t.name.to_lowercase())).chain(wb.names.iter().map(|n| n.name.to_lowercase())).collect();
+    let mut copied = Vec::with_capacity(sh.tables.len());
+    for t in &mut sh.tables {
+        let new = copy_name(&t.name, &mut taken);
+        let old = std::mem::replace(&mut t.name, new.clone());
+        let shadowed = wb.name(&old, from).is_some();
+        copied.push(CopiedTable { old, new, shadowed });
+        // A query or an XML map fills one table, the original: the copy is plain cells.
+        (t.table_type, t.connection_id, t.query_table) = (None, None, None);
+        for c in &mut t.columns {
+            (c.unique_name, c.query_field_id, c.xml) = (None, None, None);
+        }
+    }
+    let formulas = sh.tables.iter_mut().flat_map(|t| &mut t.columns).flat_map(|c| {
+        let custom = c.totals == TotalsFn::Custom;
+        c.formula.as_mut().into_iter().chain(c.totals_label.as_mut().filter(|_| custom))
+    });
+    for text in formulas {
+        let Ok(e) = gridcraft_formula::parse(text.trim_start_matches('=')) else { continue };
+        let new = retarget(e.clone(), &copied);
+        if new != e {
+            *text = format!("{}{}", if text.starts_with('=') { "=" } else { "" }, gridcraft_formula::print(&new));
+        }
+    }
+    let new_name = |t: &str| copied.iter().find(|c| c.old.eq_ignore_ascii_case(t)).map(|c| c.new.clone());
+    for sl in &mut sh.slicers {
+        if let Some(new) = new_name(&sl.table) {
+            sl.table = new;
+        }
+    }
+    // A bare PivotTable source is a table before it is a defined name (`pivot::resolve_source`).
+    for pt in &mut sh.pivots {
+        if let Some(new) = new_name(pt.source.trim().trim_start_matches('=').trim()) {
+            pt.source = new;
+        }
+    }
+    copied
+}
+
+/// `name` with the lowest number from 2 that makes it free in `taken` (lower-case names), which it
+/// joins: `Orders2`, or `Orders2_2` and `Tax_2` where the digits alone would run into the name's
+/// own or read as a cell.
+fn copy_name(name: &str, taken: &mut std::collections::HashSet<String>) -> String {
+    let joined = format!("{name}2");
+    let joins = !name.ends_with(char::is_numeric) && CellRef::parse(&joined).is_none() && !crate::cmd::formulas::is_r1c1(&joined);
+    let mut k = 2u64;
+    loop {
+        let suffix = if joins { k.to_string() } else { format!("_{k}") };
+        let new: String = name.chars().take(255usize.saturating_sub(suffix.len())).chain(suffix.chars()).collect();
+        if taken.insert(new.to_lowercase()) {
+            return new;
+        }
+        k += 1;
+    }
+}
+
+/// `e`, held on a copied sheet, reading the sheet's own tables instead of the ones they were copied
+/// from. A local variable or a defined name spelled like a table is not the table.
+pub(in crate::cmd) fn retarget(e: gridcraft_formula::Expr, copied: &[CopiedTable]) -> gridcraft_formula::Expr {
+    use gridcraft_formula::{Expr, StructRef, same_name};
+    let table = |n: &str| copied.iter().find(|c| c.old.eq_ignore_ascii_case(n));
+    map_scoped(e, &mut Vec::new(), &mut |x, bound| match x {
+        Expr::Struct(st) => match table(&st.table) {
+            Some(c) => Expr::Struct(StructRef { table: c.new.clone(), ..st }),
+            None => Expr::Struct(st),
+        },
+        Expr::Name(n) => match table(&n).filter(|c| !c.shadowed && !bound.iter().any(|b| same_name(b, &n))) {
+            // Under a local variable spelled like the new name, only `Orders2[]` is the table.
+            Some(c) if bound.iter().any(|b| same_name(b, &c.new)) => {
+                Expr::Struct(StructRef { table: c.new.clone(), specifiers: vec![], col_start: None, col_end: None })
+            }
+            Some(c) => Expr::Name(c.new.clone()),
+            None => Expr::Name(n),
+        },
+        o => o,
+    })
+}
+
 pub(super) fn table_convert(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     edit(s, |cx| {
