@@ -399,7 +399,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 Some(BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }) => {
                     for arg in args {
                         let (table, column) = column_reference(ev, arg)?;
-                        filters.filters.remove(&(table, column));
+                        filters.remove_column(table, column)?;
                     }
                 }
                 Some(BoundExpr::Table(table)) => filters.remove_table(*table),
