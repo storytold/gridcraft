@@ -1,12 +1,14 @@
 use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
 
-/// Excel's File › Options page: General (display theme, interface language and Show formula bar),
-/// Editing (Edit cells on double-click and AutoComplete) and Save (the autosave checkbox toggling
+/// Excel's File › Options page: General (display theme, interface language, default zoom for new
+/// workbooks, default Accounting currency and its position, and Show formula bar), Editing (Edit
+/// cells on double-click and AutoComplete) and Save (the autosave checkbox toggling
 /// `app.ui.autosave`), plus Formulas
 /// (calculation mode and iterative calculation) and the display options for this workbook (sheet
-/// tabs and scroll bars) when a document is active. Theme, language, formula
-/// bar, Edit cells on double-click, AutoComplete and calculation changes run their commands through
-/// `run_or_alert`; calculation settings are saved with the workbook.
+/// tabs and scroll bars) when a document is active. Theme, language, default zoom, currency and
+/// position (`options.defaultAccounting`), formula bar, Edit cells on double-click, AutoComplete and
+/// calculation changes run their commands through `run_or_alert`; calculation settings are saved
+/// with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     section(ui, lang, "Options|General");
@@ -94,7 +96,8 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     );
 }
 
-/// The display theme and interface language controls of the General section.
+/// The display theme, interface language, default zoom, default currency and currency position
+/// controls of the General section.
 fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
         let label = ui.label(lang.tr("Display theme"));
@@ -125,6 +128,53 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
                 for l in i18n::Language::for_picker() {
                     if ui.selectable_label(l == lang, l.name()).clicked() {
                         app.run_or_alert("app.language.set", json!({"language": l.code()}));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+        let label = ui.label(lang.tr("Default zoom for new workbooks"));
+        let mut zoom = app.session.prefs.default_zoom.clamp(10, 400);
+        if ui.add(egui::DragValue::new(&mut zoom).range(10..=400).suffix("%")).labelled_by(label.id).changed() {
+            app.run_or_alert("view.defaultZoom", json!({"percent": zoom}));
+        }
+        ui.end_row();
+
+        let currency = app.session.prefs.default_accounting_currency.clone();
+        let label = ui.label(lang.tr("Default currency"));
+        egui::ComboBox::from_id_salt("backstage_default_accounting_currency")
+            .width(160.0)
+            .selected_text(match currency.as_str() {
+                "EUR" => "EUR (€)",
+                "GBP" => "GBP (£)",
+                "CHF" => "CHF",
+                _ => "USD ($)",
+            })
+            .show_ui(ui, |ui| {
+                for (code, name) in [("USD", "USD ($)"), ("EUR", "EUR (€)"), ("GBP", "GBP (£)"), ("CHF", "CHF")] {
+                    if ui.selectable_label(currency.as_str() == code, name).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"currency": code}));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        let position = app.session.prefs.accounting_symbol_position.clone();
+        let label = ui.label(lang.tr("Currency position"));
+        egui::ComboBox::from_id_salt("backstage_accounting_position")
+            .width(160.0)
+            .selected_text(lang.tr(match position.as_str() {
+                "before" => "Before number",
+                "after" => "After number",
+                _ => "Automatic",
+            }))
+            .show_ui(ui, |ui| {
+                for (value, name) in [("auto", "Automatic"), ("before", "Before number"), ("after", "After number")] {
+                    if ui.selectable_label(position.as_str() == value, lang.tr(name)).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"position": value}));
                     }
                 }
             })
