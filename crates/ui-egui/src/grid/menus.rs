@@ -405,6 +405,7 @@ pub(super) fn fill_options_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo,
         }
     });
     if let Some(mode) = chosen {
+        let filled = app.session.active().map(|d| d.selection.clone());
         if let Err(e) = app.run("edit.undo", json!({})) {
             app.grid.fill_tag = None;
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
@@ -414,7 +415,9 @@ pub(super) fn fill_options_tag(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo,
             // A protected sheet can refuse the formats alone: the fill the drag made comes back,
             // selected as it was.
             let _ = app.run("edit.redo", json!({}));
-            let _ = app.run("selection.set", json!({"range": tag.target.a1(), "active": tag.src.start.a1()}));
+            if let (Some(d), Some(filled)) = (app.session.active_mut(), filled) {
+                d.selection = filled;
+            }
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         }
         set_fill_tag(app, tag.src, tag.target);
