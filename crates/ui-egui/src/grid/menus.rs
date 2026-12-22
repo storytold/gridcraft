@@ -470,7 +470,8 @@ fn pointer_over_child_popup(ui: &egui::Ui, parent: egui::LayerId) -> bool {
 }
 
 fn is_child_popup_layer(layer: egui::LayerId, parent: egui::LayerId) -> bool {
-    layer != parent && matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
+    // Only a foreground menu popup is part of this menu tree; tooltips and lower layers are not.
+    layer != parent && layer.order == egui::Order::Foreground
 }
 
 /// A press outside `response` (not over it and not merely hovered).
@@ -644,7 +645,7 @@ mod popup_layer_tests {
         let tooltip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("chart_tip"));
         let sheet = egui::LayerId::new(egui::Order::Middle, egui::Id::new("sheet"));
         assert!(is_child_popup_layer(submenu, parent));
-        assert!(is_child_popup_layer(tooltip, parent));
+        assert!(!is_child_popup_layer(tooltip, parent));
         assert!(!is_child_popup_layer(parent, parent));
         assert!(!is_child_popup_layer(sheet, parent));
     }
