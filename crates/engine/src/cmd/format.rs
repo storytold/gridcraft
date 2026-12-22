@@ -304,9 +304,21 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 // The empty cells of a row without a format show the columns' formats. The row
                 // starts from that of the last column, which most of the others share.
                 let base = if by_rows { line_style(&sh.cols, MAX_COLS - 1).unwrap_or_default() } else { StyleId::default() };
+                let crossing = if by_rows { &sh.cols } else { &sh.rows };
+                let styles: std::collections::HashSet<StyleId> =
+                    crossing.values().filter_map(|i| i.style).chain([base, StyleId::default()]).collect();
+                for st in styles {
+                    cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
+                }
+                let after = |st: StyleId| cache.get(&st).copied().unwrap_or(st);
+                // A cell that ends up with the row's new format needs none of its own, nor does one
+                // whose row looks the same afterwards. Changed permissions are refused below.
+                let flags = |st: StyleId| cx.wb.styles.get(st).protection;
+                let differs = |st: StyleId| after(st) != if by_rows { after(base) } else { st } || guarded && flags(after(st)) != flags(st);
+                let Some(sh) = cx.wb.sheet(sheet) else { continue };
                 // Existing cells in those lines, and the empty ones that show another line's format.
                 let mut cells: Vec<(CellRef, StyleId)> = sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect();
-                cells.extend(crossing_cells(sh, *r, base)?);
+                cells.extend(crossing_cells(sh, *r, differs)?);
                 // Line formats: (whether it is a row, its number). All cells are formatted through
                 // the columns, and through the rows whose format hides the columns'.
                 let mut lines: Vec<(bool, u32)> = if by_rows {
@@ -360,15 +372,15 @@ fn line_style(lines: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>
 }
 
 /// The empty cells of whole rows or columns that don't show the format of those lines, with the one
-/// they show: their row's, or else their column's. `base` is what a row without a format starts from.
-fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, base: StyleId) -> Result<Vec<(CellRef, StyleId)>> {
+/// they show: their row's, or else their column's. Only where `differs` says so for that format.
+fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, differs: impl Fn(StyleId) -> bool) -> Result<Vec<(CellRef, StyleId)>> {
     let (rows, cols): (Vec<u32>, Vec<u32>) = match (r.is_full_rows(), r.is_full_cols()) {
         (true, true) => return Ok(Vec::new()),
         (true, false) => (
             (r.start.row..=r.end.row).filter(|n| line_style(&sh.rows, *n).is_none()).collect(),
-            (0..MAX_COLS).filter(|n| line_style(&sh.cols, *n).unwrap_or_default() != base).collect(),
+            (0..MAX_COLS).filter(|n| differs(line_style(&sh.cols, *n).unwrap_or_default())).collect(),
         ),
-        _ => (sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(n, _)| *n).collect(), (r.start.col..=r.end.col).collect()),
+        _ => (sh.rows.iter().filter(|(_, i)| i.style.is_some_and(&differs)).map(|(n, _)| *n).collect(), (r.start.col..=r.end.col).collect()),
     };
     if rows.len().saturating_mul(cols.len()) > 4_000_000 {
         return Err(bad("format", "selection too large to format cell by cell"));

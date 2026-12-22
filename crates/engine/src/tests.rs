@@ -671,6 +671,9 @@ fn whole_rows_and_columns_are_formatted_where_they_cross() {
         (vec![arial(all), bold("2:2")], ["bold Arial", "bold Arial", "Arial"], 0),
         (vec![bold("2:2"), arial(all)], ["bold Arial", "bold Arial", "Arial"], 0),
         (vec![arial(all), unlock("B:B"), bold("2:2")], ["bold Arial unlocked", "bold Arial", "Arial unlocked"], 1),
+        // Too many cells to format one by one, but they all take the new format of their line.
+        (vec![bold("XFD:XFD"), bold("1:300")], ["bold", "bold", "bold"], 0),
+        (vec![bold("1:300"), bold("A:XFC")], ["bold", "bold", "bold"], 0),
     ];
     for (steps, shown, own) in cases {
         let mut s = s();
@@ -693,6 +696,11 @@ fn whole_rows_and_columns_are_formatted_where_they_cross() {
     let before = s.doc().unwrap().wb.clone();
     assert!(s.execute("home.fontName", json!({"range": "A:XFC", "name": "Arial"})).unwrap_err().to_string().contains("too large"));
     assert_eq!(*s.doc().unwrap().wb, *before);
+    // A protected sheet refuses to unlock a row, also where its last column is unlocked already.
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("home.lockCell", json!({"range": "XFD:XFD", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+    assert!(s.execute("home.lockCell", json!({"range": "2:2", "on": false})).is_err());
 }
 
 #[test]
