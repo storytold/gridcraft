@@ -7109,6 +7109,77 @@ fn editing_a_date_cell_shows_a_date_not_the_serial() {
     assert_eq!(crate::display::edit_text(&d.wb, d.wb.active().unwrap(), at), "42");
 }
 
+/// Types `edit_text` of A1 back into it, as F2 and Enter do, and returns that text with the number
+/// format the cell then has.
+fn enter_unchanged(s: &mut Session) -> (String, String) {
+    let at = CellRef::parse("A1").unwrap();
+    let text = {
+        let d = s.doc().unwrap();
+        crate::display::edit_text(&d.wb, d.wb.active().unwrap(), at)
+    };
+    s.execute("cell.set", json!({"cell": "A1", "input": text})).unwrap();
+    let d = s.doc().unwrap();
+    (text, d.wb.styles.get(d.wb.active().unwrap().style_id(at)).num_fmt.as_str().to_string())
+}
+
+#[test]
+fn editing_a_long_number_shows_its_digits_and_keeps_general() {
+    // #2825: the editor started from `1.23456789012346E+19`, which Enter reads as scientific entry.
+    // The digits are that number's: rounded to 15, then zeros.
+    for (typed, shown) in [
+        ("12345678901234567890", "12345678901234600000"),
+        ("-12345678901234567890", "-12345678901234600000"),
+        ("999999999999999.5", "1000000000000000"),
+        ("0.0000000001", "0.0000000001"),
+    ] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": typed})).unwrap();
+        // Automation reads the same text.
+        assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["input"], json!(shown), "{typed}");
+        assert_eq!(enter_unchanged(&mut s), (shown.to_string(), "General".to_string()), "{typed}");
+        assert_eq!(v(&s, "A1"), Value::Number(shown.parse().unwrap()), "{typed}");
+    }
+}
+
+#[test]
+fn the_edit_text_of_a_number_reads_back_as_the_same_number() {
+    let mut s = s();
+    for mantissa in [1.0, -1.0, 1.5, 1.23456789012345, -9.99999999999999, 9.999999999999996] {
+        for exponent in -24..=24 {
+            // `{}` writes the digits out, so the entry leaves the cell General.
+            let typed = format!("{}", format!("{mantissa}e{exponent}").parse::<f64>().unwrap());
+            s.execute("edit.clearAll", json!({"range": "A1"})).unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": typed})).unwrap();
+            let Value::Number(n) = v(&s, "A1") else { panic!("{typed}") };
+            let short = gridcraft_core::number_to_text(n);
+            let same: f64 = short.parse().unwrap();
+            let digits = format!("{same}");
+            let (text, fmt) = enter_unchanged(&mut s);
+            assert_eq!(v(&s, "A1"), Value::Number(same), "{typed}");
+            // Digits up to 21 characters without the sign, else the short form.
+            if digits.trim_start_matches('-').len() <= 21 {
+                assert_eq!((text, fmt), (digits, "General".to_string()), "{typed}");
+            } else {
+                assert_eq!(text, short, "{typed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn editing_a_long_number_changes_neither_its_value_nor_its_format() {
+    // Digits typed into a percent cell are a percent, so its edit text can't be the bare digits.
+    for code in ["0", "#,##0", "0.00%", "0;0%", "0.00E+00", "\"$\"#,##0.00", "# ?/?"] {
+        for typed in ["150000000000000000", "-150000000000000000", "0.0000000001"] {
+            let mut s = s();
+            s.execute("cell.set", json!({"cell": "A1", "input": typed})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
+            assert_eq!(enter_unchanged(&mut s).1, code, "{typed}");
+            assert_eq!(v(&s, "A1"), Value::Number(typed.parse().unwrap()), "{typed} in {code}");
+        }
+    }
+}
+
 /// A workbook with 42 in A1, saved as `.xlsx` and encrypted with `password`.
 fn encrypted_book(password: &str) -> Vec<u8> {
     let mut src = s();
