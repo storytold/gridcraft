@@ -167,6 +167,234 @@ fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
 }
 
+/// Sheet and table choices for import, without loading any source content into the session.
+fn workbook_sources(wb: &Workbook) -> Json {
+    let sheets: Vec<_> = wb
+        .sheets
+        .iter()
+        .map(|sheet| {
+            let tables: Vec<_> = sheet.tables.iter().map(|t| json!({"name": t.name, "range": t.range.a1()})).collect();
+            json!({"name": sheet.name, "range": sheet.used_range().map(|r| r.a1()), "tables": tables})
+        })
+        .collect();
+    json!({"sheets": sheets})
+}
+
+struct Source {
+    sheet: usize,
+    range: RangeRef,
+    table_header: bool,
+}
+
+fn source_selection(wb: &Workbook, p: &Json) -> Result<Source> {
+    let parameter = |key: &str| match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(value)) if !value.trim().is_empty() => Ok(Some(value.as_str())),
+        _ => Err(bad("data.getData", format!("Expected non-empty text for {key}."))),
+    };
+    let sheet = parameter("sourceSheet")?
+        .map(|name| wb.sheet_index(name).ok_or_else(|| bad("data.getData", format!("No source sheet named '{name}'."))))
+        .transpose()?;
+    let range = parameter("sourceRange")?;
+    if let Some(name) = parameter("sourceTable")? {
+        if range.is_some() {
+            return Err(bad("data.getData", "Choose either a source table or a range."));
+        }
+        for (index, sh) in wb.sheets.iter().enumerate() {
+            if sheet.is_none_or(|i| i == index)
+                && let Some(table) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+            {
+                return Ok(Source { sheet: index, range: table.range, table_header: table.header_row });
+            }
+        }
+        return Err(bad("data.getData", format!("No source table named '{name}' in the selection.")));
+    }
+    let sheet = match sheet {
+        Some(index) => index,
+        None if wb.sheets.len() == 1 => 0,
+        None => return Err(bad("data.getData", "Choose a sourceSheet or sourceTable. Use navigator to list the choices.")),
+    };
+    let range = match range {
+        Some(text) => RangeRef::parse(text).ok_or_else(|| bad("data.getData", "Use an A1 range such as B2:D10 for sourceRange."))?,
+        None => wb.sheet(sheet).and_then(|sh| sh.used_range()).ok_or_else(|| EngineError::Other("The source sheet is empty.".into()))?,
+    };
+    Ok(Source { sheet, range, table_header: false })
+}
+
+fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>) -> Result<()> {
+    let sh = wb.sheet(source.sheet).ok_or(EngineError::NoDocument)?;
+    // Spill children hold no stored cell at all, so scan the spill map too.
+    let mut has_data = sh.spill.keys().any(|c| source.range.contains(*c));
+    let mut missing = 0;
+    for (pos, cell) in sh.cells.iter_range(source.range) {
+        // The displayed value: a spill child holds its result in `Sheet.spill`,
+        // not in its (empty) stored cell.
+        has_data |= !sh.value(pos).is_empty();
+        if (cell.formula.is_some() || cell.py.is_some()) && cell.value.is_empty() {
+            missing += 1;
+        }
+    }
+    if !has_data {
+        return Err(EngineError::Other("The selected cells contain no saved values to import.".into()));
+    }
+    if missing != 0 {
+        warnings.push(format!("{missing} formulas and Python cells had no saved result and were imported as blanks."));
+    }
+    Ok(())
+}
+
+/// A refresh owns only the stated rectangle. A narrower or shorter report clears leftover
+/// content in the same undo step. Never expand a neighbouring table or rewrite its headers.
+fn replace_values(s: &mut Session, target: &str, read: &Workbook, source: &Source) -> Result<Json> {
+    let (name, address) = crate::cmd::split_sheet(target);
+    let name = name.ok_or_else(|| bad("replaceRange", "Include the destination sheet, for example Inventory!B2:E50."))?;
+    let (a, b) = address.split_once(':').unwrap_or((address, address));
+    let parse = |a| CellRef::parse(a).ok_or_else(|| bad("replaceRange", "Use explicit cell addresses such as Inventory!B2:E50."));
+    let area = RangeRef::new(parse(a)?, parse(b)?);
+    if area.count() > MAX_IMPORT_CELLS {
+        return Err(too_many_cells());
+    }
+    let src = source.range;
+    if src.width() > area.width() || src.height() > area.height() {
+        return Err(bad("replaceRange", "The source is larger than the replacement area."));
+    }
+    let written = RangeRef::new(area.start, CellRef::new(area.start.row + src.height() - 1, area.start.col + src.width() - 1));
+    let wb = &s.doc()?.wb;
+    let sheet = wb.sheet_index(&name).ok_or_else(|| bad("replaceRange", format!("No destination sheet named '{name}'.")))?;
+    let sh = wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if sh.visibility != gridcraft_model::Visibility::Visible || sh.is_protected() {
+        return Err(bad("replaceRange", "Choose a visible, unprotected destination sheet."));
+    }
+    if sh.merges.iter().chain(sh.spill_ranges.values()).any(|r| r.intersects(&area))
+        || sh.tables.iter().flat_map(|t| [t.header_range(), t.totals_range()]).flatten().any(|r| r.intersects(&area))
+    {
+        return Err(bad("replaceRange", "The replacement area overlaps merged cells, a spill, table headers or totals."));
+    }
+    let from = read.sheet(source.sheet).ok_or(EngineError::NoDocument)?;
+    crate::cmd::commit(s.doc_mut()?, |cx| {
+        let old = cx.before.sheet(sheet).ok_or(EngineError::NoDocument)?;
+        for (dest, cell) in old.cells.iter_range(area) {
+            if cell.has_content() && !written.contains(dest) {
+                cx.sheet_mut(sheet)?.set_value(dest, Value::Empty);
+                cx.changed.push((sheet, dest));
+            }
+        }
+        for c in src.iter() {
+            let dest = CellRef::new(area.start.row + (c.row - src.start.row), area.start.col + (c.col - src.start.col));
+            cx.sheet_mut(sheet)?.set_value(dest, from.value(c));
+            cx.changed.push((sheet, dest));
+        }
+        Ok(())
+    })?;
+    let mut result = pasted(s, sheet, written)?;
+    result["replaced"] = json!(area.a1());
+    Ok(result)
+}
+
+/// Workbook import copies values only, never executing a source workbook's formulas or macros.
+pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
+    use crate::io::FileKind;
+    let path = str_param(p, "path");
+    let kind = path.and_then(FileKind::from_path);
+    let workbook = matches!(kind, Some(FileKind::Xlsx | FileKind::Xls | FileKind::Xlsb | FileKind::Ods | FileKind::Sylk));
+    if !p["text"].is_null() && !p["text"].is_string() {
+        return Err(bad("data.getData", "Expected a string for text."));
+    }
+    if workbook && !p["at"].is_null() && !p["sheet"].is_null() {
+        return Err(bad("data.getData", "Use a sheet-qualified at address instead of combining at and sheet."));
+    }
+    let replace = match p.get("replaceRange") {
+        Some(Json::String(target)) if workbook && p["text"].is_null() && p["at"].is_null() && p["sheet"].is_null() && p["navigator"] != true => {
+            Some(target)
+        }
+        None | Some(Json::Null) => None,
+        _ => return Err(bad("replaceRange", "Use a workbook path and a sheet-qualified range without at, sheet, text or navigator.")),
+    };
+    let navigate = match p.get("navigator") {
+        Some(Json::Bool(value)) => *value,
+        None | Some(Json::Null) => false,
+        _ => return Err(bad("data.getData", "Expected a boolean for navigator.")),
+    };
+    if (!workbook || !p["text"].is_null()) && (navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null())) {
+        return Err(bad("data.getData", "Workbook selection requires a workbook path."));
+    }
+    let Some(path) = path.filter(|_| workbook && p["text"].is_null()) else {
+        return from_csv(s, p);
+    };
+    let bytes = crate::io::read_file(path)?;
+    // File > Open can recover text or an HTML table named .xls. An unattended
+    // refresh must never replace a report with a download error page. Plain
+    // imports keep the former behavior: a delimited file under a workbook
+    // suffix goes to the text reader instead of being refused.
+    let selected = replace.is_some() || navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
+    let sniffed = gridcraft_xlsx::sniff(&bytes);
+    // `sniff` reports SYLK as `Csv` (it is text), so a genuine SYLK file is told apart
+    // from HTML or delimited text under a `.slk` name by the `ID` record its reader
+    // requires. The shared opener tries HTML before SYLK, so this check must gate
+    // `selected` calls before `open_bytes_values_only` ever sees the bytes.
+    let is_sylk = kind == Some(FileKind::Sylk) && bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes).starts_with(b"ID");
+    if selected {
+        if !matches!(
+            sniffed,
+            gridcraft_xlsx::Format::Xlsx
+                | gridcraft_xlsx::Format::Xls
+                | gridcraft_xlsx::Format::Xlsb
+                | gridcraft_xlsx::Format::Ods
+                | gridcraft_xlsx::Format::Encrypted
+                | gridcraft_xlsx::Format::LegacyBinary
+        ) && !is_sylk
+        {
+            return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
+        }
+    } else if workbook && kind != Some(FileKind::Sylk) && matches!(sniffed, gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown) {
+        return from_csv(s, p);
+    }
+    let (wb, mut warnings) = crate::io::open_bytes_values_only(path, &bytes)?;
+    if navigate {
+        let mut result = workbook_sources(&wb);
+        result["warnings"] = json!(warnings);
+        return Ok(result);
+    }
+    if wb.date_system != s.doc()?.wb.date_system {
+        return Err(EngineError::Other("Use File > Open for a different date system.".into()));
+    }
+    let source = source_selection(&wb, p)?;
+    let src = source.range;
+    if src.count() > MAX_IMPORT_CELLS {
+        return Err(too_many_cells());
+    }
+    check_saved_values(&wb, &source, &mut warnings)?;
+    let mut result = if let Some(target) = replace {
+        replace_values(s, target, &wb, &source)?
+    } else if let Some((sheet, cell)) = paste_target(s, p)? {
+        let dest = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+        if dest.visibility != gridcraft_model::Visibility::Visible || dest.is_protected() {
+            return Err(bad("at", "Choose a visible, unprotected destination sheet."));
+        }
+        let range = write_parsed(s, sheet, cell, &wb, source.sheet, src)?;
+        pasted(s, sheet, range)?
+    } else {
+        let name = new_sheet(s, p)?;
+        let sheet = s.doc()?.wb.active_sheet();
+        write_parsed(s, sheet, CellRef::new(0, 0), &wb, source.sheet, src)?;
+        // Formatting arbitrary ranges as tables rewrites the first row as unique text headers.
+        if !source.table_header {
+            json!({"sheet":name, "rows":src.height(), "cols":src.width()})
+        } else {
+            let (result, warning) = as_table(s, name, src.height(), src.width());
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            result
+        }
+    };
+    if !warnings.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message(warnings.join("\n")));
+        result["warnings"] = json!(warnings);
+    }
+    Ok(result)
+}
+
 pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let bytes = if let Some(t) = str_param(p, "text") {
         t.as_bytes().to_vec()
@@ -213,13 +441,14 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(too_many_cells());
     }
     if let Some((sheet, cell)) = at {
-        let range = write_parsed(s, sheet, cell, &wb, src)?;
+        let range = write_parsed(s, sheet, cell, &wb, 0, src)?;
         return pasted(s, sheet, range);
     }
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
-    write_parsed(s, sheet, CellRef::new(0, 0), &wb, src)?;
-    Ok(as_table(s, name, src.height(), src.width()))
+    write_parsed(s, sheet, CellRef::new(0, 0), &wb, 0, src)?;
+    let result = as_table(s, name, src.height(), src.width());
+    Ok(warn_partial(s, result))
 }
 
 /// The `delimiter` parameter as the byte the CSV reader splits at: one character other than a
@@ -313,30 +542,33 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
     }
     let name = new_sheet(s, p)?;
     s.execute("range.setValues", json!({"range": "A1", "values": rows}))?;
-    Ok(as_table(s, name, h, w))
+    let result = as_table(s, name, h, w);
+    Ok(warn_partial(s, result))
 }
 
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
 /// value as the reader typed it, with the number format it gave (a date stays a date, text it
 /// kept as text stays text), and a blank field clearing its cell. Returns the range written.
-fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src: RangeRef) -> Result<RangeRef> {
+fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, source_sheet: usize, src: RangeRef) -> Result<RangeRef> {
     let end = at.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).ok_or_else(doesnt_fit)?;
-    let from = read.sheet(0).ok_or(EngineError::NoDocument)?;
+    let from = read.sheet(source_sheet).ok_or(EngineError::NoDocument)?;
     edit(s, |cx| {
         for c in src.iter() {
             let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
-            match from.cell(c).filter(|cell| cell.value != Value::Empty) {
-                Some(cell) => {
+            // The displayed saved value, including a spill child's: `cell(c)` alone
+            // is empty under a spill. Formatting still comes from the stored cell.
+            let value = from.value(c);
+            if value.is_empty() {
+                cx.sheet_mut(sheet)?.remove_cell(dest);
+            } else {
+                let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+                if let Some(cell) = from.cell(c) {
                     let format = &read.styles.get(cell.style).num_fmt;
-                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
                 }
-                None => {
-                    cx.sheet_mut(sheet)?.remove_cell(dest);
-                }
+                cx.sheet_mut(sheet)?.set_cell(dest, Cell { value, formula: None, style, py: None });
             }
             cx.changed.push((sheet, dest));
         }
@@ -365,11 +597,31 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The imported block at A1 of the new sheet as a table with a header row, its columns fitted.
-fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
+/// When table creation fails (a generated name already taken, say) the data is still imported:
+/// the caller reports it as a warning and the result says no table was made, instead of
+/// returning ordinary success for a partial import.
+/// Attaches an `as_table` warning to its result and queues it as a message,
+/// for callers with no warnings channel of their own.
+fn warn_partial(s: &mut Session, (mut result, warning): (Json, Option<String>)) -> Json {
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+        result["warnings"] = json!([warning]);
+    }
+    result
+}
+
+fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> (Json, Option<String>) {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
-    let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
+    let warning = match s.execute("insert.table", json!({"range": range.a1(), "header": true})) {
+        Ok(_) => None,
+        Err(e) => Some(format!("The data was imported, but the table could not be created: {e}")),
+    };
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, cols.saturating_sub(1)).a1()}));
-    json!({"sheet": name, "rows": rows, "cols": cols})
+    let mut result = json!({"sheet": name, "rows": rows, "cols": cols});
+    if warning.is_some() {
+        result["table"] = json!(false);
+    }
+    (result, warning)
 }
 
 pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
@@ -405,6 +657,181 @@ mod tests {
         let mut s = Session::new();
         s.new_workbook();
         s
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workbook_navigation_and_value_import_keep_the_source_separate() {
+        use gridcraft_core::{CellRef, Value};
+        let mut report = s();
+        report.execute("home.insertSheet", json!({"name":"Report"})).unwrap();
+        report.execute("range.setValues", json!({"range":"B2","values":[["Qty","Price"],[3,7],[4,8]]})).unwrap();
+        report.execute("insert.table", json!({"range":"B2:C4","name":"Items","header":true})).unwrap();
+        report.execute("cell.set", json!({"cell":"E3","input":"=B3*C3"})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+
+        let mut dest = s();
+        let nav = dest.execute("data.getData", json!({"path":path,"navigator":true})).unwrap();
+        let source = nav["sheets"].as_array().unwrap().iter().find(|v| v["name"] == "Report").unwrap();
+        assert_eq!(source["tables"][0], json!({"name":"Items","range":"B2:C4"}));
+        for choice in [
+            json!({"path":path}),
+            json!({"path":path,"sourceSheet":"Sheet1","sourceTable":"Items"}),
+            json!({"path":path,"sourceTable":"Items","sourceRange":"B2"}),
+            json!({"path":path,"sourceSheet":"Report","sourceRange":"A1:XFD1048576"}),
+            json!({"path":path,"sourceSheet":"Report","sourceRange":"F7"}),
+        ] {
+            assert!(dest.execute("data.getData", choice).is_err());
+        }
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), 1);
+        dest.execute("data.getData", json!({"path":path,"sourceSheet":"Report","sourceRange":"B3:E3","at":"C5"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        let at = |a1| CellRef::parse(a1).unwrap();
+        assert_eq!(sh.value(at("C5")), Value::Number(3.));
+        assert_eq!(sh.value(at("F5")), Value::Number(21.));
+        assert!(sh.cell(at("F5")).unwrap().formula.is_none());
+        dest.execute("data.getData", json!({"path":path,"sourceTable":"Items","sheet":"Inventory"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.name, "Inventory");
+        assert_eq!(sh.tables[0].range.a1(), "A1:B3");
+        assert_eq!(sh.value(at("B3")), Value::Number(8.));
+        dest.execute("data.getData", json!({"path":path,"sourceSheet":"Report","sourceRange":"B3:C4"})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.active().unwrap().value(at("A1")), Value::Number(3.));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workbook_refresh_clears_only_the_reserved_area_and_rejects_overflow() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let mut report = s();
+        report.execute("range.setValues", json!({"range":"A1","values":[[5,6],[7,8]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name":"Stock List"})).unwrap();
+        dest.execute("range.setValues", json!({"range":"A1","values":[[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16]]})).unwrap();
+        let at = |a1| CellRef::parse(a1).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        assert!(dest.execute("data.getData", json!({"path":path,"at":"B2","sheet":"Sheet1"})).is_err());
+        assert_eq!(dest.doc().unwrap().wb, before);
+        let failed = dir.path().join("report.xls");
+        std::fs::write(&failed, "<html><table><tr><td>Unavailable</td></tr></table></html>").unwrap();
+        assert!(dest.execute("data.getData", json!({"path":failed,"replaceRange":"'Stock List'!B2:C3"})).is_err());
+        assert_eq!(dest.doc().unwrap().wb, before);
+        for target in ["B2:C3", "'Stock List'!B2:B3", "'Stock List'!B:C", "'Stock List'!B2:C2"] {
+            assert!(dest.execute("data.getData", json!({"path":path,"replaceRange":target})).is_err());
+            assert_eq!(dest.doc().unwrap().wb, before);
+        }
+        dest.execute("data.getData", json!({"path":path,"text":null,"replaceRange":"'Stock List'!B2:C3","sourceRange":"A1"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(at("B2")), Value::Number(5.));
+        for cell in ["B3", "C2", "C3"] {
+            assert_eq!(sh.value(at(cell)), Value::Empty);
+        }
+        for cell in ["A2", "B1", "D3", "C4"] {
+            assert_eq!(sh.value(at(cell)), before.active().unwrap().value(at(cell)));
+        }
+        dest.execute("edit.undo", json!({})).unwrap();
+        for cell in ["B2", "B3", "C2", "C3"] {
+            assert_eq!(dest.doc().unwrap().wb.active().unwrap().value(at(cell)), before.active().unwrap().value(at(cell)));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workbook_macro_rereads_the_report_after_approval() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let write = |values: serde_json::Value| {
+            let mut report = s();
+            report.execute("range.setValues", json!({"range":"A1","values":values})).unwrap();
+            std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        };
+        write(json!([[3], [7]]));
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name":"Inventory"})).unwrap();
+        dest.execute(
+            "macro.save",
+            json!({"macro":{
+                "name":"RefreshStock",
+                "permissions":["data.getData"],
+                "steps":[{"command":"data.getData","params":{"path":path,"sourceSheet":"Sheet1","replaceRange":"Inventory!B2:B3"}}]
+            }}),
+        )
+        .unwrap();
+        assert!(dest.execute("macro.run", json!({"name":"RefreshStock"})).is_err());
+        dest.execute("macro.run", json!({"name":"RefreshStock","approve":true})).unwrap();
+        let at = |a1| CellRef::parse(a1).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.active().unwrap().value(at("B3")), Value::Number(7.));
+        write(json!([[9]]));
+        dest.execute("macro.run", json!({"name":"RefreshStock","overwrite":true})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(at("B2")), Value::Number(9.));
+        assert_eq!(sh.value(at("B3")), Value::Empty);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overwrite_consent_reasks_when_the_workbook_changed_since_the_question() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let mut report = s();
+        report.execute("range.setValues", json!({"range": "A1", "values": [[3], [7]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Inventory"})).unwrap();
+        // Data already sits in the reserved block, so the run asks first.
+        dest.execute("range.setValues", json!({"range": "Inventory!B2", "values": [[1], [2]]})).unwrap();
+        dest.execute(
+            "macro.save",
+            json!({"macro":{
+                "name": "RefreshStock",
+                "permissions": ["data.getData"],
+                "steps": [{"command": "data.getData", "params": {"path": path, "sourceSheet": "Sheet1", "replaceRange": "Inventory!B2:B3"}}]
+            }}),
+        )
+        .unwrap();
+        let ask = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
+        assert!(ask.to_string().contains("confirm:"), "{ask}");
+        // The workbook changes while the question is open: Overwrite re-asks
+        // instead of clearing the new data sight unseen.
+        dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
+        let again =
+            dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap_err();
+        assert!(again.to_string().contains("no longer current"), "{again}");
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(99.0)
+        );
+        // Consent given for the current state runs the refresh.
+        let uid = dest.doc().unwrap().uid;
+        let confirm_id = dest.overwrite_question_id(uid, "RefreshStock").unwrap();
+        dest.execute(
+            "macro.run",
+            json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true, "confirmId": confirm_id}),
+        )
+        .unwrap();
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(3.0)
+        );
     }
 
     #[test]
@@ -512,5 +939,146 @@ mod tests {
         // Small imports still work.
         let out = s.execute("data.getData", json!({"text": r#"[{"a": 1}, {"b": 2}]"#})).unwrap();
         assert_eq!((out["rows"].as_u64(), out["cols"].as_u64()), (Some(3), Some(2)), "{out}");
+    }
+
+    #[test]
+    fn a_range_of_only_spill_children_has_saved_values() {
+        use super::check_saved_values;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::Workbook;
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().spill.insert(CellRef::new(1, 0), Value::Number(2.0));
+        let mut warnings = Vec::new();
+        // Selecting only the spill child must not report "no saved values".
+        check_saved_values(
+            &wb,
+            &super::Source { sheet: 0, range: RangeRef::new(CellRef::new(1, 0), CellRef::new(1, 0)), table_header: false },
+            &mut warnings,
+        )
+        .unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delimited_file_under_a_workbook_suffix_still_imports_as_text() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xls");
+        std::fs::write(&path, "Qty,Price\n3,4\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn html_under_a_sylk_suffix_is_refused_for_replacement_but_opens_plainly() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "<html><table><tr><td>Qty</td><td>Price</td></tr><tr><td>3</td><td>4</td></tr></table></html>").unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Stock List"})).unwrap();
+        dest.execute("range.setValues", json!({"range": "B2", "values": [[1, 2], [5, 6]]})).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        let err = dest
+            .execute("data.getData", json!({"path": path, "replaceRange": "'Stock List'!B2:C3"}))
+            .expect_err("HTML is not a workbook to replace into");
+        assert!(err.to_string().contains("Expected a workbook"), "{err}");
+        assert_eq!(dest.doc().unwrap().wb, before, "the reserved block is untouched");
+        // The same file imported plainly still takes the existing HTML fallback.
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_genuine_sylk_file_still_imports_with_a_source_selection() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "ID;PTEST;N;E\r\nC;Y1;X1;K3\r\nC;X2;K4\r\nE\r\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:B1"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::parse("B1").unwrap()), Value::Number(4.0));
+    }
+
+    #[test]
+    fn write_parsed_copies_spill_values_as_plain_values() {
+        use super::write_parsed;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::{Cell, Formula, Workbook};
+        // A source whose B2 holds only a spill from the B1 formula.
+        let mut read = Workbook::new();
+        {
+            let sh = read.sheet_mut(0).unwrap();
+            let mut anchor = Cell::formula(Formula::new("SEQUENCE(2)"));
+            anchor.value = Value::Number(1.0);
+            sh.cells.set(CellRef::new(0, 1), anchor);
+            sh.spill.insert(CellRef::new(1, 1), Value::Number(2.0));
+            sh.spill_ranges.insert(CellRef::new(0, 1), RangeRef::new(CellRef::new(0, 1), CellRef::new(1, 1)));
+        }
+        let mut dest = s();
+        let range = write_parsed(&mut dest, 0, CellRef::new(0, 0), &read, 0, RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1))).unwrap();
+        assert_eq!(range.a1(), "A1:B2");
+        let sh = dest.doc().unwrap().wb.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 1)), Value::Number(2.0));
+        assert!(sh.cell(CellRef::new(0, 1)).unwrap().formula.is_none(), "imports stay values only");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn uncached_python_cell_warns_like_a_formula() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::{Cell, PyCode, StyleId};
+        let mut src = s();
+        {
+            let wb = std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb);
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_cell(
+                CellRef::parse("A1").unwrap(),
+                Cell { value: Value::Empty, formula: None, style: StyleId::DEFAULT, py: Some(std::sync::Arc::new(PyCode::new("1"))) },
+            );
+            sh.set_cell(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(7.0)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("py.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let out = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:A2"})).unwrap();
+        assert!(out["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|t| t.contains("Python"))), "{out}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_table_name_taken_by_a_defined_name_reports_a_partial_import() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::DefinedName;
+        let mut src = s();
+        src.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [42]]})).unwrap();
+        src.execute("insert.table", json!({"range": "A1:A2", "name": "Items", "header": true})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        // "Table1" is the name a new table would get; a defined name holds it.
+        std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).names_mut().push(DefinedName {
+            name: "Table1".into(),
+            scope: None,
+            formula: "$A$1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+        let out = dest.execute("data.getData", json!({"path": path, "sourceTable": "Items", "sheet": "Inventory"})).unwrap();
+        assert_eq!(out["table"], json!(false));
+        assert!(out["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{out}");
+        let sh = dest.doc().unwrap().wb.sheet_index("Inventory").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(42.0));
+        assert!(sh.tables.is_empty());
     }
 }

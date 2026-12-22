@@ -1011,6 +1011,9 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             Value::Empty
         }
         Some(_) if python_anchor => value,
+        // An import reads saved results only and never recalculates, so a
+        // cached result inside a dynamic-array range is kept as a plain value.
+        Some(_) if cx.values_only => value,
         Some(_) => Value::Empty,
         None => value,
     };
@@ -1362,6 +1365,7 @@ mod tests {
             cf_ext_ids: vec![],
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],
+            values_only: false,
             known_function: None,
             google_sheets_fallbacks: Default::default(),
             python: Default::default(),

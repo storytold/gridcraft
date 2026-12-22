@@ -166,9 +166,22 @@ pub fn press(app: &mut SheetApp, params: Json) {
         (q, json!([["Run", {"approve": true}]]))
     } else if let Some(q) = confirm_text(&e) {
         let what = q.split_once(" Overwrite them").map_or(q.as_str(), |(a, _)| a).trim_end_matches(['.', ' ']).to_string();
+        // Answering this prompt names its pending question, so a later
+        // click cannot consume a newer question for the same macro.
+        let mut overwrite = json!({"onConflict": "overwrite", "confirmReply": true});
+        if let Some(id) = params.get("id").and_then(Json::as_u64).and_then(|i| u32::try_from(i).ok())
+            && let Some(d) = app.session.active()
+            && let Some(name) = d.wb.active().and_then(|sh| sh.controls.iter().find(|c| c.id == id)).and_then(|c| match &c.action {
+                Some(ControlAction::Macro { name, .. }) => Some(name.as_str()),
+                _ => None,
+            })
+            && let Some(confirm_id) = app.session.overwrite_question_id(d.uid, name)
+        {
+            overwrite["confirmId"] = json!(confirm_id);
+        }
         (
             format!("{what}. Overwrite them, or move the data out of the way?"),
-            json!([["Overwrite", {"onConflict": "overwrite"}], ["Shift Down", {"onConflict": "shiftDown"}], ["Shift Right", {"onConflict": "shiftRight"}]]),
+            json!([["Overwrite", overwrite], ["Shift Down", {"onConflict": "shiftDown"}], ["Shift Right", {"onConflict": "shiftRight"}]]),
         )
     } else {
         app.message = Some(("Button".into(), crate::clean_error(&e)));

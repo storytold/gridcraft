@@ -527,7 +527,7 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(o) = output {
                 params["output"] = json!(o);
             }
-            for key in ["approve", "onConflict", "overwrite", "timeLimit"] {
+            for key in ["approve", "onConflict", "overwrite", "timeLimit", "confirmReply", "confirmId"] {
                 if let Some(v) = p.get(key) {
                     params[key] = v.clone();
                 }
