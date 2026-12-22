@@ -28,6 +28,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("This action won't work on multiple selections.".into()));
     }
     let dest_sheet = target_sheet(s, p)?;
+    // These two write formats alone, which the locked cells of a protected sheet don't guard. A
+    // linked paste writes formulas instead of the formats.
+    if what == What::Formats && !link {
+        crate::cmd::refuse_unless_allowed(s, dest_sheet, "Formatting cells", |p| p.format_cells)?;
+    } else if what == What::ColumnWidths {
+        crate::cmd::refuse_unless_allowed(s, dest_sheet, "Formatting columns", |p| p.format_columns)?;
+    }
     let sel = s.doc()?.selection.current();
     let at = cell_param_on(s, p, "at", dest_sheet)?.unwrap_or(sel.start);
     // Whole columns or rows paste whole (the copy keeps only their used part as its text), so

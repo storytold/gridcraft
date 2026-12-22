@@ -9626,6 +9626,36 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
 }
 
 #[test]
+fn protected_sheet_refuses_commands_that_change_only_formats_without_their_permission() {
+    for (cells, columns) in [(true, false), (false, true)] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+        s.execute("home.bold", json!({"range": "A1"})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 200})).unwrap();
+        s.execute("home.lockCell", json!({"range": "D4", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": cells, "formatColumns": columns})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        s.execute("selection.set", json!({"range": "A1"})).unwrap();
+        s.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+        for (id, params, allowed) in [
+            ("edit.formatPainter", json!({"apply": "B2"}), cells),
+            ("edit.formatPainter", json!({"apply": "F:F"}), cells),
+            ("edit.pasteSpecial", json!({"what": "formats", "at": "B3"}), cells),
+            ("edit.autoFill", json!({"source": "A1", "target": "A1:A2", "mode": "formats"}), cells),
+            ("edit.clearFormats", json!({"range": "A1"}), cells),
+            ("edit.pasteSpecial", json!({"what": "columnWidths", "at": "C1"}), columns),
+            // A paste of contents brings its formats to an unlocked cell without the permission.
+            ("edit.paste", json!({"at": "D4"}), true),
+        ] {
+            let before = s.doc().unwrap().wb.clone();
+            let result = s.execute(id, params.clone());
+            let changed = *s.doc().unwrap().wb != *before;
+            assert_eq!((result.is_ok(), changed), (allowed, allowed), "{id} {params}: {result:?}");
+        }
+    }
+}
+
+#[test]
 fn an_edit_range_limited_to_windows_users_stays_locked() {
     use gridcraft_model::EditRange;
     let mut s = s();

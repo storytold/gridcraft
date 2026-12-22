@@ -273,6 +273,9 @@ fn filtered_rows(sh: &gridcraft_model::Sheet, range: RangeRef) -> std::collectio
 fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
+    if what == "formats" {
+        super::refuse_unless_allowed(s, sheet, "Formatting cells", |p| p.format_cells)?;
+    }
     // Delete on checkboxes works in two passes (as in Excel): checked boxes are unchecked first,
     // and only when every box in the selection is unchecked are the boxes removed.
     let uncheck_only = what == "contents" && {
@@ -405,6 +408,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
         let exact = bool_param(p, "exact").unwrap_or(false);
         let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
+        super::refuse_unless_allowed(s, dest_sheet, "Formatting cells", |p| p.format_cells)?;
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
