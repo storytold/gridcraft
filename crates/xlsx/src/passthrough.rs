@@ -53,8 +53,8 @@ use gridcraft_model::{
 };
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::{QName, ResolveResult};
-use quick_xml::{NsReader, Reader, Writer};
+use quick_xml::name::{Namespace, NamespaceResolver, QName, ResolveResult};
+use quick_xml::{NsReader, Reader, Writer, XmlVersion};
 
 use crate::IoError;
 use crate::package::{self, normalize};
@@ -200,6 +200,12 @@ pub(crate) fn is_kind(r: &PreservedRel, kinds: &[&str]) -> bool {
 
 fn rewritten(r: &PreservedRel) -> bool {
     !r.external && REWRITTEN.contains(&kind(&r.rel_type).to_ascii_lowercase().as_str())
+}
+
+/// Whether a relationship names a part: not one outside the package, and not a link to a cell,
+/// whose target is only a fragment (`#Data!A1`).
+fn names_part(r: &PreservedRel) -> bool {
+    !r.external && !r.target.starts_with('#')
 }
 
 /// A picture part, which the drawings of several sheets can show.

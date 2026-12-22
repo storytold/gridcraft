@@ -165,7 +165,7 @@ pub fn finish_style_ids(out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
 pub(super) type NameMap = HashMap<String, String>;
 
 fn rel_target(r: &PreservedRel, names: &NameMap) -> Option<String> {
-    if r.external || r.target.starts_with('#') { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
+    if names_part(r) { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) } else { Some(r.target.clone()) }
 }
 
 /// A kept part's relationships, ids unchanged, targets renamed.
@@ -553,7 +553,8 @@ pub fn object_ids(x: &str) -> Vec<usize> {
         match reader.read_event() {
             Ok(Event::Eof) | Err(_) => return ids,
             Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "cNvPr" => {
-                ids.extend(e.try_get_attribute("id").ok().flatten().and_then(|a| a.value.trim().parse::<usize>().ok()));
+                let id = e.try_get_attribute("id").ok().flatten().and_then(|a| a.normalized_value(XmlVersion::Explicit1_0).ok().map(Cow::into_owned));
+                ids.extend(id.and_then(|v| v.trim().parse::<usize>().ok()));
             }
             Ok(_) => {}
         }

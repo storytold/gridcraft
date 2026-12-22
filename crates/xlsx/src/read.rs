@@ -533,6 +533,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     let mut names = SheetNames::default();
+    let mut groups = vec![];
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -575,8 +576,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = kept.sheet(&mut cx, &rel.target, &name, &external_pivots, &read_controls);
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
-        // Before the charts, which can be written from the model when no keep budget is left.
-        kept.groups(&mut cx, &mut sheet);
+        groups.extend(cx.groups.take().map(|g| (wb.sheets.len(), g)));
         kept.charts(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
@@ -698,6 +698,11 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.preserved = preserved;
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
+    for (i, found) in groups {
+        if let Some(sheet) = wb.sheet_mut(i) {
+            kept.groups(&mut cx, sheet, found);
+        }
+    }
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));

@@ -80,7 +80,7 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Res
         out.push(PreservedRel {
             id: id.to_string(),
             rel_type: r.attr("Type").unwrap_or("").to_string(),
-            // A target that is only a fragment (`#Data!A1`, a link to a cell) names no part.
+            // See `names_part`.
             target: if external || target.starts_with('#') { target.to_string() } else { package::resolve(dir, target) },
             external,
         });
@@ -112,13 +112,26 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
     out
 }
 
-/// A sheet's drawing part with the groups found in it, on their way from the drawing reader to
+/// The groups of a sheet's drawing part, on their way from the drawing reader to
 /// [`KeptReader::groups`].
 pub struct DrawingGroups {
-    pub part: String,
-    pub xml: Vec<u8>,
-    /// Which child of the drawing's root holds the group, and its object number in messages.
-    pub found: Vec<(usize, usize)>,
+    part: String,
+    /// See [`drawing_children`].
+    decls: Vec<(String, String)>,
+    /// The object number in messages and the XML of each child of the drawing's root that holds
+    /// groups; `None` for one that can't be cut out.
+    found: Vec<(usize, Option<String>)>,
+}
+
+impl DrawingGroups {
+    /// Cuts `found`, the place of each child among the root's children and its object number, out
+    /// of the drawing part `part`.
+    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize)]) -> DrawingGroups {
+        let text = xml::to_utf8(xml);
+        let (decls, children) = std::str::from_utf8(&text).ok().and_then(drawing_children).unwrap_or_default();
+        let cut = |child: usize| children.get(child).filter(|x| x.len() <= MAX_FRAGMENT).map(|x| x.to_string());
+        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n)| (*n, cut(*child))).collect() }
+    }
 }
 
 /// Collects kept content while a package is read.
@@ -212,7 +225,7 @@ impl KeptReader {
     /// The parts reachable from `root` that aren't in `seen` yet. Fails (and keeps nothing) when the
     /// graph reaches rewritten content, a missing or damaged part, or a size limit.
     fn closure(&mut self, cx: &mut Ctx<'_>, root: &PreservedRel, seen: &HashSet<String>, through: &[&str]) -> Result<Vec<PreservedPart>, String> {
-        if root.external || root.target.starts_with('#') {
+        if !names_part(root) {
             return Ok(vec![]);
         }
         let blocked = |r: &PreservedRel| rewritten(r) && !through.iter().any(|k| k.eq_ignore_ascii_case(kind(&r.rel_type)));
@@ -262,7 +275,7 @@ impl KeptReader {
             };
             bytes = bytes.saturating_add(data.len());
             let rels = raw_rels(cx, &name)?;
-            for r in rels.iter().filter(|r| !r.external) {
+            for r in rels.iter().filter(|r| names_part(r)) {
                 if blocked(r) {
                     return Err(format!("it refers to {}", kind(&r.rel_type)));
                 }
@@ -277,10 +290,14 @@ impl KeptReader {
         }
         self.budget = self.budget.saturating_sub(bytes);
         self.parts_left = self.parts_left.saturating_sub(parts.len());
+        Ok(parts)
+    }
+
+    /// Has the pictures among `parts`, which are kept, at hand for the next sheet that shows them.
+    fn share_pictures(&mut self, parts: &[PreservedPart]) {
         for p in parts.iter().filter(|p| is_picture(p)) {
             self.pictures.entry(normalize(&p.name)).or_insert_with(|| Some(p.clone()));
         }
-        Ok(parts)
     }
 
     /// Keeps a set of relationships (all or nothing) and the parts behind them.
@@ -305,6 +322,7 @@ impl KeptReader {
             new_parts.extend(parts);
         }
         *seen = scratch;
+        self.share_pictures(&new_parts);
         p.parts.extend(new_parts);
         for r in roots {
             if !p.rels.iter().any(|x| x.id == r.id) {
@@ -466,6 +484,7 @@ impl KeptReader {
             let Some(ch) = sheet.charts.iter().find(|c| c.id == id) else { continue };
             let root = PreservedRel { id: String::new(), rel_type: format!("{NS_REL}/chart"), target: part.clone(), external: false };
             if let Ok(parts) = self.closure(cx, &root, &HashSet::new(), CHART_GRAPH) {
+                self.share_pictures(&parts);
                 kept.push(PreservedChart { id, chart: unplaced(ch), part, parts });
             }
         }
@@ -476,23 +495,18 @@ impl KeptReader {
         }
     }
 
-    /// Keeps the groups of the sheet's drawing (`Ctx::groups`), each whole or not at all, and says
-    /// which.
-    pub fn groups(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet) {
-        let Some(DrawingGroups { part, xml, found }) = cx.groups.take() else { return };
-        let text = xml::to_utf8(&xml);
-        let source = std::str::from_utf8(&text).ok().filter(|_| self.on).and_then(drawing_children);
+    /// Keeps the groups of the sheet's drawing, each whole or not at all, and says which. Called
+    /// after everything else: a save can do without them, but not without the Data Model.
+    pub fn groups(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet, groups: DrawingGroups) {
+        let DrawingGroups { part, decls, found } = groups;
         let rels = raw_rels(cx, &part).unwrap_or_default();
         let mut by_id: HashMap<&str, &PreservedRel> = HashMap::new();
         for r in &rels {
             by_id.entry(r.id.as_str()).or_insert(r);
         }
         let (mut d, mut seen) = (Preserved::default(), HashSet::new());
-        for (child, n) in found {
-            let kept = source
-                .as_ref()
-                .is_some_and(|(decls, children)| children.get(child).is_some_and(|x| self.group(cx, &mut d, x, decls, &by_id, &mut seen).is_ok()));
-            if kept {
+        for (n, xml) in found {
+            if self.on && xml.is_some_and(|x| self.group(cx, &mut d, &x, &decls, &by_id, &mut seen).is_ok()) {
                 cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
             } else {
                 cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
@@ -506,7 +520,7 @@ impl KeptReader {
     }
 
     /// Keeps `child` of a drawing's root and the parts it refers to through `rels`. An error
-    /// leaves `d` as it was.
+    /// leaves `d` and the allowance as they were.
     fn group(
         &mut self,
         cx: &mut Ctx<'_>,
@@ -517,8 +531,7 @@ impl KeptReader {
         seen: &mut HashSet<String>,
     ) -> Result<(), String> {
         let size = decls.iter().fold(child.len(), |n, (k, v)| n.saturating_add(k.len() + v.len()));
-        // Each group takes a part slot too, so the number of them is bounded.
-        if size > MAX_FRAGMENT.min(self.budget) || self.parts_left == 0 {
+        if size > MAX_FRAGMENT {
             return Err("it is too large".into());
         }
         let xml = cut_group(child, decls)?;
@@ -532,9 +545,15 @@ impl KeptReader {
             Some(id.to_string())
         })
         .ok_or("it refers to a missing relationship")?;
-        self.keep_through(cx, d, &roots, seen, CHART_GRAPH)?;
-        self.budget = self.budget.saturating_sub(xml.len());
-        self.parts_left = self.parts_left.saturating_sub(1);
+        // Each group takes a part slot too, so the number of them is bounded. Its parts get what
+        // is left then.
+        let before = (self.budget, self.parts_left);
+        let left = before.0.checked_sub(xml.len()).zip(before.1.checked_sub(1));
+        (self.budget, self.parts_left) = left.ok_or("it is too large")?;
+        if let Err(why) = self.keep_through(cx, d, &roots, seen, CHART_GRAPH) {
+            (self.budget, self.parts_left) = before;
+            return Err(why);
+        }
         d.elements.push(PreservedXml { slot: "group".into(), xml });
         Ok(())
     }
@@ -1261,9 +1280,8 @@ fn controls_kept(child: &str, drop: &HashSet<u64>) -> Option<(String, usize, usi
 /// namespace) of an XML fragment through `map`. `None` when the fragment is damaged or `map` has
 /// no id for one of them.
 pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    let mut reader = Reader::from_str(x);
+    let mut reader = NsReader::from_str(x);
     let mut writer = Writer::new(Vec::with_capacity(x.len()));
-    let mut prefixes: HashSet<String> = HashSet::new();
     let mut depth = 0usize;
     loop {
         match reader.read_event().ok()? {
@@ -1273,11 +1291,11 @@ pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Opti
                 if depth > MAX_FRAGMENT_DEPTH {
                     return None;
                 }
-                let e = map_start(&e, &mut prefixes, map)?;
+                let e = map_start(&e, reader.resolver(), map)?;
                 writer.write_event(Event::Start(e)).ok()?;
             }
             Event::Empty(e) => {
-                let e = map_start(&e, &mut prefixes, map)?;
+                let e = map_start(&e, reader.resolver(), map)?;
                 writer.write_event(Event::Empty(e)).ok()?;
             }
             Event::End(e) => {
@@ -1290,20 +1308,12 @@ pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Opti
     String::from_utf8(writer.into_inner()).ok()
 }
 
-fn map_start(e: &BytesStart<'_>, prefixes: &mut HashSet<String>, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
-    for a in e.attributes().with_checks(false) {
-        let a = a.ok()?;
-        if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
-            && (a.value == NS_REL || a.value == NS_REL_STRICT)
-        {
-            prefixes.insert(p.to_string());
-        }
-    }
+fn map_start(e: &BytesStart<'_>, scope: &NamespaceResolver, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
     let mut out = BytesStart::new(e.name().as_ref().to_string());
     for a in e.attributes().with_checks(false) {
         let a = a.ok()?;
         let key = a.key.as_ref();
-        let is_rel = !key.starts_with("xmlns") && a.key.prefix().is_some_and(|p| prefixes.contains(p.as_ref()));
+        let is_rel = matches!(scope.resolve_attribute(a.key).0, ResolveResult::Bound(Namespace(ns)) if ns == NS_REL || ns == NS_REL_STRICT);
         if is_rel {
             let new = map(&a.value)?;
             out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new)) });

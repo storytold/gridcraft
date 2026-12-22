@@ -190,12 +190,15 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     c.child("graphicFrame").is_some()
                         || c.child("sp").and_then(|sp| sp.child("txBody")).and_then(crate::omml::equation_source).is_some()
                 })
-                .or_else(|| obj_el.child("Fallback").filter(|c| !c.children.is_empty()))
-                .or_else(|| obj_el.child("Choice").filter(|c| c.child("grpSp").is_some()))
+                .or_else(|| obj_el.child("Fallback"))
                 .map(|c| c.children.iter().collect())
                 .unwrap_or_default(),
             _ => vec![&obj_el],
         };
+        // `note_groups` has to know of a group even when the fallback is read instead of it.
+        if obj_el.name == "AlternateContent" && obj_el.kids("Choice").any(|c| c.child("grpSp").is_some()) {
+            groups.push((child, n));
+        }
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
@@ -268,7 +271,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
         shown.extend((object_count(sheet) > before).then_some(child));
     }
-    note_groups(cx, part, bytes, groups, &shown);
+    note_groups(cx, part, &bytes, groups, &shown);
     Ok(())
 }
 
@@ -278,14 +281,15 @@ fn object_count(sheet: &Sheet) -> usize {
 
 /// Hands the groups to the reader of kept content, which keeps the child of the drawing's root
 /// that holds them. Not one in `shown`: an object read from the same child would come back twice.
-fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: Vec<u8>, groups: Vec<(usize, usize)>, shown: &HashSet<usize>) {
+fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, shown: &HashSet<usize>) {
+    groups.dedup();
     let (shared, mut found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
     for (_, n) in shared {
         cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
     }
     found.dedup_by_key(|(child, _)| *child);
     if !found.is_empty() {
-        cx.groups = Some(crate::passthrough::DrawingGroups { part: part.to_string(), xml, found });
+        cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found));
     }
 }
 

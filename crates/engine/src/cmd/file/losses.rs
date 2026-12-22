@@ -41,7 +41,7 @@ impl SaveLosses {
         self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty() && self.groups.is_empty()
     }
 
-    /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
+    /// Whether a native copy avoids this XLSX loss without omitting chart sheets or grouped shapes.
     pub fn offers_native_alternative(&self) -> bool {
         self.native_alternative
     }
@@ -54,7 +54,7 @@ impl SaveLosses {
             let alternative = if self.native_alternative {
                 "A GridCraft workbook (.json) keeps it."
             } else {
-                "A GridCraft workbook (.json) would keep it but would leave out chart sheets that it cannot retain."
+                "A GridCraft workbook (.json) would keep it but would leave out chart sheets or grouped shapes that it cannot retain."
             };
             messages.push(format!(
                 "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. {alternative}"
@@ -115,7 +115,8 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
-    let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
+    let native = native_losses(wb);
+    let native_alternative = !excluded.is_empty() && native.omitted_charts.is_empty() && native.groups.is_empty();
     SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
 }
 

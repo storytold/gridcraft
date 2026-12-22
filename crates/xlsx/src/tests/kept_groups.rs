@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::make_zip;
 use crate::package::Package;
-use crate::passthrough::{KEPT_TOTAL_FOR_TEST, MAX_KEPT_TOTAL};
+use crate::passthrough::{KEPT_PARTS_FOR_TEST, KEPT_TOTAL_FOR_TEST, MAX_KEPT_PARTS, MAX_KEPT_TOTAL};
 use crate::xml::El;
 use crate::{read_xlsx, write_xlsx};
 
@@ -72,6 +72,26 @@ fn package_with(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)], shee
         ]);
     }
     make_zip(&parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect::<Vec<_>>())
+}
+
+/// The package `bytes` with the parts `more`, each instead of one with its name.
+fn with_parts(bytes: &[u8], more: &[(&str, String)]) -> Vec<u8> {
+    let mut p = Package::open(bytes).unwrap();
+    let names = p.names().into_iter().filter(|n| more.iter().all(|(name, _)| name != n));
+    let mut parts: Vec<_> = names.map(|n| (p.read(&n).unwrap().unwrap(), n)).collect();
+    parts.extend(more.iter().map(|(name, text)| (text.clone().into_bytes(), name.to_string())));
+    make_zip(&parts.iter().map(|(data, name)| (name.as_str(), data.as_slice())).collect::<Vec<_>>())
+}
+
+/// Opens `bytes` with room for `total` bytes in `parts` parts of kept content.
+fn read_with_room(bytes: &[u8], total: usize, parts: usize) -> (gridcraft_model::Workbook, Vec<String>) {
+    KEPT_TOTAL_FOR_TEST.with(|c| c.set(total));
+    KEPT_PARTS_FOR_TEST.with(|c| c.set(parts));
+    let read = read_xlsx(bytes);
+    KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
+    KEPT_PARTS_FOR_TEST.with(|c| c.set(MAX_KEPT_PARTS));
+    let (wb, report) = read.unwrap();
+    (wb, report.warnings)
 }
 
 /// A drawing part: `body` in a root with the usual declarations and the attributes `more`.
@@ -193,7 +213,9 @@ fn a_group_is_written_back_with_its_picture_and_chart() {
 
 #[test]
 fn objects_beside_a_group_get_ids_the_group_does_not_use() {
-    let objects = [cover(), anchor(10, &picture(9, "rId7")), anchor(20, &frame(10)), anchor(30, &shape(11, "Note"))].concat();
+    // XML has more than one way to write the id 2.
+    let cover = cover().replacen(r#"id="2""#, r#"id="&#50;""#, 1);
+    let objects = [cover, anchor(10, &picture(9, "rId7")), anchor(20, &frame(10)), anchor(30, &shape(11, "Note"))].concat();
     let source = package("officeDocument", &drawing("", &objects), &[LOGO, PLOT]);
     let (wb, _) = read_xlsx(&source).unwrap();
     let sheet = wb.sheet(0).unwrap();
@@ -229,6 +251,11 @@ fn a_group_that_cannot_be_kept_whole_is_skipped() {
         own(&shape(3, "a")),
         anchor(12, &picture(4, "rId7"))
     );
+    let instead = format!(
+        r#"<mc:AlternateContent xmlns:mc="{NS_MC}"><mc:Choice Requires="xdr">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+        group(2, &shape(3, "a")),
+        picture(4, "rId7")
+    );
     let entity = drawing("", &own(&shape(3, "a"))).replacen("<xdr:wsDr", "<!DOCTYPE x><xdr:wsDr", 1);
     for (case, root, source, rels, budget) in [
         ("a missing part", normal, drawing("", &own(&picture(3, "rId8"))), vec![LOGO, ("rId8", "image", "../media/none.png")], MAX_KEPT_TOTAL),
@@ -239,14 +266,13 @@ fn a_group_that_cannot_be_kept_whole_is_skipped() {
         ("no budget left", normal, drawing("", &own(&shape(3, "a"))), vec![LOGO], 10),
         ("a Strict file", strict, drawing("", &own(&shape(3, "a"))), vec![LOGO], MAX_KEPT_TOTAL),
         ("an object read from the same alternative", normal, drawing("", &mixed), vec![LOGO], MAX_KEPT_TOTAL),
+        ("an object read instead of it", normal, drawing("", &anchor(2, &instead)), vec![LOGO], MAX_KEPT_TOTAL),
     ] {
         // Besides the group, a picture that is read as before.
         let source = source.replace("</xdr:wsDr>", &format!("{}</xdr:wsDr>", anchor(10, &picture(20, "rId7"))));
-        KEPT_TOTAL_FOR_TEST.with(|c| c.set(budget));
-        let (wb, report) = read_xlsx(&package(root, &source, &rels)).unwrap();
-        KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
-        let messages = |what: &str| report.warnings.iter().filter(|w| w.contains(what)).count();
-        assert_eq!((messages(SKIPPED), messages(KEPT)), (1, 0), "{case}: {:?}", report.warnings);
+        let (wb, warnings) = read_with_room(&package(root, &source, &rels), budget, MAX_KEPT_PARTS);
+        let messages = |what: &str| warnings.iter().filter(|w| w.contains(what)).count();
+        assert_eq!((messages(SKIPPED), messages(KEPT)), (1, 0), "{case}: {warnings:?}");
         let pictures = 1 + usize::from(case.starts_with("an object"));
         assert_eq!(wb.sheet(0).unwrap().images.len(), pictures, "{case}");
         let (tree, _) = saved_drawing(&write_xlsx(&wb).unwrap());
@@ -291,12 +317,17 @@ fn a_group_keeps_the_default_namespace_of_its_drawing() {
 #[test]
 fn links_in_a_group_keep_their_targets() {
     let link = |id: u32, rel: &str| {
-        let props = format!(r#"<xdr:cNvPr id="{id}" name="Box {id}"><a:hlinkClick xmlns:r="{NS_R}" r:id="{rel}"/></xdr:cNvPr>"#);
+        // The prefix means something else where a later element declares it anew.
+        let props = format!(
+            r#"<xdr:cNvPr id="{id}" name="Box {id}"><a:hlinkClick xmlns:r="{NS_R}" r:id="{rel}"/><a:extLst><a:ext uri="later"><r:mark xmlns:r="{NS_LATER}" r:value="on"/></a:ext></a:extLst></xdr:cNvPr>"#
+        );
         shape(id, "go").replace(&format!(r#"<xdr:cNvPr id="{id}" name="Box {id}"/>"#), &props)
     };
-    let body = anchor(2, &group(2, &[link(3, "rId1"), link(4, "rId2"), link(5, "")].concat()));
-    let rels = [("rId1", "hyperlink", "#Data!A1"), ("rId2", "hyperlink", "https://example.com/plan")];
-    let (saved, warnings) = resaved(&package("officeDocument", &drawing("", &body), &rels));
+    let body = anchor(2, &group(2, &[link(3, "rId1"), link(4, "rId2"), link(5, ""), frame(6)].concat()));
+    let cell = ("rId1", "hyperlink", "#Data!A1");
+    let rels = [cell, ("rId2", "hyperlink", "https://example.com/plan"), PLOT];
+    let in_chart = [("xl/charts/_rels/chart1.xml.rels", relationships(&[cell]))];
+    let (saved, warnings) = resaved(&with_parts(&package("officeDocument", &drawing("", &body), &rels), &in_chart));
     assert!(warnings.iter().any(|w| w.contains(KEPT)), "{warnings:?}");
     let mut p = Package::open(&saved).unwrap();
     let written = p.read_xml("xl/drawings/_rels/drawing1.xml.rels").unwrap().unwrap();
@@ -305,23 +336,48 @@ fn links_in_a_group_keep_their_targets() {
         .map(|id| written.kids("Relationship").find(|r| r.attr("Id") == Some(id)).map(|r| (r.attr("Target").unwrap(), r.attr("TargetMode"))))
         .collect();
     assert_eq!(links, [Some(("#Data!A1", None)), Some(("https://example.com/plan", Some("External"))), None]);
+    assert_eq!(attrs(&saved_drawing(&saved).0, "mark", "value"), ["on"; 3]);
+    let of_chart = p.names().into_iter().find(|n| n.starts_with("xl/charts/_rels/")).expect("the chart has relationships");
+    assert_eq!(attrs(&p.read_xml(&of_chart).unwrap().unwrap(), "Relationship", "Target"), ["#Data!A1"]);
 }
 
 #[test]
-fn a_group_is_kept_before_a_chart_that_can_be_written_again() {
+fn a_group_gets_the_room_that_other_kept_content_leaves() {
     let body = [anchor(2, &group(2, &frame(3))), anchor(20, &frame(4))].concat();
-    let source = package("officeDocument", &drawing("", &body), &[PLOT]);
+    let of_workbook = relationships(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "customXml", "../customXml/item1.xml")]);
+    let plan = "<plan/>";
+    let more = [("xl/_rels/workbook.xml.rels", of_workbook), ("customXml/item1.xml", plan.into())];
+    let source = with_parts(&package("officeDocument", &drawing("", &body), &[PLOT]), &more);
     let kept = |total: usize| {
-        KEPT_TOTAL_FOR_TEST.with(|c| c.set(total));
-        let (wb, _) = read_xlsx(&source).unwrap();
-        KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
+        let (wb, _) = read_with_room(&source, total, MAX_KEPT_PARTS);
         let p = wb.sheet(0).unwrap().preserved.clone().unwrap();
-        (p.drawing.as_ref().map(|d| d.byte_len() + d.elements[0].xml.len()), p.charts.len())
+        let group = p.drawing.as_ref().map(|d| d.byte_len() + d.elements[0].xml.len());
+        (group, p.charts.len(), wb.preserved.as_ref().map_or(0, |p| p.parts.len()))
     };
-    let (size, charts) = kept(MAX_KEPT_TOTAL);
-    assert_eq!(charts, 1);
-    // Room for the group alone.
-    assert_eq!(kept(size.unwrap()), (size, 0));
+    let (group, ..) = kept(MAX_KEPT_TOTAL);
+    let all = group.unwrap() + CHART.len() + plan.len();
+    assert_eq!(kept(all), (group, 1, 1));
+    assert_eq!(kept(all - 1), (None, 1, 1));
+}
+
+#[test]
+fn a_skipped_group_uses_up_no_room() {
+    // The first group has a picture that is missing after the one that both have.
+    let skipped = group(2, &[picture(3, "rId7"), picture(4, "rId8")].concat());
+    let second = group(5, &[picture(6, "rId7"), shape(7, &"long ".repeat(200))].concat());
+    let body = [anchor(2, &skipped), anchor(12, &second)].concat();
+    let source = package("officeDocument", &drawing("", &body), &[LOGO, ("rId8", "image", "../media/none.png")]);
+    let kept = |total: usize, parts: usize| {
+        let (wb, _) = read_with_room(&source, total, parts);
+        wb.sheet(0).unwrap().preserved.as_ref().and_then(|p| p.drawing.clone())
+    };
+    let group = kept(MAX_KEPT_TOTAL, MAX_KEPT_PARTS).unwrap();
+    assert_eq!((group.elements.len(), group.parts.len()), (1, 1));
+    // What the second group needs, to the byte: a slot for itself and one for the picture.
+    let size = group.elements[0].xml.len() + PNG.len();
+    assert_eq!(kept(size, 2), Some(group));
+    assert_eq!(kept(size - 1, 2), None);
+    assert_eq!(kept(size, 1), None);
 }
 
 #[test]
@@ -332,10 +388,8 @@ fn a_picture_grouped_on_several_sheets_is_read_and_written_once() {
         let (wb, _) = read_xlsx(&source).unwrap();
         wb.sheet(0).unwrap().preserved.as_ref().unwrap().drawing.as_ref().unwrap().elements[0].xml.len()
     };
-    KEPT_TOTAL_FOR_TEST.with(|c| c.set(PNG.len() + 3 * (CHART.len() + group)));
-    let (wb, report) = read_xlsx(&source).unwrap();
-    KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
-    assert_eq!(report.warnings.iter().filter(|w| w.contains(KEPT)).count(), 3, "{:?}", report.warnings);
+    let (wb, warnings) = read_with_room(&source, PNG.len() + 3 * (CHART.len() + group), MAX_KEPT_PARTS);
+    assert_eq!(warnings.iter().filter(|w| w.contains(KEPT)).count(), 3, "{warnings:?}");
 
     let saved = write_xlsx(&wb).unwrap();
     let mut p = Package::open(&saved).unwrap();

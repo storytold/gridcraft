@@ -189,6 +189,15 @@ fn a_native_save_names_the_sheets_whose_grouped_shapes_it_leaves_out() {
     assert!(text.contains("grouped shapes") && text.contains("Cover") && !text.contains("Plain"), "{text}");
     // An .xlsx file keeps them, so there is nothing to say.
     assert!(session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap().get("warnings").is_none());
+
+    // The question about something an .xlsx file loses offers a native copy only without them.
+    let mut offered = |keep: bool| {
+        let wb = Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+        wb.sheet_mut(1).unwrap().print.excluded = true;
+        wb.sheet_mut(0).unwrap().preserved.take_if(|_| !keep);
+        crate::cmd::file::xlsx_save_losses(&session).offers_native_alternative()
+    };
+    assert!(!offered(true) && offered(false));
 }
 
 #[test]
