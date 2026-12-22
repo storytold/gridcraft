@@ -36,6 +36,21 @@ fn retype(h: &mut Harness, field: egui::Rect, text: &str) {
     h.run_steps(2);
 }
 
+/// Opens the title section of the Format Chart pane for chart `id` and returns its text field.
+fn title_field(h: &mut Harness, id: u32) -> egui::Rect {
+    h.state_mut().select_object_id(Some(id));
+    h.state_mut().grid.pane = Some("formatChart".into());
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Chart Title").click();
+    h.run_steps(2);
+    // The pane sits on the right; the formula bar and name box are further left.
+    h.get_all_by_role(Role::TextInput).map(|n| n.rect()).find(|r| r.left() > 850.0).unwrap()
+}
+
+fn chart_title(h: &Harness, id: u32) -> Option<String> {
+    h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().title.clone()
+}
+
 #[test]
 /// Editing the Format Chart title field sets the chart title.
 fn typing_a_chart_title_in_format_chart_area_sets_it() {
@@ -44,16 +59,24 @@ fn typing_a_chart_title_in_format_chart_area_sets_it() {
     let chart = session.execute("insert.chart", json!({"type": "column", "at": "D3"})).unwrap();
     let id = chart["chart"].as_u64().unwrap() as u32;
     let mut h = harness(session);
-    h.state_mut().select_object_id(Some(id));
-    h.state_mut().grid.pane = Some("formatChart".into());
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::DisclosureTriangle, "Chart Title").click();
-    h.run_steps(2);
-    // The pane sits on the right; the formula bar and name box are further left.
-    let field = h.get_all_by_role(Role::TextInput).map(|n| n.rect()).find(|r| r.left() > 850.0).unwrap();
+    let field = title_field(&mut h, id);
     retype(&mut h, field, "Sales");
-    let title = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().title.clone();
-    assert_eq!(title.as_deref(), Some("Sales"));
+    assert_eq!(chart_title(&h, id).as_deref(), Some("Sales"));
+}
+
+#[test]
+/// The field holds the title that the chart shows; pressing Enter in it without an edit sets nothing.
+fn an_automatic_chart_title_left_unedited_stays_automatic() {
+    let mut session = session();
+    let chart = session.execute("insert.chart", json!({"range": "A1:B3", "type": "column", "at": "D3"})).unwrap();
+    let id = chart["chart"].as_u64().unwrap() as u32;
+    session.execute("chart.set", json!({"chart": id, "title": null})).unwrap();
+    let mut h = harness(session);
+    let field = title_field(&mut h, id);
+    let shown = h.get_all_by_role(Role::TextInput).find(|n| n.rect() == field).unwrap().value();
+    assert_eq!(shown.as_deref(), Some("Qty"), "the name of the only series");
+    retype(&mut h, field, "");
+    assert_eq!(chart_title(&h, id), None);
 }
 
 #[test]

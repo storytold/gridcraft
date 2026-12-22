@@ -452,3 +452,29 @@ fn a_deleted_automatic_title_stays_deleted() {
     let auto = read(&chart_xml(false, &pie, ""));
     assert_eq!(read(&crate::chart::write_chart(&wb, 0, &auto, "")).title, None);
 }
+
+#[test]
+fn a_title_without_text_is_automatic_only_for_a_lone_named_series() {
+    let (cat, val) = (str_cache("S!$A$2:$A$3", &["a", "b"]), num_cache("S!$B$2:$B$3", 2, &[(0, "1"), (1, "2")]));
+    let title = |series: &str, deleted: u8| {
+        let title = format!(r#"<c:title><c:overlay val="0"/></c:title><c:autoTitleDeleted val="{deleted}"/>"#);
+        read(&chart_xml(false, &format!("<c:barChart>{series}</c:barChart>"), &title)).title
+    };
+    // Named by a cell, with or without its cached text, or by the file itself.
+    let cell = ser(&str_cache("S!$B$1", &["Vehicles"]), &cat, &val);
+    let uncached = ser("<c:strRef><c:f>S!$B$1</c:f></c:strRef>", &cat, &val);
+    let literal = ser("<c:v>Vehicles</c:v>", &cat, &val);
+    for lone in [&cell, &uncached, &literal] {
+        assert_eq!(title(lone, 0), None, "{lone}");
+        assert_eq!(title(lone, 1).as_deref(), Some(""), "a deleted title stays deleted: {lone}");
+    }
+    // Several series, a series without a name, and one named by an empty cell keep the placeholder.
+    let placeholder = title(&format!("{cell}{literal}"), 0);
+    assert!(placeholder.as_deref().is_some_and(|t| !t.is_empty()));
+    let unnamed = literal.replace("<c:tx><c:v>Vehicles</c:v></c:tx>", "");
+    let empty_cell = cell.replace(r#"<c:pt idx="0"><c:v>Vehicles</c:v></c:pt>"#, "");
+    for lone in [&unnamed, &empty_cell] {
+        assert!(!lone.contains("Vehicles"));
+        assert_eq!(title(lone, 0), placeholder, "{lone}");
+    }
+}

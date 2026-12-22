@@ -35,7 +35,9 @@ pub(super) fn on(fill: Rgba) -> Rgba {
     if l < 150.0 { WHITE } else { DARK_TEXT }
 }
 
-pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
+/// The title that the chart shows: its own text, or for an automatic title (`None`) the name of its
+/// only series.
+pub fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     match &chart.title {
         Some(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
         None if data.series.len() == 1 => data.series.first().map(|s| s.name.clone()).filter(|t| !t.is_empty()),
