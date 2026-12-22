@@ -981,6 +981,7 @@ mod tests {
             rotation: 0.0,
             text: text.into(),
             style: InkStyle { key: Some(key.into()), ..Default::default() },
+            fallback_pads: None,
         };
         let mut into = crate::ink_sheet::InkSheetData { traces: [(key.to_string(), trace("0,0;1,0"))].into(), ..Default::default() };
         let from = crate::ink_sheet::InkSheetData {

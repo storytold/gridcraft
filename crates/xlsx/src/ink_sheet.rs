@@ -135,6 +135,9 @@ pub fn fallback_key(descr: &str) -> Option<String> {
 /// trace bounds plus the brush radius on the right/bottom and cropped left/top. An unpadded or
 /// arbitrarily resized legacy picture does not match and keeps the old origin behaviour.
 fn padded_picture_pads(trace: &InkTrace, image: &Anchor, sheet: &Sheet) -> Option<[f32; 4]> {
+    if let Some(pads) = trace.fallback_pads {
+        return Some(pads);
+    }
     let px_per_cm = 96.0f64 / 2.54;
     let diameter = match trace.style.tool {
         InkTool::Highlighter => trace.style.height_cm,
@@ -217,7 +220,7 @@ impl InkExtras {
 
 /// The editable trace of one native ink stroke, kept so an older GridCraft save that replaces the
 /// InkML part with the PNG fallback picture can be recovered here without losing the stroke.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InkTrace {
     pub anchor: Anchor,
     #[serde(default)]
@@ -227,6 +230,10 @@ pub struct InkTrace {
     pub rotation: f32,
     pub text: String,
     pub style: InkStyle,
+    /// The exact fallback-picture padding the writer applied when this trace was saved, so
+    /// recovery does not have to infer it from resized pictures or later sheet geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_pads: Option<[f32; 4]>,
 }
 
 /// Everything the hidden sheet carries.
@@ -883,6 +890,7 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
                         rotation: shape.rotation,
                         text: shape.text.clone(),
                         style: InkStyle { key: Some(key.clone()), ..ink.clone() },
+                        fallback_pads: crate::drawing::fallback_pads(shape, sheet),
                     },
                 );
             }
@@ -1039,7 +1047,15 @@ fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &st
         }
     }
     style.key = Some(key.to_string());
-    let trace = InkTrace { anchor, fill: trace.fill, line: trace.line, rotation: trace.rotation, text: trace.text.clone(), style };
+    let trace = InkTrace {
+        anchor,
+        fill: trace.fill,
+        line: trace.line,
+        rotation: trace.rotation,
+        text: trace.text.clone(),
+        style,
+        fallback_pads: trace.fallback_pads,
+    };
     let mut bytes = trace_record_bytes(&trace);
     let ink = &trace.style;
     let points = trace.text.split(';').filter(|p| !p.trim().is_empty()).count();

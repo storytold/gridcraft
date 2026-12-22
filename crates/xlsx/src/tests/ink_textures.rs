@@ -724,6 +724,7 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
         rotation: 0.0,
         text: text.clone(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     // One recovered copy costs the 1000-byte text plus the key; two copies pass 1100 bytes.
@@ -737,6 +738,68 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
     assert_eq!(wb.sheets[0].shapes[0].text, text);
     assert_eq!(wb.sheets[0].images.len(), 1, "the picture past the budget is kept as a picture");
     assert_eq!(wb.sheets[0].images[0].id, 2);
+}
+
+#[test]
+fn a_padded_fallback_resized_to_trace_dimensions_keeps_stored_padding() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 10.0, dy: 10.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: Some([2.0, 2.0, 2.0, 2.0]),
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    Arc::make_mut(&mut wb.sheets[0]).images.push(Image {
+        id: 1,
+        anchor: Anchor { cell: CellRef::new(0, 0), dx: 8.0, dy: 8.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+        data: Arc::new(png_payload(4, 1, 1)),
+        mime: "image/png".into(),
+        alt: fallback_descr(key),
+    });
+    crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("recovers");
+    let got = wb.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.key.clone());
+    assert_eq!(got.as_deref(), Some(key));
+    let anchor = wb.sheets[0].shapes[0].anchor;
+    assert_eq!(anchor.cell, CellRef::new(0, 0));
+    assert!((anchor.dx - 10.0).abs() < 0.001, "stored left padding restores the original dx: {}", anchor.dx);
+    assert!((anchor.dy - 10.0).abs() < 0.001, "stored top padding restores the original dy: {}", anchor.dy);
+}
+
+#[test]
+fn recovery_uses_stored_pad_even_when_a_preceding_column_is_hidden() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let trace = InkTrace {
+        anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: Some([10.0, 0.0, 2.0, 2.0]),
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.cols.insert(0, gridcraft_model::LineInfo { hidden: true, ..Default::default() });
+        sheet.images.push(Image {
+            id: 1,
+            anchor: Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+            data: Arc::new(png_payload(4, 1, 1)),
+            mime: "image/png".into(),
+            alt: fallback_descr(key),
+        });
+    }
+    crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("recovers");
+    let anchor = wb.sheets[0].shapes[0].anchor;
+    let x = wb.sheets[0].col_left(anchor.cell.col) + f64::from(anchor.dx);
+    assert!((x - 10.0).abs() < 0.001, "stored left padding is preserved after hiding column A: {x}");
 }
 
 /// A deferred trace is bound to its original picture: deleting the owner and inserting a new
@@ -753,6 +816,7 @@ fn a_deferred_record_does_not_attach_to_a_new_picture_after_owner_removal() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace.clone())].into() };
     let mut wb = Workbook::new();
@@ -785,6 +849,7 @@ fn a_renamed_owner_sheet_keeps_its_deferred_record() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     let mut wb = Workbook::new();
@@ -815,6 +880,7 @@ fn a_copied_sheet_registers_its_deferred_owner() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     let mut wb = Workbook::new();
@@ -848,6 +914,7 @@ fn a_deferred_record_survives_while_one_owner_picture_remains() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     let mut wb = Workbook::new();
@@ -879,6 +946,7 @@ fn repeated_refused_pictures_share_one_deferred_record() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     let mut wb = Workbook::new();
@@ -1133,6 +1201,7 @@ fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
         rotation: 0.0,
         text: "0,0;1,0;2,0;3,0;4,0;5,0;6,0;7,0;8,0;9,0".into(),
         style: InkStyle { key: Some(key.into()), pressure: vec![7; 6], ..Default::default() },
+        fallback_pads: None,
     };
     let extras = || InkExtras { texture: None, scale: None, tool: None, order: None, pressure: Some(vec![100; 6]) };
 
@@ -1219,6 +1288,7 @@ fn a_malformed_trace_point_text_is_dropped() {
         rotation: 0.0,
         text: text.into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), make("broken"))].into() };
     let parsed = parse(&build(INK_SHEET_NAME, &data)).expect("the sheet parses");
@@ -1251,6 +1321,7 @@ fn deferred_records_measure_the_serialized_size_against_the_budget() {
         rotation: 0.0,
         text: "\u{1}".repeat(1000),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
@@ -1500,6 +1571,7 @@ fn a_refused_same_key_picture_is_rekeyed_after_a_promotion() {
         rotation: 0.0,
         text: "0,0;10,10".into(),
         style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
     };
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     let mut wb = Workbook::new();

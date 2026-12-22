@@ -22,7 +22,7 @@ mod ink;
 mod inkml;
 
 pub use inkml::creation_id;
-pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts, restored_text};
+pub(crate) use inkml::{CT as CT_INKML, MAX_FALLBACK_PIXELS_PER_SAVE, Parts as InkParts, fallback_pads, restored_text};
 #[cfg(test)]
 pub(crate) use inkml::{mint_ink_key, push_mint_candidates};
 

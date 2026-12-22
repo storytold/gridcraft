@@ -625,6 +625,12 @@ pub(crate) fn parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u6
     let color = shape.line.resolve(theme).unwrap_or([0, 0, 0]);
     let trace = encode_trace(&points, use_f.then_some(pressure.as_slice()));
     let xml = inkml_xml(ink, &color, use_f, &trace);
+    let pads = pad_values(shape, ink, &points, sheet);
+    let (png, pads) = fallback_png(shape, ink, &points, color, budget, pads)?;
+    Some(Parts { xml, png, creation_id: creation_id(shape), pads: pads.map(|p| p as f32) })
+}
+
+fn pad_values(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], sheet: &Sheet) -> [f64; 4] {
     let radius = brush_diameter_cm(ink) * PX_PER_CM / 2.0;
     let anchor_w = f64::from(shape.anchor.width);
     let anchor_h = f64::from(shape.anchor.height);
@@ -632,7 +638,7 @@ pub(crate) fn parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u6
     let mut max_x = anchor_w;
     let mut min_y = 0.0f64;
     let mut max_y = anchor_h;
-    for p in &points {
+    for p in points {
         let (x, y) = (p[0] as f64 / THOUSANDTHS_PER_PX, p[1] as f64 / THOUSANDTHS_PER_PX);
         min_x = min_x.min(x);
         max_x = max_x.max(x);
@@ -645,9 +651,14 @@ pub(crate) fn parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u6
     let bottom_extra = radius + (max_y - anchor_h).max(0.0);
     let origin_x = (sheet.col_left(shape.anchor.cell.col) + f64::from(shape.anchor.dx)).max(0.0);
     let origin_y = (sheet.row_top(shape.anchor.cell.row) + f64::from(shape.anchor.dy)).max(0.0);
-    let pads = [left_extra.min(origin_x), top_extra.min(origin_y), right_extra, bottom_extra];
-    let (png, pads) = fallback_png(shape, ink, &points, color, budget, pads)?;
-    Some(Parts { xml, png, creation_id: creation_id(shape), pads: pads.map(|p| p as f32) })
+    [left_extra.min(origin_x), top_extra.min(origin_y), right_extra, bottom_extra]
+}
+
+/// The fallback picture padding for a shape, computed by the same rule the drawing writer uses.
+pub(crate) fn fallback_pads(shape: &Shape, sheet: &Sheet) -> Option<[f32; 4]> {
+    let ink = shape.ink.as_ref()?;
+    let points = parse_points(&shape.text)?;
+    Some(pad_values(shape, ink, &points, sheet).map(|p| p as f32))
 }
 
 /// Points from `Shape::text` (`x,y;…`, sheet points relative to the anchor), bounded.
@@ -877,7 +888,7 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
     let ph = ((h * scale).round() as u32).clamp(1, MAX_PNG as u32);
     let pixels = u64::from(pw) * u64::from(ph);
     if pixels > *budget {
-        return Some((placeholder_png(), [0.0; 4]));
+        return Some((placeholder_png(), pads));
     }
     let mut rgba = vec![0u8; (pw as usize) * (ph as usize) * 4];
     let radius = (brush * scale).clamp(0.5, 24.0);
@@ -901,10 +912,10 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
     // The canvas and every stamp are charged together, so a picture the budget cannot finish is
     // the placeholder and spends nothing — the same contract every other placeholder path has.
     let Some(stamps_cost) = stamps.checked_mul(stamp_pixels).and_then(|cost| cost.checked_add(pixels)) else {
-        return Some((placeholder_png(), [0.0; 4]));
+        return Some((placeholder_png(), pads));
     };
     if stamps_cost > *budget {
-        return Some((placeholder_png(), [0.0; 4]));
+        return Some((placeholder_png(), pads));
     }
     *budget -= stamps_cost;
     if let [point] = pts.as_slice() {
