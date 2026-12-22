@@ -64,6 +64,11 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("file.") || id.starts_with("link.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
+    // The Office Scripts commands write the user's external script library, and `script.run`
+    // starts a runtime outside the legacy sandbox. A stored workbook script may not use them.
+    if id.starts_with("script.") {
+        return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
+    }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.
     if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {
@@ -178,4 +183,18 @@ pub(super) fn delete_script(s: &mut Session, p: &Json) -> Result<Json> {
         stash_set(&mut cx.wb, SCRIPTS_NAME, &all);
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::denied_script_step;
+    use serde_json::json;
+
+    #[test]
+    fn a_legacy_script_cannot_reach_the_office_scripts_library_or_runtime() {
+        for id in ["script.save", "script.import", "script.export", "script.run", "script.record"] {
+            assert!(denied_script_step(id, &json!({"name": "x", "code": "y"})).is_some(), "{id}");
+        }
+        assert!(denied_script_step("cell.set", &json!({"range": "A1", "input": 1})).is_none());
+    }
 }
