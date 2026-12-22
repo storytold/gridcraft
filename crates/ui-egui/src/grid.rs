@@ -52,7 +52,7 @@ pub use editor::validation_arrow;
 use editor::{editor_slack, editor_width, list_picker_height};
 pub use geo::Geo;
 pub use interact::{follow_link, freeze_handles, point_move};
-pub(crate) use quadrant::{QuadrantPaint, paint_quadrant};
+pub(crate) use quadrant::{LabelHit, QuadrantPaint, paint_quadrant};
 pub use selection::selection_fill;
 pub(crate) use selection::{SelectionPaintInput, paint_selection};
 pub(crate) use show::horizontal_scrollbar;
@@ -342,6 +342,13 @@ pub struct GridState {
     pub filter_checks: Option<Vec<gridcraft_engine::cmd::data::FilterChoice>>,
     pub filter_search: String,
     pub filter_buttons: Vec<egui::Id>,
+    /// Whether a non-empty search narrows an unfiltered column to its matching values on Apply.
+    /// False once the column already has a criterion or the user edits checkboxes across searches.
+    pub filter_narrow_search: bool,
+    /// The trimmed lowercase search string active when checkboxes were last edited while
+    /// `filter_narrow_search` was still true; changing the search after that edit switches to
+    /// accumulating mode.
+    pub filter_edited_search: Option<String>,
     pub context_menu: Option<Pos2>,
     /// The frame a right-click opened `context_menu` in: that click's own press doesn't close it.
     pub context_menu_frame: u64,
@@ -357,6 +364,7 @@ pub struct GridState {
     pub marching_phase: f32,
     /// The selection outline on its way to a new selection.
     pub glide: crate::selection_glide::SelectionGlide,
+    /// The last grid cell click and its egui input time in seconds.
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
     pub last_autosave: f64,
@@ -411,6 +419,8 @@ pub struct GridState {
     pub hscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).
     pub tab_split: Option<Rect>,
+    /// The live layout inputs shared by pointer dragging and Control.
+    pub(crate) tab_strip_layout: Option<crate::tabs::TabStripLayout>,
     /// The share of the tab bar each workbook's tabs (and New sheet) take after the handle was
     /// dragged, by document uid. A workbook without one gives its tabs up to 60%.
     pub tab_shares: std::collections::HashMap<u64, f32>,
@@ -480,6 +490,21 @@ impl GridState {
     pub fn set_selection_mode(&mut self, mode: SelectionMode) {
         self.selection_mode = mode;
         self.add_pending = None;
+    }
+
+    /// Drops pending filter popup edits when switching columns or closing the popup.
+    pub(crate) fn clear_filter_menu_state(&mut self) {
+        self.filter_checks = None;
+        self.filter_search.clear();
+        self.filter_buttons.clear();
+        self.filter_narrow_search = false;
+        self.filter_edited_search = None;
+    }
+
+    /// Closes the filter popup and drops its pending edits.
+    pub(crate) fn close_filter_menu(&mut self) {
+        self.clear_filter_menu_state();
+        self.filter_menu = None;
     }
 }
 

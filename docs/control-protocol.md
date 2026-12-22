@@ -67,11 +67,12 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `engine.execute` | `{command, params, window?, doc?}` | Runs any engine command (see `engine.commands` or `gridcraft-cli commands`) in the active window, or in the window named by `window` (a window id) or `doc` (a workbook id: its most recent window). The active window stays in front afterwards unless the command itself switches windows. `edit.goTo`, `edit.goToSpecial`, `selection.set` and `selection.move` scroll the active cell into view, as Go To does in the window |
 | `window.list` | | The open windows: `[{window, doc, index, title, dirty, active, hidden}]`. `title` is the workbook name, or "Book1:1", "Book1:2"… when a workbook has several windows; `index` is the workbook's position among the open workbooks |
 | `engine.commands` | `{search?}` | Every command: id, label, ribbon path, shortcut, params doc, enabled; `search` keeps those whose id, label or ribbon path contains it (case-insensitive) |
-| `engine.journal` | | Commands run so far (replayable). Passwords (`password`, `…Password` params) are left out, so a replayed Protect Sheet has no password. Capped at 10,000 entries and 64 MB (serialized); past either cap the oldest entries go |
+| `engine.journal` | | Commands run so far (replayable; a command that runs other commands, like Subtotal, is one entry; a Run Script entry carries its steps inline as `commands`). Passwords (`password`, `…Password` params) are left out, so a replayed Protect Sheet has no password. Capped at 10,000 entries and 64 MB (serialized); past either cap the oldest entries go |
 | `document.inspect` | | Workbook summary: sheets, used ranges, tables, charts, names, selection, undo labels |
 | `sheet.read` | `{range?, sheet?, formulas?, formatted?}` | Values (or formulas / displayed text) of a range |
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
 | `ui.inspect` | | UI state: ribbon tab, editor (`python` is true in Python mode; a draft in Python mode or of a Python cell's code has `text` null (a draft typed over a Python cell holds only what was typed and is shown) and `hidden` true while that cell's code is hidden on a protected sheet, or once the draft's sheet is gone; the sheet is found by its identity, whatever was inserted, deleted or moved before it), open dialog, Backstage page, message, selected object, grid rect, scroll, perf, `windows` (as `window.list`) and `activeWindow` |
+| `view.scrollTo` | `{x?, y?}` | Set one or both finite absolute scroll offsets in the active sheet of the active window without changing its selection or draft. Omitted axes keep their offsets. Uses the unzoomed coordinates reported by `ui.inspect.scroll`. The origin is the start of the scrollable grid in sheet views and the start of the page desk in Page Layout, where offsets include margins and gaps. Negative offsets clamp to zero, and the grid clamps the upper extent when it renders. Returns `null`. Read `ui.inspect` after a rendered frame for the effective offsets. |
 | `ui.object.select` | `{id?, kind?}` | Selects a floating object on the active sheet and replies `{selected, rect}`, the rect in window points; with no `id` it clears the selection and replies `null` |
 | `ui.click` / `ui.drag` / `ui.move` | `{x, y, toX?, toY?, button?, count?, shift?, cmd?, alt?}` | Real pointer input in window points; refused with an error if it would leave more than 10,000 synthetic events or 8 MiB of synthetic input queued (pointer, key, text and move events share this budget) |
 | `ui.cell.click` / `ui.cell.drag` | `{cell}` / `{from, to}` | Pointer input at a cell's centre (works in point mode while editing); same shared queue limits |
@@ -81,6 +82,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `ui.dialog` / `ui.dialog.set` / `ui.dialog.confirm` / `ui.dialog.cancel` | `{name}` / `{field, value}` | Open, fill in and confirm dialogs; `confirm` runs the dialog's command with the same parameters as its OK button. `confirm` applies to a dialog whose OK runs a command (Solver, Data Analysis, the form dialogs); a dialog that presses its own OK, such as Goal Seek, answers `this dialog has no OK command; drive it with its own commands` and is driven with that command (`data.goalSeek`). That command does not go back to the dialog's sheet: after another sheet was shown, read the fields (`ui.inspect` reports the dialog's `values`), `cancel` the dialog (which shows its sheet again), then run `data.goalSeek` with those values, so references without a sheet name mean the dialog's sheet. Once the dialog's own sheet is deleted, `cancel` leaves the sheet shown as it is and replies `{"sheetDeleted": true}` (the sheet is found by identity, so a new sheet given its name does not count); the script then stops instead of running `data.goalSeek`, whose references without a sheet name would mean the sheet shown. A dialog with reference boxes (RefEdit) goes back to its own sheet, the one shown when it was opened (a sheet shown later, before any pick, does not take its place): `cancel` puts the selection from before picking back; `confirm` puts it back before the command runs (so references without a sheet name mean the dialog's sheet). Both fail, with the dialog left open, when a text-box draft on the picked sheet cannot be saved (its worksheet is no longer the active one), and `confirm` also once the dialog's sheet was deleted; the window's own Cancel closes the dialog in that case and shows the reason. |
 | `ui.pythonMode` (via `engine.execute`) | `{on?}` | Python mode on the active cell, in the formula bar (an edit in progress keeps its text); `on: false` turns it off; without `on` it switches. A start that is refused (a locked cell on a protected sheet, a cell or draft inside another cell's spill, code hidden on a protected sheet) is an error with the reason. Opens no dialog |
 | `ui.backstage` (via `engine.execute`) | `{page?: home\|new\|open\|info\|saveAs\|print\|export\|options\|account\|close}` | Open the File tab's Backstage view on a page, or close it (`ui.inspect` reports the open page as `backstage`) |
+| `view.setTabStripRatio` | `{ratio: number}` | Set the share of the active workbook's bottom bar reserved for worksheet tabs and New sheet. A finite ratio is clamped like the splitter drag. The setter requires a rendered splitter. It clamps once after layout of the same window and workbook, then repaints. The selection and editor stay in place. After repaint, read `ui.inspect.tabStripRatio` for the actual share, including the default layout, or `null` when there is no rendered splitter. |
 | `ui.screenshot` | `{path?}` | PNG of the window (base64 when no path). Animations are settled first: the picture shows the final state. On the native app it works while hidden or occluded when the platform still reports the current content size (the request asks for a hidden paint); a minimized window has no capturable size, so its request stays queued until the window is restored and otherwise reports the 8 s timeout. In a **hidden browser tab** the web runner does not implement that paint request, so the capture waits until the tab is shown again or reports the 8 s timeout. Up to 4 outstanding requests; retained images are limited to 128 MiB each and 256 MiB in total (each request reserves the largest image the ±1-pixel rounding rule can retain), one capture's transient encoding working set to 256 MiB, a base64 reply to 64 MiB, and retained images plus one capture's encoding working set to 512 MiB; a request that would exceed a budget is refused without evicting earlier ones. See [Screenshot budgets](#screenshot-budgets). A resize/DPI/zoom/visibility/occlusion change during capture is retried within the bounded retry budget or reported instead of saving stale pixels; the identity intentionally includes zoom and occlusion even though the expected physical size may be unchanged, so a capture never crosses layout generations. Every reply — success, refusal or timeout — carries the request `token` as `request` |
 | `ui.set` | `{dark?, formulaBar?, ribbonCollapsed?, animations?}` | UI preferences (`formulaBar` runs `view.formulaBar`) |
 | `ui.resize` / `ui.focus` | `{width, height}` | Window control |
@@ -166,6 +168,31 @@ the password, and never replaces the encrypted original.
 For a headless equivalent (no window), use `gridcraft-cli mcp` or `gridcraft-cli run`;
 see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 
+### Region and date-text recalculation
+
+Start with `gridcraft --region it-IT --control 7979 book.xlsx` to select the region
+before the first recalculation for this launch, without overwriting the saved preference.
+`app.region` queries the effective region or deliberately replaces it and updates the saved choice:
+
+```json
+{"id": 2, "method": "engine.execute", "params": {"command": "app.region", "params": {"region": "it-IT"}}}
+```
+
+Empty params or `{"region":null}` query it. The result contains `region`, `name`,
+`decimal`, `group`, `dateOrder` (`MDY`, `DMY`, `YMD`), `shortDate`, `longDate` and
+`available` tags. Unknown tags or non-string values return an error without changing it.
+
+Changing it recalculates `DATEVALUE`, `TIMEVALUE` and their dependents in every open
+document. It preserves each document's clean/dirty state and is not an undoable edit;
+undo/redo and undo-group rollback retain the current session region. Region-only changes
+inside a group create no undo step. Rollback restores the original clean/dirty state unless
+a workbook save inside the group established a different save point. It does not refresh PivotTables: execute
+`data.refreshAll` separately to rebuild reports from the recalculated source formulas.
+
+This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
+not enable regional display or change programmatic `cell.set`/`range.setValues` input,
+which remains canonical en-US. The default region is en-US, independent of UI language.
+
 ### Native printing
 
 Desktop `engine.commands {"search":"print"}` (and connected MCP `list_commands`)
@@ -175,8 +202,19 @@ lists `ui.printSettings` and `ui.printSubmit` with their parameter and result fi
 printer, copies, duplex, grayscale, discovery/submission status and backend receipt/error.
 `{"refresh":true}` starts background discovery; poll the same command until `discovering` is
 false. Set `printer` to a discovered name, integer `copies` from 1 to 999, `duplex` to
-`printerDefault`, `off`, `longEdge` or `shortEdge`, and boolean `grayscale`. Invalid updates are
-rejected without changing earlier settings. `ui.printSubmit` explicitly submits the current
-print-ready PDF without opening a dialog; inspect `ui.printSettings` until `busy` becomes false
-and check `status`/`detail`. The browser keeps its own print hook. PDF export remains separate.
-GridCraft accepts the existing `file.print` sheet/pagination params on `ui.printSubmit`; the engine `file.print` command returns the PDF without spooling.
+`printerDefault`, `off`, `longEdge` or `shortEdge`, and boolean `grayscale`. `from` and `to`
+are the Print view's page range (Pages … to …) of the active window, or of the window named by
+`window` or `doc`, as each window keeps its own: whole page numbers from 1, counted over the
+whole print job in sheet order, or `null` to clear a bound; the result reports both. Invalid updates are rejected without changing earlier
+settings. `ui.printSubmit` explicitly submits the current print-ready PDF without opening a
+dialog; inspect `ui.printSettings` until `busy` becomes false and check `status`/`detail`. The
+browser keeps its own print hook. PDF export remains
+separate. GridCraft accepts the existing `file.print` sheet/pagination params on
+`ui.printSubmit`, and the page range of `ui.printSettings` when the call names neither `from` nor
+`to`; the engine `file.print` command returns the PDF without spooling.
+
+`file.print`, `file.exportPdf` and `file.printPreview` take the same `from` and `to`. Only those
+pages print, and their headers and footers keep the whole job's `&P` and `&N`. A range that
+starts after the last page is an error, `to` past the last page stops there, and `from` greater
+than `to` prints the pages between them. `file.printPreview` then lists only the pages that
+print, each under its number in the job, with the job's page count as `total`.
