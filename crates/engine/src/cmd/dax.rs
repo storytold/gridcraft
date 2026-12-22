@@ -1181,6 +1181,8 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
 /// unqualified names may be derived row columns or were already unresolved at load time.
 pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Vec<(String, String)> {
     let Ok(expr) = parse_expression(formula) else { return Vec::new() };
+    let upper = formula.to_ascii_uppercase();
+    let adds_columns = ["ADDCOLUMNS", "SUMMARIZE", "SELECTCOLUMNS", "GROUPBY"].iter().any(|function| upper.contains(function));
     let mut missing = Vec::new();
     walk_names_scoped(&expr, &mut Vec::new(), &mut |reference| {
         if reference.name.style != NameStyle::Bracketed {
@@ -1200,7 +1202,9 @@ pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Ve
             let is_measure = model.measure_index(&reference.name.text).is_some();
             let is_column =
                 model.tables.iter().any(|table| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text)));
-            if !is_measure && !is_column {
+            let derived = adds_columns
+                && (formula.contains(&format!("\"{}\"", reference.name.text)) || formula.contains(&format!("'{}'", reference.name.text)));
+            if !is_measure && !is_column && !derived {
                 missing.push((String::new(), reference.name.text.clone()));
             }
         }
