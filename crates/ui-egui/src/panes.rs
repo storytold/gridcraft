@@ -2882,8 +2882,10 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 (3.0, 0.0, 200.0, 1.0)
             } else if label.ends_with("Size (0–150 pt)") {
                 (5.0, 0.0, 150.0, 1.0)
-            } else if label.ends_with("Size (%)") || label.ends_with("Transparency (%)") {
+            } else if label.ends_with("Size (%)") {
                 (50.0, 0.0, 100.0, 1.0)
+            } else if label.ends_with("Transparency (%)") {
+                (0.0, 0.0, 100.0, 1.0)
             } else if label.ends_with("Blur (pt)") {
                 (0.0, 0.0, 100.0, 1.0)
             } else if label.ends_with("Distance (pt)") {

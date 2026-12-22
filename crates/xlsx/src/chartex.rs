@@ -203,7 +203,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 let sp = grid.child("spPr");
                 let mut surface = crate::chart::read_surface(sp);
                 let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
-                if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
+                if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
                     surface.border = None;
                 }
                 if hidden && surface.border.is_none() {
