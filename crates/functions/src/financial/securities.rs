@@ -22,18 +22,21 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let eom = anchor.2 == days_in_month(anchor.0, anchor.1);
     let step = (12.0 / freq) as i64;
     let cd = |j: i64| shift_months(sys, anchor, j * step, eom);
+    // A coupon before the date system's first day has no serial, so `cd` fails for it. Such a
+    // coupon is earlier than every date and only bounds the first period, so it is not an error.
+    let pre_epoch = |j: i64| j < 0 && cd(j).is_err();
     // Coupon index of the period containing a date: cd(j) <= date < cd(j+1).
     let index_of = |d: f64| -> R<i64> {
         let mut j = (((d - first) / 365.25 * freq).floor() as i64).clamp(-200_000, 200_000);
         let mut guard = 0;
-        while cd(j)? > d {
+        while !pre_epoch(j) && cd(j)? > d {
             j -= 1;
             guard += 1;
             if guard > 400_000 {
                 return Err(CellError::Num);
             }
         }
-        while cd(j + 1)? <= d {
+        while pre_epoch(j + 1) || cd(j + 1)? <= d {
             j += 1;
             guard += 1;
             if guard > 400_000 {
@@ -42,12 +45,13 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         }
         Ok(j)
     };
-    let start = if from_issue { issue } else { issue.max(cd(-1)?) };
+    let start = if from_issue { issue } else { cd(-1).map_or(issue, |p| issue.max(p)) };
     let mut j = index_of(start)?;
     let mut sum = 0.0;
     let mut guard = 0;
     loop {
-        let (p0, p1) = (cd(j)?, cd(j + 1)?);
+        let p1 = cd(j + 1)?;
+        let p0 = if pre_epoch(j) { f64::NEG_INFINITY } else { cd(j)? };
         if p0 >= settle {
             break;
         }
@@ -55,7 +59,24 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         let to = p1.min(settle);
         if to > from {
             let nl = match basis {
-                1 => p1 - p0,
+                // Days in the period; a period starting before the epoch is measured on the calendar.
+                1 if p0.is_finite() => p1 - p0,
+                1 => {
+                    let at = |k: i64| {
+                        let t = anchor.0 as i64 * 12 + (anchor.1 as i64 - 1) + k * step;
+                        (t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32)
+                    };
+                    let (y1, m1) = at(j + 1);
+                    let d1 = if eom { days_in_month(y1, m1) } else { anchor.2.min(days_in_month(y1, m1)) };
+                    let (y0, m0) = at(j);
+                    let d0 = if eom { days_in_month(y0, m0) } else { anchor.2.min(days_in_month(y0, m0)) };
+                    let mut days = d1 as f64 - d0 as f64;
+                    let t0 = y0 as i64 * 12 + (m0 as i64 - 1);
+                    for t in t0..t0 + step {
+                        days += days_in_month(t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
+                    }
+                    days
+                }
                 3 => 365.0 / freq,
                 _ => 360.0 / freq,
             };

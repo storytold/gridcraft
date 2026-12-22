@@ -412,6 +412,26 @@ fn accrint_calc_method_false_starts_one_period_before_first_interest() {
     close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
 }
 
+/// A coupon before the date system's first day has no serial. FALSE must not turn that into #NUM!
+/// when the accrual starts after it, in the 1900 system (issue on the first day) and in the 1904
+/// system (the period before the first coupon is measured on the calendar for basis 1).
+#[test]
+fn accrint_calc_method_false_with_the_preceding_coupon_before_the_epoch() {
+    let args = |m: bool| vec![d(1900, 1, 1), d(1900, 7, 31), d(1901, 10, 1), n(0.1), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 50.0 * (3.0 + 61.0 / 180.0), 1e-9);
+
+    let d4 = |y, m, dd| n(serial_from_ymd(DateSystem::D1904, y, m, dd).unwrap());
+    let call4 = |basis: f64, m: bool| {
+        let args = vec![d4(1904, 1, 1), d4(1904, 3, 1), d4(1904, 9, 1), n(0.1), n(1000.0), n(2.0), n(basis), b(m)];
+        let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
+        crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx)
+    };
+    // 1903-09-01 to 1904-03-01 is 182 days; the accrual covers the last 60 of them, then a full period.
+    close_tol(call4(1.0, false), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(1.0, true), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(0.0, false), 50.0 * (2.0 / 6.0 + 1.0), 1e-9);
+}
+
 /// Excel truncates ACCRINTM's dates to whole days and accrues nothing when issue equals
 /// settlement, in every basis and both date systems; only issue after settlement is #NUM! (#4096).
 #[test]
