@@ -1640,9 +1640,19 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
         }
         out
     };
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let needle = format!(" {name}=\"");
+        let rest = &tag[tag.find(&needle)? + needle.len()..];
+        rest.find('"').map(|end| rest[..end].to_string())
+    };
     let mut tables = tags(&element.xml, "modelTable");
     for tag in tags(&new_xml, "modelTable") {
-        if !tables.contains(&tag) {
+        let id = attr(&tag, "id").or_else(|| attr(&tag, "name"));
+        if let Some(index) =
+            id.as_ref().and_then(|id| tables.iter().position(|existing| attr(existing, "id").or_else(|| attr(existing, "name")).as_ref() == Some(id)))
+        {
+            tables[index] = tag;
+        } else if !tables.contains(&tag) {
             tables.push(tag);
         }
     }

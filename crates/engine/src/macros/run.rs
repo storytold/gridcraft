@@ -1140,6 +1140,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     let i = s.docs.iter().position(|d| d.uid == p.doc).ok_or(EngineError::NoDocument)?;
     s.set_active(i);
     let before = s.doc()?.wb.clone();
+    let model_before = s.dax_model.clone();
     let token = s.group_begin("Check Macro")?;
     // After the calls that can fail, so nothing returns between taking and putting back.
     let saved = Saved::take(s, p.doc);
@@ -1149,6 +1150,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
     let outcome = m.run_to_end(s);
+    let model_changed = s.dax_model != model_before;
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),
@@ -1164,6 +1166,9 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     fp.error = outcome.err();
     fp.stopped = m.stopped.map(|(msg, _)| msg);
     fp.partial = m.partial.map(|(step, reason)| json!({"step": step, "reason": reason}));
+    if model_changed && fp.partial.is_none() {
+        fp.partial = Some(json!({"step": 1, "reason": "the macro edits the Data Model, which the footprint does not preview"}));
+    }
     Ok(fp)
 }
 
