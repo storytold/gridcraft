@@ -1096,13 +1096,15 @@ fn read_format(
         }
     }
     read_data_label_options(&mut format, plot, pictures, option_text_picture, series.len());
-    let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
-    format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
-    format.overlap = bar_chart.and_then(|group| {
-        let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
-        let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
-        (!default_stacked_overlap).then_some(overlap)
-    });
+    if let Some(bar_chart) = plot.children.iter().find(|g| g.name == "barChart") {
+        // A chart switched to a non-bar kind has no native bar group; keep the stored options
+        // instead of replacing them with `None`.
+        format.gap_width = bar_chart.child_val("gapWidth").and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
+        format.overlap = bar_chart.child_val("overlap").and_then(|s| s.parse::<f32>().ok()).and_then(|overlap| {
+            let default_stacked_overlap = overlap == 100.0 && matches!(bar_chart.child_val("grouping"), Some("stacked" | "percentStacked"));
+            (!default_stacked_overlap).then_some(overlap)
+        });
+    }
     merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
     merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
     merge_native_text(&mut format, root, plot, pictures, primary, scatter_axes);
@@ -2908,6 +2910,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
             || style.gradient.is_some()
             || style.pattern.is_some()
             || style.picture.is_some()
+            || style.effects_explicit
             || !style.effects.is_default()
             || style.bold.is_some()
             || style.italic.is_some()

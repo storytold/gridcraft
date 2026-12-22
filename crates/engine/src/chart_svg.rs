@@ -314,18 +314,22 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         out,
         "<defs><filter id=\"{id}\" x=\"-{pct:.0}%\" y=\"-{pct:.0}%\" width=\"{full:.0}%\" height=\"{full:.0}%\" color-interpolation-filters=\"sRGB\">"
     );
-    // A soft edge feathers the alpha: mask the source by its blurred alpha.
-    if let Some(soft) = soft {
+    // The UI blurs the glyph first, then applies the soft edge to the blurred coverage.
+    if let Some(blur) = blur {
         let _ = write!(
             out,
-            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"soft-a\"/><feComposite in=\"SourceGraphic\" in2=\"soft-a\" operator=\"in\" result=\"soft-text\"/>",
-            num(text_sigma(soft.radius))
+            "<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"{}\" result=\"blur-text\"/><feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"blur-a\"/>",
+            num(text_sigma(blur.radius)),
+            num(text_sigma(blur.radius))
         );
     }
-    if let Some(blur) = blur {
-        // Compose with the soft edge: blur its feathered result instead of replacing it.
-        let input = if soft.is_some() { "soft-text" } else { "SourceGraphic" };
-        let _ = write!(out, "<feGaussianBlur in=\"{input}\" stdDeviation=\"{}\" result=\"blur-text\"/>", num(text_sigma(blur.radius)));
+    if let Some(soft) = soft {
+        let input = if blur.is_some() { "blur-text" } else { "SourceGraphic" };
+        let _ = write!(
+            out,
+            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"soft-a\"/><feComposite in=\"{input}\" in2=\"soft-a\" operator=\"in\" result=\"soft-text\"/>",
+            num(text_sigma(soft.radius))
+        );
     }
     // An inner shadow is the source alpha minus a shifted, blurred copy, filled with the shadow
     // colour and clipped to the glyph interior.
@@ -346,10 +350,10 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         );
     }
     out.push_str("<feMerge>");
-    if blur.is_some() {
-        out.push_str("<feMergeNode in=\"blur-text\"/>");
-    } else if soft.is_some() {
+    if soft.is_some() {
         out.push_str("<feMergeNode in=\"soft-text\"/>");
+    } else if blur.is_some() {
+        out.push_str("<feMergeNode in=\"blur-text\"/>");
     } else {
         out.push_str("<feMergeNode in=\"SourceGraphic\"/>");
     }

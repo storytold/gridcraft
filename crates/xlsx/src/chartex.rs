@@ -259,6 +259,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 let native_is_stored_override = base_color.is_some()
                     && native_color.is_some_and(|color| {
                         stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
+                            && fill.is_none_or(|fill| stored.and_then(|style| style.fill_color).is_some_and(|rgb| rgb[3] == fill[3]))
                     })
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()

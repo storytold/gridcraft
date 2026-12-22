@@ -145,8 +145,17 @@ impl PictureCache {
                     // decoding the full image again on every tile and page.
                     let image = if bytes > self.max_bytes {
                         let scale = (self.max_bytes as f64 / bytes as f64).sqrt();
-                        let w = ((image.width() as f64 * scale).round() as u32).max(1);
-                        let h = ((image.height() as f64 * scale).round() as u32).max(1);
+                        let mut w = ((image.width() as f64 * scale).floor() as u32).max(1);
+                        let mut h = ((image.height() as f64 * scale).floor() as u32).max(1);
+                        // Rounding down can still exceed the byte share for an odd aspect ratio;
+                        // shrink the longer side until the RGBA payload fits.
+                        while (w as u64) * (h as u64) * 4 > self.max_bytes as u64 {
+                            if w >= h {
+                                w = w.saturating_sub(1).max(1);
+                            } else {
+                                h = h.saturating_sub(1).max(1);
+                            }
+                        }
                         image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle)
                     } else {
                         image

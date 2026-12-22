@@ -275,7 +275,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target) };
                             let lookup = |rid: &str| pictures.get(rid).cloned();
                             let read = if chartex {
-                                crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new()))
+                                crate::chart::with_pattern_theme(&cx.theme, || crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new())))
                             } else {
                                 crate::chart::with_pattern_theme(&cx.theme, || {
                                     crate::chart::read_chart_media(&cx_xml, &mut cx.chart_budget, Some(&lookup))
