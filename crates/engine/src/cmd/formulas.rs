@@ -145,9 +145,13 @@ fn single_row_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, used: Ra
 
 /// A block of rows: each column's total below it, and each row's total in an empty last column.
 fn block_totals(sh: &gridcraft_model::sheet::Sheet, mut sel: RangeRef, used: RangeRef, func: &str) -> Result<Vec<(CellRef, String)>> {
-    // Whole columns end with the data, as a whole row does: not down in the sheet's last row.
+    // Whole columns end with the data in them: not down in the sheet's last row, nor below what
+    // other columns hold.
     if sel.is_full_cols() {
-        sel.end.row = used.end.row;
+        let held = sh.cells.iter_range(sel).filter(|(_, cell)| cell.has_content()).map(|(c, _)| c.row);
+        let spilled = sh.spill.keys().filter(|c| sel.contains(**c)).map(|c| c.row);
+        let Some(last) = held.chain(spilled).max() else { return Ok(Vec::new()) };
+        sel.end.row = last;
     }
     let mut writes: Vec<(CellRef, String)> = Vec::new();
     let last_col = used.end.col.min(sel.end.col);
@@ -155,7 +159,7 @@ fn block_totals(sh: &gridcraft_model::sheet::Sheet, mut sel: RangeRef, used: Ran
     let rows_end = sel.end.row.min(used.end.row);
     let right_blank = !sel.is_full_rows() && sel.end.col > sel.start.col && (sel.start.row..=rows_end).all(|r| blank(sh, r, sel.end.col));
     let data_end_col = if right_blank { sel.end.col - 1 } else { last_col };
-    let last_row_blank = sel.end.row > sel.start.row && (sel.start.col..=last_col).all(|c| blank(sh, sel.end.row, c));
+    let last_row_blank = (sel.start.col..=last_col).all(|c| blank(sh, sel.end.row, c));
     let (data_end_row, out_row) = if last_row_blank { (sel.end.row.saturating_sub(1), sel.end.row) } else { (sel.end.row, sel.end.row + 1) };
     // Each column's total, below it: unless only the last column is there to take totals.
     if last_row_blank || !right_blank {

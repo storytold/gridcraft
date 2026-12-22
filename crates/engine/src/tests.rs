@@ -3807,12 +3807,10 @@ fn autosum_over_whole_columns_totals_them_below_the_data() {
         }
         assert_eq!(s.doc().unwrap().wb.active().unwrap().cells.len(), 6 + totals.len(), "{range}");
     }
-    // One value alone gets its total below, not beside it as a row does, and the empty column to its
-    // left isn't totalled in the cell that is summed. The values a formula spills are data too, the
-    // empty ones included: a total among them would block it.
+    // One value alone gets its total below, not beside it as a row does. The values a formula
+    // spills are data too, the empty ones included: a total among them would block it.
     for (at, input, range, total, formula) in [
         ("A1", "7", "A:A", "A2", "SUM(A1)"),
-        ("B1", "7", "A:A", "A2", "SUM(A1)"),
         ("A1", "=SEQUENCE(3)", "A:A", "A4", "SUM(A1:A3)"),
         ("A1", "=SEQUENCE(1,3)", "1:1", "D1", "SUM(A1:C1)"),
         ("A1", "=SEQUENCE(2,2)", "A:B", "B3", "SUM(B1:B2)"),
@@ -3824,6 +3822,18 @@ fn autosum_over_whole_columns_totals_them_below_the_data() {
         assert_eq!(formula_at(&s, total).as_deref(), Some(formula), "{at} {input} {range}");
         assert!(!v(&s, at).is_error(), "{at} {input} {range}");
     }
+    // Neither a value further down in another column nor a format below the data moves the total. A
+    // column without data gets none.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2], [3, 4], [5, 6]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "E10", "input": "note"})).unwrap();
+    s.execute("home.bold", json!({"range": "B8", "on": true})).unwrap();
+    let held = |s: &Session| s.doc().unwrap().wb.active().unwrap().cells.iter().filter(|(_, x)| x.has_content()).count();
+    for (range, count) in [("C:C", 7), ("B:B", 8)] {
+        s.execute("formulas.autoSum", json!({"range": range})).unwrap();
+        assert_eq!(held(&s), count, "{range}");
+    }
+    assert_eq!(formula_at(&s, "B4").as_deref(), Some("SUM(B1:B3)"));
 }
 
 #[test]
