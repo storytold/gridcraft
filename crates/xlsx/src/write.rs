@@ -357,7 +357,7 @@ std::thread_local! {
 
 /// Gives every ink shape with a missing or malformed key a valid key, avoiding all stored valid
 /// keys and preserving the deterministic id-derived GUID when it is free.
-fn assign_missing_ink_keys(wb: &mut Workbook) {
+fn assign_missing_ink_keys(wb: &mut Workbook) -> Result<(), IoError> {
     let mut used: std::collections::HashSet<String> = wb
         .sheets
         .iter()
@@ -389,12 +389,15 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
                 let id = shape.id;
                 let mut salt = 0u32;
                 loop {
-                    let fresh = format!("{{{id:08x}-{salt:04x}-4000-8000-{id:012x}}}");
+                    let fresh = format!("{{{id:08x}-{:04x}-4000-8000-{:08x}0000}}", (salt >> 16) & 0xffff, salt);
                     if !used.contains(&fresh) && !picture_keys.contains(&fresh) {
                         used.insert(fresh.clone());
                         break fresh;
                     }
-                    salt = salt.wrapping_add(1);
+                    if salt == u32::MAX {
+                        return Err(IoError::Format(format!("no free deterministic ink key is available for shape {id}")));
+                    }
+                    salt += 1;
                 }
             };
             if let Some(ink) = shape.ink.as_mut() {
@@ -403,6 +406,7 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
             claimed.insert(key);
         }
     }
+    Ok(())
 }
 
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
@@ -415,7 +419,7 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
         return Ok(None);
     }
     let mut copy = wb.clone();
-    assign_missing_ink_keys(&mut copy);
+    assign_missing_ink_keys(&mut copy)?;
     let Some(data) = crate::ink_sheet::from_workbook(&copy) else { return Ok(None) };
     // The reader restores at most MAX_INK_PRESSURE_TOTAL partial pressure samples across the
     // sheet's ink rows; committing more would silently drop the excess on reopen, so the save is

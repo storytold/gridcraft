@@ -135,16 +135,43 @@ pub fn fallback_key(descr: &str) -> Option<String> {
 /// trace bounds plus the brush radius on the right/bottom and cropped left/top. An unpadded or
 /// arbitrarily resized legacy picture does not match and keeps the old origin behaviour.
 fn padded_picture_pads(trace: &InkTrace, image: &Anchor) -> Option<[f32; 4]> {
-    let radius = trace.style.width_cm * (96.0 / 2.54) / 2.0;
+    let px_per_cm = 96.0f32 / 2.54;
+    let diameter = match trace.style.tool {
+        InkTool::Highlighter => trace.style.height_cm,
+        _ => trace.style.width_cm,
+    };
+    let radius = diameter * px_per_cm / 2.0;
     if !radius.is_finite() || radius <= 0.0 {
         return None;
     }
-    let left = image.width - trace.anchor.width - radius;
-    let top = image.height - trace.anchor.height - radius;
+    let (aw, ah) = (trace.anchor.width, trace.anchor.height);
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (0.0f32, aw, 0.0f32, ah);
+    for part in trace.text.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (x, y) = part.split_once(',')?;
+        let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) else { return None };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let left_extra = radius + (-min_x).max(0.0);
+    let top_extra = radius + (-min_y).max(0.0);
+    let right_extra = radius + (max_x - aw).max(0.0);
+    let bottom_extra = radius + (max_y - ah).max(0.0);
+    let left = image.width - aw - right_extra;
+    let top = image.height - ah - bottom_extra;
     let eps = 0.01f32;
-    ((0.0 - eps)..=(radius + eps)).contains(&left).then_some(())?;
-    ((0.0 - eps)..=(radius + eps)).contains(&top).then_some(())?;
-    Some([left.max(0.0), top.max(0.0), radius, radius])
+    if !(0.0 - eps..=left_extra + eps).contains(&left) || !(0.0 - eps..=top_extra + eps).contains(&top) {
+        return None;
+    }
+    Some([left.max(0.0), top.max(0.0), right_extra, bottom_extra])
 }
 
 /// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
@@ -247,18 +274,21 @@ pub fn register_copied_pending_owners(wb: &mut Workbook, copy: &Sheet, source_na
     let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return Ok(()) };
     let Some(source) = wb.sheets.iter().find(|sheet| sheet.name == source_name) else { return Ok(()) };
     let mut changed = false;
-    for image in &copy.images {
+    for (index, image) in copy.images.iter().enumerate() {
         let Some(key) = fallback_key(&image.alt) else { continue };
         let Some(owners) = deferred.owners.get_mut(&key) else { continue };
         if owners.iter().any(|owner| owner.uid == copy.uid.get() && owner.id == image.id) {
             continue;
         }
         let fingerprint = image_fingerprint(image);
-        let Some(source_image) = source.images.iter().find(|src| {
-            src.alt == image.alt && src.mime == image.mime && src.data.len() == image.data.len() && image_fingerprint(src) == fingerprint
-        }) else {
+        let Some(source_image) = source.images.get(index) else { continue };
+        if source_image.alt != image.alt
+            || source_image.mime != image.mime
+            || source_image.data.len() != image.data.len()
+            || image_fingerprint(source_image) != fingerprint
+        {
             continue;
-        };
+        }
         if !owners.iter().any(|owner| owner_sheet_matches(owner, source) && owner_image_matches(owner, source_image)) {
             continue;
         }

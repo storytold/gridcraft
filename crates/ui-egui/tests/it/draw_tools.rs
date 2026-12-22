@@ -79,8 +79,10 @@ fn a_textured_pen_tile_names_its_texture() {
         .unwrap();
     let id = imported["id"].as_str().unwrap();
     session.execute("draw.addPen", serde_json::json!({"brush": "pen", "texture": id})).unwrap();
+    let pen = session.draw_pens.last().expect("the custom pen").clone();
+    let label = format!("Pen {} {} (selected): stripes.png", pen.color, pen.width);
     let h = draw_tab_with(session);
-    assert!(h.query_by_label("Pen (selected): stripes.png").is_some(), "the tile names the imported texture");
+    assert!(h.query_by_label(&label).is_some(), "the tile names the imported texture and its brush settings");
 }
 
 /// Deleting a pen from its dropdown while the gallery is being walked does not index past the end:
@@ -94,10 +96,12 @@ fn deleting_a_pen_from_its_dropdown_does_not_break_the_gallery_loop() {
     }
     // Put a default pen back in hand, so neither custom pen's tile carries the "(selected)" suffix.
     session.execute("draw.pen", serde_json::json!({"on": true, "pen": 0})).unwrap();
+    let pen = session.draw_pens.get(6).expect("a custom pen").clone();
+    let custom_options = format!("Pen {} {} options", pen.color, pen.width);
     let mut h = draw_tab_with(session);
-    // Both custom pens answer as "Pen options"; take the first one, so a pen still follows it in
-    // the same frame's loop range.
-    h.query_all_by_label("Pen options")
+    // Both custom pens carry the same brush-setting options label; take the first one, so a pen
+    // still follows it in the same frame's loop range.
+    h.query_all_by_label(&custom_options)
         .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
         .expect("the two custom pens have chevrons")
         .click();
