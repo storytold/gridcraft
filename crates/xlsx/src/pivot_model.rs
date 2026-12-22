@@ -1119,6 +1119,10 @@ fn axis_item_cache(
                 } else {
                     total_prefix(label).map_or(UNKNOWN_ITEM, |prefix| member_index(list.unwrap_or(&[]), Some(prefix)))
                 }
+            } else if label.is_none() {
+                // A data leaf whose cell is empty (not an omitted subtotal field or Outline
+                // ancestor, handled above) selects the field's declared blank shared item.
+                typed_member_index(list.unwrap_or(&[]), &ModelPivotScalar::Blank)
             } else {
                 member_index(list.unwrap_or(&[]), label)
             };
@@ -1241,6 +1245,8 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
     let is_generated_subtotal = |label: &str| -> bool {
         total_prefix(label).is_some_and(|prefix| spec.row_members.iter().flatten().any(|member| member.label().eq_ignore_ascii_case(prefix)))
     };
+    let columns_only =
+        row_x.is_empty() && report.rows.is_empty() && report.columns.is_empty() && report.header_row.is_none() && report.data_start.is_none();
     let data_start = report.data_start.unwrap_or_else(|| {
         if !report.rows.is_empty() {
             return report
@@ -1248,6 +1254,9 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
                 .iter()
                 .position(|row| !matches!(row.kind, ModelPivotRowKind::Header | ModelPivotRowKind::Page))
                 .unwrap_or(default_data_row.min(report.cells.len()));
+        }
+        if columns_only {
+            return usize::from(!report.cells.is_empty());
         }
         report
             .cells
@@ -1268,7 +1277,7 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
             })
             .unwrap_or(default_data_row.min(report.cells.len()))
     });
-    let header_row = report.header_row.unwrap_or(data_start.saturating_sub(1));
+    let header_row = report.header_row.unwrap_or(if columns_only { 0 } else { data_start.saturating_sub(1) });
     let data_col = report.data_col.unwrap_or(match spec.layout {
         ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
         _ => spec.row_fields.len(),

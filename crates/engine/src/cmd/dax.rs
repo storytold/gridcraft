@@ -1325,59 +1325,39 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     }))
 }
 
-/// Rounds `decimal * 10_000` to the nearest Currency unit using the exact binary value, avoiding
-/// the `f64` multiplication rounding that collapses adjacent large Decimal values.
-fn rounded_currency_units(decimal: f64) -> Option<i128> {
-    if !decimal.is_finite() || decimal == 0.0 {
-        return Some(0);
-    }
-    let abs = decimal.abs();
-    if abs >= 1.0e16 {
-        return None;
-    }
-    let bits = abs.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & ((1u64 << 52) - 1);
-    let (mantissa, power) = if exponent == 0 { (fraction, 1 - 1023 - 52) } else { (fraction | (1u64 << 52), exponent - 1023 - 52) };
-    let numerator = u128::from(mantissa) * 10_000;
-    let magnitude = if power >= 0 {
-        let shift = u32::try_from(power).ok()?;
-        if shift >= 128 {
-            return None;
-        }
-        numerator.checked_shl(shift)?
-    } else {
-        let shift = u32::try_from(-power).ok().unwrap_or(128);
-        if shift >= 128 {
-            0
-        } else {
-            let denominator = 1u128 << shift;
-            let quotient = numerator >> shift;
-            let remainder = numerator & (denominator - 1);
-            quotient + u128::from(remainder >= (denominator >> 1))
-        }
-    };
-    let magnitude = i128::try_from(magnitude).ok()?;
-    Some(if decimal.is_sign_negative() { -magnitude } else { magnitude })
-}
-
 /// Compares a Currency amount's exact integer units (`1/10000`) with a Decimal value without
-/// first multiplying the Decimal in `f64`.
+/// rounding the Decimal to Currency units.
 fn currency_decimal_cmp(currency: i64, decimal: f64) -> Ordering {
-    if decimal.is_nan() {
-        return Ordering::Less;
-    }
-    if decimal == f64::INFINITY {
+    if decimal.is_nan() || decimal == f64::INFINITY {
         return Ordering::Less;
     }
     if decimal == f64::NEG_INFINITY {
         return Ordering::Greater;
     }
-    match rounded_currency_units(decimal) {
-        Some(units) => i128::from(currency).cmp(&units),
-        None if decimal.is_sign_negative() => Ordering::Greater,
-        None => Ordering::Less,
+    if decimal == 0.0 {
+        return currency.cmp(&0);
     }
+    let decimal_negative = decimal.is_sign_negative();
+    if currency == 0 {
+        return if decimal_negative { Ordering::Greater } else { Ordering::Less };
+    }
+    if currency.is_negative() != decimal_negative {
+        return if currency.is_negative() { Ordering::Less } else { Ordering::Greater };
+    }
+    let left = u128::from(currency.unsigned_abs());
+    let bits = decimal.abs().to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    let (mantissa, power) = if exponent == 0 { (fraction, 1 - 1023 - 52) } else { (fraction | (1u64 << 52), exponent - 1023 - 52) };
+    let right = u128::from(mantissa) * 10_000;
+    let magnitude = if power >= 0 {
+        let shift = power as u32;
+        if shift >= 128 || right > (u128::MAX >> shift) { Ordering::Less } else { left.cmp(&(right << shift)) }
+    } else {
+        let shift = (-power) as u32;
+        if shift >= 128 || left > (u128::MAX >> shift) { Ordering::Greater } else { (left << shift).cmp(&right) }
+    };
+    if currency.is_negative() { magnitude.reverse() } else { magnitude }
 }
 
 /// Compares an exact Currency amount with an Integer using scaled integer arithmetic.
@@ -3005,15 +2985,22 @@ mod tests {
 
     #[test]
     fn mixed_currency_and_decimal_view_sort_uses_exact_currency_order() {
+        let one = Scalar::Currency(10_000);
+        let first = Scalar::Decimal(1.00001);
+        let second = Scalar::Decimal(1.00002);
+        assert_eq!(view_sort_cmp(&one, &first), std::cmp::Ordering::Less);
+        assert_eq!(view_sort_cmp(&first, &second), std::cmp::Ordering::Less);
+        assert_eq!(view_sort_cmp(&one, &second), std::cmp::Ordering::Less);
         let a = Scalar::Currency(9_007_199_254_740_992);
         let b = Scalar::Currency(9_007_199_254_740_993);
         let d = Scalar::Decimal(900_719_925_474.099_2);
         assert_eq!(view_sort_cmp(&a, &b), std::cmp::Ordering::Less);
-        assert_eq!(view_sort_cmp(&a, &d), std::cmp::Ordering::Equal);
-        assert_eq!(view_sort_cmp(&b, &d), std::cmp::Ordering::Greater);
+        assert_eq!(view_sort_cmp(&a, &d), std::cmp::Ordering::Less);
+        assert_eq!(view_sort_cmp(&d, &b), std::cmp::Ordering::Less);
         let mut values = vec![b, d, a];
         values.sort_by(view_sort_cmp);
-        assert_eq!(view_sort_cmp(&values[0], &values[1]), std::cmp::Ordering::Equal);
+        assert_eq!(view_sort_cmp(&values[0], &values[1]), std::cmp::Ordering::Less);
+        assert!(matches!(values[0], Scalar::Currency(9_007_199_254_740_992)), "{values:?}");
         assert!(matches!(values[2], Scalar::Currency(9_007_199_254_740_993)), "{values:?}");
 
         let low = Scalar::Decimal(1_000_000_000_000.000_1);
@@ -3021,7 +3008,7 @@ mod tests {
         let currency = Scalar::Currency(10_000_000_000_000_002);
         assert_eq!(view_sort_cmp(&low, &high), std::cmp::Ordering::Less);
         assert_eq!(view_sort_cmp(&low, &currency), std::cmp::Ordering::Less);
-        assert_eq!(view_sort_cmp(&currency, &high), std::cmp::Ordering::Equal);
+        assert_eq!(view_sort_cmp(&currency, &high), std::cmp::Ordering::Less);
         let mut values = [high, currency, low];
         values.sort_by(view_sort_cmp);
         assert!(matches!(values[0], Scalar::Decimal(_)));

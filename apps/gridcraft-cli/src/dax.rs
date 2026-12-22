@@ -145,39 +145,15 @@ fn pivot_cmd(args: &[String]) -> Result<(), String> {
 /// `]]` stays inside a column name and `''` inside a table name.
 fn split_fields(list: &str) -> Vec<String> {
     let mut fields = Vec::new();
+    let Ok(tokens) = tokenize(list) else {
+        push_field(&mut fields, list);
+        return fields;
+    };
     let mut start = 0usize;
-    let mut quoted = false;
-    let mut brackets = 0usize;
-    let mut chars = list.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        match ch {
-            '\'' if brackets == 0 => {
-                if quoted {
-                    if chars.peek().is_some_and(|(_, next)| *next == '\'') {
-                        chars.next();
-                    } else {
-                        quoted = false;
-                    }
-                } else {
-                    quoted = true;
-                }
-            }
-            // An opening `[` inside a bracketed column name is literal — the DAX lexer only ends the
-            // name at an unescaped `]`, so `Sales[A[B,C]` is one reference, not two fields.
-            '[' if !quoted && brackets == 0 => brackets += 1,
-            ']' if !quoted && brackets > 0 => {
-                if chars.peek().is_some_and(|(_, next)| *next == ']') {
-                    // An escaped `]` inside the column name, not the closing bracket.
-                    chars.next();
-                } else {
-                    brackets -= 1;
-                }
-            }
-            ',' if !quoted && brackets == 0 => {
-                push_field(&mut fields, &list[start..index]);
-                start = index + 1;
-            }
-            _ => {}
+    for token in tokens {
+        if token.kind == TokenKind::Comma {
+            push_field(&mut fields, &list[start..token.span.start]);
+            start = token.span.end;
         }
     }
     push_field(&mut fields, &list[start..]);
@@ -1480,6 +1456,14 @@ mod tests {
         let text = "a".repeat(gridcraft_dax::MAX_QUERY_LEN + 1);
         let Err(error) = parse_any(&text) else { panic!("text past the query limit is refused") };
         assert!(error.contains("query is too long"), "{error}");
+    }
+
+    #[test]
+    fn split_fields_ignores_commas_in_dax_comments() {
+        assert_eq!(
+            split_fields("Sales/* note, detail */[Region], 'Sales, EU'[Amount], Sales[Last, First]"),
+            vec!["Sales/* note, detail */[Region]", "'Sales, EU'[Amount]", "Sales[Last, First]"]
+        );
     }
 
     #[test]

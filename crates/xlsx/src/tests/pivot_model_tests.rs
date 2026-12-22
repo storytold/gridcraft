@@ -848,6 +848,42 @@ fn cells_only_tabular_prefix_blanks_are_a_subtotal_row() {
 }
 
 #[test]
+fn cells_only_tabular_blank_leaf_resolves_the_blank_shared_item() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Blank]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![vec![Value::text("Region"), Value::text("Amount")], vec![Value::Empty, Value::number(10.0)]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).expect("blank data leaf");
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("<rowItems count=\"1\">"), "{table}");
+}
+
+#[test]
+fn cells_only_columns_without_row_fields_infer_offsets() {
+    let mut spec = spec();
+    spec.row_fields.clear();
+    spec.row_members.clear();
+    spec.filters.clear();
+    spec.column_fields = vec![field("Products", "Category")];
+    spec.column_members = vec![vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())]];
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.row_subtotals = false;
+    spec.column_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![vec![Value::text("Hardware"), Value::text("Software")], vec![Value::number(10.0), Value::number(20.0)]];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).expect("columns-only report");
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("firstHeaderRow=\"0\" firstDataRow=\"1\""), "{table}");
+    assert!(table.contains("<colItems count=\"2\">"), "{table}");
+}
+
+#[test]
 fn literal_member_whitespace_is_preserved_for_exact_matching() {
     let mut spec = spec();
     spec.row_fields = vec![field("Sales", "Region")];

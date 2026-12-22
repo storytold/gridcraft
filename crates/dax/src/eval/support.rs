@@ -160,6 +160,18 @@ pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
 /// `RANK`/`ROWNUMBER`, the blank-aware window ordering) place blanks before calling. A blank
 /// that does reach this function orders as the number zero, which is DAX's default comparison
 /// and keeps the order transitive.
+fn exact_scaled(value: &Scalar) -> Option<i128> {
+    match value {
+        Scalar::Blank => Some(0),
+        Scalar::Integer(number) => i128::from(*number).checked_mul(10_000),
+        Scalar::Currency(number) => Some(i128::from(*number)),
+        Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => {
+            Some((*number as i128).checked_mul(10_000)?)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
     fn class(value: &Scalar) -> u8 {
         match value {
@@ -181,7 +193,10 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
             (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
             (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => match (exact_scaled(left), exact_scaled(right)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => number(left).total_cmp(&number(right)),
+            },
         },
         ordering => ordering,
     }
@@ -663,6 +678,21 @@ impl Drop for SubtotalGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn total_order_is_transitive_across_mixed_numeric_variants() {
+        let a = Scalar::Integer(9_007_199_254_740_992);
+        let b = Scalar::Integer(9_007_199_254_740_993);
+        let d = Scalar::Decimal(9_007_199_254_740_992.0);
+        assert_eq!(total_order(&a, &d), Ordering::Equal);
+        assert_eq!(total_order(&a, &b), Ordering::Less);
+        assert_eq!(total_order(&d, &b), Ordering::Less);
+        assert_eq!(total_order(&b, &d), Ordering::Greater);
+        assert_eq!(total_order(&a, &a), Ordering::Equal);
+        let c1 = Scalar::Currency(9_007_199_254_740_992);
+        let c2 = Scalar::Currency(9_007_199_254_740_993);
+        assert_eq!(total_order(&c1, &c2), Ordering::Less);
+    }
 
     #[test]
     fn serials_round_trip_through_chrono() {
