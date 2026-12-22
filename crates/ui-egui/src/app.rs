@@ -52,6 +52,7 @@ impl SheetApp {
             collab_highlights: Vec::new(),
             collab_recovery_at: 0.0,
             collab_invites: Default::default(),
+            pending_plugin_follow: None,
             collab_flash: None,
             collab_moved: HashMap::new(),
             chat: Default::default(),

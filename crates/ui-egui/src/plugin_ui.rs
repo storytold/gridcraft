@@ -129,8 +129,9 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             app.pending_doc_label = Some((o.path.clone(), label.clone()));
         }
         if !app.open_path(&o.path) {
-            // A failed open or a pending password dialog leaves the old workbook active; the
-            // response's room and dialog actions must not run against it.
+            // A pending password dialog (or a failed open) leaves the old workbook active.
+            // Keep the rest of the response; `after_open` replays it only after success.
+            app.pending_plugin_follow = Some((plugin.to_string(), r.clone()));
             return;
         }
         // The label shows where the app shows the document's location (the status bar). GridCraft

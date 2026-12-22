@@ -306,6 +306,9 @@ pub struct SheetApp {
     /// Invitation links by (transport, room), so re-entering a room through another transport
     /// never offers the previous session's link.
     pub collab_invites: std::collections::HashMap<(String, String), String>,
+    /// A plugin response whose `open` is waiting for a password; its other actions replay after
+    /// the workbook opens.
+    pub pending_plugin_follow: Option<(String, Json)>,
     /// A person's selection flashing after a click on their circle in the title bar.
     pub collab_flash: Option<collab_ui::Flash>,
     /// When each person in the live session last moved their selection (awareness client id →
