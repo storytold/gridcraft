@@ -522,15 +522,17 @@ fn estimated_nodes(spec: &ModelPivotSpec) -> (usize, usize) {
         }
     }
     let cache_items = fields.iter().filter(|field| !field.measure).fold(0usize, |sum, field| sum.saturating_add(field.items.len()));
-    let tuples = |members: &[Vec<ModelPivotScalar>], count: usize| -> usize {
+    let tuples = |members: &[Vec<ModelPivotScalar>], count: usize, values: usize| -> usize {
         let lists: Vec<usize> = members.iter().take(count).map(Vec::len).collect();
         if lists.is_empty() || lists.contains(&0) {
             return 0;
         }
         let tuples = lists.iter().fold(1usize, |acc, length| acc.saturating_mul(*length));
-        if tuples > MAX_ITEMS { 0 } else { tuples.saturating_mul(count.saturating_add(1)) }
+        if tuples > MAX_ITEMS { 0 } else { tuples.saturating_mul(values.max(1)).saturating_mul(count.saturating_add(1)) }
     };
-    let table_tuples = tuples(&spec.row_members, spec.row_fields.len()).saturating_add(tuples(&spec.column_members, spec.column_fields.len()));
+    let column_values = if spec.values.len() > 1 { spec.values.len() } else { 1 };
+    let table_tuples =
+        tuples(&spec.row_members, spec.row_fields.len(), 1).saturating_add(tuples(&spec.column_members, spec.column_fields.len(), column_values));
     let structural = fields.len().saturating_add(hierarchies.len()).saturating_mul(8);
     let axis_structural = spec.row_fields.len().saturating_add(spec.column_fields.len()).saturating_add(spec.filters.len()).saturating_mul(8);
     let values_structural = spec.values.len().saturating_mul(4).saturating_add(64);
@@ -1041,16 +1043,17 @@ fn build_table_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], anchor: Cell
                 rest /= count;
             }
             for value in 0..values.max(1) {
-                out.push_str("<i>");
+                if values > 1 {
+                    let _ = write!(out, "<i i=\"{value}\">");
+                } else {
+                    out.push_str("<i>");
+                }
                 for x in &index {
                     if *x == 0 {
                         out.push_str("<x/>");
                     } else {
                         let _ = write!(out, "<x v=\"{x}\"/>");
                     }
-                }
-                if values > 1 {
-                    let _ = write!(out, "<x i=\"{value}\"/>");
                 }
                 out.push_str("</i>");
             }

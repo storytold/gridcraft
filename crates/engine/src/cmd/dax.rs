@@ -875,7 +875,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // file picker (wasm has no filesystem).
     let text = if let Some(json) = p.get("json").and_then(Json::as_str) {
         json.to_string()
-    } else if let Some(model) = p.get("model") {
+    } else if let Some(model) = p.get("model").filter(|value| !value.is_null()) {
         serde_json::to_string(model).map_err(|error| EngineError::Other(format!("invalid model JSON: {error}")))?
     } else if let Some(path) = p.get("path").and_then(Json::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
