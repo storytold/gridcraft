@@ -198,6 +198,14 @@ running it: Run executes the draft, not the recording. A draft that came from a 
 select the recording. Closing the pane does not discard the draft. The recording itself is already
 in the list.
 
+The journal keeps at most 10,000 entries and 64 MiB; a longer recording loses its earliest
+actions. Stop reports the count in `dropped` and the pane includes it in the saved-recording
+status, so stop and save long recordings in parts.
+
+A recorded sheet insertion carries the position (`home.insertSheet` with `position`); ExcelScript's
+`workbook.addWorksheet(name)` takes no position, so a script that must run in Excel can move the
+sheet after adding it. This recording preserves the position for GridCraft replay.
+
 Anything else becomes a comment naming the command and why it was skipped (including a command
 that used the active selection without naming a range). A command targeting a sheet records the
 sheet's name. The generated file is a valid `main(workbook)` Office Script and loads into the

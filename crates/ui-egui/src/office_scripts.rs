@@ -169,12 +169,14 @@ pub fn toggle_recording(app: &mut SheetApp) {
                 refresh(app);
                 let steps = result.get("steps").and_then(Json::as_u64).unwrap_or(0);
                 let skipped = result.get("skipped").and_then(Json::as_array).map_or(0, Vec::len);
+                let dropped = result.get("dropped").and_then(Json::as_u64).unwrap_or(0);
                 // A dirty draft is the person's work: the recording is saved and listed, but the
                 // editor keeps what it had instead of being overwritten by the recorded code.
                 let saved = result.get("name").and_then(Json::as_str).unwrap_or("the new script");
                 if app.office_scripts.dirty {
-                    app.office_scripts.status =
-                        Some(Status::ok(format!("Recorded {steps} steps into `{saved}`; {skipped} skipped. The draft is unsaved.")));
+                    app.office_scripts.status = Some(Status::ok(format!(
+                        "Recorded {steps} steps into `{saved}`; {skipped} skipped; {dropped} lost to journal limits. The draft is unsaved."
+                    )));
                     return;
                 }
                 let loaded = if let Some(id) = result.get("id").and_then(Json::as_str) {
@@ -196,8 +198,11 @@ pub fn toggle_recording(app: &mut SheetApp) {
                     app.office_scripts.selected_modified = result.get("revision").and_then(Json::as_u64);
                     app.office_scripts.name = saved.to_string();
                 }
-                app.office_scripts.status =
-                    Some(Status::ok(format!("Recorded {steps} steps into `{saved}`; {skipped} skipped (see the comments in the script).")));
+                app.office_scripts.status = Some(Status::ok(if dropped == 0 {
+                    format!("Recorded {steps} steps into `{saved}`; {skipped} skipped (see the comments in the script).")
+                } else {
+                    format!("Recorded {steps} steps into `{saved}`; {skipped} skipped; {dropped} earliest actions were lost to journal limits.")
+                }));
             } else {
                 app.office_scripts.status = Some(Status::ok("Recording stopped."));
             }
