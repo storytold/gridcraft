@@ -3388,6 +3388,24 @@ fn a_table_without_rows_keeps_a_blank_one() {
     }
 }
 
+/// Cells that are deleted along with all rows of a table make room for all of the cells below them.
+#[test]
+fn cells_deleted_beside_a_table_leave_no_blank_row() {
+    let mut s = s();
+    for (id, p) in [
+        ("range.setValues", json!({"range": "A1", "values": [["Item", "Qty"], ["a", 1], ["b", 2], ["c", 3]]})),
+        ("insert.table", json!({"range": "A1:B4", "name": "T"})),
+        ("range.setValues", json!({"range": "D1", "values": [["Item", "Qty"], ["a", 1], ["b", 2], ["c", 3], ["d", 4]]})),
+        ("insert.table", json!({"range": "D1:E5", "name": "Longer"})),
+        ("cell.set", json!({"cell": "C5", "input": "below"})),
+        ("home.deleteCells", json!({"range": "A2:E4", "shift": "up"})),
+    ] {
+        s.execute(id, p).unwrap();
+    }
+    assert_eq!([v(&s, "C2"), v(&s, "D2")], ["below", "d"].map(Value::from));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[1].range.a1(), "D1:E2");
+}
+
 #[test]
 fn structured_refs_to_columns_with_edge_spaces() {
     let mut s = s();

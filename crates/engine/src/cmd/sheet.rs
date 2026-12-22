@@ -630,8 +630,12 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
         check_table_shift(sh, &e)?;
     }
     let left = shift == "left";
-    // As with whole rows, a table whose rows are all deleted keeps a blank one.
-    let empties = |sh: &Sheet| retained_table_body_rows(sh, &[(r.start.row, r.height())]).iter().any(|row| r.contains_range(row));
+    // As with whole rows, a table whose rows are all deleted keeps a blank one. Not when other cells
+    // are deleted along: those move up all the way.
+    let empties = |sh: &Sheet| {
+        let rows = retained_table_body_rows(sh, &[(r.start.row, r.height())]);
+        rows.iter().filter(|row| r.contains_range(row)).map(RangeRef::width).sum::<u32>() == r.width()
+    };
     let keeps_row = !left && s.doc()?.wb.sheet(sheet).is_some_and(empties);
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
