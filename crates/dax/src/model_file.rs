@@ -46,7 +46,7 @@ mod vertipaq;
 pub mod xpress8;
 
 pub use model_data::{ModelColumnData, ModelData, ModelRelationship, ModelTableData, RelationshipMultiplicity};
-pub use model_io::{ModelColumnMetrics, column_metrics, file_contents, read_model, write_model};
+pub use model_io::{ModelColumnMetrics, column_metrics, file_contents, file_stored_contents, read_model, write_model};
 
 /// Page size of the Spreadsheet Data Model container.
 pub const PAGE_SIZE: usize = 4096;
@@ -589,12 +589,12 @@ impl<'a> Container<'a> {
             }
         }
         if !self.header.apply_compression {
-            return Ok(body.to_vec());
+            return raw_file_content(body, MAX_FILE_CONTENT);
         }
         // The partitions document and the backup log are stored as UTF-16 XML with a BOM rather
-        // than in xpress8 chunks.
+        // than in xpress8 chunks; the size limit still applies.
         if body.starts_with(&[0xFF, 0xFE]) {
-            return Ok(body.to_vec());
+            return raw_file_content(body, MAX_FILE_CONTENT);
         }
         if body.is_empty() {
             return Ok(Vec::new());
@@ -608,9 +608,11 @@ impl<'a> Container<'a> {
     /// names such as `MdxScript.1.scr.xml`. If the log cannot be read, the files are scanned for
     /// an XML document containing `<MdxScript>`.
     fn measure_script_index(&self) -> Result<Option<usize>> {
-        if let Some(index) = self.script_from_log_entries() {
-            return Ok(Some(index));
-        }
+        let mapped_error = match self.script_from_log_entries() {
+            Ok(Some(index)) => return Ok(Some(index)),
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
         for (index, entry) in self.entries.iter().enumerate() {
             if let Ok(content) = self.decode_entry(entry) {
                 // The scan must match an actual `MdxScript` element, not the name prefix: an
@@ -625,6 +627,9 @@ impl<'a> Container<'a> {
                 }
             }
         }
+        if let Some(error) = mapped_error {
+            return Err(error);
+        }
         Ok(None)
     }
 
@@ -632,15 +637,17 @@ impl<'a> Container<'a> {
     ///
     /// Separate from [`Self::measure_script_index`] so the writer can tell a script the log
     /// selected (whose `Size` it must update) from one found by scanning the entries.
-    fn script_from_log_entries(&self) -> Option<usize> {
-        let log_index = self.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG"))?;
-        let log_content = self.decode_entry(self.entries.get(log_index)?).ok()?;
-        let text = log_text(&log_content).ok()?;
-        let root = parse_xml(&text).ok()?;
+    fn script_from_log_entries(&self) -> Result<Option<usize>> {
+        let Some(log_index) = self.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG")) else { return Ok(None) };
+        let Some(log_entry) = self.entries.get(log_index) else { return Ok(None) };
+        let Ok(log_content) = self.decode_entry(log_entry) else { return Ok(None) };
+        let Some(text) = log_text(&log_content).ok() else { return Ok(None) };
+        let Some(root) = parse_xml(&text).ok() else { return Ok(None) };
         self.script_from_log(&root)
     }
 
-    fn script_from_log(&self, root: &XmlNode) -> Option<usize> {
+    fn script_from_log(&self, root: &XmlNode) -> Result<Option<usize>> {
+        let mut first_error: Option<ModelFileError> = None;
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             if node.local_name() == "BackupFile" {
@@ -652,21 +659,41 @@ impl<'a> Container<'a> {
                 {
                     // The name alone is not enough: a later `MdxScript-notes.xml` entry would
                     // otherwise win, report no measures, and prevent the real script (and the
-                    // exact-element scan below) from being used.
-                    let is_script = self
-                        .entries
-                        .get(index)
-                        .and_then(|entry| self.decode_entry(entry).ok())
-                        .is_some_and(|content| parse_xml(&content_text(&content)).is_ok_and(|root| root.find_descendant("MdxScript").is_some()));
-                    if is_script {
-                        return Some(index);
+                    // exact-element scan below) from being used. A decoding or XML error on a
+                    // mapped script is retained when no valid script wins the scan.
+                    let Some(entry) = self.entries.get(index) else { continue };
+                    match self.decode_entry(entry) {
+                        Ok(content) => match parse_xml(&content_text(&content)) {
+                            Ok(root) if root.find_descendant("MdxScript").is_some() => return Ok(Some(index)),
+                            Ok(_) => {}
+                            Err(error) => {
+                                if first_error.is_none() {
+                                    first_error = Some(error);
+                                }
+                            }
+                        },
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
+                        }
                     }
                 }
             }
             stack.extend(node.children.iter());
         }
-        None
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
+}
+
+fn raw_file_content(body: &[u8], limit: usize) -> Result<Vec<u8>> {
+    if body.len() > limit {
+        return Err(ModelFileError::TooLarge);
+    }
+    Ok(body.to_vec())
 }
 
 /// Decodes one file body made of `u16 uncompressed_len, u16 compressed_len, body` chunks.
@@ -1642,7 +1669,7 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
             // The log selected this script, so its entry must have been updated: a stream whose
             // log still holds the old size makes `read_measures` disagree with the script it
             // contains.
-            None if container.script_from_log_entries() == Some(script_index) => {
+            None if matches!(container.script_from_log_entries(), Ok(Some(index)) if index == script_index) => {
                 return Err(ModelFileError::Corrupt("the backup log's script entry was not updated".into()));
             }
             None => {}
@@ -1659,6 +1686,12 @@ mod tests {
     fn abc_stream() -> Vec<u8> {
         // [MS-XCA] section "LZ77": 300 bytes of "abc" compressed with Plain LZ77.
         vec![0xff, 0xff, 0xff, 0x1f, 0x61, 0x62, 0x63, 0x17, 0x00, 0x0f, 0xff, 0x26, 0x01]
+    }
+
+    #[test]
+    fn raw_file_content_applies_the_file_limit() {
+        assert_eq!(raw_file_content(b"abcd", 4).expect("at limit"), b"abcd");
+        assert!(matches!(raw_file_content(b"abcde", 4), Err(ModelFileError::TooLarge)));
     }
 
     #[test]
@@ -1930,6 +1963,27 @@ mod tests {
         // The log's names point at documents without `<MdxScript>`; the exact-element scan must
         // still find the real script instead of returning an empty measure list.
         assert_eq!(read_measures(&container)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_corrupt_mapped_script_reports_its_error_instead_of_reading_empty() -> Result<()> {
+        let log_xml = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath></BackupFile></BackupLog>";
+        let mut log = vec![0xFF, 0xFE];
+        log.extend_from_slice(&encode_utf16(log_xml));
+        let crc = crc32(&log);
+        log.extend_from_slice(&crc.to_le_bytes());
+        let script = encode_file(b"<Load><MdxScript>", true, true)?;
+        let entries = vec![entry("LOG"), entry("SCRIPT")];
+        let blobs = vec![log, script];
+        let mut offsets = Vec::with_capacity(blobs.len());
+        let mut cursor = PAGE_SIZE;
+        for blob in &blobs {
+            offsets.push(cursor);
+            cursor += blob.len();
+        }
+        let container = assembled_container(&synthetic_header(2), &entries, &blobs, &offsets)?;
+        assert!(read_measures(&container).is_err(), "a mapped script that fails XML parsing must not read as an empty measure list");
         Ok(())
     }
 

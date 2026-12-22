@@ -899,6 +899,18 @@ pub fn file_contents(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(result)
 }
 
+/// Returns every embedded file's logical name and raw stored entry bytes (including chunk
+/// framing, compression and CRC trailers), in container order.
+pub fn file_stored_contents(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let base = Base::load(data)?;
+    let mut result = Vec::with_capacity(base.entries.len());
+    for (index, entry) in base.entries.iter().enumerate() {
+        let stored = base.container.entries.get(index).ok_or_else(|| ModelFileError::Corrupt("file index".into()))?;
+        result.push((entry.logical.clone(), base.container.entry_bytes(stored)?.to_vec()));
+    }
+    Ok(result)
+}
+
 /// Rewrites the data model described by `model` on top of the `base` container.
 pub fn write_model(base: &[u8], model: &ModelData) -> Result<Vec<u8>> {
     let loaded = Base::load(base)?;
@@ -1846,6 +1858,7 @@ fn apply_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pl
     for (index, entry) in base.container.entries.iter().enumerate() {
         match changes.get(&index) {
             Some(content) => {
+                check_logical_file_size(content.len())?;
                 let compressed = header.apply_compression && Some(index) != base.log_index;
                 blobs.push(super::encode_file(content, compressed, header.error_code)?);
             }
@@ -1853,6 +1866,13 @@ fn apply_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pl
         }
     }
     super::rebuild(header, &base.container.entries, &blobs)
+}
+
+fn check_logical_file_size(len: usize) -> Result<()> {
+    if len > super::MAX_FILE_CONTENT {
+        return Err(ModelFileError::TooLarge);
+    }
+    Ok(())
 }
 
 fn update_log_sizes(content: &[u8], sizes: &BTreeMap<String, usize>) -> Result<Vec<u8>> {
@@ -1949,6 +1969,8 @@ mod tests {
 
     #[test]
     fn model_io_helpers_handle_non_ascii_and_integer_limits() {
+        assert!(matches!(check_logical_file_size(super::super::MAX_FILE_CONTENT + 1), Err(ModelFileError::TooLarge)));
+        check_logical_file_size(super::super::MAX_FILE_CONTENT).expect("at limit");
         let mut budget = super::super::MAX_FILE_CONTENT - 3;
         charge_materialized_string(&mut budget, 3).expect("within budget");
         assert!(matches!(charge_materialized_string(&mut budget, 1), Err(ModelFileError::TooLarge)));

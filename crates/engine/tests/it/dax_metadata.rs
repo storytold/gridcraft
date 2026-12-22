@@ -109,6 +109,35 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
 }
 
 #[test]
+fn implicit_measures_disambiguate_by_table_and_keep_explicit_precedence() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]},
+                {"name":"Costs","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[20]]}
+            ],
+            "relationships": [],
+            "measures": [{"name":"Explicit","formula":"42","table":"Sales"}]
+        }"#}),
+    )
+    .expect("load");
+    s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+    let sales = s.execute("dataModel.evaluate", json!({"measure": "Sales[Sum of Amount]"})).expect("qualified Sales implicit");
+    assert_eq!(sales["value"].as_f64(), Some(10.0));
+    assert_eq!(sales["implicit"], json!(true));
+    let costs = s.execute("dataModel.evaluate", json!({"measure": "'Costs'[Sum of Amount]"})).expect("quoted qualified Costs implicit");
+    assert_eq!(costs["value"].as_f64(), Some(20.0));
+    assert_eq!(costs["formula"], json!("SUM(Costs[Amount])"));
+    let error = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect_err("ambiguous implicit caption");
+    assert!(error.to_string().contains("ambiguous"), "{error}");
+    let explicit = s.execute("dataModel.evaluate", json!({"measure": "Explicit"})).expect("explicit measure");
+    assert_eq!(explicit["value"].as_f64(), Some(42.0));
+    assert!(explicit.get("implicit").is_none());
+}
+
+#[test]
 fn show_hidden_and_hide_a_column() {
     let mut s = load();
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Region"})).expect("hide");

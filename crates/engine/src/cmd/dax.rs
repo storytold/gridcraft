@@ -692,6 +692,47 @@ fn default_summarize(column: &gridcraft_dax::ModelColumn, metadata: Option<&Colu
     }
 }
 
+fn split_qualified_implicit_measure(measure: &str) -> Option<(String, String)> {
+    let measure = measure.trim();
+    if let Some(rest) = measure.strip_prefix('\'') {
+        let mut table = String::new();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((index, ch)) = chars.next() {
+            if ch == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                    table.push('\'');
+                    continue;
+                }
+                let after = rest.get(index + 1..)?;
+                let caption = after.strip_prefix('[')?.strip_suffix(']')?;
+                return Some((table, caption.replace("]]", "]")));
+            }
+            table.push(ch);
+        }
+        return None;
+    }
+    let open = measure.find('[')?;
+    let table = measure[..open].trim_end();
+    let caption = measure.get(open + 1..)?.strip_suffix(']')?;
+    (!table.is_empty()).then(|| (table.to_string(), caption.replace("]]", "]")))
+}
+
+fn select_implicit_measure(entries: &[ImplicitMeasure], requested: &str) -> Result<Option<ImplicitMeasure>> {
+    let requested = requested.trim();
+    if let Some((table, caption)) = split_qualified_implicit_measure(requested) {
+        return Ok(entries.iter().find(|entry| entry.table.eq_ignore_ascii_case(&table) && entry.name.eq_ignore_ascii_case(&caption)).cloned());
+    }
+    let matches: Vec<&ImplicitMeasure> = entries.iter().filter(|entry| entry.name.eq_ignore_ascii_case(requested)).collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [single] => Ok(Some((*single).clone())),
+        [first, ..] => {
+            Err(EngineError::Other(format!("implicit measure `{requested}` is ambiguous; qualify it as `{}[{}]`", first.table, first.name)))
+        }
+    }
+}
+
 /// Every implicit measure the model exposes: one per visible column with a summarization other
 /// than `None`.
 fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<ImplicitMeasure> {
@@ -853,19 +894,20 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
             }));
         }
         // Implicit measures are not stored, so an explicit measure of the same name always wins.
-        if s.dax_view.show_implicit_measures
-            && let Some(implicit) = implicit_measure_list(model, &s.dax_metadata).into_iter().find(|entry| entry.name.eq_ignore_ascii_case(measure))
-        {
-            let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
-            let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
-            let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
-            return Ok(json!({
-                "value": value_json(&value),
-                "display": display_scalar(&value, None),
-                "implicit": true,
-                "aggregate": implicit.aggregate,
-                "formula": implicit.formula,
-            }));
+        if s.dax_view.show_implicit_measures {
+            let entries = implicit_measure_list(model, &s.dax_metadata);
+            if let Some(implicit) = select_implicit_measure(&entries, measure)? {
+                let expr = parse_expression(&implicit.formula).map_err(|error| EngineError::Other(error.to_string()))?;
+                let bound = Binder::new(model).bind_expression(&expr).map_err(|error| EngineError::Other(error.to_string()))?;
+                let value = evaluator.evaluate(&bound).map_err(|error| EngineError::Other(error.to_string()))?;
+                return Ok(json!({
+                    "value": value_json(&value),
+                    "display": display_scalar(&value, None),
+                    "implicit": true,
+                    "aggregate": implicit.aggregate,
+                    "formula": implicit.formula,
+                }));
+            }
         }
         return Err(EngineError::Other(format!("unknown measure `{measure}`")));
     }
@@ -1382,6 +1424,9 @@ fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
+            if key.to_number().is_some_and(f64::is_nan) {
+                continue;
+            }
             map.insert(relationship_key_of_value(key), value.clone());
         }
     }
@@ -2904,6 +2949,26 @@ mod tests {
             "Sales[Amount] is a real column, not a reference to the measure named Amount"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn related_sort_keeps_nan_keys_unmatched() {
+        let mut s = Session::new();
+        s.execute(
+            "dataModel.load",
+            json!({"json": r#"{
+                "tables": [
+                    {"name":"A","columns":[{"name":"Key"}],"rows":[[{"$decimal":"NaN"}],[1]]},
+                    {"name":"B","columns":[{"name":"Key"},{"name":"Rank"}],"rows":[[{"$decimal":"NaN"},20],[1,10]]}
+                ],
+                "relationships": [{"from_table":"A","from_column":"Key","to_table":"B","to_column":"Key"}],
+                "measures": []
+            }"#}),
+        )
+        .expect("load");
+        s.execute("dataModel.sortByColumn", json!({"table":"A","by_table":"B","by_column":"Rank","descending":false})).expect("related sort");
+        let view = s.execute("dataModel.view", json!({"table":"A"})).expect("related view");
+        assert_eq!(view["row_numbers"], json!([0, 1]), "the NaN key stays unmatched instead of joining B's NaN row");
     }
 
     #[test]

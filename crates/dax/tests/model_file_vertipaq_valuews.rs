@@ -9,7 +9,8 @@
 //! tests; without it they are skipped so the suite stays machine independent.
 
 use gridcraft_dax::model_file::{
-    ModelColumnData, ModelData, ModelMeasure, column_metrics, file_contents, read_measures, read_model, write_measures, write_model,
+    ModelColumnData, ModelData, ModelMeasure, column_metrics, file_contents, file_stored_contents, read_measures, read_model, write_measures,
+    write_model,
 };
 use gridcraft_dax::value::Scalar;
 
@@ -117,8 +118,8 @@ fn changing_a_value_to_another_existing_value_round_trips() {
 
     // The hierarchy itself did not change ids, so Excel's hash index must still be valid byte for
     // byte: this is the strictest form of the "no unnecessary churn" requirement.
-    let before_files = file_contents(&base).expect("base files");
-    let after_files = file_contents(&written).expect("written files");
+    let before_files = file_stored_contents(&base).expect("base stored files");
+    let after_files = file_stored_contents(&written).expect("written stored files");
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
         if file.starts_with(&format!("H${table_name}${column_name}")) && file.ends_with(".hidx") {
@@ -147,7 +148,8 @@ fn growing_a_value_encoded_column_rebuilds_the_coupled_structures() {
     assert_eq!(again, written, "re-writing the same model must be byte-identical");
 
     // Every column file other than the edited column keeps its exact stored bytes.
-    let before_files = file_contents(&base).expect("base files");
+    let before_files = file_stored_contents(&base).expect("base stored files");
+    let after_files_raw = file_stored_contents(&written).expect("written stored files");
     let after_files = file_contents(&written).expect("written files");
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
@@ -164,7 +166,7 @@ fn growing_a_value_encoded_column_rebuilds_the_coupled_structures() {
         let belongs_to_column =
             model.tables.iter().any(|table| table.columns.iter().any(|column| is_column_file(logical, &table.name, &column.name)));
         if !belongs_to_edited && belongs_to_column {
-            assert_eq!(stored(&after_files, logical), Some(content.as_slice()), "column file {logical} changed");
+            assert_eq!(stored(&after_files_raw, logical), Some(content.as_slice()), "column file {logical} changed");
         }
     }
     // The edited column's hash index is rebuilt and still carries the observed Excel layout.
@@ -234,8 +236,8 @@ fn a_no_op_rewrite_is_stable_and_touches_only_the_script() {
     assert_eq!(write_model(&written, &back).expect("second write"), written, "same inputs must produce byte-identical output");
 
     // No-op means no column payload, dictionary, hierarchy or hash index changes.
-    let before_files = file_contents(&base).expect("base files");
-    let after_files = file_contents(&written).expect("written files");
+    let before_files = file_stored_contents(&base).expect("base stored files");
+    let after_files = file_stored_contents(&written).expect("written stored files");
     assert_eq!(before_files.len(), after_files.len());
     for (logical, content) in &before_files {
         let file = logical.rsplit(['\\', '/']).next().unwrap_or(logical);
@@ -282,7 +284,7 @@ fn opt_in_export_single_value_for_the_excel_oracle() {
         measures.push(ModelMeasure {
             table: table_name.clone(),
             name: "ValueWS Total Amount".into(),
-            formula: format!("SUM({table_name}[{column_name}])"),
+            formula: format!("SUM('{}'[{}])", table_name.replace('\'', "''"), column_name.replace(']', "]]")),
             format: "#,##0.00".into(),
         });
         write_measures(&written, &measures).expect("write measure")
