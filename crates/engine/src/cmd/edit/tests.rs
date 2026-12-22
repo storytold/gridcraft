@@ -1211,17 +1211,31 @@ fn the_format_painter_merges_nothing_in_a_table_or_on_a_protected_sheet() {
 }
 
 #[test]
-fn the_format_painter_repeats_overlapping_merges_of_a_damaged_file_once() {
-    let mut wb = gridcraft_model::Workbook::new();
-    let merge = RangeRef::parse("A1:B1").unwrap();
-    wb.sheet_mut(0).unwrap().merges = vec![merge; 3];
-    let mut s = Session::new();
-    s.add_document(crate::DocState::new(wb, None, "Damaged".into(), crate::Trust::FromFile));
-    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
-    s.execute("edit.formatPainter", json!({})).unwrap();
-    s.execute("edit.formatPainter", json!({"apply": "D1:G1"})).unwrap();
-    let merges = &s.doc().unwrap().wb.active().unwrap().merges;
-    assert_eq!(merges.iter().filter(|m| **m != merge).map(RangeRef::a1).collect::<Vec<_>>(), ["D1:E1", "F1:G1"]);
+fn the_format_painter_adds_and_loses_no_merges_over_a_damaged_list() {
+    // A file can list merges that overlap or repeat: `source`, painted with its bold from row 1
+    // over D1:H2, leaves the merges `after` there instead of `before`.
+    let check = |source: &str, list: &[&str], before: &[&str], after: &[&str]| {
+        let mut wb = gridcraft_model::Workbook::new();
+        wb.sheet_mut(0).unwrap().merges = list.iter().chain(before).map(|m| RangeRef::parse(m).unwrap()).collect();
+        let mut s = Session::new();
+        s.add_document(crate::DocState::new(wb, None, "Damaged".into(), crate::Trust::FromFile));
+        s.execute("home.bold", json!({"range": source, "on": true})).unwrap();
+        s.doc_mut().unwrap().selection = crate::Selection::range(RangeRef::parse(source).unwrap());
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        s.execute("edit.formatPainter", json!({"apply": "D1:H2"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        let sheet = wb.active().unwrap();
+        assert!(wb.styles.get(sheet.style_id(CellRef::parse("H2").unwrap())).font.bold);
+        assert_eq!(sheet.merges.iter().map(RangeRef::a1).collect::<Vec<_>>(), [list, after].concat(), "{list:?} over {before:?}");
+    };
+    let painted = ["D1:E1", "F1:G1", "D2:E2", "F2:G2"];
+    check("A1:B1", &["A1:B1"; 3], &[], &painted);
+    // The second overlaps the first, so only the first is carried.
+    check("A1:E1", &["A1:B1", "B1:C1"], &[], &["D1:E1", "D2:E2"]);
+    // H1:H2 is met by no painted merge.
+    check("A1:B1", &["A1:B1"], &["D1:E1", "H1:H2"], &["H1:H2", "D1:E1", "F1:G1", "D2:E2", "F2:G2"]);
+    let repeated = ["D1:E1", "D1:E1", "D1:E1", "D1:E1", "D1:E1", "H1:H2"];
+    check("A1:B1", &["A1:B1"], &repeated, &repeated);
 }
 
 #[test]
