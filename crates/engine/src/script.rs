@@ -1301,6 +1301,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                     s.write_values.truncate(keep);
                     s.cell_inputs.truncate(keep);
                     s.insert_positions.truncate(keep);
+                    s.journal_docs.truncate(keep);
                 }
                 result?;
             } else {
@@ -1839,9 +1840,9 @@ mod tests {
     fn the_stacked_line_names_map_to_the_stacked_line_kind() {
         // `lineStacked100` was once spelled with an uppercase `S` in a match on the lowercased
         // name, so the arm never matched and the chart became a clustered column without an error.
-        for name in ["lineStacked100", "lineMarkersStacked100"] {
+        for (name, expect) in [("lineStacked100", ("line", "stacked100")), ("lineMarkersStacked100", ("line", "stacked100Markers"))] {
             assert!(chart_name_known(name), "{name}");
-            assert_eq!(chart_kind_from_name(name), ("line", "stacked100"), "{name}");
+            assert_eq!(chart_kind_from_name(name), expect, "{name}");
         }
         assert_eq!(chart_kind_from_name("lineStacked"), ("line", "stacked"));
     }

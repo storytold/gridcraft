@@ -250,11 +250,21 @@ pub fn run(app: &mut SheetApp) {
                 .and_then(Json::as_array)
                 .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
                 .unwrap_or_default();
+            let refusals: Vec<String> = result
+                .get("refusals")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
             let pane = &mut app.office_scripts;
             pane.calls = calls as usize;
             pane.output = output;
+            pane.output.extend(refusals.iter().map(|refusal| format!("Bridge refused: {refusal}")));
             pane.error_line = None;
-            pane.status = Some(Status::ok(format!("Ran {calls} workbook calls.")));
+            pane.status = Some(if refusals.is_empty() {
+                Status::ok(format!("Ran {calls} workbook calls."))
+            } else {
+                Status::failed(format!("Ran {calls} workbook calls; {} bridge call(s) were refused (see the log).", refusals.len()))
+            });
         }
         Err(e) => {
             let text = clean_error(&e);
