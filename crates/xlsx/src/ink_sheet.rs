@@ -134,29 +134,34 @@ pub fn fallback_key(descr: &str) -> Option<String> {
 /// Pads a fallback picture added around the trace bounds, when its stored box is exactly the
 /// trace bounds plus the brush radius on the right/bottom and cropped left/top. An unpadded or
 /// arbitrarily resized legacy picture does not match and keeps the old origin behaviour.
-fn padded_picture_pads(trace: &InkTrace, image: &Anchor) -> Option<[f32; 4]> {
-    let px_per_cm = 96.0f32 / 2.54;
+fn padded_picture_pads(trace: &InkTrace, image: &Anchor, sheet: &Sheet) -> Option<[f32; 4]> {
+    let px_per_cm = 96.0f64 / 2.54;
     let diameter = match trace.style.tool {
         InkTool::Highlighter => trace.style.height_cm,
         _ => trace.style.width_cm,
     };
-    let radius = diameter * px_per_cm / 2.0;
+    let radius = f64::from(diameter) * px_per_cm / 2.0;
     if !radius.is_finite() || radius <= 0.0 {
         return None;
     }
-    let (aw, ah) = (trace.anchor.width, trace.anchor.height);
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (0.0f32, aw, 0.0f32, ah);
+    let (aw, ah) = (f64::from(trace.anchor.width), f64::from(trace.anchor.height));
+    // An untouched legacy fallback is exactly the anchor's box; a padded picture differs even
+    // when an older save resized it, so the trace-derived pads stay independent of its dimensions.
+    if (f64::from(image.width) - aw).abs() <= 0.01 && (f64::from(image.height) - ah).abs() <= 0.01 {
+        return None;
+    }
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (0.0f64, aw, 0.0f64, ah);
     for part in trace.text.split(';') {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
         let (x, y) = part.split_once(',')?;
-        let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) else { return None };
+        let (Ok(x), Ok(y)) = (x.trim().parse::<f64>(), y.trim().parse::<f64>()) else { return None };
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        // Match the writer's 1/1000 cm quantization before measuring the extents.
+        // Match the writer's f64 1/1000 cm quantization before measuring the extents.
         let units_per_px = 1000.0 / px_per_cm;
         let x = (x * units_per_px).round() / units_per_px;
         let y = (y * units_per_px).round() / units_per_px;
@@ -169,13 +174,10 @@ fn padded_picture_pads(trace: &InkTrace, image: &Anchor) -> Option<[f32; 4]> {
     let top_extra = radius + (-min_y).max(0.0);
     let right_extra = radius + (max_x - aw).max(0.0);
     let bottom_extra = radius + (max_y - ah).max(0.0);
-    let left = image.width - aw - right_extra;
-    let top = image.height - ah - bottom_extra;
-    let eps = 0.01f32;
-    if !(0.0 - eps..=left_extra + eps).contains(&left) || !(0.0 - eps..=top_extra + eps).contains(&top) {
-        return None;
-    }
-    Some([left.max(0.0), top.max(0.0), right_extra, bottom_extra])
+    let origin_x = (sheet.col_left(trace.anchor.cell.col) + f64::from(trace.anchor.dx)).max(0.0);
+    let origin_y = (sheet.row_top(trace.anchor.cell.row) + f64::from(trace.anchor.dy)).max(0.0);
+    let pads = [left_extra.min(origin_x), top_extra.min(origin_y), right_extra, bottom_extra];
+    Some(pads.map(|p| p as f32))
 }
 
 /// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
@@ -1174,7 +1176,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 kept.push(image);
                 continue;
             };
-            let stroke_origin = match padded_picture_pads(trace, &image.anchor) {
+            let stroke_origin = match padded_picture_pads(trace, &image.anchor, sheet) {
                 Some(pads) => unpad_anchor(sheet, &image.anchor, pads),
                 None => image.anchor,
             };
