@@ -238,6 +238,18 @@ fn a_removed_texture_is_charged_to_the_undo_budget() {
 }
 
 #[test]
+fn removing_an_empty_texture_id_keeps_an_effect_only_pen() {
+    let mut s = s();
+    s.execute("draw.pen", json!({"effect": "galaxy"})).unwrap();
+    let removed = s.execute("draw.textureRemove", json!({"id": ""})).unwrap();
+    assert_eq!(removed["removed"], false);
+    s.execute("draw.stroke", json!({"points": [[0, 0], [20, 20]]})).unwrap();
+    let d = s.doc().unwrap();
+    let shape = d.wb.sheets[0].shapes.last().expect("the stroke was committed");
+    assert_eq!(shape.ink.as_ref().and_then(|ink| ink.effect), Some(gridcraft_model::InkEffect::Galaxy));
+}
+
+#[test]
 fn removing_a_missing_texture_still_clears_a_stale_pen() {
     let mut s = s();
     let bytes = png(4, 4);

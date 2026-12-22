@@ -776,6 +776,9 @@ fn clear_session_texture(s: &mut Session, id: &str) {
 /// so reselect the texture after undoing a removal.
 fn texture_remove(s: &mut Session, p: &Json) -> Result<Json> {
     let id = text(p, "id", "draw.textureRemove")?.ok_or_else(|| bad("draw.textureRemove", "missing `id`"))?.to_string();
+    if id.is_empty() {
+        return Ok(json!({"removed": false}));
+    }
     let d = s.doc()?;
     if d.wb.ink_texture(&id).is_none() {
         clear_session_texture(s, &id);
