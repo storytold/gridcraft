@@ -2801,6 +2801,37 @@ fn shape_set3d_keeps_an_untouched_imported_z() {
 }
 
 #[test]
+fn disabling_3d_clears_a_generated_outline_but_keeps_a_users() {
+    let mut sess = s();
+    sess.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = sess.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut sess.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().shapes[0].format;
+        f.three_d = Some(Default::default());
+        f.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5));
+        f.generated_outline = true;
+    }
+    sess.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "the outline the writer generated for 3-D goes with the 3-D");
+    assert!(!f.generated_outline);
+
+    let mut s2 = s();
+    s2.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s2.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s2.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().shapes[0].format;
+        f.three_d = Some(Default::default());
+        f.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5));
+    }
+    s2.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &s2.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert!(f.text_outline.is_some(), "a user's own outline survives disabling 3-D");
+}
+
+#[test]
 fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
     let mut s = s();
     s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();

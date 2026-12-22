@@ -1353,6 +1353,10 @@ pub struct ShapeFormat {
     pub text_color: Option<Color>,
     /// Text outline (`a:rPr/a:ln`): colour and width in points.
     pub text_outline: Option<(Color, f32)>,
+    /// `text_outline` is the navy outline the writer generates for 3-D WordArt, not a user's
+    /// setting: disabling 3-D clears it (save/reopen restores the flag from that exact value).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_outline: bool,
     /// Text drop shadow colour (`a:rPr/a:effectLst/a:outerShdw`); `None` is no shadow.
     pub text_shadow: Option<Color>,
     /// `None`: the shape's default (left for text boxes, centred for other shapes).

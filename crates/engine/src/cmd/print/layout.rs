@@ -278,7 +278,12 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let outline = fm.text_outline.or_else(|| {
                 (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
             });
-            let outline_half = outline.map_or(0.0, |(_, w)| f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k_min);
+            let hollow = s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && outline.is_some();
+            // Offset copies of a non-hollow outline reach by the half-width (clamped in points);
+            // a hollow 3-D WordArt strokes the letters, reaching half its clamped width.
+            let outline_half = outline.map_or(0.0, |(_, w)| {
+                if hollow { f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k_min } else { f64::from((w * scale / 2.0).clamp(0.25, 20.0)) / k_min }
+            });
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });

@@ -359,6 +359,11 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
+    // The writer generates this exact outline for 3-D WordArt without one; remember that so
+    // disabling 3-D removes the generated stroke but a user's own outline survives.
+    if kind == ShapeKind::WordArt && format.three_d.is_some() && format.text_outline == Some((Color::Rgb(0x1F3864), 1.5)) {
+        format.generated_outline = true;
+    }
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -547,7 +552,8 @@ fn emu(v: f32) -> i64 {
 /// A signed coordinate (the 3-D `z`): DrawingML's `ST_Coordinate` is a 64-bit integer, so only
 /// the `i64` range bounds it, not the 32-bit dimension limits.
 fn emu_signed(v: f32) -> i64 {
-    (f64::from(v) * EMU_PER_PT).round().clamp(-9.223_372_036_854_776e18, 9.223_372_036_854_776e18) as i64
+    // ST_Shape3D z bounds: -27273042329600 ..= 27273042316900 EMU.
+    (f64::from(v) * EMU_PER_PT).round().clamp(-27_273_042_329_600.0, 27_273_042_316_900.0) as i64
 }
 
 fn rotation_xml(r: &Rotation3d) -> String {
@@ -1037,7 +1043,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     }
     s.push_str("</xdr:spPr>");
     // A WordArt with no text still writes its body, which carries the WordArt marker.
-    if !sh.text.is_empty() || sh.kind == ShapeKind::WordArt {
+    if !sh.text.is_empty() || sh.kind == ShapeKind::WordArt || sh.format.no_wrap {
         let f = &sh.format;
         let wrap = if f.no_wrap { "none" } else { "square" };
         let anchor = match f.anchor {

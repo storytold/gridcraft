@@ -321,6 +321,33 @@ fn a_negative_z_coordinate_survives_a_save_and_reopen() {
     assert_eq!(back.sheet(0).unwrap().shapes[0].format.three_d.as_ref().unwrap().format.z, Some(-10.0));
 }
 
+#[test]
+fn an_empty_text_box_keeps_its_no_wrap_setting() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.kind = ShapeKind::TextBox;
+    shape.text = String::new();
+    shape.format.no_wrap = true;
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    assert!(back.sheet(0).unwrap().shapes[0].format.no_wrap, "wrap=\"none\" survives an empty body");
+}
+
+#[test]
+fn the_generated_wordart_outline_is_marked_and_clamped_z_stays_in_schema() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(Some(Shape3d { format: Sp3d { z: Some(2_147_483_648.0), ..Sp3d::default() }, ..Shape3d::default() }));
+    shape.format.text_outline = None;
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let xml = drawing_xml(&bytes);
+    assert!(xml.contains("z=\"27273042316900\""), "z clamps to the DrawingML coordinate bound: {xml}");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    let fmt = &back.sheet(0).unwrap().shapes[0].format;
+    assert_eq!(fmt.text_outline, Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
+    assert!(fmt.generated_outline, "the generated outline is marked as generated");
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;

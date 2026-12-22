@@ -672,6 +672,11 @@ fn reserved_copies(shp: &gridcraft_model::Shape) -> usize {
 /// The page bytes a 3-D text shape's required passes take: the front run, its drop shadow and its
 /// outline copies on every wrapped line.
 fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) -> usize {
+    if shp.kind == ShapeKind::Equation
+        && let Some(room) = equation_room(shp)
+    {
+        return room;
+    }
     if shp.text.is_empty() {
         return 0;
     }
@@ -684,6 +689,37 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     // all so decorative copies cannot exhaust the room they need.
     let copies = reserved_copies(shp);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
+}
+
+/// A conservative byte bound for an equation's selected layout: every glyph, rule and path
+/// point is emitted separately, which can cost more than wrapping the source text would.
+fn equation_room(shp: &gridcraft_model::Shape) -> Option<usize> {
+    use gridcraft_math::{Item, PathCmd};
+    let Ok(list) = shp.math.get(&shp.text)? else { return None };
+    let (mut glyphs, mut rules, mut points) = (0usize, 0usize, 0usize);
+    for item in list.items.iter().take(gridcraft_math::MAX_ITEMS) {
+        match item {
+            Item::Glyph(_) => glyphs += 1,
+            Item::Rule(_) => rules += 1,
+            Item::Path(p) => {
+                for c in &p.commands {
+                    points += match c {
+                        PathCmd::MoveTo(..) | PathCmd::LineTo(..) => 1,
+                        PathCmd::QuadTo(..) => 9,
+                        PathCmd::CubicTo(..) => 11,
+                        PathCmd::Close => 0,
+                    };
+                }
+            }
+        }
+    }
+    Some(
+        1024usize
+            .saturating_add(glyphs.saturating_mul(512))
+            .saturating_add(rules.saturating_mul(256))
+            .saturating_add(points.saturating_mul(24))
+            .min(16_000_000),
+    )
 }
 
 /// The AABB a shape paints into: its anchor rectangle, the camera-projected card and the
@@ -735,7 +771,11 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let outline = fm
             .text_outline
             .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
-        let outline_half = outline.map_or(0.0, |(_, w)| (w * scale).clamp(0.25, 20.0) / 2.0 / k);
+        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
+        // Offset copies of a non-hollow outline reach by the half-width (clamped in points); a
+        // hollow 3-D WordArt strokes the letters, reaching half its clamped width.
+        let outline_half =
+            outline.map_or(0.0, |(_, w)| if hollow { (w * scale).clamp(0.25, 20.0) / 2.0 / k } else { (w * scale / 2.0).clamp(0.25, 20.0) / k });
         let pad = 2.0;
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
@@ -752,7 +792,8 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
             ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
         };
-        let (left, top) = (left - f64::from(outline_half), top - f64::from(outline_half));
+        // A right-to-left sheet mirrors the shadow's +x offset onto the sheet-left edge.
+        let (left, top) = (left - f64::from(outline_half) - if rtl { f64::from(shadow) } else { 0.0 }, top - f64::from(outline_half));
         let (widest, height) = (
             f64::from(widest) + f64::from(outline_half) * 2.0 + f64::from(shadow),
             f64::from(height) + f64::from(outline_half) * 2.0 + f64::from(shadow),
@@ -901,6 +942,25 @@ mod tests {
         let used = before - page.content_room();
         assert!(used > text.len() * 4 + 160, "the per-character runs exceed a single encoded copy: {used}");
         assert!(used <= text_room(&text), "the budget bound covers the encoded run: {used} <= {}", text_room(&text));
+    }
+
+    #[test]
+    fn an_equation_reserves_its_layout_room_not_just_its_source() {
+        let mut shp = gridcraft_model::Shape {
+            id: 1,
+            kind: ShapeKind::Equation,
+            anchor: gridcraft_model::Anchor::default(),
+            fill: gridcraft_model::Color::Auto,
+            line: gridcraft_model::Color::Auto,
+            text: "x^2".into(),
+            format: gridcraft_model::ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let fallback = required_text_room(&shp, 200.0, 1.0, 1.0);
+        assert!(shp.math.refresh(&shp.text.clone()), "the sample parses");
+        let layout = required_text_room(&shp, 200.0, 1.0, 1.0);
+        assert!(layout > fallback, "layout glyphs and paths reserve more than the source text: {layout} > {fallback}");
     }
 
     #[test]

@@ -249,6 +249,12 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
             }
             td
         });
+        // Disabling 3-D removes the outline the writer generated for its letters, but not an
+        // outline the user chose (the flag tells them apart across save/reopen).
+        if shape.format.three_d.is_none() && shape.format.generated_outline {
+            shape.format.text_outline = None;
+            shape.format.generated_outline = false;
+        }
         Ok(json!({"shape": id}))
     })
 }
