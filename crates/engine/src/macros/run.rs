@@ -831,6 +831,7 @@ impl Machine {
             )));
         }
         let file_step = matches!(macro_policy(id, &resolved, self.trust), Policy::NeedsPermission(_));
+        let inline_load = id == "dataModel.load" && (resolved.get("json").is_some() || resolved.get("model").is_some());
         let writes = writes_file(id, &resolved);
         self.last_params = Some(resolved.clone());
         let prev = s.docs.iter_mut().find(|d| d.uid == self.doc).map(|d| {
@@ -840,7 +841,7 @@ impl Machine {
         let queued = s.ui_requests.len();
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
-        let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
+        let sandbox = (!file_step || inline_load).then(crate::io::ScriptSandbox::enter);
         let r = s.execute(id, resolved);
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();

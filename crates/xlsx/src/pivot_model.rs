@@ -1372,7 +1372,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, Str
     let wanted = connection_id.max(1);
     let name = connections_part(p).unwrap_or_else(|| CONNECTIONS_PART.to_string());
     if let Some(part) = p.parts.iter_mut().find(|q| crate::package::normalize(&q.name) == crate::package::normalize(&name)) {
-        let text = String::from_utf8_lossy(&part.data).into_owned();
+        let text = String::from_utf8_lossy(&crate::xml::to_utf8(&part.data)).into_owned();
         if let Some(id) = model_connection_id(&text) {
             return Ok((id, part.name.clone()));
         }

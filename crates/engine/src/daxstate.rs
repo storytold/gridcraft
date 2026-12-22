@@ -430,7 +430,9 @@ impl Writes {
             if let Some(waiting) = self.deferred.remove(&change.write) {
                 released.extend(waiting);
             }
-            self.blocked.remove(&change.previous);
+            if let Some(inverse) = self.blocked.remove(&change.previous) {
+                retired.push(inverse);
+            }
             if let Some(waiting) = self.deferred.remove(&change.previous) {
                 released.extend(waiting);
             }
@@ -576,7 +578,7 @@ impl Writes {
                 return Some(self.date_mark_blocker(change, Some(name)));
             }
         }
-        if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
+        if rows.iter().any(|row| row.len() > model.tables[table].columns.len()) {
             return Some(Blocker::Superseded);
         }
         for row in rows {
@@ -920,8 +922,10 @@ impl Writes {
                     if let Some(waiting) = self.deferred.remove(&change.write) {
                         queue.extend(waiting);
                     }
-                    self.history.remove(&change.write);
-                    self.blocked.remove(&change.write);
+                    if let Some(inverse) = self.blocked.remove(&change.write) {
+                        queue.push(inverse);
+                    }
+                    self.supersede(&change, &mut done, &mut queue);
                 }
                 continue;
             }
