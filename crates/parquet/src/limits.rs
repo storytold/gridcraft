@@ -168,6 +168,11 @@ impl<'a> Compact<'a> {
     }
 }
 pub(crate) fn footer(bytes: &[u8]) -> Result<usize> {
+    // Both owned and borrowed imports pass here before allocating or invoking the decoder.
+    // A decoder assertion cannot be caught on panic-abort targets, including the web build.
+    if cfg!(panic = "abort") {
+        return Err(invalid("This build can export Parquet but cannot open it. Open the table in the desktop app."));
+    }
     if bytes.starts_with(b"PARE") {
         return Err(invalid("Encrypted Parquet files are not supported"));
     }
