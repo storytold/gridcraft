@@ -1194,26 +1194,6 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         None
     };
     type AutoExistProjections = BTreeMap<usize, (Vec<usize>, BTreeSet<Vec<ScalarKey>>)>;
-    let multi_table_projections: Option<AutoExistProjections> = if single_table.is_none() && parsed.rollup_filters.is_empty() {
-        let mut projections = BTreeMap::new();
-        let mut complete = true;
-        for (table, indices) in &columns_by_table {
-            let width = ev.model().tables.get(*table).map_or(0, |model_table| model_table.columns.len());
-            let rows = ev.table(*table, &measure_filters).rows;
-            if rows.iter().any(|row| row.len() < width) {
-                complete = false;
-                break;
-            }
-            let keys = rows
-                .iter()
-                .map(|row| indices.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect())
-                .collect();
-            projections.insert(*table, (indices.clone(), keys));
-        }
-        complete.then_some(projections)
-    } else {
-        None
-    };
 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     // Expression evaluations counted across every selection: the budget is cumulative, so
@@ -1231,6 +1211,32 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             (&mut selection_group_filters, &mut selection_measure_filters),
             ctx,
         )?;
+        let multi_table_projections: Option<AutoExistProjections> = if single_table.is_none() {
+            let mut projections = BTreeMap::new();
+            let mut complete = true;
+            for (table, indices) in &columns_by_table {
+                let width = ev.model().tables.get(*table).map_or(0, |model_table| model_table.columns.len());
+                let rows = ev.table(*table, &selection_measure_filters).rows;
+                if rows.iter().any(|row| row.len() < width) {
+                    complete = false;
+                    break;
+                }
+                let active: Vec<usize> = indices.iter().copied().filter(|index| !rolled.contains(index)).collect();
+                let keys = if active.is_empty() {
+                    if rows.is_empty() { BTreeSet::new() } else { BTreeSet::from([Vec::new()]) }
+                } else {
+                    rows.iter()
+                        .map(|row| {
+                            active.iter().map(|&index| row.get(parsed.columns[index].column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect()
+                        })
+                        .collect()
+                };
+                projections.insert(*table, (active, keys));
+            }
+            complete.then_some(projections)
+        } else {
+            None
+        };
         let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
         let mut combinations = 1usize;
         for (index, column) in parsed.columns.iter().enumerate() {

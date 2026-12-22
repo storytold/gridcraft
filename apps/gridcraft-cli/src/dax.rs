@@ -735,6 +735,9 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     match published {
         Ok(displaced_retained) => {
             if displaced_retained {
+                if mark_retained_staging(&staging) {
+                    prune_retained_staging(&parent, MAX_RETAINED_WORKBOOK_BACKUPS);
+                }
                 let where_ = staging_recovery_location(&staging)
                     .map(|retained| retained.display().to_string())
                     .unwrap_or_else(|| "the private staging directory (pathname could not be verified)".into());
@@ -768,6 +771,51 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
 struct PublishRejection {
     message: String,
     cleanup_staging: bool,
+}
+
+const MAX_RETAINED_WORKBOOK_BACKUPS: usize = 4;
+
+#[cfg(target_os = "linux")]
+fn mark_retained_staging(staging: &std::os::fd::OwnedFd) -> bool {
+    use rustix::fs::{Mode, OFlags, openat};
+    openat(staging, "retained", OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_bits_truncate(0o600))
+        .is_ok()
+}
+
+/// Keeps the newest retained workbook backups per output directory and removes older completed
+/// staging entries. Active staging directories have no `retained` marker and are left untouched.
+#[cfg(target_os = "linux")]
+fn prune_retained_staging(parent: &std::os::fd::OwnedFd, keep: usize) {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat, unlinkat};
+    use std::os::fd::AsRawFd;
+    let root = format!("/proc/self/fd/{}", parent.as_raw_fd());
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut retained: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !(name.starts_with(".gridcraft.") && name.ends_with(".staging")) {
+            continue;
+        }
+        let Ok(directory) = openat(parent, name.as_str(), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        else {
+            continue;
+        };
+        if statat(&directory, "retained", AtFlags::SYMLINK_NOFOLLOW).is_err() {
+            continue;
+        }
+        let modified = std::fs::metadata(entry.path()).and_then(|metadata| metadata.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        retained.push((modified, name));
+    }
+    retained.sort_by(|left, right| right.0.cmp(&left.0));
+    for (_, name) in retained.into_iter().skip(keep) {
+        let Ok(directory) = openat(parent, name.as_str(), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        else {
+            continue;
+        };
+        let _ = unlinkat(&directory, "out.tmp", AtFlags::empty());
+        let _ = unlinkat(&directory, "retained", AtFlags::empty());
+        let _ = unlinkat(parent, name.as_str(), AtFlags::REMOVEDIR);
+    }
 }
 
 /// Resolves the retained entry through the open staging descriptor, so a moved parent path does
@@ -1763,6 +1811,37 @@ mod tests {
             .find(|path| path.exists())
             .ok_or("the displaced destination inode was not retained")?;
         assert_eq!(std::fs::read(&retained)?, b"source", "the displaced workbook is retained for a writer holding its descriptor");
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn successful_in_place_saves_bound_retained_backups() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("gridcraft-dax-retained-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("book.xlsx");
+        std::fs::write(&path, b"v0")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        for index in 1..=6 {
+            let (_, identity) = read_file_bounded_identity(path.to_str().ok_or("path is not UTF-8")?)?;
+            write_atomically_bound(path.to_str().ok_or("path is not UTF-8")?, format!("v{index}").as_bytes(), Some(identity))?;
+        }
+        assert_eq!(std::fs::read(&path)?, b"v6");
+        let retained = std::fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".gridcraft.") && name.ends_with(".staging"))
+                    && entry.path().join("retained").exists()
+            })
+            .count();
+        assert!(retained <= MAX_RETAINED_WORKBOOK_BACKUPS, "retained backups stay bounded: {retained}");
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

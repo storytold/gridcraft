@@ -349,6 +349,13 @@ fn summarize_columns_multi_table_auto_exist_checks_nonblank_extensions() {
     let cross = eval_table("SUMMARIZECOLUMNS(Sales[Region], Products[Category], \"X\", 1)").expect("cross-table summarize");
     assert_eq!(cross.rows.len(), 8, "different tables cross-join under their own auto-exist: {:?}", cross.rows);
     assert!(cross.rows.iter().any(|row| row[0] == text("West") && row[1] == text("Devices")), "West/Devices survives: {:?}", cross.rows);
+    let rolled = eval_table("SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"T\"), Products[Category], \"X\", 1)")
+        .expect("rolled multi-table summarize");
+    assert!(
+        rolled.rows.iter().any(|row| row[1] == text("Hardware") && row[2] == Scalar::Boolean(true) && row[3] == int(1)),
+        "category subtotal survives rolled auto-exist key: {:?}",
+        rolled.rows
+    );
 }
 
 #[test]

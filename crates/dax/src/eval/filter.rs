@@ -383,23 +383,53 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
         ctx.rows.pop();
         keyed.push(evaluated?);
     }
-    let pairs: Vec<(usize, usize)> = (0..relation.rows.len())
-        .flat_map(|left| {
-            let keyed = &keyed;
-            let clause = &*clause;
-            ((left + 1)..relation.rows.len()).filter_map(move |right| {
-                if !same_partition(&keyed[left].0, &keyed[right].0) {
-                    return None;
-                }
-                let tied = clause.order.iter().enumerate().all(|(index, _)| {
-                    compare_window_values(Some(&keyed[left].1[index]), Some(&keyed[right].1[index]), false, clause.blanks) == Ordering::Equal
-                });
-                tied.then_some((left, right))
-            })
-        })
-        .collect();
+    const MAX_TIE_PAIRS: usize = 100_000;
+    let mut order: Vec<usize> = (0..relation.rows.len()).collect();
+    order.sort_by(|&a, &b| keyed[a].0.cmp(&keyed[b].0).then_with(|| compare_orders(&keyed[a].1, &keyed[b].1, clause)));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut start = 0usize;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len()
+            && same_partition(&keyed[order[start]].0, &keyed[order[end]].0)
+            && compare_orders(&keyed[order[start]].1, &keyed[order[end]].1, clause) == Ordering::Equal
+        {
+            end += 1;
+        }
+        if end - start > 1 {
+            groups.push(order[start..end].to_vec());
+        }
+        start = end;
+    }
     let candidates: Vec<usize> = (0..relation.columns.len()).filter(|position| eligible(*position)).collect();
-    let Some(selected) = smallest_tie_columns(&candidates, &relation.rows, &pairs, clause.blanks) else {
+    let pair_count =
+        groups.iter().try_fold(0usize, |total, group| total.checked_add(group.len().saturating_mul(group.len() - 1) / 2)).unwrap_or(usize::MAX);
+    if pair_count > MAX_TIE_PAIRS {
+        // Bound intermediate work on a pathologically large tied group: append all eligible
+        // columns (preserving uniqueness when no exact duplicate row exists) instead of building
+        // every tied pair.
+        let mut seen = BTreeSet::new();
+        for row in &relation.rows {
+            if !seen.insert(row.iter().map(ScalarKey::from).collect::<Vec<_>>()) {
+                return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
+            }
+        }
+        for position in candidates {
+            if !clause.order.iter().any(|key| matches!(key.source, OrderSource::Position(existing) if existing == position)) {
+                clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
+            }
+        }
+        return Ok(());
+    }
+    let mut pairs = Vec::with_capacity(pair_count);
+    for group in &groups {
+        for left in 0..group.len() {
+            for right in (left + 1)..group.len() {
+                pairs.push((group[left], group[right]));
+            }
+        }
+    }
+    let Some(selected) = smallest_tie_columns(&candidates, &relation.rows, &pairs, clause.blanks)? else {
         return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
     };
     for position in selected {
@@ -408,29 +438,53 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
     Ok(())
 }
 
-fn smallest_tie_columns(candidates: &[usize], rows: &[Vec<Scalar>], pairs: &[(usize, usize)], blanks: BlankPlacement) -> Option<Vec<usize>> {
+fn smallest_tie_columns(
+    candidates: &[usize],
+    rows: &[Vec<Scalar>],
+    pairs: &[(usize, usize)],
+    blanks: BlankPlacement,
+) -> Result<Option<Vec<usize>>, EvalError> {
+    const MAX_TIE_SEARCH_STEPS: usize = 100_000;
     if pairs.is_empty() {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     }
-    let coverage: Vec<Vec<usize>> = candidates
-        .iter()
-        .map(|position| {
-            pairs
-                .iter()
-                .enumerate()
-                .filter(|(_, (left, right))| {
-                    let a = rows.get(*left).and_then(|row| row.get(*position)).unwrap_or(&Scalar::Blank);
-                    let b = rows.get(*right).and_then(|row| row.get(*position)).unwrap_or(&Scalar::Blank);
-                    compare_window_values(Some(a), Some(b), false, blanks) != Ordering::Equal
-                })
-                .map(|(index, _)| index)
-                .collect()
-        })
-        .collect();
+    let mut seen_coverage: BTreeSet<Vec<usize>> = BTreeSet::new();
+    let mut unique: Vec<(usize, Vec<usize>)> = Vec::new();
+    for &position in candidates {
+        let covers: Vec<usize> = pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, (left, right))| {
+                let a = rows.get(*left).and_then(|row| row.get(position)).unwrap_or(&Scalar::Blank);
+                let b = rows.get(*right).and_then(|row| row.get(position)).unwrap_or(&Scalar::Blank);
+                compare_window_values(Some(a), Some(b), false, blanks) != Ordering::Equal
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if !covers.is_empty() && seen_coverage.insert(covers.clone()) {
+            unique.push((position, covers));
+        }
+    }
+    let coverage: Vec<Vec<usize>> = unique.iter().map(|(_, covers)| covers.clone()).collect();
     let mut covered = vec![false; pairs.len()];
     let mut best: Option<Vec<usize>> = None;
-    fn search(coverage: &[Vec<usize>], chosen: &mut Vec<usize>, covered: &mut [bool], best: &mut Option<Vec<usize>>) {
-        if best.as_ref().is_some_and(|current| chosen.len() >= current.len()) {
+    let mut steps = 0usize;
+    let mut exhausted = false;
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        coverage: &[Vec<usize>],
+        chosen: &mut Vec<usize>,
+        covered: &mut [bool],
+        best: &mut Option<Vec<usize>>,
+        steps: &mut usize,
+        exhausted: &mut bool,
+    ) {
+        *steps += 1;
+        if *steps > MAX_TIE_SEARCH_STEPS {
+            *exhausted = true;
+            return;
+        }
+        if *exhausted || best.as_ref().is_some_and(|current| chosen.len() >= current.len()) {
             return;
         }
         let Some(next) = covered.iter().position(|covered| !covered) else {
@@ -449,18 +503,24 @@ fn smallest_tie_columns(candidates: &[usize], rows: &[Vec<Scalar>], pairs: &[(us
                 }
             }
             chosen.push(column);
-            search(coverage, chosen, covered, best);
+            search(coverage, chosen, covered, best, steps, exhausted);
             chosen.pop();
             for pair in changed {
                 covered[pair] = false;
             }
+            if *exhausted {
+                return;
+            }
         }
     }
-    search(&coverage, &mut Vec::new(), &mut covered, &mut best);
-    best.map(|mut columns| {
+    search(&coverage, &mut Vec::new(), &mut covered, &mut best, &mut steps, &mut exhausted);
+    if exhausted {
+        return Err(EvalError::new("window tie ordering search exceeded its work budget; add MATCHBY to disambiguate the ordering"));
+    }
+    Ok(best.map(|mut columns| {
         columns.sort_unstable();
-        columns.into_iter().map(|column| candidates[column]).collect()
-    })
+        columns.into_iter().map(|column| unique[column].0).collect()
+    }))
 }
 
 fn blank_placement(word: &str) -> Result<Option<BlankPlacement>, EvalError> {
