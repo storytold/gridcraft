@@ -527,7 +527,7 @@ fn items_tied_in_a_sort_by_value_keep_the_order_the_sheet_shows() {
     s.execute("pivot.sort", json!({"field": "Item", "order": "desc", "by": "Sum of N"})).unwrap();
     let labels = |s: &Session| [text(s, "A4"), text(s, "A5"), text(s, "A6"), text(s, "A7")];
     assert_eq!(text(&s, "A4"), "C");
-    // The tied A, B and D as a file from Excel lays them out, in no label order.
+    // The tied A, B and D as a saved file may lay them out, in no label order.
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
@@ -545,7 +545,7 @@ fn items_tied_in_a_sort_by_value_keep_the_order_the_sheet_shows() {
     assert_eq!(labels(&s), shown);
 }
 
-/// Writes `labels` down column `col` from `row` as Excel could have laid out tied items.
+/// Writes `labels` down column `col` from `row` as another program could have laid out tied items.
 fn lay_out(s: &mut Session, col: u32, row: u32, labels: &[&str]) {
     let d = s.doc_mut().unwrap();
     let wb = std::sync::Arc::make_mut(&mut d.wb);

@@ -321,8 +321,8 @@ pub(super) type ShownRank<'a> = &'a dyn Fn(&[u32]) -> Option<u32>;
 pub(super) struct ByValue<'a> {
     pub(super) fields: Vec<Option<(usize, Vec<u32>)>>,
     pub(super) value: ValueLookup<'a>,
-    /// Items with the same value keep the order the report on the sheet shows them in, as in
-    /// Excel, whose order for ties can't be told from the file otherwise.
+    /// Items with the same value keep the order the report on the sheet shows them in: the
+    /// order of ties in a saved file can't be told from the file otherwise.
     pub(super) shown: Option<ShownRank<'a>>,
 }
 
