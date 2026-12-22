@@ -309,23 +309,23 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
         let mut edits: Vec<Edit> = Vec::new();
         {
             let sh = cx.sheet_mut(sheet)?;
+            // Cells move once, past every area above or left of them.
+            let ascending: Vec<(u32, u32)> = areas.iter().rev().copied().collect();
+            match axis {
+                Axis::Rows => sh.cells.insert_rows(&ascending),
+                Axis::Cols => sh.cells.insert_cols(&ascending),
+            }
             // The first area first, so that new table columns are numbered from left to right. The
             // others have moved by then, and the last ones perhaps off the sheet.
             let mut inserted = 0;
-            for &(at, count) in areas.iter().rev() {
+            for &(at, count) in &ascending {
                 let at = at + inserted;
                 let count = count.min(limit.saturating_sub(at));
                 if count == 0 {
                     break;
                 }
-                match axis {
-                    Axis::Rows => sh.cells.shift_rows(at, count as i64),
-                    Axis::Cols => {
-                        sh.cells.shift_cols(at, count as i64);
-                        if at < sh.csv_min_columns {
-                            sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
-                        }
-                    }
+                if axis == Axis::Cols && at < sh.csv_min_columns {
+                    sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
                 }
                 shift_sheet_features(sh, axis, at, count, true);
                 // New lines take the format of the line before ("Format Same As Above").

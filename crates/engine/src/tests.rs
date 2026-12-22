@@ -3718,8 +3718,8 @@ fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
     s.execute("selection.set", json!({"range": "2:2,4:5"})).unwrap();
     let steps = s.doc().unwrap().undo.len();
     s.execute("home.insertRows", json!({})).unwrap();
-    let numbers = |s: &Session, cells: &[&str]| -> Vec<f64> { cells.iter().map(|c| if let Value::Number(n) = v(s, c) { n } else { 0.0 }).collect() };
-    assert_eq!(numbers(&s, &["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]), [11.0, 0.0, 21.0, 31.0, 0.0, 0.0, 41.0, 51.0]);
+    let shown = |s: &Session, cells: &[&str]| cells.iter().map(|c| v(s, c).display()).collect::<Vec<_>>().join(",");
+    assert_eq!(shown(&s, &["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]), "11,,21,31,,,41,51");
     assert_eq!(formula_at(&s, "A12").as_deref(), Some("SUM(A3:A7)"));
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!([1, 3, 4, 5, 6].map(|r| sh.row_height(r) == 40.0), [false, true, true, true, false], "the new rows take the height of the row above");
@@ -3728,7 +3728,7 @@ fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
     // Columns, named in the call.
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("home.insertColumns", json!({"cols": "B:B,D:D"})).unwrap();
-    assert_eq!(numbers(&s, &["A1", "B1", "C1", "D1", "E1", "F1", "G1"]), [11.0, 0.0, 12.0, 13.0, 0.0, 14.0, 15.0]);
+    assert_eq!(shown(&s, &["A1", "B1", "C1", "D1", "E1", "F1", "G1"]), "11,,12,13,,14,15");
 
     // Two rows would push the last value off the sheet, one doesn't.
     s.execute("cell.set", json!({"cell": "A1048575", "input": "end"})).unwrap();
@@ -3745,6 +3745,24 @@ fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
     s.execute("insert.table", json!({"range": "A1:E2", "header": true})).unwrap();
     s.execute("home.insertColumns", json!({"cols": "B:C,E:F"})).unwrap();
     assert_eq!(["B1", "C1", "G1", "H1"].map(|c| v(&s, c)), ["Column2", "Column3", "Column7", "Column8"].map(|n| Value::Text(n.into())));
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // native-only test: timing the two insertions
+fn inserting_at_many_separate_rows_takes_about_as_long_as_at_one() {
+    // Every 10th row of a 12,000-row sheet: the cells move once, not once for each of the 1,200 rows.
+    let values: Vec<serde_json::Value> = (0..12_000).map(|r| json!([r, r, r])).collect();
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    let mut insert = |rows: String| {
+        let t = std::time::Instant::now();
+        s.execute("home.insertRows", json!({"rows": rows})).unwrap();
+        t.elapsed()
+    };
+    let one = insert("2:2".into());
+    let many = insert((0..1_200).map(|i| format!("{0}:{0}", i * 10 + 3)).collect::<Vec<_>>().join(","));
+    assert_eq!(v(&s, "A13201"), Value::Number(11_999.0));
+    assert!(many < one * 20 + std::time::Duration::from_millis(500), "1,200 rows took {many:?}, one took {one:?}");
 }
 
 #[test]
