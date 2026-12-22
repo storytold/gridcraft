@@ -679,8 +679,9 @@ fn unlocks_empty_cells(old: (&Workbook, &gridcraft_model::Sheet), new: (&Workboo
     };
     let rows = locks(&old.1.rows, &new.1.rows, gridcraft_core::MAX_ROWS);
     let cols = locks(&old.1.cols, &new.1.cols, gridcraft_core::MAX_COLS);
-    // A row's format outranks its column's, and a cell with neither is locked.
-    rows.iter().any(|r| cols.iter().any(|c| r.0.or(c.0) != Some(false) && r.1.or(c.1) == Some(false)))
+    // A row's format outranks its column's, and a cell with neither has the default one.
+    let default = [old.0, new.0].map(|wb| wb.styles.get(gridcraft_model::StyleId::DEFAULT).protection.locked);
+    rows.iter().any(|r| cols.iter().any(|c| r.0.or(c.0).unwrap_or(default[0]) && !r.1.or(c.1).unwrap_or(default[1])))
 }
 
 /// Refuses an action a protected sheet does not allow, by the tick box for it in Review ▸ Protect

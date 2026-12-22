@@ -9140,6 +9140,19 @@ fn a_painted_format_unlocks_no_row_or_column_of_a_protected_sheet() {
             assert_eq!(*s.doc().unwrap().wb, *before, "{unlocked:?}: {from} over {to}");
         }
     }
+    // In a file whose default format is unlocked, a row without a format of its own is too.
+    for (from, to, painted) in [("5:5", "2:2", false), ("2:2", "5:5", true), ("5:5", "6:6", true)] {
+        let mut s = s();
+        let mut default = gridcraft_model::Style::default();
+        default.protection.locked = false;
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).styles = gridcraft_model::StyleTable::with_default(default);
+        s.execute("home.lockCell", json!({"range": "2:2", "on": true})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+        s.execute("selection.set", json!({"range": from})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        let result = s.execute("edit.formatPainter", json!({"apply": to}));
+        assert_eq!(result.is_ok(), painted, "{from} over {to}: {result:?}");
+    }
 }
 
 #[test]
