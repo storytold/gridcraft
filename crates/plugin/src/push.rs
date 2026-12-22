@@ -125,8 +125,24 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
                 q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
                 q.bytes = q.bytes.saturating_add(bytes);
             } else if matches!(&incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) == Some("collab/leave")) {
-                // A terminal room notification is always admitted, even if the queue is full of
-                // other close records; leaving the room must reach the engine.
+                // A terminal room notification is admitted even when the queue is full of other
+                // close records, but keep a bounded per-plugin history so a flooding plugin
+                // cannot grow the queue without limit.
+                let leaves: Vec<usize> = q
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| {
+                        matches!(&m.pushed.incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) == Some("collab/leave"))
+                            && m.pushed.plugin == plugin
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if leaves.len() >= 64
+                    && let Some(old) = q.items.remove(leaves[0])
+                {
+                    q.bytes = q.bytes.saturating_sub(old.bytes);
+                }
                 q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
                 q.bytes = q.bytes.saturating_add(bytes);
             } else {

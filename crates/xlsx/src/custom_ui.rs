@@ -30,10 +30,12 @@ pub fn is_v14(bytes: &[u8]) -> bool {
                 if e.local_name().as_ref() != "customUI" {
                     return false;
                 }
-                return e.attributes().flatten().any(|a| {
-                    let name = a.key.as_ref();
-                    (name == "xmlns" || name.starts_with("xmlns:")) && a.value.trim() == NS_CUSTOM_UI14
-                });
+                let prefix = e.name().prefix();
+                let want = match prefix {
+                    Some(p) => format!("xmlns:{}", p.as_ref()),
+                    None => "xmlns".to_string(),
+                };
+                return e.attributes().flatten().any(|a| a.key.as_ref() == want && a.value.trim() == NS_CUSTOM_UI14);
             }
             quick_xml::events::Event::Eof => return false,
             _ => {}
