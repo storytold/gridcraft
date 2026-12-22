@@ -583,7 +583,7 @@ class Range {
     return bridge("Range.getNumberFormats", this.params({}));
   }
   setValue(value: any, decode?: boolean): void {
-    bridge("Range.setValue", this.params({ value, decode: !!decode }));
+    bridge("Range.setValue", this.params({ value, decode: decode ?? true }));
   }
   setValues(values: any[][]): void {
     // ExcelScript's `setValues` reads a leading apostrophe as the text marker and a doubled one

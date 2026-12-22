@@ -568,6 +568,8 @@ pub struct Session {
     pub(crate) script_recording_pending: Option<Vec<gridcraft_script::recorder::JournalStep>>,
     /// `journal_dropped` when this capture started, so Stop can report what eviction removed.
     pub(crate) script_recording_dropped: u64,
+    /// Captured entries actually evicted by journal trimming since this capture started.
+    pub(crate) script_recording_lost: u64,
     /// The document each journal entry ran in, aligned with the journal.
     pub(crate) journal_docs: Vec<u64>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a
@@ -770,6 +772,9 @@ impl Session {
             }
         }
         if n > 0 {
+            if let Some(start) = self.script_recording {
+                self.script_recording_lost = self.script_recording_lost.saturating_add(n.saturating_sub(start) as u64);
+            }
             self.journal_dropped = self.journal_dropped.saturating_add(n as u64);
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);

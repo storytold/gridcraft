@@ -20,7 +20,11 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 /// a number with its sign), but a verbatim replay would read it as a formula without the marker.
 pub(crate) fn is_signed_number_text(input: &str) -> bool {
     let tail = input.strip_prefix('+').or_else(|| input.strip_prefix('-'));
-    tail.is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+    tail.is_some_and(|t| {
+        !t.is_empty()
+            && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
+            && t.parse::<f64>().is_ok_and(f64::is_finite)
+    })
 }
 
 /// What typing `input` into a cell produces (constant or formula, plus an automatic number
