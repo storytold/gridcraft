@@ -137,7 +137,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
-        let mut moved_tables = Vec::new();
+        let mut moved_tables: Vec<MovedTable> = Vec::new();
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
@@ -157,7 +157,22 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 let mut kept = Vec::with_capacity(source.tables.len());
                 for t in std::mem::take(&mut source.tables) {
                     if src.contains_range(&t.range) {
-                        moved_tables.push(t);
+                        let hosted_autofilter =
+                            source.autofilter.as_ref().filter(|af| af.range.start.row == t.range.start.row && af.range.intersects(&t.range)).cloned();
+                        let mut filter_hidden_rows = Vec::new();
+                        if !t.filter.is_empty()
+                            && let Some(data) = t.data_range()
+                        {
+                            filter_hidden_rows.extend((data.start.row..=data.end.row).filter(|&r| source.is_row_hidden(r)));
+                        }
+                        if let Some(af) = &hosted_autofilter {
+                            if !af.criteria.is_empty() {
+                                filter_hidden_rows
+                                    .extend((af.range.start.row.saturating_add(1)..=af.range.end.row).filter(|&r| source.is_row_hidden(r)));
+                            }
+                            source.autofilter = None;
+                        }
+                        moved_tables.push(MovedTable { table: t, hosted_autofilter, filter_hidden_rows });
                     } else {
                         kept.push(t);
                     }
@@ -862,7 +877,7 @@ fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: Ran
     if old.eq_ignore_ascii_case(new) {
         return Ok(());
     }
-    let coords: Vec<CellRef> = range.iter().filter(|&c| sh.cells.get(c).is_some_and(|x| x.formula.is_some())).collect();
+    let coords: Vec<CellRef> = sh.cells.iter_range(range).filter(|(_, x)| x.formula.is_some()).map(|(c, _)| c).collect();
     for c in coords {
         if let Some(cell) = sh.cells.get_mut(c)
             && let Some(f) = &cell.formula
@@ -908,13 +923,19 @@ fn relocate_table_column_formulas(
     Ok(())
 }
 
+struct MovedTable {
+    table: gridcraft_model::Table,
+    hosted_autofilter: Option<gridcraft_model::AutoFilter>,
+    filter_hidden_rows: Vec<u32>,
+}
+
 fn move_pasted_tables(
     cx: &mut crate::cmd::Ctx<'_>,
     before_wb: &gridcraft_model::Workbook,
     (src_sheet, dest_sheet): (usize, usize),
     (src_sheet_name, dest_name): (&str, &str),
     (src, at): (RangeRef, CellRef),
-    moved_tables: Vec<gridcraft_model::Table>,
+    moved_tables: Vec<MovedTable>,
 ) -> Result<()> {
     if moved_tables.is_empty() {
         return Ok(());
@@ -930,7 +951,10 @@ fn move_pasted_tables(
     } else {
         gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.to_string(), to_row: at.row, to_col: at.col }
     };
-    for mut t in moved_tables {
+    let mut stale_source_rows: Vec<u32> = Vec::new();
+    let mut moved_autofilter: Option<gridcraft_model::AutoFilter> = None;
+    for mt in moved_tables {
+        let mut t = mt.table;
         let Some(a) = t.range.start.offset(dr, dc) else { continue };
         let Some(b) = t.range.end.offset(dr, dc) else { continue };
         let dest_range = RangeRef::new(a, b);
@@ -957,11 +981,29 @@ fn move_pasted_tables(
         t.range = dest_range;
         if dest_sheet != src_sheet || dr != 0 {
             t.filter.clear();
+            stale_source_rows.extend(mt.filter_hidden_rows);
+        } else if let Some(mut af) = mt.hosted_autofilter
+            && let (Some(fa), Some(fb)) = (af.range.start.offset(dr, dc), af.range.end.offset(dr, dc))
+        {
+            af.range = RangeRef::new(fa, fb);
+            moved_autofilter = Some(af);
         }
+        crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, dest_sheet, dest_range);
         let sh = cx.sheet_mut(dest_sheet)?;
         sh.merges.retain(|m| !m.intersects(&dest_range));
         sh.tables.push(t);
         cx.structural = true;
+    }
+    if !stale_source_rows.is_empty() {
+        stale_source_rows.sort_unstable();
+        stale_source_rows.dedup();
+        crate::cmd::data::restore_filter_rows(&mut cx.wb, src_sheet, &stale_source_rows);
+    }
+    if let Some(af) = moved_autofilter
+        && let Some(sh) = cx.wb.sheet_mut(dest_sheet)
+        && sh.autofilter.is_none()
+    {
+        sh.autofilter = Some(af);
     }
     Ok(())
 }
@@ -1021,6 +1063,7 @@ fn copy_pasted_tables(
                 copy.table_type = None;
                 copy.connection_id = None;
                 copy.query_table = None;
+                crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, dest_sheet, dest_range);
                 let sh = cx.sheet_mut(dest_sheet)?;
                 rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed)?;
                 sh.merges.retain(|m| !m.intersects(&dest_range));

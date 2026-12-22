@@ -738,6 +738,58 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
+/// Reveals `rows` that were hidden by a removed or cleared filter, while keeping rows excluded
+/// by any remaining active worksheet AutoFilter or filtered table hidden.
+pub(crate) fn restore_filter_rows(wb: &mut Workbook, sheet: usize, rows: &[u32]) {
+    if rows.is_empty() {
+        return;
+    }
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let mut excluded = HashSet::new();
+    let mut active: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> =
+        sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| (t.range, t.filter.clone())).collect();
+    if let Some(af) = sh.autofilter.as_ref().filter(|af| !af.criteria.is_empty()) {
+        active.push((af.range, af.criteria.clone()));
+    }
+    for (range, criteria) in active {
+        let prepared = PreparedFilter::new(sh, range, &criteria);
+        for &row in rows {
+            if row > prepared.range.start.row && row <= prepared.range.end.row && !prepared.row_passes(wb, sh, row, false) {
+                excluded.insert(row);
+            }
+        }
+    }
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for &row in rows {
+        if !excluded.contains(&row)
+            && let Some(info) = sh.rows.get_mut(&row)
+        {
+            info.hidden = false;
+        }
+    }
+}
+
+/// Clears the worksheet AutoFilter on `sheet` if it intersects `range`, revealing only the rows
+/// it hid while preserving manually hidden rows and rows hidden by other filtered tables.
+pub(crate) fn clear_overlapping_autofilter(wb: &mut Workbook, sheet: usize, range: RangeRef) {
+    let hidden: Vec<u32> = {
+        let Some(sh) = wb.sheet(sheet) else { return };
+        let Some(af) = sh.autofilter.as_ref() else { return };
+        if !af.range.intersects(&range) {
+            return;
+        }
+        if af.criteria.is_empty() {
+            Vec::new()
+        } else {
+            (af.range.start.row.saturating_add(1)..=af.range.end.row).filter(|&r| sh.is_row_hidden(r)).collect()
+        }
+    };
+    if let Some(sh) = wb.sheet_mut(sheet) {
+        sh.autofilter = None;
+    }
+    restore_filter_rows(wb, sheet, &hidden);
+}
+
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
