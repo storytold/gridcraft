@@ -276,10 +276,10 @@ fn autofit_widths(wb: &gridcraft_model::Workbook, si: usize, lines: &[(u32, u32)
 }
 
 /// Expands the edited column after recalculation, as part of the cell's undoable command.
-pub(crate) fn grow_column_to_fit(wb: &mut gridcraft_model::Workbook, si: usize, col: u32, measure: Option<&crate::TextWidth>) {
-    let Some(sh) = wb.sheet(si) else { return };
+pub(crate) fn grow_column_to_fit(wb: &mut gridcraft_model::Workbook, si: usize, col: u32, measure: Option<&crate::TextWidth>) -> bool {
+    let Some(sh) = wb.sheet(si) else { return false };
     if sh.is_col_hidden(col) || sh.protection.as_ref().is_some_and(|p| !p.format_columns) {
-        return;
+        return false;
     }
     let current = sh.col_width(col);
     let widths = autofit_widths(wb, si, &[(col, col)], measure);
@@ -287,7 +287,12 @@ pub(crate) fn grow_column_to_fit(wb: &mut gridcraft_model::Workbook, si: usize, 
         && width.ceil() > current
         && let Some(sh) = wb.sheet_mut(si)
     {
-        sh.cols.entry(col).or_default().set_size(Some(width.ceil()));
+        let e = sh.cols.entry(col).or_default();
+        e.set_size(Some(width.ceil()));
+        e.custom = false;
+        true
+    } else {
+        false
     }
 }
 
