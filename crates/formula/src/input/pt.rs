@@ -437,6 +437,9 @@ pub(super) const FUNCTIONS: &[(&str, &str)] = &[
     ("ZTEST", "TESTEZ"),
 ];
 
+/// Excel pt-BR still accepts these pre-reform spellings, but displays the current spellings.
+pub(super) const INPUT_ALIASES: &[(&str, &str)] = &[("FREQUENCY", "FREQÜÊNCIA"), ("SERIESSUM", "SOMASEQÜÊNCIA")];
+
 pub(super) const ERRORS: &[(CellError, &str)] = &[
     (CellError::Null, "#NULO!"),
     (CellError::Div0, "#DIV/0!"),

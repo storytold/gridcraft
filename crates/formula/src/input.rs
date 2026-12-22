@@ -46,6 +46,13 @@ impl FormulaLocale {
             Self::PtBr => pt::FUNCTIONS,
         }
     }
+    /// Additional localized spellings accepted on input but not used when displaying formulas.
+    pub fn input_aliases(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::PtBr => pt::INPUT_ALIASES,
+            _ => &[],
+        }
+    }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
     fn error_names(self) -> &'static [(CellError, &'static str)] {
         match self {
@@ -171,7 +178,12 @@ impl FormulaLocale {
         self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+        self.aliases()
+            .iter()
+            .chain(self.input_aliases())
+            .find(|(_, local)| crate::same_name(local, localized))
+            .map(|(en, _)| *en)
+            .unwrap_or(localized)
     }
 }
 

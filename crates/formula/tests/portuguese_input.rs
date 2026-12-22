@@ -100,6 +100,18 @@ fn portuguese_names_beyond_the_common_functions() {
 }
 
 #[test]
+fn portuguese_excel_diaeresis_aliases_are_input_only() {
+    for (src, expected, display) in [
+        ("FREQÜÊNCIA(A1:A3;B1:B2)", "FREQUENCY(A1:A3,B1:B2)", "FREQUÊNCIA(A1:A3;B1:B2)"),
+        ("SOMASEQÜÊNCIA(A1;0;2;B1:B4)", "SERIESSUM(A1,0,2,B1:B4)", "SOMASEQUÊNCIA(A1;0;2;B1:B4)"),
+    ] {
+        let expr = parse_input(src, FormulaLocale::PtBr, |_| false).unwrap();
+        assert_eq!(print(&expr), expected, "{src}");
+        assert_eq!(print_input(&expr, FormulaLocale::PtBr, |_| false).unwrap(), display, "{src}");
+    }
+}
+
+#[test]
 fn portuguese_error_values() {
     for (pt, en) in [
         ("#NULO!", "#NULL!"),
