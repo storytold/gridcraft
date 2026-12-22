@@ -543,12 +543,13 @@ mod tests {
             let table = &s.doc().unwrap().wb.active().unwrap().tables[0];
             assert_eq!((table.range.a1().as_str(), table.columns[0].name.as_str()), (covered, first), "{selected}");
         }
-        // The empty row can't be part of another table.
+        // The empty row can't be part of another table, one without headers as a file can have it.
         let mut s = Session::new();
         s.new_workbook();
-        s.execute("insert.table", json!({"range": "A1:A2", "header": false})).unwrap();
-        s.execute("table.headerRow", json!({"on": false})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:A3", "header": true})).unwrap();
         s.execute("cell.set", json!({"cell": "A1", "input": "Name"})).unwrap();
+        let table = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        (table.header_row, table.range) = (false, gridcraft_core::RangeRef::parse("A2:A3").unwrap());
         assert!(s.execute("insert.table", json!({"range": "A:A"})).unwrap_err().to_string().contains("overlap another table"));
     }
 
