@@ -543,6 +543,13 @@ mod tests {
             let table = &s.doc().unwrap().wb.active().unwrap().tables[0];
             assert_eq!((table.range.a1().as_str(), table.columns[0].name.as_str()), (covered, first), "{selected}");
         }
+        // The empty row can't be part of another table.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("insert.table", json!({"range": "A1:A2", "header": false})).unwrap();
+        s.execute("table.headerRow", json!({"on": false})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Name"})).unwrap();
+        assert!(s.execute("insert.table", json!({"range": "A:A"})).unwrap_err().to_string().contains("overlap another table"));
     }
 
     #[test]
