@@ -142,14 +142,24 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     )
 }
 
+/// What a save's recalculation gives the save to write and, once it is written, to keep.
+struct Recalculated {
+    /// The recalculated workbook, when a result changed; `None` when the document's own workbook
+    /// holds the same results, and the save writes and keeps that one.
+    wb: Option<gridcraft_model::Workbook>,
+    /// The calculation state after the recalculation, kept even when no result changed: it has
+    /// moved past the random numbers the recalculation drew, which a later calculation must not
+    /// draw again.
+    calc: gridcraft_calc::Calc,
+}
+
 /// Recalculate before saving: in manual mode, while the setting is on, a save writes the workbook
 /// recalculated as `formulas.calculateNow` would recalculate it, so the file holds current
-/// results. This gives that workbook, with its calculation state, or `None` when the save writes
-/// the workbook as it is: the setting is off, the workbook calculates automatically, nothing
-/// changes, or a macro debug run holds the workbook (the recalculation would become part of the
-/// run's undo step). Nothing is installed here; [`install_recalculated`] does that once the
-/// write succeeded, so a failed save leaves the workbook as it was.
-fn recalculated_for_save(s: &Session) -> Result<Option<(gridcraft_model::Workbook, gridcraft_calc::Calc)>> {
+/// results. `None` when the save writes the workbook as it is: the setting is off, the workbook
+/// calculates automatically, or a macro debug run holds the workbook (the recalculation would
+/// become part of the run's undo step). Nothing is installed here; [`install_recalculated`] does
+/// that once the write succeeded, so a failed save leaves the workbook as it was.
+fn recalculated_for_save(s: &Session) -> Result<Option<Recalculated>> {
     let d = s.doc()?;
     if !d.wb.calc.recalculates_on_save() || s.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid)) {
         return Ok(None);
@@ -160,18 +170,24 @@ fn recalculated_for_save(s: &Session) -> Result<Option<(gridcraft_model::Workboo
     // A slider or spin button follows its linked cell's new result, as after an edit, so the file
     // doesn't hold the old control value next to the new cell.
     super::controls::sync_linked_values(&mut wb);
-    Ok((wb != *d.wb).then_some((wb, calc)))
+    Ok(Some(Recalculated { wb: (wb != *d.wb).then_some(wb), calc }))
 }
 
-/// Makes the workbook [`recalculated_for_save`] gave the document's own, after the save wrote it.
-/// It is part of the save, not an undo step of its own. The revision moves, because what is kept
-/// for one (the print preview) describes the old results.
-fn install_recalculated(d: &mut DocState, recalculated: Option<(gridcraft_model::Workbook, gridcraft_calc::Calc)>) {
-    if let Some((wb, calc)) = recalculated {
+/// Keeps what [`recalculated_for_save`] gave, after the save wrote it. It is part of the save, not
+/// an undo step of its own. A new workbook moves the revision, because what is kept for one (the
+/// print preview) describes the old results.
+fn install_recalculated(d: &mut DocState, recalculated: Option<Recalculated>) {
+    let Some(Recalculated { wb, calc }) = recalculated else { return };
+    d.calc = calc;
+    if let Some(wb) = wb {
         d.wb = std::sync::Arc::new(wb);
-        d.calc = calc;
         d.revision += 1;
     }
+}
+
+/// The workbook a save writes: the recalculated one, or the document's own.
+fn workbook_to_write<'a>(d: &'a DocState, recalculated: &'a Option<Recalculated>) -> &'a gridcraft_model::Workbook {
+    recalculated.as_ref().and_then(|r| r.wb.as_ref()).unwrap_or(&d.wb)
 }
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
@@ -202,7 +218,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
-    let current = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb);
+    let current = workbook_to_write(d, &recalculated);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(current, &f));
     let wb = rebased.as_ref().unwrap_or(current);
     let bytes = match kind {
@@ -273,7 +289,7 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let recalculated = recalculated_for_save(s)?;
     let d = s.doc()?;
-    let current = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb);
+    let current = workbook_to_write(d, &recalculated);
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(current, &name)?;
@@ -310,7 +326,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
     let recalculated = recalculated_for_save(s)?;
     let d = s.doc()?;
-    let wb = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb).clone();
+    let wb = workbook_to_write(d, &recalculated).clone();
     if p.get("sheet").is_some() {
         wb.set_active_sheet(target_sheet(s, p)?);
     }

@@ -144,6 +144,28 @@ fn a_failed_save_leaves_the_workbook_as_it_was() {
 }
 
 #[test]
+fn a_save_that_changes_no_result_keeps_its_random_draws() {
+    // A save's recalculation draws `RAND`'s numbers even when every result comes out as it was
+    // (A1 is `=RAND()*0`), and the next calculation goes on after those draws. Before, it drew
+    // them again, so a workbook that had saved drew the same numbers as one that had not.
+    let next_draw = |saves: bool| {
+        let mut s = session();
+        s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+        set(&mut s, "A1", "=RAND()*0");
+        s.execute("formulas.calculateNow", json!({})).unwrap();
+        if saves {
+            let wb = s.doc().unwrap().wb.clone();
+            save_bytes(&mut s);
+            assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb), "the save changes no result");
+        }
+        set(&mut s, "B1", "=RAND()");
+        s.execute("formulas.calculateNow", json!({})).unwrap();
+        value(&s, "B1")
+    };
+    assert_ne!(next_draw(true), next_draw(false));
+}
+
+#[test]
 fn gridcraft_json_keeps_the_setting_and_leaves_it_out_while_it_is_on() {
     // On writes nothing, so a workbook saves the same JSON as before the setting existed, and such
     // a file opens with it on; off is written and read back.
