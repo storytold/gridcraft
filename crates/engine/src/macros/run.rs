@@ -207,6 +207,9 @@ pub struct Prepared {
     pub trust: Trust,
     pub inputs: Vec<Bound>,
     pub output: Option<Place>,
+    /// The sheet and selection the run starts from, which steps without an address write to.
+    pub sheet: usize,
+    pub selection: crate::Selection,
 }
 
 impl Prepared {
@@ -260,7 +263,7 @@ pub fn prepare(s: &Session, m: &Macro, given: Option<&Json>) -> Result<Prepared>
         }
         _ => None,
     };
-    Ok(Prepared { mac: m.clone(), doc: d.uid, trust: d.trust, inputs, output })
+    Ok(Prepared { mac: m.clone(), doc: d.uid, trust: d.trust, inputs, output, sheet: wb.active_sheet(), selection: d.selection.clone() })
 }
 
 fn lower_first(s: &str) -> String {

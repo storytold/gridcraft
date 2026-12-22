@@ -32,15 +32,29 @@ pub struct OverwriteQuestion {
     snapshot: Arc<Weak<Workbook>>,
     inputs: Vec<run::Bound>,
     output: Option<resolve::Place>,
+    /// Kept apart from the snapshot, which follows the active sheet as it changes.
+    sheet: usize,
+    selection: crate::Selection,
 }
 
 impl OverwriteQuestion {
     pub(super) fn new_with_id(id: u64, wb: &Arc<Workbook>, run: &run::Prepared) -> Self {
-        Self { id, snapshot: Arc::new(Arc::downgrade(wb)), inputs: run.inputs.clone(), output: run.output }
+        Self {
+            id,
+            snapshot: Arc::new(Arc::downgrade(wb)),
+            inputs: run.inputs.clone(),
+            output: run.output,
+            sheet: run.sheet,
+            selection: run.selection.clone(),
+        }
     }
 
     pub(super) fn matches(&self, wb: &Workbook, run: &run::Prepared) -> bool {
-        self.inputs == run.inputs && self.output == run.output && self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+        self.inputs == run.inputs
+            && self.output == run.output
+            && self.sheet == run.sheet
+            && self.selection == run.selection
+            && self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
     }
 }
 

@@ -2639,3 +2639,39 @@ fn overwrite_reply_cannot_change_the_output_anchor() {
     assert!(matches!(retry, Err(EngineError::Confirm(_))));
     assert_eq!(before, s.doc().unwrap().wb);
 }
+
+#[test]
+fn overwrite_reply_cannot_follow_the_selection() {
+    let mut session = s();
+    set(&mut session, "A1", "first");
+    set(&mut session, "B1", "second");
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"input":"new"}}]}));
+    session.execute("selection.set", json!({"range":"A1"})).unwrap();
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let doc = session.doc().unwrap().uid;
+    let id = session.overwrite_question_id(doc, "Fill").unwrap();
+    session.execute("selection.set", json!({"range":"B1"})).unwrap();
+    let mut reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    assert!(matches!(session.execute("macro.run", reply.clone()), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
+    reply["confirmId"] = json!(session.overwrite_question_id(doc, "Fill").unwrap());
+    session.execute("macro.run", reply).unwrap();
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+    assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("first"));
+}
+
+#[test]
+fn overwrite_reply_cannot_follow_an_unqualified_address_to_another_sheet() {
+    let mut session = s();
+    set(&mut session, "B1", "first");
+    session.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    set(&mut session, "B1", "second");
+    session.execute("sheet.activate", json!({"sheet":"Sheet1"})).unwrap();
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let id = session.overwrite_question_id(session.doc().unwrap().uid, "Fill").unwrap();
+    session.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+    let reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    assert!(matches!(session.execute("macro.run", reply), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
+}
