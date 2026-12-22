@@ -4,7 +4,7 @@ use super::cell_paint::{
     paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
-use super::tables::{filter_button_rect, paint_filter_button};
+use super::tables::{filter_button_cells, filter_button_rect, is_filtered_column, paint_filter_button};
 use super::{
     CellRef, CfCache, CfLook, Color32, FontId, HAlign, MAX_COLS, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, Tokens, Underline, VAlign,
     Value, Workbook, pos2, theme, vec2,
@@ -745,28 +745,7 @@ fn paint_sparklines(q: &QuadrantPaint<'_>, range: RangeRef) {
 }
 
 fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
-    let p = q.painter;
-    let geo = q.geo;
-    let sh = q.sheet;
-    // Filter buttons.
-    let mut buttons: Vec<(CellRef, bool)> = Vec::new();
-    if let Some(af) = &sh.autofilter {
-        for col in af.range.start.col..=af.range.end.col {
-            let active = af.criteria.iter().any(|(o, _)| af.range.start.col + o == col);
-            buttons.push((CellRef::new(af.range.start.row, col), active));
-        }
-    }
-    for tb in &sh.tables {
-        if tb.filter_button && tb.header_row {
-            for col in tb.range.start.col..=tb.range.end.col {
-                buttons.push((CellRef::new(tb.range.start.row, col), false));
-            }
-        }
-    }
-    for (c, active) in buttons {
-        if !range.contains(c) {
-            continue;
-        }
-        paint_filter_button(p, filter_button_rect(geo, sh, c), active);
+    for c in filter_button_cells(q.sheet, range) {
+        paint_filter_button(q.painter, filter_button_rect(q.geo, q.sheet, c), is_filtered_column(q.sheet, c));
     }
 }

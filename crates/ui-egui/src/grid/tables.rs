@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use gridcraft_engine::model::FilterCriterion;
+
 use super::geo::Geo;
 use super::{CellRef, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, StrokeKind, Tokens, pos2, vec2};
 
@@ -45,7 +49,6 @@ pub fn heading_table<'a>(geo: &Geo, sh: &'a Sheet, active: CellRef) -> Option<&'
 /// The headings of `heading_table`'s visible columns.
 pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeading> {
     let Some(tb) = heading_table(geo, sh, active) else { return Vec::new() };
-    let af = sh.autofilter.as_ref().filter(|af| af.range == tb.range);
     let mut out = Vec::new();
     for col in tb.range.start.col..=tb.range.end.col {
         let w = sh.col_width(col) * geo.z;
@@ -58,7 +61,7 @@ pub fn table_headings(geo: &Geo, sh: &Sheet, active: CellRef) -> Vec<TableHeadin
         // Clear of the 4-point column resize edge, and never wider than the column.
         let s = (rect.height() - 6.0).clamp(10.0, 16.0).min(w - 7.0);
         let button = (tb.filter_button && s > 0.0).then(|| Rect::from_min_size(pos2(rect.right() - s - 5.0, rect.center().y - s / 2.0), vec2(s, s)));
-        let filtered = tb.filter.iter().any(|(o, _)| *o == off) || af.is_some_and(|af| af.criteria.iter().any(|(o, _)| *o == off));
+        let filtered = is_filtered_column(sh, CellRef::new(tb.range.start.row, col));
         out.push(TableHeading { col, header_row: tb.range.start.row, name: column.name.clone(), rect, button, filtered });
     }
     out
@@ -74,6 +77,26 @@ pub(super) fn paint_filter_button(p: &Painter, r: Rect, filtered: bool) {
         if filtered { crate::icons::Icon::Filter } else { crate::icons::Icon::Chevron },
         t.sheet_control_text,
     );
+}
+
+/// The shown header cells of `area` with a filter button (as `Sheet::has_filter_button`), each once:
+/// a sheet AutoFilter can sit on a table's header, and a hidden cell's button would cover its neighbour's.
+pub(super) fn filter_button_cells(sh: &Sheet, area: RangeRef) -> BTreeSet<CellRef> {
+    let tables = sh.tables.iter().filter(|t| t.filter_button && t.header_row).map(|t| t.range);
+    let ranges = sh.autofilter.iter().map(|af| af.range).chain(tables);
+    let headers = ranges.filter_map(|r| RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)).intersection(&area));
+    headers
+        .flat_map(|h| (h.start.col..=h.end.col).map(move |col| CellRef::new(h.start.row, col)))
+        .filter(|c| sh.row_height(c.row) > 0.0 && sh.col_width(c.col) > 0.0)
+        .collect()
+}
+
+/// Whether the column under `header` is filtered, by the sheet's AutoFilter or its table's own filter.
+pub(super) fn is_filtered_column(sh: &Sheet, header: CellRef) -> bool {
+    let filters = |range: RangeRef, criteria: &[(u32, FilterCriterion)]| {
+        range.start.row == header.row && range.contains(header) && criteria.iter().any(|(off, _)| *off == header.col - range.start.col)
+    };
+    sh.autofilter.as_ref().is_some_and(|af| filters(af.range, &af.criteria)) || sh.tables.iter().any(|t| filters(t.range, &t.filter))
 }
 
 pub(super) fn is_filter_button(sh: &Sheet, geo: &Geo, p: Pos2) -> bool {
