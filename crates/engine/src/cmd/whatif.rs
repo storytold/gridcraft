@@ -206,6 +206,11 @@ impl Trial {
         Trial { base, calc: d.calc.clone() }
     }
 
+    /// Whether the workbook stores numbers as displayed.
+    pub(crate) fn precision_as_displayed(&self) -> bool {
+        self.base.calc.precision_as_displayed
+    }
+
     /// Sets `sets` to constants, recalculates their dependents and reads `reads`.
     pub(crate) fn run(&mut self, sets: &[(usize, CellRef, Value)], reads: &[(usize, CellRef)]) -> Vec<Value> {
         let mut wb = self.base.clone();

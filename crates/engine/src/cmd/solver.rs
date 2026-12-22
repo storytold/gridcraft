@@ -79,7 +79,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Solver…",
             ["Data", "Analysis"],
             None,
-            "{objective: \"B10\" (formula cell), goal?: max|min|value (default max), value?: number (for goal value), variables: \"B2:B4,D1\" (≤200 constant cells, same sheet), constraints?: [\"B5 <= 10\", \"B2:B4 >= C2:C4\", \"B2 int\", \"B3 bin\", {lhs: \"B6\", op: \"=\", rhs: 3 | \"C6\"}], nonNegative?: bool (default true: variables without a lower bound get 0), method?: grg|simplex|evolutionary (default grg), populationSize?: 100, mutationRate?: 0.075, randomSeed?: 0 (a fixed seed, so runs repeat), convergence?: 0.0001, generationsWithoutImprovement?: 50, requireBounds?: bool (default true: every variable needs both bounds; false searches within ±100 of the start) (Evolutionary options), keep?: bool (default true; false restores the original values), saveModel?: bool (default true: hidden names, solver_* as Excel names them, with the options; the evaluation limit and generations without improvement, which Excel lacks, as gridcraft_solver_evals and gridcraft_solver_stall), maxEvaluations?: 20000 (at most 200000), integerOptimality?: percent (default 0), saved?: bool (solve the sheet's saved model; other params override), reports?: [answer|sensitivity|limits] (written on new sheets when a solution is found)} → {status: optimal|converged|cannotImprove|iterationLimit|infeasible|unbounded|notLinear, message, objective, values: {cell: value}, original: {cell: value}, model: the model as params, evaluations, changed, reports?: [sheet names], skippedReports?: [{report: \"sensitivity\", reason}] (a Sensitivity report left out because the run did not reach an optimum or the values are not one; the solve and the other reports still apply)}. No `objective` → {model: the saved model} (the menu opens the dialog).",
+            "{objective: \"B10\" (formula cell), goal?: max|min|value (default max), value?: number (for goal value), variables: \"B2:B4,D1\" (≤200 constant cells, same sheet), constraints?: [\"B5 <= 10\", \"B2:B4 >= C2:C4\", \"B2 int\", \"B3 bin\", {lhs: \"B6\", op: \"=\", rhs: 3 | \"C6\"}], nonNegative?: bool (default true: variables without a lower bound get 0), method?: grg|simplex|evolutionary (default grg), populationSize?: 100, mutationRate?: 0.075, randomSeed?: 0 (a fixed seed, so runs repeat), convergence?: 0.0001, generationsWithoutImprovement?: 50, requireBounds?: bool (default true: every variable needs both bounds; false searches within ±100 of the start) (Evolutionary options), keep?: bool (default true; false restores the original values), saveModel?: bool (default true: hidden names, solver_* as Excel names them, with the options; the evaluation limit and generations without improvement, which Excel lacks, as gridcraft_solver_evals and gridcraft_solver_stall), maxEvaluations?: 20000 (at most 200000), integerOptimality?: percent (default 0), saved?: bool (solve the sheet's saved model; other params override), reports?: [answer|sensitivity|limits] (written on new sheets when a solution is found)} → {status: optimal|converged|cannotImprove|iterationLimit|infeasible|unbounded|notLinear, message, objective, values: {cell: value}, original: {cell: value}, model: the model as params, evaluations, changed, reports?: [sheet names], skippedReports?: [{report: \"sensitivity\", reason}] (a Sensitivity report left out because the run did not reach an optimum, the values are not one or rounding to the displayed precision moved them off it; the solve and the other reports still apply)}. No `objective` → {model: the saved model} (the menu opens the dialog).",
             has_doc,
             run
         ),
@@ -182,7 +182,9 @@ fn optimise(ev: &mut Evaluator, m: &Model, goal: Goal, x0: &[f64], bounds: Bound
 
 /// Rounds `x` to each variable cell's displayed precision when enabled and verifies that the
 /// committed values still satisfy every bound, integrality and general constraint, and still
-/// reach a Value Of target.
+/// reach a Value Of target. The flag returned with the point says that, for a Max or Min goal,
+/// rounding made the objective worse than the method's own point by more than the tolerance, so
+/// the point is feasible but the method's verdict (an optimum) no longer describes it.
 ///
 /// The methods search on unrounded values (rounded trial inputs would flatten their gradients);
 /// only the point to commit is rounded. A point rounding leaves alone keeps the method's own
@@ -190,9 +192,9 @@ fn optimise(ev: &mut Evaluator, m: &Model, goal: Goal, x0: &[f64], bounds: Bound
 /// floating-point noise in proportion to the values compared): one relative to the bound grows
 /// to a whole displayed step at large values (1 at a million) and would accept the very
 /// violations rounding causes.
-fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::Problem, goal: Goal, x: Vec<f64>) -> Option<Vec<f64>> {
+fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::Problem, goal: Goal, x: Vec<f64>) -> Option<(Vec<f64>, bool)> {
     if !wb.calc.precision_as_displayed {
-        return Some(x);
+        return Some((x, false));
     }
     let mut prec = gridcraft_calc::DisplayedPrecision::new();
     let rounded: Vec<f64> = ev.vars.iter().zip(&x).map(|(c, v)| prec.round(wb, ev.sheet, *c, *v)).collect();
@@ -200,9 +202,9 @@ fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::
         return None;
     }
     if rounded.iter().zip(&x).all(|(r, v)| r.to_bits() == v.to_bits()) {
-        return Some(x);
+        return Some((x, false));
     }
-    let tol = |a: f64, b: f64| PRECISION + 1e-12 * a.abs().max(b.abs());
+    let tol = |a: f64, b: f64| PRECISION + 16.0 * f64::EPSILON * a.abs().max(b.abs());
     for ((&v, &lo), &hi) in rounded.iter().zip(&prob.lo).zip(&prob.hi) {
         if v < lo - tol(lo, v) || v > hi + tol(hi, v) {
             return None;
@@ -249,16 +251,22 @@ fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::
             return None;
         }
     }
+    let unrounded = read_at(ev, &x).first().copied().unwrap_or(f64::NAN);
     // A Value Of target is an equality too (Simplex adds it outside `prob.rows`): rounding may not
     // move the objective further from it than the method's own point was.
     if let Goal::Value(target) = goal {
-        let unrounded = read_at(ev, &x).first().copied().unwrap_or(f64::NAN);
         let reached = if unrounded.is_finite() { (unrounded - target).abs() } else { 0.0 };
         if (f - target).abs() > reached + tol(f, target) {
             return None;
         }
     }
-    Some(rounded)
+    let worse = unrounded.is_finite()
+        && match goal {
+            Goal::Max => f < unrounded - tol(f, unrounded),
+            Goal::Min => f > unrounded + tol(f, unrounded),
+            Goal::Value(_) => false,
+        };
+    Some((rounded, worse))
 }
 
 // ---------------------------------------------------------------- command
@@ -318,15 +326,24 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let Solve { outcome, not_linear, evo_end } =
         optimise(&mut ev, &model, model.goal, &x0, Bounds { lo: &prob.lo, hi: &prob.hi, integer: &prob.integer }, gap);
+    let mut rounded_worse = false;
     let outcome = match outcome {
         Outcome::Solved(x, obj, converged) if !not_linear => match verify_displayed_solution(&d.wb, &mut ev, &prob, model.goal, x) {
-            Some(x) => Outcome::Solved(x, obj, converged),
+            Some((x, worse)) => {
+                rounded_worse = worse && converged;
+                Outcome::Solved(x, obj, converged)
+            }
             None => Outcome::Infeasible,
         },
         other => other,
     };
     let (status, message, solution) = match outcome {
         _ if not_linear => ("notLinear", "The model isn't linear in the variable cells, so Simplex LP can't solve it. Try GRG Nonlinear.", None),
+        Outcome::Solved(x, _, true) if rounded_worse => (
+            "cannotImprove",
+            "Solver rounded the solution to the displayed precision, so it may not be the best one. All constraints are satisfied.",
+            Some(x),
+        ),
         Outcome::Solved(x, _, true) if model.method == Method::Evolutionary => match evo_end {
             Some(EvoEnd::Stalled) => {
                 ("cannotImprove", "Solver stopped when the best solution stopped improving. All constraints are satisfied.", Some(x))
@@ -370,7 +387,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let (built, skipped) = match (&reports, &solution) {
         (Some(kinds), Some(x)) => {
             let inp = ReportInput { model: &model, prob: &prob, original: x0, solution: x.clone(), message: message.to_string(), budget };
-            prepare_reports(s.doc()?, kinds, &inp, NotOptimal::Skip { optimum: sensitivity_status(status) })?
+            prepare_reports(s.doc()?, kinds, &inp, NotOptimal::Skip { optimum: sensitivity_status(status), rounded: rounded_worse })?
         }
         _ => (Vec::new(), Vec::new()),
     };
