@@ -1492,11 +1492,21 @@ fn values_pasted_into_a_formatted_column_or_row_take_its_format() -> Result<()> 
     let mut s = Session::new();
     s.new_workbook();
     s.execute("home.bold", json!({"range": "D:D"}))?;
-    s.execute("home.italic", json!({"range": "C8"}))?;
+    s.execute("home.bold", json!({"range": "C8"}))?;
     s.execute("edit.copy", json!({"range": "C8"}))?;
     s.execute("edit.pasteSpecial", json!({"at": "D1048576", "what": "values"}))?;
     s.execute("edit.autoFill", json!({"source": "D1048574", "target": "D1048574:D1048576", "mode": "values"}))?;
     assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 1);
     s.execute("home.insertRows", json!({"rows": "2:2"}))?;
+    // Pasted with its format, it has that format itself, also where the column has the same.
+    s.execute("edit.copy", json!({"range": "C9"}))?;
+    s.execute("edit.paste", json!({"at": "D5"}))?;
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 2);
+    // A picture that a file holds without a cell is replaced as well.
+    let picture = gridcraft_model::CellPicture { data: vec![0], mime: "image/png".into(), alt: "".into() };
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?;
+    sh.cell_pictures.insert(CellRef::new(5, 3), std::sync::Arc::new(picture));
+    s.execute("edit.pasteSpecial", json!({"at": "D6", "what": "values"}))?;
+    assert!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cell_pictures.is_empty());
     Ok(())
 }

@@ -436,8 +436,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             None => {}
                         }
                     }
-                    // An empty cell that stays as it is needs no record.
-                    if what != What::Comments && (new.has_content() || new.style != old.style || sh.cell(dest).is_some()) {
+                    // Pasted without formats, an empty cell that stays as it is needs no record.
+                    let formats = matches!(what, What::All | What::AllExceptBorders | What::Formats);
+                    let untouched = !formats && !new.has_content() && new.style == old.style && sh.cell(dest).is_none() && old_picture.is_none();
+                    if what != What::Comments && !untouched {
                         sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {
