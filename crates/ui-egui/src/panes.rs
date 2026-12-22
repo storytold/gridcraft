@@ -1273,10 +1273,18 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
                 ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
                 ChartElement::Legend | ChartElement::DataLabels => chart_element_box_effects(&mut format, selected, label_point),
-                _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
+                _ => None,
             };
             if let Some(effects) = effects {
                 changed |= chart_effects_controls(ui, effects);
+            } else if let Some(role) = crate::chart_tools::text_role(selected) {
+                let text = format.text.entry(role.to_string()).or_default();
+                let edited = chart_effects_controls(ui, &mut text.effects);
+                if edited {
+                    // An empty list is an explicit "No Effects", not an inherit marker.
+                    text.effects_explicit = true;
+                    changed = true;
+                }
             } else {
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
             }

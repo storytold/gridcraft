@@ -384,7 +384,12 @@ fn chart_selection_focus(ctx: &egui::Context, id: u32) {
     let Some(target) = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id)))) else {
         return;
     };
-    ctx.memory_mut(|memory| memory.request_focus(target));
+    ctx.memory_mut(|memory| {
+        memory.request_focus(target);
+        // The combo owns its arrow keys, like the grid does; otherwise the next arrow starts
+        // egui's directional focus movement instead of reaching the control.
+        memory.set_focus_lock_filter(target, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false });
+    });
 }
 /// Handles a key press in the grid. Returns whether it was a shortcut.
 pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physical: Option<Key>, m: Modifiers, geo: &Geo, sh: &Sheet) -> bool {
