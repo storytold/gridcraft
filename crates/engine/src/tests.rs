@@ -3274,6 +3274,34 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+/// Choosing the function of one column leaves what was typed into the other totals, and a name the
+/// command doesn't know is refused (#5843).
+#[test]
+fn a_total_row_function_changes_its_own_column_only() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Qty", "Price"], ["a", 1, 10], ["b", 2, 20], ["c", 3, 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C4", "name": "T"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "T", "on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A5", "input": "All"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C5", "input": "=MAX(C2:C4)*2"})).unwrap();
+    let mut total = |column: &str, function: serde_json::Value| {
+        let result = s.execute("table.totalFunction", json!({"table": "T", "column": column, "function": function}));
+        let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+        (result.is_ok(), ["A5", "B5", "C5"].map(|c| sh.input_text(CellRef::parse(c).unwrap())))
+    };
+    let mut check = |column: &str, function: serde_json::Value, done: bool, row: [&str; 3]| {
+        assert_eq!(total(column, function.clone()), (done, row.map(str::to_string)), "{column}: {function}");
+    };
+    check("Qty", json!("average"), true, ["All", "=SUBTOTAL(101,T[Qty])", "=MAX(C2:C4)*2"]);
+    check("Item", json!("none"), true, ["All", "=SUBTOTAL(101,T[Qty])", "=MAX(C2:C4)*2"]);
+    check("Item", json!("count"), true, ["=SUBTOTAL(103,T[Item])", "=SUBTOTAL(101,T[Qty])", "=MAX(C2:C4)*2"]);
+    check("Price", json!("none"), true, ["=SUBTOTAL(103,T[Item])", "=SUBTOTAL(101,T[Qty])", ""]);
+    for (column, function) in [("Qty", json!("product")), ("Qty", json!(5)), ("Weight", json!("max"))] {
+        check(column, function, false, ["=SUBTOTAL(103,T[Item])", "=SUBTOTAL(101,T[Qty])", ""]);
+    }
+    check("Qty", serde_json::Value::Null, true, ["=SUBTOTAL(103,T[Item])", "=SUBTOTAL(109,T[Qty])", ""]);
+}
+
 #[test]
 fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
     let mut s = s();
