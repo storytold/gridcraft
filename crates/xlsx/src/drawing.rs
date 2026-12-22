@@ -185,7 +185,7 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
             std::sync::Arc::clone(shared)
         } else {
-            let Ok(Some(bytes)) = cx.pkg.read(&rel.target) else { continue };
+            let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&rel.target, 64 * 1024 * 1024) else { continue };
             let data = std::sync::Arc::new(bytes);
             cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
             data

@@ -322,12 +322,34 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     if r <= l || b <= t {
         return None;
     }
-    let x0 = ((l * sw as f32) as u32).min(sw - 1);
-    let x1 = ((r * sw as f32).ceil() as u32).clamp(x0 + 1, sw);
-    let y0 = ((t * sh as f32) as u32).min(sh - 1);
-    let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
-    let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
-    let mut out = image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle);
+    // Bilinear sample the fractional source box directly: flooring the source rectangle before
+    // resizing would shift a cropped picture by up to a pixel and change its aspect.
+    let mut out = image::RgbaImage::new(tw, th);
+    let (sx, sy) = ((r - l) * sw as f32, (b - t) * sh as f32);
+    let (ox, oy) = (l * sw as f32, t * sh as f32);
+    for dy in 0..th {
+        let fy = (oy + (dy as f32 + 0.5) / th as f32 * sy - 0.5).clamp(0.0, sh.saturating_sub(1) as f32);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for dx in 0..tw {
+            let fx = (ox + (dx as f32 + 0.5) / tw as f32 * sx - 0.5).clamp(0.0, sw.saturating_sub(1) as f32);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let p00 = image.get_pixel(x0, y0);
+            let p10 = image.get_pixel(x1, y0);
+            let p01 = image.get_pixel(x0, y1);
+            let p11 = image.get_pixel(x1, y1);
+            let mut px = [0u8; 4];
+            for c in 0..4 {
+                let top = f32::from(p00[c]) * (1.0 - wx) + f32::from(p10[c]) * wx;
+                let bot = f32::from(p01[c]) * (1.0 - wx) + f32::from(p11[c]) * wx;
+                px[c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+            out.put_pixel(dx, dy, image::Rgba(px));
+        }
+    }
     if alpha < 1.0 {
         for pixel in out.pixels_mut() {
             pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
