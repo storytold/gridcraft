@@ -178,7 +178,14 @@ pub(crate) fn widen_rule<T: Rule>(rule: &mut T, areas: &[RangeRef], skip: &[Rang
     join_ranges(&mut wide);
     let (Some(from), Some(to)) = (RangeRef::top_left(ranges), RangeRef::top_left(&wide)) else { return };
     let moved: Vec<String> = formulas.iter().map(|f| move_rule_formula(f, from, to)).collect();
-    let errors = |f: &str| f.matches("#REF!").count();
+    // Errors in the formula itself: a text or the name of a sheet can hold the same characters.
+    let errors = |f: &str| {
+        let mut n = 0;
+        if let Ok(e) = gridcraft_formula::parse(f.trim_start_matches('=')) {
+            e.walk(&mut |x| n += usize::from(matches!(x, Expr::Error(gridcraft_core::CellError::Ref))));
+        }
+        n
+    };
     if formulas.iter().zip(&moved).any(|(f, m)| errors(m) > errors(f)) {
         return;
     }

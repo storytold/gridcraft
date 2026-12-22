@@ -80,9 +80,11 @@ fn a_fill_up_or_left_rewrites_the_relative_formula_for_the_new_first_cell() {
 
     // `=A4>5` on A5:A10 looks one row up, which row 1 doesn't have: written for A1 the formula
     // would be an error in every cell, so the rule stays on its cells. So does one that holds the
-    // error's name as a text.
-    for (rule, before) in [("=A4>5", [false, true, true]), ("=A4<>\"#REF!\"", [true; 3])] {
+    // error's name as a text, or as the name of a sheet.
+    for (rule, before) in [("=A4>5", [false, true, true]), ("=A4<>\"#REF!\"", [true; 3]), ("='#REF!'!A4<5", [true; 3])] {
         let mut s = book("A5:A10", formula(rule));
+        run(&mut s, "home.insertSheet", json!({"name": "#REF!"}));
+        run(&mut s, "sheet.activate", json!({"sheet": 0}));
         assert_eq!(formatted(&s, ["A6", "A7", "A10"]), before, "{rule}");
         run(&mut s, "edit.fillUp", json!({"range": "A1:A5"}));
         assert_eq!((ranges(&s).as_str(), formatted(&s, ["A6", "A7", "A10"])), ("A5:A10", before), "{rule}");
@@ -122,7 +124,7 @@ fn a_rule_on_part_of_the_source_repeats_with_the_source() {
     run(&mut s, "edit.autoFill", json!({"source": "A1:B2", "target": "A1:B30000", "mode": "copy"}));
     let rules = &s.doc().unwrap().wb.sheet(0).unwrap().cond_formats;
     assert_eq!(rules[1].ranges.iter().map(|r| r.a1()).collect::<Vec<_>>(), ["A1:A30000"]);
-    assert!((1_000..15_000).contains(&rules[0].ranges.len()), "{}", rules[0].ranges.len());
+    assert!((1_000..=10_001).contains(&rules[0].ranges.len()), "{}", rules[0].ranges.len());
 }
 
 #[test]
