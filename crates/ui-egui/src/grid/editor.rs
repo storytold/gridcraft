@@ -3,6 +3,9 @@ use super::geo::Geo;
 use super::{
     Align2, Arc, CellRef, Color32, FontId, PatternType, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, Workbook, json, pos2, theme, vec2,
 };
+use gridcraft_engine::cmd::data::ListSource;
+use gridcraft_engine::formula::Expr;
+use gridcraft_engine::model::{TotalsFn, Validation, ValidationKind};
 
 /// Room the in-cell editor keeps right of its text. It is sized from the text of the last frame, so
 /// the next typed character must still fit: a fixed 14 px was less than one glyph at high zoom,
@@ -91,10 +94,53 @@ pub(super) fn popup_dismissed(response: &egui::Response, was_open: bool) -> bool
     response.ctx.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) || (was_open && response.clicked_elsewhere())
 }
 
-/// The dropdown arrow beside a cell with an in-cell list validation.
+/// What the dropdown of a cell offers.
+pub(crate) enum Dropdown<'a> {
+    /// The entries of a list validation.
+    List(&'a Validation),
+    /// The functions for a cell of a Total Row: the names of its table and column.
+    Total(&'a str, &'a str),
+}
+
+/// The dropdown of a cell, if it has one.
+pub(crate) fn dropdown(sh: &Sheet, c: CellRef) -> Option<Dropdown<'_>> {
+    let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(c)));
+    if let Some(dv) = dv.filter(|d| d.kind == ValidationKind::List && d.in_cell_dropdown) {
+        return Some(Dropdown::List(dv));
+    }
+    let t = sh.tables.iter().find(|t| t.totals_range().is_some_and(|r| r.contains(c)))?;
+    let col = t.columns.get(c.col.checked_sub(t.range.start.col)? as usize)?;
+    Some(Dropdown::Total(&t.name, &col.name))
+}
+
+/// The functions a Total Row cell offers, by name, with what `table.totalFunction` calls them.
+const TOTAL_MENU: [(&str, &str, TotalsFn); 9] = [
+    ("None", "none", TotalsFn::None),
+    ("Average", "average", TotalsFn::Average),
+    ("Count", "count", TotalsFn::Count),
+    ("Count Numbers", "countNums", TotalsFn::CountNums),
+    ("Max", "max", TotalsFn::Max),
+    ("Min", "min", TotalsFn::Min),
+    ("Sum", "sum", TotalsFn::Sum),
+    ("StdDev", "stdDev", TotalsFn::StdDev),
+    ("Var", "var", TotalsFn::Var),
+];
+
+/// The row of [`TOTAL_MENU`] that a cell shows now; none for a formula of another kind.
+fn total_shown(sh: &Sheet, c: CellRef) -> Option<usize> {
+    let code = match sh.cell(c).and_then(|c| c.formula.as_ref()) {
+        None => None,
+        Some(f) => Some(f.with_expr(|e| match e {
+            Expr::Call(name, args) if name == "SUBTOTAL" => args.first().and_then(|a| if let Expr::Number(n) = a { Some(*n) } else { None }),
+            _ => None,
+        })??),
+    };
+    TOTAL_MENU.iter().position(|(.., f)| f.subtotal_code().map(f64::from) == code)
+}
+
+/// The arrow beside a cell that has a dropdown.
 pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
-    let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(c)))?;
-    if dv.kind != gridcraft_engine::model::ValidationKind::List || !dv.in_cell_dropdown || geo.hidden_under_frozen(sh, c) {
+    if dropdown(sh, c).is_none() || geo.hidden_under_frozen(sh, c) {
         return None;
     }
     let r = geo.cell_rect(sh, c);
@@ -227,7 +273,7 @@ pub(super) fn list_picker_height(n: usize, row_h: f32, gap: f32) -> f32 {
     rows * row_h + (rows - 1.0) * gap
 }
 
-/// Draws the validation list popup, choosing above/below and left/right placement for RTL, and applies the clicked item with `cell.set`.
+/// Draws the dropdown of the active cell, choosing above/below and left/right placement for RTL, and applies the clicked item.
 pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some(c) = app.grid.list_picker else { return };
     // An edit shows its own searched list; two lists would stack.
@@ -240,11 +286,12 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let wb = d.wb.clone();
     let si = wb.active_sheet();
     let Some(sh) = wb.sheet(si) else { return };
-    let Some(dv) = sh.validations.iter().find(|x| x.ranges.iter().any(|r| r.contains(c))) else {
+    let Some(dropdown) = dropdown(sh, c) else {
         app.grid.list_picker = None;
         app.grid.list_picker_items = None;
         return;
     };
+    let lang = crate::i18n::current(ui.ctx());
     // Read the list once while it stays open on the same cell of the same workbook version, and
     // within the search budget, so a list over a huge column can't stall every frame.
     // Taken out while the popup draws (a click runs a command on `app`), put back below.
@@ -252,7 +299,13 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         Some(l) if Arc::ptr_eq(&l.wb, &wb) && l.sheet == si && l.cell == c => l,
         _ => {
             let budget = gridcraft_engine::cmd::data::LIST_SOURCE_BUDGET;
-            let source = gridcraft_engine::cmd::data::list_search_source(&wb, si, c, dv, budget);
+            let source = match dropdown {
+                Dropdown::List(dv) => gridcraft_engine::cmd::data::list_search_source(&wb, si, c, dv, budget),
+                Dropdown::Total(..) => {
+                    let names = TOTAL_MENU.iter().map(|(name, ..)| *name).chain(["More Functions…"]);
+                    ListSource { items: names.map(|name| lang.tr(name).to_string()).collect(), truncated: false }
+                }
+            };
             super::ListPickerItems { wb: wb.clone(), sheet: si, cell: c, source }
         }
     };
@@ -262,7 +315,11 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let gap = ui.spacing().item_spacing.y;
     // A row is as tall as its button really is, so the popup shows LIST_PICKER_MAX_ROWS of them.
     let row_h = list_row_height(ui);
-    let height = list_picker_height(items.len(), row_h, gap);
+    let height = match dropdown {
+        Dropdown::List(_) => list_picker_height(items.len(), row_h, gap),
+        // The functions are few enough to show them all.
+        Dropdown::Total(..) => items.len() as f32 * (row_h + gap) - gap,
+    };
     let note = if truncated { row_h + gap } else { 0.0 };
     // Open below the cell, or above it when the rows would run past the bottom of the window (as Excel does).
     let screen = ui.ctx().content_rect();
@@ -274,16 +331,30 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         (true, false) => (geo.mirror_pos(r.left_top()), Align2::LEFT_BOTTOM),
         (true, true) => (geo.mirror_pos(r.left_top()), Align2::RIGHT_BOTTOM),
     };
-    let lang = crate::i18n::current(ui.ctx());
+    // The function a Total Row shows is marked, and has the keyboard when the menu opens.
+    let shown = if matches!(dropdown, Dropdown::Total(..)) { total_shown(sh, c) } else { None };
+    let focus = (matches!(dropdown, Dropdown::Total(..)) && !was_open).then(|| shown.unwrap_or(0));
     let mut close = false;
     let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_width(r.width().max(100.0));
             // Only the rows in view are drawn: a long list costs what eight rows cost.
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
-                for it in rows.filter_map(|i| items.get(i)) {
-                    if list_row(ui, r.width().max(100.0), row_h, egui::Button::new(it.as_str()).frame_when_inactive(false)).clicked() {
-                        app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
+                for (i, it) in rows.filter_map(|i| Some((i, items.get(i)?))) {
+                    let row = list_row(ui, r.width().max(100.0), row_h, egui::Button::selectable(shown == Some(i), it.as_str()));
+                    if focus == Some(i) {
+                        row.request_focus();
+                    }
+                    if row.clicked() {
+                        match (&dropdown, TOTAL_MENU.get(i)) {
+                            (Dropdown::List(_), _) => app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it})),
+                            (Dropdown::Total(table, column), Some((_, function, _))) => {
+                                app.run_or_alert("table.totalFunction", json!({"table": table, "column": column, "function": function}));
+                            }
+                            (Dropdown::Total(..), None) => {
+                                app.open_dialog("insertFunction", json!({"category": crate::function_library::MOST_RECENTLY_USED}));
+                            }
+                        }
                         close = true;
                     }
                 }
