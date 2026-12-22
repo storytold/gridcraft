@@ -539,6 +539,37 @@ fn fedora_package_folders_are_searched_after_the_other_linux_layouts() {
 }
 
 #[test]
+/// A missing narrow font is drawn in the machine's narrow face of the same style, in front of everything that the cell
+/// role draws with: no weight, slant or glyph is lost, and a machine without a narrow face draws as it did.
+fn a_narrow_role_puts_a_narrow_face_before_its_cell_role() {
+    use skrifa::MetadataProvider;
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fonts = font_definitions();
+    let face = |key: &str| {
+        let data = &fonts.font_data[key];
+        let font = skrifa::FontRef::from_index(data.bytes(), data.index).expect("a loaded face parses");
+        let metrics = font.glyph_metrics(skrifa::instance::Size::new(1000.0), skrifa::instance::LocationRef::default());
+        (font.charmap().map('0').and_then(|digit| metrics.advance_width(digit)).expect("a digit"), font.attributes())
+    };
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let [cell, narrow] = ["Made Up", "Made Up Narrow"].map(|name| cell_family(name, bold, italic));
+        let FontFamily::Name(role) = &narrow else { panic!("{narrow:?} is no role") };
+        assert!(crate::fonts::is_bound(role), "{role}");
+        let (cell, narrow) = (&fonts.families[&cell], &fonts.families[&narrow]);
+        assert!(narrow.ends_with(cell), "{role}: {narrow:?} must end with {cell:?}");
+        let wanted = candidates(role);
+        assert!(!wanted.is_empty(), "{role} looks for no face");
+        let own = &narrow[..narrow.len() - cell.len()];
+        assert_eq!(!own.is_empty(), wanted.iter().any(|(path, _)| std::path::Path::new(path).exists()), "{role} draws with {own:?}");
+        for key in own {
+            let ((digit, style), (cell_digit, _)) = (face(key), face(&cell[0]));
+            assert!(digit < cell_digit, "{key} is no narrower than the cell face");
+            assert_eq!((style.weight.value() >= 600.0, style.style != skrifa::attribute::Style::Normal), (bold, italic), "{key}: another style");
+        }
+    }
+}
+
+#[test]
 fn page_breaks_stand_out_from_the_grid_in_both_themes() {
     // WCAG 1.4.11 asks 3:1 for graphical objects; the grid stays white in dark mode too.
     for t in [Tokens::light(), Tokens::dark()] {

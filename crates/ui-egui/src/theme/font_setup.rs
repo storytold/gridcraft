@@ -65,6 +65,11 @@ pub const CELL_ITALIC: &str = "cell-italic";
 
 pub const CELL_BOLD_ITALIC: &str = "cell-bold-italic";
 
+/// Ends the name of a cell role's narrow twin (`cell-bold-narrow`), which draws a missing font that
+/// calls itself Narrow or Condensed. Its workbook counts column widths in that font's digits
+/// (ECMA-376 Part 1, 18.3.1.13), so a wide substitute overflows them.
+const NARROW: &str = "-narrow";
+
 pub const SERIF: &str = "serif";
 
 pub const MONO: &str = "mono";
@@ -108,15 +113,20 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
     {
         return FontFamily::Name(SERIF.into());
     }
-    FontFamily::Name(
-        match (bold, italic) {
-            (true, true) => CELL_BOLD_ITALIC,
-            (true, false) => CELL_BOLD,
-            (false, true) => CELL_ITALIC,
-            (false, false) => CELL,
+    let cell = match (bold, italic) {
+        (true, true) => CELL_BOLD_ITALIC,
+        (true, false) => CELL_BOLD,
+        (false, true) => CELL_ITALIC,
+        (false, false) => CELL,
+    };
+    if lower.contains("narrow") || lower.contains("condensed") {
+        let narrow = format!("{cell}{NARROW}");
+        // The web build's font stack has no narrow roles and binds none.
+        if crate::fonts::is_bound(&narrow) {
+            return FontFamily::Name(narrow.into());
         }
-        .into(),
-    )
+    }
+    FontFamily::Name(cell.into())
 }
 
 /// Width in points, at 100% zoom, of one line of cell text drawn as the grid draws it: in the
@@ -392,6 +402,21 @@ pub(super) fn candidates(role: &str) -> Vec<(String, u32)> {
             add(format!("/usr/share/fonts/liberation-sans-fonts/{lib}"), 0);
             add(format!("/usr/share/fonts/dejavu-sans-fonts/{dejavu}"), 0);
         }
+        "cell-narrow" | "cell-bold-narrow" | "cell-italic-narrow" | "cell-bold-italic-narrow" => {
+            let (arial_mac, arial_win, lib) = match role {
+                "cell-narrow" => ("Arial Narrow.ttf", "ARIALN.TTF", "LiberationSansNarrow-Regular.ttf"),
+                "cell-bold-narrow" => ("Arial Narrow Bold.ttf", "ARIALNB.TTF", "LiberationSansNarrow-Bold.ttf"),
+                "cell-italic-narrow" => ("Arial Narrow Italic.ttf", "ARIALNI.TTF", "LiberationSansNarrow-Italic.ttf"),
+                _ => ("Arial Narrow Bold Italic.ttf", "ARIALNBI.TTF", "LiberationSansNarrow-BoldItalic.ttf"),
+            };
+            add(format!("{mac_sup}/{arial_mac}"), 0);
+            add(format!("{win}\\{arial_win}"), 0);
+            for p in in_dirs(&lin, &[&format!("liberation/{lib}")]) {
+                add(p, 0);
+            }
+            // Fedora's package folder, as for the other cell faces (#54).
+            add(format!("/usr/share/fonts/liberation-narrow/{lib}"), 0);
+        }
         "serif" => {
             add(format!("{mac_sup}/Times New Roman.ttf"), 0);
             add(format!("{win}\\times.ttf"), 0);
@@ -533,6 +558,12 @@ pub(super) fn font_definitions_impl(
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
     }
+    for cell in [CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC] {
+        let role = format!("{cell}{NARROW}");
+        let chain = build_narrow_chain(&mut fonts, &role, cell, system);
+        fonts.families.insert(FontFamily::Name(role.as_str().into()), chain);
+        bound.push(role);
+    }
     // Interface text (formula bar, name box, dialogs) falls back to the cell font before the
     // script faces: whatever a cell can draw, the formula bar can draw too, even where no script
     // fallback face was found (#349: macOS UI font without Hebrew, cells in Arial with it).
@@ -614,6 +645,21 @@ fn build_role_chain(
     }
     chain.extend(fallback.iter().cloned());
     chain.retain(|k| fonts.font_data.contains_key(k));
+    chain
+}
+
+/// Builds the chain of a cell role's narrow twin: a narrow system face, where there is one, before
+/// everything that `cell` itself draws with.
+fn build_narrow_chain(fonts: &mut FontDefinitions, role: &str, cell: &'static str, system: bool) -> Vec<String> {
+    let paths = if system { candidates(role) } else { Vec::new() };
+    let refs: Vec<(&str, u32)> = paths.iter().map(|(p, i)| (p.as_str(), *i)).collect();
+    let mut chain: Vec<String> = Vec::new();
+    if let Some(fd) = try_load(&refs) {
+        let key = format!("sys-{role}");
+        fonts.font_data.insert(key.clone(), Arc::new(fd));
+        chain.push(key);
+    }
+    chain.extend(fonts.families.get(&FontFamily::Name(cell.into())).into_iter().flatten().cloned());
     chain
 }
 

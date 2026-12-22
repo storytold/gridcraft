@@ -81,6 +81,7 @@ mod macros_ui;
 mod menu_hover;
 mod merge_center_label;
 mod merged_cells;
+mod missing_narrow_font;
 mod more_colors;
 mod native_print;
 mod new_workbook_width;
