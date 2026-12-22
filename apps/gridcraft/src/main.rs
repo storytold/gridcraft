@@ -910,20 +910,29 @@ mod packaging_tests {
         v
     }
 
-    /// macOS Open With (`CFBundleDocumentTypes`) offers GridCraft for the same files as Windows
-    /// Open with, and GridCraft opens each of them. #321 added `.xlsb` and `.ods` on Windows and
-    /// Linux only.
+    /// Every package offers GridCraft for the same files, and GridCraft opens each of them. #321
+    /// added `.xlsb` and `.ods` on Windows and Linux only, and none had `.xls` (#1351).
     #[test]
-    fn macos_and_windows_offer_the_same_file_types() {
+    fn the_packages_offer_the_same_file_types() {
         let plist = include_str!("../../../packaging/macos/Info.plist.in");
         let wxs = include_str!("../../../packaging/windows/gridcraft.wxs");
-        let mac = extensions(plist, "<key>CFBundleTypeExtensions</key>", "<string>", '<');
-        let win = extensions(wxs, "Key=\"Software\\Classes\\.", "", '\\');
-        assert!(mac.iter().any(|e| e == "xlsx"), "Info.plist.in extensions not found: {mac:?}");
-        assert_eq!(mac, win);
-        for ext in &mac {
+        let mime = include_str!("../../../packaging/linux/ai.storyteller.gridcraft.mime.xml");
+        let offered = ["csv", "ods", "tsv", "xls", "xlsb", "xlsm", "xlsx"];
+        assert_eq!(extensions(plist, "<key>CFBundleTypeExtensions</key>", "<string>", '<'), offered, "macOS");
+        assert_eq!(extensions(wxs, "Key=\"Software\\Classes\\.", "", '\\'), offered, "Windows");
+        assert_eq!(extensions(mime, "<glob pattern=\"*.", "", '"'), offered, "Linux");
+        for ext in offered {
             assert!(FileKind::from_path(&format!("book.{ext}")).is_some(), "GridCraft doesn't open .{ext}");
         }
+
+        // The desktop entry and the software centres name the types of those files.
+        let desktop = include_str!("../../../packaging/linux/ai.storyteller.gridcraft.desktop");
+        let metainfo = include_str!("../../../packaging/linux/ai.storyteller.gridcraft.metainfo.xml.in");
+        let types = extensions(mime, "<mime-type type=\"", "", '"');
+        let mut listed: Vec<&str> = desktop.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap_or_default().split_terminator(';').collect();
+        listed.sort();
+        assert_eq!(listed, types, "desktop entry");
+        assert_eq!(extensions(metainfo, "<mediatype>", "", '<'), types, "software centres");
     }
 }
 
