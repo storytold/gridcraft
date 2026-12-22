@@ -493,6 +493,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             };
             rewrite_all_formulas(&mut cx.wb, &src_sheet_name, &e)?;
             cx.structural = true;
+            // The commit leaves this check out of structural edits, whose cells shift; here none does.
+            crate::cmd::check_arrays(cx.before, &cx.wb)?;
         }
         let end = at.offset_clamped((tiles_r * h) as i64 - 1, (tiles_c * w) as i64 - 1);
         *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
