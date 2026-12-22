@@ -8261,6 +8261,46 @@ fn editing_quote_prefixed_text_keeps_it_text() {
     let d = s.doc().unwrap();
     assert_eq!(crate::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("B1").unwrap()), "hello");
 }
+
+#[test]
+fn a_text_format_with_a_colour_keeps_entries_as_typed() {
+    // (format, whether it is Text): number sections beside the text section take numbers.
+    for (code, text) in [("@", true), ("[Red]@", true), ("\"No. \"@", true), ("0;-0;0;@", false), ("[Red]0", false)] {
+        let mut s = s();
+        s.execute("home.numberFormat", json!({"range": "A1:E1", "code": code})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "00123"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "=1+1"})).unwrap();
+        s.execute("range.setValues", json!({"range": "C1", "values": [["TRUE"]]})).unwrap();
+        s.execute("edit.paste", json!({"at": "D1", "text": "00123"})).unwrap();
+        // The source of this paste recorded a number for the text it shows.
+        let html = "<table><tr><td x:num=\"10000\">Rp10,000.00</td></tr></table>";
+        s.execute("edit.paste", json!({"at": "E1", "text": "Rp10,000.00", "html": html})).unwrap();
+        let got: Vec<Value> = ["A1", "B1", "C1", "D1", "E1"].iter().map(|a| v(&s, a)).collect();
+        let want = if text {
+            ["00123", "=1+1", "TRUE", "00123", "Rp10,000.00"].map(Value::text).to_vec()
+        } else {
+            vec![Value::Number(123.0), Value::Number(2.0), Value::Bool(true), Value::Number(123.0), Value::Number(10000.0)]
+        };
+        assert_eq!(got, want, "{code}");
+
+        // Committing the cell editor unchanged leaves each cell as it was.
+        for (cell, value) in ["A1", "B1", "C1", "D1"].iter().zip(&want) {
+            let edit = {
+                let d = s.doc().unwrap();
+                crate::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(cell).unwrap())
+            };
+            s.execute("cell.set", json!({"cell": cell, "input": edit})).unwrap();
+            assert_eq!(&v(&s, cell), value, "{code}: {cell} edited as {edit}");
+        }
+
+        // Text with a line break turns on Wrap Text, whatever the format.
+        s.execute("cell.set", json!({"cell": "A1", "input": "a\nb"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert!(d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).align.wrap, "{code}");
+    }
+}
+
 #[test]
 fn csv_as_text_keeps_identifier_columns_as_written() {
     let csv = "gtin,zip,flag,day\n8435392892278,01234,TRUE,2026-03-04\n";

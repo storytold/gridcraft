@@ -25,8 +25,8 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
         return Ok(if c.is_blank() { None } else { Some(c) });
     }
-    let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
-    if fmt_is_text {
+    if crate::display::is_text_format(wb.styles.get(style).num_fmt.as_str()) {
+        let style = wrap_line_breaks(input, style, wb);
         return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
     }
     let is_formula = is_formula_input(input);
@@ -89,11 +89,16 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     {
         style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
-    // Wrap text automatically when the input has line breaks (Alt+Enter).
-    if input.contains('\n') && !wb.styles.get(style).align.wrap {
-        style = wb.styles.derive(style, |s| s.align.wrap = true);
-    }
+    let style = wrap_line_breaks(input, style, wb);
     Ok(Some(Cell { value: parsed.value, formula: None, style, py: None }))
+}
+
+/// Wrap text automatically when the input has line breaks (Alt+Enter).
+fn wrap_line_breaks(input: &str, style: StyleId, wb: &mut gridcraft_model::Workbook) -> StyleId {
+    if input.contains('\n') && !wb.styles.get(style).align.wrap {
+        return wb.styles.derive(style, |s| s.align.wrap = true);
+    }
+    style
 }
 
 /// Parses a formula as it is typed (without the `=`). Excel closes missing parentheses for you,
