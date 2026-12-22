@@ -19,6 +19,10 @@ pub(super) fn insert_sparkline(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let markers = bool_param(p, "markers").unwrap_or(false);
     let sheet = s.doc()?.wb.active_sheet();
+    // Not cell content, so the check after the edit doesn't see it.
+    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         sh.sparklines.retain(|x| x.cell != loc);
