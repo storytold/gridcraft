@@ -255,15 +255,29 @@ fn xl_row_span(attrs: &str) -> usize {
     count.parse::<usize>().unwrap_or(MAX_ROW_SPAN).clamp(1, MAX_ROW_SPAN)
 }
 
-/// The pieces of `s` cut at each `sep` that is outside a quoted value. A backslash escapes the
-/// next character, so an escaped quote (`"a\";b"`) does not close its string.
-fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
-    let mut pieces = Vec::new();
+/// Byte indexes of each `sep` in `s` that is at the top level: outside a quoted value, outside a
+/// CSS comment, and outside any `()`, `[]` or `{}` block, which are single component values. A
+/// backslash escapes the next character, so an escaped quote (`"a\";b"`) does not close its string.
+fn top_level_seps(s: &str, sep: char) -> Vec<usize> {
+    let mut found = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    let mut start = 0;
-    for (i, c) in s.char_indices() {
+    let mut depth = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         if std::mem::take(&mut escaped) {
+            continue;
+        }
+        if quote.is_none() && c == '/' && chars.peek().is_some_and(|&(_, n)| n == '*') {
+            // A comment runs to its `*/`; nothing inside it is a quote, a block or a separator.
+            chars.next();
+            let mut prev = '\0';
+            for (_, n) in chars.by_ref() {
+                if prev == '*' && n == '/' {
+                    break;
+                }
+                prev = n;
+            }
             continue;
         }
         match (quote, c) {
@@ -271,36 +285,31 @@ fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
-            (None, c) if c == sep => {
-                pieces.push(s.get(start..i).unwrap_or_default());
-                start = i + c.len_utf8();
-            }
+            (None, c) if c == sep && depth == 0 => found.push(i),
+            (None, '(' | '[' | '{') => depth = depth.saturating_add(1),
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
             _ => {}
         }
+    }
+    found
+}
+
+/// The pieces of `s` cut at each top-level `sep` (see [`top_level_seps`]).
+fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for i in top_level_seps(s, sep) {
+        pieces.push(s.get(start..i).unwrap_or_default());
+        start = i + sep.len_utf8();
     }
     pieces.push(s.get(start..).unwrap_or_default());
     pieces.into_iter()
 }
 
-/// Splits `s` at its first `sep` that is outside a quoted value (a backslash escapes the next
-/// character, as in [`unquoted_pieces`]).
+/// Splits `s` at its first top-level `sep` (see [`top_level_seps`]).
 fn unquoted_split_once(s: &str, sep: char) -> Option<(&str, &str)> {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (i, c) in s.char_indices() {
-        if std::mem::take(&mut escaped) {
-            continue;
-        }
-        match (quote, c) {
-            (_, '\\') => escaped = true,
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, c) if c == sep => return Some((s.get(..i)?, s.get(i + c.len_utf8()..)?)),
-            _ => {}
-        }
-    }
-    None
+    let i = *top_level_seps(s, sep).first()?;
+    Some((s.get(..i)?, s.get(i + sep.len_utf8()..)?))
 }
 
 /// A cell whose closing tag hasn't been seen yet.
@@ -539,7 +548,9 @@ fn decode(raw: &str) -> String {
         rest = rest.get(amp..).unwrap_or_default();
         // `.min(len)` (not an `unwrap_or(rest)`) — a `get(..12)` that fails on a multibyte
         // boundary used to fall back to the complete suffix, re-scanning per '&'.
-        let semi = rest.get(..ENTITY_WINDOW.min(rest.len())).and_then(|w| w.find(';'));
+        // Searched as bytes: a window that ends inside a multibyte character must still find a `;`
+        // before that cut, or the entity in front of it would stop decoding.
+        let semi = rest.as_bytes().iter().take(ENTITY_WINDOW).position(|&b| b == b';');
         let entity = semi.and_then(|e| rest.get(1..e));
         let ch = entity.and_then(|e| match e {
             "amp" => Some('&'),
