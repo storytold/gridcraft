@@ -49,6 +49,7 @@ pub fn start() {
                 canvas,
                 options,
                 Box::new(move |cc| {
+                    gridcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
                     let inbox: Inbox = Inbox::default();
                     let mut session = Session::new();
                     // In host mode the host sends the workbook to edit; no sample meanwhile.
@@ -158,6 +159,7 @@ impl eframe::App for WebShell {
             });
         }
         self.app.logic(ctx);
+        self.app.close_path(ctx);
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         let changed = self.prefs.changed(&self.app);
         if !changed.is_empty() {
@@ -177,6 +179,7 @@ impl eframe::App for WebShell {
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.raw_input_hook(ctx, raw);
+        self.app.before_input(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -197,7 +200,7 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let Some(file) = rfd::AsyncFileDialog::new()
-                    .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "prn", "slk", "json"])
+                    .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
                     .pick_file()
                     .await
                 else {
@@ -353,7 +356,7 @@ fn mime_for(name: &str) -> &'static str {
         Some("xlsb") => "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
         Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
         Some("csv") => "text/csv",
-        Some("tsv" | "txt" | "prn") => "text/plain",
+        Some("tsv" | "txt") => "text/plain",
         Some("pdf") => "application/pdf",
         Some("html" | "htm") => "text/html",
         Some("json") => "application/json",
@@ -389,7 +392,6 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
             "csv" => "CSV (Comma delimited) (*.csv)",
             "tsv" => "Tab Delimited Text (*.tsv)",
             "txt" => "Plain Text (*.txt)",
-            "prn" => "Formatted Text (Space delimited) (*.prn)",
             "pdf" => "PDF Document (*.pdf)",
             "html" | "htm" => "HTML Document (*.html)",
             "json" => "JSON Document (*.json)",

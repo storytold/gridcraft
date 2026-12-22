@@ -60,7 +60,7 @@ fn edit_chart(bytes: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let name = f.name().unwrap().to_string();
         let mut data = Vec::new();
         f.read_to_end(&mut data).unwrap();
         if name == "xl/charts/chart1.xml" {
@@ -92,10 +92,10 @@ fn workbook_names_in_chart_series_resolve_after_save_and_reopen() {
 
     let wb = reopen(&bytes);
     let chart = &wb.sheet(0).unwrap().charts[0];
-    assert_eq!(chart.series[0].categories.as_deref(), Some("TaskNames"));
-    assert_eq!(chart.series[0].values, "TaskStart");
+    assert_eq!(chart.series[0].categories.as_deref(), Some("[0]!TaskNames"));
+    assert_eq!(chart.series[0].values, "[0]!TaskStart");
     assert_eq!(chart.series[2].values, "Sheet1!TaskLeft");
-    assert_eq!(chart.series[2].name.as_deref(), Some("LeftTitle"));
+    assert_eq!(chart.series[2].name.as_deref(), Some("[0]!LeftTitle"));
 
     let data = gridcraft_chart::resolve(&wb, 0, chart);
     let tasks: Vec<String> = (1..=TASKS).map(|i| format!("Task {i}")).collect();
@@ -118,7 +118,7 @@ fn a_missing_workbook_name_resolves_to_no_values_without_panicking() {
     let bytes = edit_chart(&bytes, |x| x.replace("Sheet1!TaskLeft", "[0]!NoSuchName"));
     let wb = reopen(&bytes);
     let chart = &wb.sheet(0).unwrap().charts[0];
-    assert_eq!(chart.series[2].values, "NoSuchName");
+    assert_eq!(chart.series[2].values, "[0]!NoSuchName");
     let data = gridcraft_chart::resolve(&wb, 0, chart);
     assert!(data.series[2].values.iter().all(Option::is_none), "{:?}", data.series[2].values);
     // The other series still plot.

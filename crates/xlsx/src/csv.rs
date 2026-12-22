@@ -1,9 +1,7 @@
-//! CSV import and export (RFC 4180 with the usual real-world leniency). Decoding, the record parser
-//! and field quoting are `craft-csv`'s; how the lines split and which decimal separator the numbers
-//! use are detected in [`crate::text_layout`]; this module turns records into typed cells (with
-//! each column's decimal separator and date order) and writes a sheet.
+//! CSV import and export (RFC 4180 with the usual real-world leniency). Decoding, delimiter
+//! sniffing, the record parser and field quoting are `craft-csv`'s; this module turns records into
+//! typed cells (with each column's date order) and writes a sheet.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
@@ -11,21 +9,84 @@ use gridcraft_core::parse::{Parsed, parse_input};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
-use crate::text_layout::{
-    self, Completeness, Decimal, Evidence, Numbers, Split, TextReport, detect, detect_numbers, evidence, most_common_fields, records_before_table,
-    sample_rows, split_records,
-};
 use crate::{CsvOptions, IoError, ReadReport};
 
 /// The largest CSV or tab-separated file written (bytes).
 pub const MAX_CSV_BYTES: usize = 512 << 20;
 
-pub use craft_csv::decode_text;
+pub use craft_csv::{decode_text, sniff_delimiter};
 
-/// [`craft_csv::parse_records`] with a record kept to the grid's [`MAX_COLS`] fields.
-pub(crate) fn parse_records(text: &str, delim: char, quote: char, on_record: impl FnMut(Vec<String>) -> bool) {
-    craft_csv::parse_records(text, delim, quote, MAX_COLS as usize, on_record);
+/// Excel's `sep=` line: a first line `sep=` plus one character names the delimiter and isn't data.
+/// Returns the delimiter it names (`None`: the line names none, so nothing is split) and the bytes
+/// to skip, line end included. Observed in Excel 16.0 (build 17932, Windows): spaces anywhere in the
+/// line are ignored, `SEP=` is the same, the line may be quoted as a whole field, and `sep=` with
+/// nothing after it (or a non-ASCII character) is dropped and splits nothing. Two characters after
+/// `=` (a tab counts: `sep=|<tab>`), or the line anywhere but first, is data.
+pub(crate) fn sep_line(text: &str, quote: char) -> Option<(Option<char>, usize)> {
+    let end = text.find(['\r', '\n']).unwrap_or(text.len());
+    let skip = match text.get(end..end + 2) {
+        Some("\r\n") => end + 2,
+        _ if end < text.len() => end + 1,
+        _ => end,
+    };
+    let line: String = text.get(..end)?.chars().filter(|&c| c != ' ').collect();
+    let line = line.strip_prefix(quote).and_then(|l| l.strip_suffix(quote)).unwrap_or(&line);
+    let rest = line.get(..4).filter(|p| p.eq_ignore_ascii_case("sep=")).and_then(|_| line.get(4..))?;
+    let mut chars = rest.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => Some((None, skip)),
+        (Some(c), None) => Some((Some(c).filter(char::is_ascii), skip)),
+        _ => None,
+    }
 }
+
+/// [`craft_csv::parse_records`] with a record kept to one field past the grid's [`MAX_COLS`], so a
+/// wider record can be told from one that fits; readers use the first `MAX_COLS`.
+fn parse_records(text: &str, delim: char, quote: char, on_record: impl FnMut(Vec<String>) -> bool) {
+    craft_csv::parse_records(text, delim, quote, MAX_COLS as usize + 1, on_record);
+}
+
+/// The delimiter and quote character to read `text` with. craft-csv always splits and unquotes, so
+/// for a `sep=` line that names no delimiter (each line is one field) or names the quote (nothing is
+/// quoted), a character `text` doesn't hold stands in: a Unicode noncharacter (U+FDD0 to U+FDEF,
+/// which exchanged text doesn't use), else any other. A text that holds every character leaves
+/// none, and is refused rather than split at one of its own.
+fn stand_ins(text: &str, delim: Option<char>, quote: Option<char>) -> Result<(char, char), IoError> {
+    if let (Some(d), Some(q)) = (delim, quote) {
+        return Ok((d, q));
+    }
+    let [d, q] = unused_chars(text)
+        .ok_or_else(|| IoError::Format("the file holds every character, so its fields can't be read without a delimiter".into()))?;
+    Ok((delim.unwrap_or(d), quote.unwrap_or(q)))
+}
+
+/// Two characters `text` doesn't hold: noncharacters when it leaves two of them free, else the
+/// first two free scalar values (a 136 KiB bitset, only for a text holding all 32 noncharacters).
+fn unused_chars(text: &str) -> Option<[char; 2]> {
+    const FIRST: u32 = 0xFDD0;
+    let mut used = 0u32;
+    for c in text.chars() {
+        if let Some(i) = (c as u32).checked_sub(FIRST).filter(|&i| i < 32) {
+            used |= 1 << i;
+        }
+    }
+    let mut free = (0..32).filter(|i| used & (1 << i) == 0).filter_map(|i| char::from_u32(FIRST + i));
+    if let (Some(d), Some(q)) = (free.next(), free.next()) {
+        return Some([d, q]);
+    }
+    let mut all = vec![0u64; 0x11_0000 / 64];
+    for c in text.chars() {
+        if let Some(w) = all.get_mut(c as usize / 64) {
+            *w |= 1 << (c as u32 % 64);
+        }
+    }
+    let mut free = (0..0x11_0000u32).filter(|&u| all.get(u as usize / 64).is_some_and(|w| w & (1 << (u % 64)) == 0)).filter_map(char::from_u32);
+    Some([free.next()?, free.next()?])
+}
+
+/// How many rows and bytes of a text file are read to decide each column's date order.
+const DATE_SAMPLE_ROWS: usize = 200;
+const DATE_SAMPLE_BYTES: usize = 1 << 20;
 
 /// What a column's numeric dates say about the order of day and month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +230,26 @@ fn valid_date(sys: DateSystem, year: i64, month: i64, day: i64) -> Option<f64> {
     serial_from_ymd(sys, i64::from(year), i64::from(month), day)
 }
 
+/// The first records of the file, bounded by rows and bytes, for date-order inference.
+fn sample_records(text: &str, delim: char, quote: char) -> Vec<Vec<String>> {
+    let mut cut = text.len().min(DATE_SAMPLE_BYTES);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let truncated = cut < text.len();
+    let sample = text.get(..cut).unwrap_or_default();
+    let mut rows = Vec::new();
+    parse_records(sample, delim, quote, |record| {
+        rows.push(record);
+        rows.len() < DATE_SAMPLE_ROWS
+    });
+    // A cut through the last record leaves a partial field; it says nothing reliable.
+    if truncated {
+        rows.pop();
+    }
+    rows
+}
+
 /// The date rule for each column, from the sample.
 fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, DateEvidence)> {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0).min(MAX_COLS as usize);
@@ -200,16 +281,15 @@ fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, Dat
 
 /// Warns when the sample could not choose a date order: an all-ambiguous column keeps the
 /// month-first reading, and a column with both kinds keeps its dates as text.
-fn date_warnings(columns: &[(DateRule, DateEvidence)]) -> Vec<String> {
-    let mut out = vec![];
+fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) {
     for (col, (rule, evidence)) in columns.iter().enumerate() {
         match rule {
-            DateRule::Ambiguous => out.push(format!(
+            DateRule::Ambiguous => report.warn(format!(
                 "column {}: every date is ambiguous, so it was read month first ({})",
                 col_to_letters(col as u32),
                 evidence.ambiguous_example.as_deref().unwrap_or("a date")
             )),
-            DateRule::Conflict => out.push(format!(
+            DateRule::Conflict => report.warn(format!(
                 "column {}: it holds both day-first and month-first dates ({} and {}), so its dates stay text",
                 col_to_letters(col as u32),
                 evidence.day_first_example.as_deref().unwrap_or("a day-first date"),
@@ -218,133 +298,70 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)]) -> Vec<String> {
             DateRule::NoDates | DateRule::MonthFirst | DateRule::DayFirst => {}
         }
     }
-    out
+}
+
+/// Reads one field with the column's date rule; other values go through typed input.
+fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
+    match numeric_date(field, sys) {
+        Some(date) if rule != DateRule::NoDates => date.read(field, rule),
+        _ => parse_input(field, sys),
+    }
 }
 
 pub fn read_csv(bytes: &[u8], opts: &CsvOptions) -> Result<Workbook, IoError> {
-    read_text(bytes, opts).map(|(wb, _)| wb)
+    read_csv_with_report(bytes, opts).map(|(wb, _)| wb)
 }
 
 /// [`read_csv`], with the warnings an open shows: a column whose date order had to be guessed,
 /// or whose dates stayed text because it holds both orders.
 pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, ReadReport), IoError> {
-    let (wb, text) = read_text(bytes, opts)?;
-    let mut report = ReadReport::default();
-    for w in text.dates {
-        report.warn(w);
-    }
-    Ok((wb, report))
-}
-
-/// The settings a text file is read with, given or detected.
-struct Resolved {
-    text: String,
-    quote: Option<char>,
-    split: Split,
-    layout: Option<text_layout::Layout>,
-    start: usize,
-    fields: usize,
-    numbers: Numbers,
-    /// Each column's date order, from the sample (#2765); empty when every field is kept as text.
-    dates: Vec<(DateRule, DateEvidence)>,
-}
-
-impl Resolved {
-    fn new(bytes: &[u8], opts: &CsvOptions) -> Result<Resolved, IoError> {
-        let text = decode_text(bytes);
-        let quote = (!opts.no_qualifier).then_some(if opts.quote == 0 { '"' } else { opts.quote as char });
-        let (split, layout) = match (&opts.split, opts.delimiter) {
-            (Some(split), _) => (split.clone(), None),
-            (None, 0) => {
-                let layout = detect(&text, opts.kind, quote, opts.detect_any);
-                (layout.split.clone(), Some(layout))
-            }
-            (None, d) => (Split::delimiter(d as char), None),
-        };
-        if let (Some(q), Split::Delimited { delimiters, .. }) = (quote, &split)
-            && delimiters.iter().any(|d| d.contains(q))
-        {
-            return Err(IoError::Format("the delimiter and quote character must differ".into()));
-        }
-        let start = match opts.start_row {
-            Some(n) => n,
-            None => layout.as_ref().map_or(0, |l| records_before_table(&text, &split, quote, l.start_row)),
-        };
-        let sample = sample_rows(&text, &split, quote, start);
-        let fields = layout.as_ref().map_or_else(|| most_common_fields(&sample), |l| l.fields);
-        let numbers = match opts.decimal {
-            Some(d) => Numbers::given(d),
-            None => detect_numbers(&sample, &split),
-        };
-        let dates = if opts.parse_values { infer_date_rules(&sample, opts.date_system) } else { vec![] };
-        Ok(Resolved { text, quote, split, layout, start, fields, numbers, dates })
-    }
-
-    fn report(self, done: Completeness) -> TextReport {
-        TextReport {
-            split: self.split,
-            detected: self.layout.is_some(),
-            start_row: self.start,
-            numbers: self.numbers,
-            fields: self.fields,
-            rows: done.rows,
-            complete: done.complete,
-            other_rows: done.other_rows,
-            split_numbers: done.split_numbers,
-            uncertain: self.layout.map(|l| l.uncertain).unwrap_or_default(),
-            dates: date_warnings(&self.dates),
-        }
-    }
-}
-
-/// The Text Import Wizard's preview: the first `rows` rows of the file as `opts` splits them,
-/// fields as the text they hold, and what reading found (counted over the whole of `bytes`).
-pub fn preview_text(bytes: &[u8], opts: &CsvOptions, rows: usize) -> Result<(Vec<Vec<String>>, TextReport), IoError> {
-    let r = Resolved::new(bytes, opts)?;
-    let mut out = vec![];
-    let mut record = 0usize;
-    let mut done = Completeness { fields: r.fields, ..Default::default() };
-    split_records(&r.text, &r.split, r.quote, |rec| {
-        record += 1;
-        if record > r.start {
-            done.add(record, &rec, &r.split, r.numbers.decimal);
-            if out.len() < rows {
-                out.push(rec);
-            }
-        }
-        record < MAX_ROWS as usize
-    });
-    Ok((out, r.report(done)))
-}
-
-/// [`read_csv`], with what reading found: the split used (detected when neither `split` nor
-/// `delimiter` is given), the decimal separator, and how complete the rows are over the file.
-pub fn read_text(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, TextReport), IoError> {
-    let resolved = Resolved::new(bytes, opts)?;
-    let Resolved { text, quote, split, start, numbers, dates, .. } = &resolved;
-    let (quote, start) = (*quote, *start);
+    let text = decode_text(bytes);
+    let quote = if opts.quote == 0 { '"' } else { opts.quote as char };
     let mut wb = Workbook::new();
     wb.date_system = opts.date_system;
-    wb.csv_delimiter = split.single_byte();
-    wb.csv_decimal_comma = opts.parse_values && numbers.decimal == Decimal::Comma;
+    // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it.
+    let sep = if opts.delimiter == 0 { sep_line(&text, quote) } else { None };
+    let (body, delim, quote) = match sep {
+        Some((d, skip)) => {
+            // Saved again with it only when the text would be read with it again without the line
+            // (Excel saves with its list separator and drops the line); else with the CSV default,
+            // comma. `sep=;` over `a;b,c` keeps commas: detection would pick them.
+            let body = text.get(skip..).unwrap_or_default();
+            wb.csv_delimiter =
+                d.filter(|d| [',', ';', '\t'].contains(d) && sniff_delimiter(body, quote) as char == *d).and_then(|d| u8::try_from(d).ok());
+            // `sep="`: Excel splits at the quotes, so nothing is quoted.
+            (body, d, Some(quote).filter(|q| d != Some(*q)))
+        }
+        None => {
+            let delim = if opts.delimiter == 0 { sniff_delimiter(&text, quote) } else { opts.delimiter } as char;
+            if delim == quote {
+                return Err(IoError::Format("the delimiter and quote character must differ".into()));
+            }
+            wb.csv_delimiter = u8::try_from(delim).ok();
+            (text.as_str(), Some(delim), Some(quote))
+        }
+    };
+    let (delim, quote) = stand_ins(body, delim, quote)?;
+    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system) } else { vec![] };
+    let mut report = ReadReport::default();
+    date_warnings(&date_columns, &mut report);
     let mut sheet = Sheet::new("Sheet1");
     let mut styles = std::mem::take(&mut wb.styles);
-    let mut fmt_cache: Vec<(Cow<'static, str>, StyleId)> = vec![];
+    let mut fmt_cache: Vec<(&'static str, StyleId)> = vec![];
     let mut row: u32 = 0;
     // The bounding box of the non-empty cells, which is the sheet's used range.
     let mut used: Option<(u32, u32, u32, u32)> = None;
     let mut too_many = false;
-    let mut record = 0usize;
-    let mut done = Completeness { fields: resolved.fields, ..Default::default() };
-    split_records(text, split, quote, |rec| {
-        record += 1;
-        if record <= start {
-            return true;
-        }
+    let mut widest = 0;
+    parse_records(body, delim, quote, |rec| {
         if row >= MAX_ROWS {
+            report.truncated = true;
             return false;
         }
-        done.add(record, &rec, split, numbers.decimal);
+        if rec.len() > MAX_COLS as usize {
+            report.truncated = true;
+        }
+        widest = widest.max(rec.len().min(MAX_COLS as usize));
         // A blank line is an empty row.
         for (col, f) in rec.into_iter().enumerate() {
             if col as u32 >= MAX_COLS {
@@ -357,22 +374,22 @@ pub fn read_text(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, TextRepor
             let (r0, c0, c1) = used.map_or((row, col as u32, col as u32), |(r0, c0, _, c1)| (r0, c0.min(col as u32), c1.max(col as u32)));
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
-                let rule = dates.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, numbers.column(col), rule, opts.date_system);
+                let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
+                let p = read_field(&f, opts.date_system, rule);
                 let style = match p.format {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,
                         None => {
-                            let id = styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(&code));
+                            let id = styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code));
                             fmt_cache.push((code, id));
                             id
                         }
                     },
                     None => StyleId::DEFAULT,
                 };
-                Cell { value: p.value, formula: None, style, py: None }
+                Cell { value: gridcraft_core::cap_value(p.value), formula: None, style, py: None }
             } else {
-                Cell::value(Value::Text(Arc::from(f)))
+                Cell::value(Value::Text(Arc::from(gridcraft_core::cap_text(f))))
             };
             sheet.cells.set(pos, cell);
         }
@@ -391,97 +408,9 @@ pub fn read_text(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, TextRepor
     }
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
-    Ok((wb, resolved.report(done)))
-}
-
-/// A field's value and the number format it gets.
-struct Read {
-    value: Value,
-    format: Option<Cow<'static, str>>,
-}
-
-impl From<Parsed> for Read {
-    fn from(p: Parsed) -> Read {
-        Read { value: p.value, format: p.format.map(Cow::Borrowed) }
-    }
-}
-
-/// One field read like typed input, with the column's decimal separator: a decimal comma
-/// number is rewritten with a point first (`1.234,5` → `1,234.5`); a value that is a number
-/// only with the other separator stays text, as it does in Excel (`0.125` under a decimal
-/// comma), and `1,5E3` is 1500. In a column holding both kinds (`None`), any value that depends
-/// on the separator stays text. Dates with dots are day first (`01.11.2026`), dates with `/` or
-/// `-` follow the column's date order (`rule`), amounts carry any currency sign (`7,50 €`), Swiss
-/// `'` groups and a trailing minus read (`1'234.50`, `7,50-`).
-fn read_field(f: &str, decimal: Option<Decimal>, rule: DateRule, sys: DateSystem) -> Read {
-    let text = || Read { value: Value::text(f), format: None };
-    if let Some(date) = dotted_date(f, sys) {
-        return date;
-    }
-    if rule != DateRule::NoDates
-        && let Some(date) = numeric_date(f, sys)
-    {
-        return date.read(f, rule).into();
-    }
-    let number = |p: Parsed| matches!(p.value, Value::Number(_)).then(|| Read::from(p));
-    let amount = |d: Decimal| text_layout::currency_amount(f, d).map(|(v, code)| Read { value: Value::Number(v), format: Some(Cow::Owned(code)) });
-    // Typed input, else the same number with a point and `,` groups, else an amount.
-    let with_point = |p: Parsed| {
-        number(p.clone())
-            .or_else(|| text_layout::to_point(f, Decimal::Point).and_then(|t| number(parse_input(&t, sys))))
-            .or_else(|| amount(Decimal::Point))
-            .unwrap_or_else(|| p.into())
-    };
-    match decimal {
-        Some(Decimal::Point) => with_point(parse_input(f, sys)),
-        Some(Decimal::Comma) => match text_layout::comma_to_point(f) {
-            // Rewritten for the reader only: what doesn't read as a number keeps the file's text.
-            Some(point) => number(parse_input(&point, sys)).or_else(|| amount(Decimal::Comma)).unwrap_or_else(text),
-            None if evidence(f) == Some(Evidence::Point) => text(),
-            None => {
-                let p = parse_input(f, sys);
-                let date = p.format.is_some_and(|code| code.chars().any(|c| matches!(c.to_ascii_lowercase(), 'y' | 'd' | 'h' | 'm' | 's')));
-                if matches!(p.value, Value::Number(_)) && f.contains(['.', ',']) && !date { text() } else { p.into() }
-            }
-        },
-        None => match evidence(f) {
-            Some(Evidence::Point | Evidence::Comma | Evidence::Ambiguous) => text(),
-            _ => with_point(parse_input(f, sys)),
-        },
-    }
-}
-
-/// `25.10.2026`, `1.11.26`, with a time or without (`25.10.2026 12:30`): day first, as
-/// everywhere dates are written with dots; the input parser reads them month first.
-fn dotted_date(f: &str, sys: gridcraft_core::DateSystem) -> Option<Read> {
-    let t = f.trim();
-    let (date, time) = t.split_once(' ').map_or((t, None), |(d, tm)| (d, Some(tm.trim())));
-    let parts: Vec<&str> = date.split('.').collect();
-    let [d, m, y] = parts.as_slice() else { return None };
-    let digits = |s: &str, lens: &[usize]| lens.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(d, &[1, 2]) || !digits(m, &[1, 2]) || !digits(y, &[2, 4]) {
-        return None;
-    }
-    let (d, m, y): (i64, i64, i64) = (d.parse().ok()?, m.parse().ok()?, y.parse().ok()?);
-    let y = match y {
-        0..30 => 2000 + y,
-        30..100 => 1900 + y,
-        _ => y,
-    };
-    let month = u32::try_from(m).ok().filter(|m| (1..=12).contains(m))?;
-    if y < 1900 || d < 1 || d > i64::from(gridcraft_core::date::days_in_month_in(sys, i32::try_from(y).ok()?, month)) {
-        return None;
-    }
-    let day = gridcraft_core::date::serial_from_ymd(sys, y, m, d)?;
-    match time {
-        None => Some(Read { value: Value::Number(day), format: Some(Cow::Borrowed("dd.mm.yyyy")) }),
-        Some(tm) => match parse_input(tm, sys) {
-            Parsed { value: Value::Number(fr), format: Some(code) } if (0.0..1.0).contains(&fr) && code.contains('h') => {
-                Some(Read { value: Value::Number(day + fr), format: Some(Cow::Borrowed("dd.mm.yyyy hh:mm")) })
-            }
-            _ => None,
-        },
-    }
+    report.records = row;
+    report.fields = u32::try_from(widest).unwrap_or(MAX_COLS);
+    Ok((wb, report))
 }
 
 /// Writes the sheet as CSV from A1 to the end of its used range, so leading empty columns and rows
@@ -499,7 +428,37 @@ pub fn write_csv(sheet: &Sheet, delimiter: u8, cell_text: impl FnMut(CellRef) ->
 }
 
 /// [`write_csv`] with the output cap `limit` (bytes) given.
-pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, mut cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
+pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
+    write_delimited(sheet, delimiter, limit, true, 0, cell_text)
+}
+
+/// Writes CSV with at least `min_columns` fields on every emitted row, for a source CSV
+/// whose trailing fields were empty. An empty sheet still has no used rows to export.
+pub fn write_csv_with_min_columns(
+    sheet: &Sheet,
+    delimiter: u8,
+    min_columns: u32,
+    cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
+    write_delimited(sheet, delimiter, MAX_CSV_BYTES, true, min_columns.min(MAX_COLS), cell_text)
+}
+
+/// The sheet as tab-separated text (`.tsv`, `.txt`), like [`write_csv`] with tabs. Such a file is
+/// read with tabs given, never by detection, so a first cell like `sep=;` stays data without the
+/// `sep=` line a CSV needs: that line would come back as an extra row.
+pub fn write_tsv(sheet: &Sheet, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
+    write_delimited(sheet, b'\t', MAX_CSV_BYTES, false, 0, cell_text)
+}
+
+/// [`write_csv_limited`], and with `sep_guard` a first row that reads as a `sep=` line gets one.
+fn write_delimited(
+    sheet: &Sheet,
+    delimiter: u8,
+    limit: usize,
+    sep_guard: bool,
+    min_columns: u32,
+    mut cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
     let delim = if delimiter == 0 { ',' } else { delimiter as char };
     let mut out = String::new();
     let Some(r) = sheet.used_range() else { return Ok(Vec::new()) };
@@ -507,14 +466,15 @@ pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, mut cell_te
         |what: String| IoError::TooLarge(format!("the CSV would be {what}, over the limit of {} MiB; export a smaller range", limit >> 20));
     // Every row has a delimiter between its fields and a CRLF, whatever the cells hold: a lower
     // bound on the output that needs no cell text.
-    let (rows, cols) = (u64::from(r.end.row) + 1, u64::from(r.end.col) + 1);
-    let per_row = (cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(2);
+    let cols = (r.end.col + 1).max(min_columns);
+    let rows = u64::from(r.end.row) + 1;
+    let per_row = u64::from(cols - 1).saturating_mul(delim.len_utf8() as u64).saturating_add(2);
     let least = rows.saturating_mul(per_row);
     if least > limit as u64 {
         return Err(too_large(format!("at least {} MiB ({rows} rows by {cols} columns)", least >> 20)));
     }
     for row in 0..=r.end.row {
-        for col in 0..=r.end.col {
+        for col in 0..cols {
             if col > 0 {
                 out.push(delim);
             }
@@ -530,6 +490,19 @@ pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, mut cell_te
         if out.len() > limit {
             return Err(too_large(format!("more than {} MiB (stopped at row {})", limit >> 20, row + 1)));
         }
+    }
+    // A `sep=` line naming the delimiter, which GridCraft and Excel both drop on opening, goes first
+    // when the file wouldn't reopen in the same columns without it: a first row that would read as
+    // Excel's `sep=` line (a lone `sep=;` cell) stays data, and output that detection would read
+    // with another delimiter (`a,b;x` once `"a,b"` lost its quotes) keeps its own.
+    let first_is_sep = out.split(['\r', '\n']).next().is_some_and(|first| sep_line(first, '"').is_some());
+    if sep_guard && (first_is_sep || sniff_delimiter(&out, '"') != delim as u8) {
+        let line = format!("sep={delim}\r\n");
+        // The line counts against the cap like the rows.
+        if out.len().saturating_add(line.len()) > limit {
+            return Err(too_large(format!("more than {} MiB with its sep= line", limit >> 20)));
+        }
+        out.insert_str(0, &line);
     }
     Ok(out.into_bytes())
 }
