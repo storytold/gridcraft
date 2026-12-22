@@ -142,7 +142,11 @@ fn single_row_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, used: Ra
 }
 
 /// A block of rows: each column's total below it, and each row's total in an empty last column.
-fn block_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, used: RangeRef, func: &str) -> Result<Vec<(CellRef, String)>> {
+fn block_totals(sh: &gridcraft_model::sheet::Sheet, mut sel: RangeRef, used: RangeRef, func: &str) -> Result<Vec<(CellRef, String)>> {
+    // Whole columns end with the data, as a whole row does: not down in the sheet's last row.
+    if sel.is_full_cols() {
+        sel.end.row = used.end.row;
+    }
     let mut writes: Vec<(CellRef, String)> = Vec::new();
     let last_col = used.end.col.min(sel.end.col);
     // An empty last column takes each row's total; rows past the data get none.
