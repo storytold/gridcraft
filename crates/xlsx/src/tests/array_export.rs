@@ -215,13 +215,22 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("A2*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -234,6 +243,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
@@ -263,13 +273,22 @@ fn this_row_references_are_written_in_long_form() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("[@Input]*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -282,6 +301,7 @@ fn this_row_references_are_written_in_long_form() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
@@ -383,6 +403,26 @@ fn implicit_intersection_metadata_respects_function_argument_context() {
 }
 
 #[test]
+fn legacy_implicit_intersection_distinguishes_workbook_and_local_names() {
+    let body = r#"<sheetData>
+        <row r="1"><c r="A1"><v>10</v></c><c r="B1"><f>Rates</f><v>7</v></c><c r="C1"><f>[0]!Rates</f><v>10</v></c></row>
+        <row r="2"><c r="A2"><v>20</v></c><c r="B2"><f>[0]!Rates</f><v>20</v></c><c r="C2"><f>Rates</f><v>7</v></c></row>
+    </sheetData>"#;
+    let names = r#"<definedNames><definedName name="Rates">Data!$A$1:$A$2</definedName>
+        <definedName name="Rates" localSheetId="0">7</definedName></definedNames>"#;
+    let (wb, _) = read_xlsx(&super::minimal(body, &[], "", names)).unwrap();
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    for book in [&wb, &reopened] {
+        let sheet = book.sheet(0).unwrap();
+        for (address, text, saved) in [("B1", "Rates", 7.0), ("C1", "@[0]!Rates", 10.0), ("B2", "@[0]!Rates", 20.0), ("C2", "Rates", 7.0)] {
+            let cell = sheet.cell(at(address)).unwrap();
+            assert_eq!(cell.formula.as_ref().unwrap().text, text, "{address}");
+            assert_eq!(cell.value, Value::Number(saved), "{address}");
+        }
+    }
+}
+
+#[test]
 fn implicit_intersection_metadata_resolves_names_in_formula_sheet_scope() {
     let mut wb = Workbook::new();
     wb.sheets.push(Arc::new(Sheet::new("Results")));
@@ -395,7 +435,7 @@ fn implicit_intersection_metadata_resolves_names_in_formula_sheet_scope() {
         ("Scoped", Some(0), "2"),
         ("LocalInputs", Some(1), "Results!$A$1:$A$3"),
     ] {
-        wb.names.push(DefinedName { name: name.into(), scope, formula: text.into(), comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: name.into(), scope, formula: text.into(), comment: String::new(), hidden: false });
     }
     check_formula_metadata(
         wb.clone(),
@@ -418,7 +458,7 @@ fn implicit_intersection_metadata_resolves_names_in_formula_sheet_scope() {
 fn cyclic_names_preserve_array_evaluation_without_unbounded_export_recursion() {
     let mut wb = Workbook::new();
     for (name, formula) in [("First", "Second"), ("Second", "First")] {
-        wb.names.push(DefinedName { name: name.into(), scope: None, formula: formula.into(), comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: name.into(), scope: None, formula: formula.into(), comment: String::new(), hidden: false });
     }
     check_formula_metadata(wb, 0, &[("First", true), ("SUM(First)", true)]);
 }
@@ -434,13 +474,22 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
         header_row: true,
         totals_row: false,
         columns: vec![
-            TableColumn { name: "Input".into(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None },
+            TableColumn {
+                name: "Input".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            },
             TableColumn {
                 name: "Output".into(),
                 totals: TotalsFn::None,
                 totals_label: None,
                 formula: Some("[@Input]*2".into()),
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
             },
         ],
@@ -453,6 +502,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     });
     sh.cells.set(at("A2"), Cell::value(Value::Number(3.0)));
     sh.cells.set(at("B2"), formula("[@Input]*2", 6.0));
@@ -484,7 +534,7 @@ fn defined_names_are_analysed_once_for_many_formulas() {
     // A large definition: many operations, ending in a range.
     let big = (1..=500).map(|i| format!("Sheet1!$A${i}")).collect::<Vec<_>>().join("+");
     for (name, text) in [("Big", format!("({big})*Sheet1!$B$1:$B$3")), ("Rng", "Sheet1!$A$1:$A$3".to_string()), ("Alias", "Rng".to_string())] {
-        wb.names.push(DefinedName { name: name.into(), scope: None, formula: text, comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: name.into(), scope: None, formula: text, comment: String::new(), hidden: false });
     }
     let texts = ["SUM(Big)", "SQRT(Big)", "Big*2", "SQRT(Alias)", "SUM(Alias)", "Alias", "SUM(Rng*2)", "Missing*2"];
     let mut shared = NameCache::default();
@@ -510,7 +560,7 @@ fn shared_name_analysis_keeps_each_formulas_limits_and_position() {
     // its 16,384-node budget, one using a few does not.
     for i in 0..20 {
         let text = format!("({})*Sheet1!$B$1:$B$3", terms(500));
-        wb.names.push(DefinedName { name: format!("Big_{i}"), scope: None, formula: text, comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: format!("Big_{i}"), scope: None, formula: text, comment: String::new(), hidden: false });
     }
     for (name, text) in [
         ("Cyc1", "Cyc2".to_string()),
@@ -518,7 +568,7 @@ fn shared_name_analysis_keeps_each_formulas_limits_and_position() {
         ("Deep", format!("{}1{}", "(".repeat(100), ")".repeat(100))),
         ("Tbl", "Table1[Col]".to_string()),
     ] {
-        wb.names.push(DefinedName { name: name.into(), scope: None, formula: text, comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: name.into(), scope: None, formula: text, comment: String::new(), hidden: false });
     }
     assert!(wb.names.iter().all(|n| gridcraft_formula::parse(&n.formula).is_ok()), "every name must parse");
     let uses = |n: usize| (0..n).map(|i| format!("SQRT(Big_{i})")).collect::<Vec<_>>().join("+");
@@ -558,7 +608,7 @@ fn shared_name_analysis_of_names_defined_by_names_matches_fresh_in_both_orders()
         defs.push((format!("Via_{i}"), format!("Big_{i}")));
     }
     for (name, formula) in defs {
-        wb.names.push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
     }
     // Ten names of about a thousand nodes, each reached twice: within the budget only if the
     // second reference is free.
@@ -622,4 +672,89 @@ fn long_flat_chains_are_scalar_formulas() {
     // A range anywhere in the chain still needs array evaluation.
     assert_dynamic(&sheet, "B4", "B4");
     assert_eq!(cell(&sheet, "B1").child("f").unwrap().text, refs);
+}
+
+/// Each name mention and each call of a non-built-in function finds its definition through an
+/// index built once per pass, not by scanning the name list (#4438): the list is scanned once,
+/// however many mentions there are.
+#[test]
+fn legacy_name_lookup_does_not_scale_with_the_name_list() {
+    use crate::array_formula::{Export, NameCache, export};
+    // Without the function library every name counts as built in and a call looks up nothing:
+    // here no function is, so each call is checked against the defined names.
+    let functions = crate::FunctionInfo { is_builtin: |_| false, is_scalar_arg: |_, _| true };
+    // `chains` chains of eight names, one formula per chain reading its last link, as in the
+    // report; `calls` LAMBDA names, one formula per name calling it and an unknown function.
+    let pass = |chains: u32, calls: u32| {
+        let mut wb = Workbook::new();
+        let mut define = |name: String, formula: String| {
+            wb.names_mut().push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
+        };
+        for chain in 0..chains {
+            for link in 0..8 {
+                let formula = if link == 0 { "Sheet1!$B$1".to_string() } else { format!("Chain_{chain}_Link_{}", link - 1) };
+                define(format!("Chain_{chain}_Link_{link}"), formula);
+            }
+        }
+        for i in 0..calls {
+            define(format!("Fn_{i}"), "LAMBDA(x,x+1)".to_string());
+        }
+        let texts = (0..chains).map(|c| format!("Chain_{c}_Link_7")).chain((0..calls).map(|i| format!("Fn_{i}(1)+Nope_{i}(2)")));
+        let mut shared = NameCache::default();
+        for (row, text) in texts.enumerate() {
+            let out = export(&wb, 0, CellRef::new(row as u32 + 1, 0), &Formula::new(&text), functions, &mut shared);
+            // A LAMBDA call is not analysed: its formula keeps its dynamic-array metadata.
+            assert_eq!(matches!(out, Export::Dynamic), text.contains("Fn_"), "{text}");
+        }
+        shared
+    };
+    for (chains, calls) in [(125, 125), (4000, 4000)] {
+        let shared = pass(chains, calls);
+        assert_eq!(shared.index_builds, 1, "{chains} chains, {calls} calls");
+        // Each chain: its last link, then the link each definition reads (eight lookups). Each
+        // call formula: the LAMBDA name, then the unknown function (two lookups).
+        assert_eq!(shared.lookups, (chains * 8 + calls * 2) as usize, "every lookup goes through the index");
+    }
+}
+
+/// The index finds the name [`Workbook::name`] finds: the first in workbook order matching
+/// without ASCII case, in the formula's sheet scope, then workbook scope.
+#[test]
+fn name_lookup_matches_workbook_name() {
+    let mut wb = Workbook::new();
+    wb.sheets.push(Arc::new(Sheet::new("Results")));
+    for (name, scope, text) in [
+        ("Total", None, "2"),
+        // A later duplicate is never found, as the scan never found it.
+        ("TOTAL", None, "Sheet1!$A$1:$A$3"),
+        ("Rate", None, "Sheet1!$A$1:$A$3"),
+        ("Rate", Some(1), "2"),
+        ("Local", None, "Sheet1!$A$1:$A$3"),
+        ("Local", Some(0), "2"),
+    ] {
+        wb.names_mut().push(DefinedName { name: name.into(), scope, formula: text.into(), comment: String::new(), hidden: false });
+    }
+    check_formula_metadata(wb.clone(), 0, &[("total", false), ("TOTAL*2", false), ("rate", true), ("LOCAL", false)]);
+    check_formula_metadata(wb, 1, &[("RATE", false), ("local", true)]);
+}
+
+#[test]
+fn spilled_text_is_written_as_a_cached_string_not_a_shared_string() {
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    let mut anchor = Cell::formula(Formula::new("SORT({\"b\";\"a\";\"c\"})"));
+    anchor.value = Value::text("a");
+    sh.cells.set(at("K4"), anchor);
+    sh.spill_ranges.insert(at("K4"), range("K4:K6"));
+    sh.spill.insert(at("K5"), Value::text("b"));
+    sh.spill.insert(at("K6"), Value::text("c"));
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    for (address, text) in [("K4", "a"), ("K5", "b"), ("K6", "c")] {
+        let c = cell(&sheet, address);
+        assert_eq!(c.attr("t"), Some("str"), "{address}");
+        assert_eq!(c.child("v").unwrap().text, text, "{address}");
+    }
 }
