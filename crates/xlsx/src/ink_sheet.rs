@@ -836,7 +836,7 @@ fn valid_trace(trace: &InkTrace) -> bool {
         && !trace.text.is_empty()
         && trace.text.len() <= MAX_INK_TRACE_BYTES
         && valid_trace_points(&trace.text)
-        && trace.fallback_pads.is_none_or(|pads| pads.iter().all(|v| v.is_finite() && (0.0..=1e7).contains(v)))
+        && trace.fallback_pads.is_none_or(|pads| pads.iter().all(|v| v.is_finite() && (0.0..=12_000_000.0).contains(v)))
 }
 
 /// Joins the base64 chunks of one texture row, stopping as soon as they could carry more than
@@ -1023,6 +1023,17 @@ fn recovered_style(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> I
         }
     }
     style
+}
+
+fn recovered_shape_pads_unless_deferred(
+    already_deferred: bool,
+    trace: &InkTrace,
+    extras: Option<&InkExtras>,
+    key: &str,
+    anchor: Anchor,
+    sheet: &Sheet,
+) -> Option<[f32; 4]> {
+    if already_deferred { None } else { recovered_shape_pads(trace, extras, key, anchor, sheet) }
 }
 
 fn recovered_shape_pads(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, sheet: &Sheet) -> Option<[f32; 4]> {
@@ -1261,7 +1272,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
-            let recovered_pads = recovered_shape_pads(trace, extras, &key, final_anchor, sheet);
+            let recovered_pads = recovered_shape_pads_unless_deferred(already_deferred, trace, extras, &key, final_anchor, sheet);
             let output_cost = recovered_output_cost(trace, extras, &key, final_anchor, recovered_pads, already_deferred);
             let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;

@@ -755,30 +755,36 @@ fn texture_import(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// `draw.textureRemove`: drops a texture from the workbook and takes it out of the pen in hand and
-/// of every gallery pen, so nothing keeps painting with an image the store no longer holds.
-///
-/// Idempotent: removing an id the workbook does not hold answers `{removed: false}` rather than
-/// failing, so a repeated removal (or one racing an undo) is harmless.
-fn texture_remove(s: &mut Session, p: &Json) -> Result<Json> {
-    let id = text(p, "id", "draw.textureRemove")?.ok_or_else(|| bad("draw.textureRemove", "missing `id`"))?.to_string();
-    let d = s.doc()?;
-    if d.wb.ink_texture(&id).is_none() {
-        return Ok(json!({"removed": false}));
-    }
-    if protected_texture_users(&d.wb, &id) {
-        return Err(EngineError::Other(super::PROTECTED.into()));
-    }
+fn clear_session_texture(s: &mut Session, id: &str) {
     if s.draw_texture == id {
         s.draw_texture.clear();
         s.draw_effect.clear();
     }
     for pen in &mut s.draw_pens {
-        if pen.texture.as_deref() == Some(id.as_str()) {
+        if pen.texture.as_deref() == Some(id) {
             pen.texture = None;
             pen.effect = None;
         }
     }
+}
+
+/// `draw.textureRemove`: drops a texture from the workbook and takes it out of the pen in hand and
+/// of every gallery pen, so nothing keeps painting with an image the store no longer holds.
+/// Idempotent: removing an id the workbook does not hold answers `{removed: false}` rather than
+/// failing, so a repeated removal (or one racing an undo) is harmless. Undo restores the
+/// workbook's texture store; the pen in hand and gallery pens are session state and stay cleared,
+/// so reselect the texture after undoing a removal.
+fn texture_remove(s: &mut Session, p: &Json) -> Result<Json> {
+    let id = text(p, "id", "draw.textureRemove")?.ok_or_else(|| bad("draw.textureRemove", "missing `id`"))?.to_string();
+    let d = s.doc()?;
+    if d.wb.ink_texture(&id).is_none() {
+        clear_session_texture(s, &id);
+        return Ok(json!({"removed": false}));
+    }
+    if protected_texture_users(&d.wb, &id) {
+        return Err(EngineError::Other(super::PROTECTED.into()));
+    }
+    clear_session_texture(s, &id);
     edit(s, |cx| {
         let removed = cx.wb.remove_ink_texture(&id).is_some();
         Ok(json!({"removed": removed}))

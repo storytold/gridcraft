@@ -238,6 +238,19 @@ fn a_removed_texture_is_charged_to_the_undo_budget() {
 }
 
 #[test]
+fn removing_a_missing_texture_still_clears_a_stale_pen() {
+    let mut s = s();
+    let bytes = png(4, 4);
+    let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&bytes)})).unwrap()["id"].as_str().unwrap().to_string();
+    s.execute("draw.pen", json!({"texture": id})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let removed = s.execute("draw.textureRemove", json!({"id": id})).unwrap();
+    assert_eq!(removed["removed"], false);
+    s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&bytes)})).unwrap();
+    assert_eq!(s.execute("draw.textureList", json!({})).unwrap()["texture"], "", "the stale pen reference was cleared");
+}
+
+#[test]
 fn texture_remove_and_restoring_import_respect_a_protected_sheet() {
     let mut s = s();
     let bytes = png(4, 4);
