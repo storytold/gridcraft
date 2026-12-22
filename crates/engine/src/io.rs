@@ -124,19 +124,28 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
-    open_bytes_flags(name, bytes, password, csv_as_text, false)
+    open_bytes_flags(name, bytes, password, ReadAs { csv_as_text, ..Default::default() })
 }
 
 /// [`open_bytes`] reading saved cell values only: XLSX cached results inside
 /// dynamic-array ranges are kept as plain values, because the caller imports
-/// them and never recalculates the source.
-pub fn open_bytes_values_only(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
-    open_bytes_flags(name, bytes, None, false, true)
+/// them and never recalculates the source. Dates in delimited text become serials of `dates`.
+pub fn open_bytes_values_only(name: &str, bytes: &[u8], dates: gridcraft_core::DateSystem) -> Result<(Workbook, Vec<String>)> {
+    open_bytes_flags(name, bytes, None, ReadAs { values_only: true, dates, ..Default::default() })
 }
 
-fn open_bytes_flags(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool, values_only: bool) -> Result<(Workbook, Vec<String>)> {
+/// How a file's content becomes cells.
+#[derive(Clone, Copy, Default)]
+struct ReadAs {
+    csv_as_text: bool,
+    values_only: bool,
+    /// The date system for dates in delimited text, which has none of its own.
+    dates: gridcraft_core::DateSystem,
+}
+
+fn open_bytes_flags(name: &str, bytes: &[u8], password: Option<&str>, read: ReadAs) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
-        let (mut wb, warnings) = open_plain(name, bytes, csv_as_text, values_only)?;
+        let (mut wb, warnings) = open_plain(name, bytes, read)?;
         if !gridcraft_parquet::is_parquet(bytes) {
             fit_imported_rows(&mut wb);
         }
@@ -152,7 +161,7 @@ fn open_bytes_flags(name: &str, bytes: &[u8], password: Option<&str>, csv_as_tex
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text, values_only)?;
+    let (mut wb, mut warnings) = open_plain(name, &plain, read)?;
     fit_imported_rows(&mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
@@ -201,8 +210,8 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
 /// Parses bytes that aren't encrypted, then takes the workbook's macros, and the button actions
 /// xlsx has no place for, out of their hidden names, and adopts the Python cells they hold (see
 /// [`adopt_python`]) within the limits of [`enforce_python_limits`].
-fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) -> Result<(Workbook, Vec<String>)> {
-    let (mut wb, mut warnings) = read_plain(name, bytes, csv_as_text, values_only)?;
+fn open_plain(name: &str, bytes: &[u8], read: ReadAs) -> Result<(Workbook, Vec<String>)> {
+    let (mut wb, mut warnings) = read_plain(name, bytes, read)?;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
@@ -370,7 +379,8 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 }
 
 /// Parses bytes that aren't encrypted, as they are.
-fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) -> Result<(Workbook, Vec<String>)> {
+fn read_plain(name: &str, bytes: &[u8], read: ReadAs) -> Result<(Workbook, Vec<String>)> {
+    let ReadAs { csv_as_text, values_only, dates: date_system } = read;
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
     if gridcraft_parquet::is_parquet(bytes)
@@ -471,7 +481,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) ->
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, date_system, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
@@ -479,7 +489,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) ->
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, date_system, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)

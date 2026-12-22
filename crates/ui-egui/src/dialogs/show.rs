@@ -43,10 +43,13 @@ fn model_report_params(mut v: Json) -> Json {
         let mut fields = spec.splitn(4, ',').map(str::trim);
         v["lookup"] = json!({"source":fields.next(),"table":fields.next(),"key":fields.next(),"foreignKey":fields.next()});
     }
-    if v["source"].as_str().is_none_or(|s| s.trim().is_empty())
-        && let Some(map) = v.as_object_mut()
-    {
-        map.remove("source");
+    // A cleared field means the same as one never filled in.
+    for key in ["source", "model"] {
+        if v[key].as_str().is_none_or(|s| s.trim().is_empty())
+            && let Some(map) = v.as_object_mut()
+        {
+            map.remove(key);
+        }
     }
     for key in ["rows", "columns"] {
         v[key] = json!(v[key].as_str().unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>());
@@ -90,9 +93,6 @@ fn data_validation_params(d: &Dialog, mut v: Json) -> Json {
 }
 
 fn text_to_columns_params(d: &Dialog, mut v: Json) -> Json {
-    if let Some(orders) = v["dateOrderText"].as_str().filter(|s| !s.trim().is_empty()) {
-        v["dateOrders"] = json!(orders.split(',').map(str::trim).collect::<Vec<_>>());
-    }
     let mut delims = Vec::new();
     for (k, c) in [("tab", "\t"), ("semicolon", ";"), ("comma", ","), ("space", " ")] {
         if d.values.get(k).and_then(Json::as_bool) == Some(true) {

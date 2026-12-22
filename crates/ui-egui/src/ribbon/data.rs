@@ -1,4 +1,4 @@
-use super::controls::{act, control_keytip, keytip, menu_items, popup_command, sep};
+use super::controls::{act, control_keytip, keytip, menu_items, menu_items_after, popup_command, sep};
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
@@ -15,7 +15,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
         let lang = app.ui.language;
-        if app.services.pick_source.is_some() {
+        let from_file = app.services.pick_source.is_some().then(|| {
             ui.menu_button(lang.tr("From File"), |ui| {
                 let item = |kind: &str| json!({"getData":true,"sourceKind":kind});
                 menu_items(
@@ -29,8 +29,9 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                         ("From Parquet…", "dialog:open", item("parquet")),
                     ],
                 );
-            });
-        }
+            })
+            .response
+        });
         let mut items = vec![("From Text/CSV…", "data.getData", json!({}))];
         if app.services.pick_synced_file.is_some() {
             items.push(("From Synced Library…", "dialog:syncedLibrary", json!({})));
@@ -39,7 +40,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         items.push(("-", "", json!({})));
         items.push(("Saved queries", "data.queriesConnections", json!({})));
         items.push(("Pivot Report with Measures…", "dialog:modelReport", json!({})));
-        menu_items(app, ui, &items);
+        menu_items_after(app, ui, from_file, &items);
     });
     ui.vertical(|ui| {
         if app.services.pick_source.is_some() {

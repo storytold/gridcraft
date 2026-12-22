@@ -313,7 +313,7 @@ fn move_selection(app: &mut SheetApp, dr: i64, dc: i64, shift: bool, cmd: bool) 
 /// Add mode: Home and Ctrl+Home/Ctrl+End move the active cell as the arrows do, keeping the
 /// selected areas. Whether the key was one of those (and so was handled).
 fn add_mode_home_end(app: &mut SheetApp, sh: &Sheet, key: egui::Key, cmd: bool) -> bool {
-    if app.grid.selection_mode != SelectionMode::Add || !(cmd || key == egui::Key::Home) {
+    if app.grid.selection_mode != SelectionMode::Add || !(key == egui::Key::Home || (cmd && key == egui::Key::End)) {
         return false;
     }
     let a = app.session.active().map(|d| d.selection.active).unwrap_or_default();

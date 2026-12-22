@@ -25,6 +25,7 @@ mod create;
 mod fields;
 mod layout;
 mod model_report;
+pub(super) use model_report::rename_sheet as rename_report_sheet;
 mod params;
 
 use charts::{insert_pivot_chart, recommended};

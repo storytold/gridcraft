@@ -28,7 +28,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
             return Err(EngineError::Other("An XML record has no fields.".into()));
         }
         let mut write = |name: String, value: &str| -> Result<()> {
-            if name.chars().count() > MAX_TEXT_CHARS || value.chars().count() > MAX_TEXT_CHARS {
+            if name.encode_utf16().count() > MAX_TEXT_CHARS || value.encode_utf16().count() > MAX_TEXT_CHARS {
                 return Err(EngineError::Other("An XML field name or value is too long for a cell.".into()));
             }
             let next = columns.len() as u32;
@@ -97,7 +97,9 @@ mod tests {
         ] {
             assert!(read(xml.as_bytes()).is_err(), "{xml}");
         }
-        let long = "x".repeat(MAX_TEXT_CHARS + 1);
-        assert!(read(format!("<rows><r id='{long}'/></rows>").as_bytes()).is_err());
+        // The limit counts UTF-16 units, of which an emoji takes two.
+        for long in ["x".repeat(MAX_TEXT_CHARS + 1), "😀".repeat(MAX_TEXT_CHARS / 2 + 1)] {
+            assert!(read(format!("<rows><r id='{long}'/></rows>").as_bytes()).is_err());
+        }
     }
 }

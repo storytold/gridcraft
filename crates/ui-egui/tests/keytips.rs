@@ -829,6 +829,27 @@ fn borders_keytip_opens_the_borders_menu() {
 }
 
 #[test]
+fn get_data_arrows_reach_the_file_submenu_and_its_items() {
+    let mut h = harness(blank());
+    h.state_mut().services.pick_source = Some(Box::new(|_| None));
+    let focused = |h: &Harness, label: &str| h.query_all_by_label_contains(label).any(|node| node.is_focused());
+    h.state_mut().ui.ribbon_tab = "Data".into();
+    h.run_steps(2);
+    sequence(&mut h, &[Key::A, Key::P, Key::N], false);
+    key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From File"));
+    key(&mut h, Key::ArrowUp);
+    assert!(focused(&h, "Pivot Report with Measures…"), "Up on the submenu wraps to the last item");
+    key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From File"));
+    key(&mut h, Key::ArrowRight);
+    h.run_steps(3);
+    assert!(focused(&h, "From Workbook…"));
+    key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "Preview delimited text…"));
+}
+
+#[test]
 fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     let mut h = harness(blank());
     let focused = |h: &Harness, label: &str| h.query_all_by_label(label).any(|node| node.is_focused());

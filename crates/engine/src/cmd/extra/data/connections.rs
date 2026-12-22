@@ -67,8 +67,52 @@ fn depends_on(query: &Json, dependency: &Json) -> bool {
     })
 }
 
+/// Whether refreshing query `i` would read its own earlier output, directly or
+/// through the queries it depends on: each refresh would then add to the last.
+fn reads_itself(queries: &[Json], i: usize) -> bool {
+    let mut seen = vec![false; queries.len()];
+    let mut next = vec![i];
+    while let Some(at) = next.pop() {
+        for (k, other) in queries.iter().enumerate() {
+            if depends_on(&queries[at], other) {
+                if k == i {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[k], true) {
+                    next.push(k);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// A renamed sheet keeps its queries, and the queries that read it.
+pub(in crate::cmd) fn rename_sheet(wb: &mut Workbook, old: &str, new: &str) -> Result<()> {
+    // Unreadable definitions stay as they are, and every query command reports them.
+    let Ok(mut saved) = definitions(wb) else { return Ok(()) };
+    let mut changed = false;
+    let mut follow = |name: &mut Json| {
+        if name.as_str().is_some_and(|n| n.eq_ignore_ascii_case(old)) {
+            *name = json!(new);
+            changed = true;
+        }
+    };
+    for q in &mut saved {
+        if let Some(name) = q.get_mut("sheet") {
+            follow(name);
+        }
+        for step in q.get_mut("steps").and_then(Json::as_array_mut).into_iter().flatten() {
+            if let Some(name) = step.get_mut("sheet") {
+                follow(name);
+            }
+        }
+    }
+    if changed { store(wb, &saved) } else { Ok(()) }
+}
+
 /// Dependencies first, stored order otherwise. A cycle keeps its stored
-/// order: refreshing is still attempted, and the failing query reports why.
+/// order here; [`resolve`] refuses to refresh its members.
 fn ordered(mut queries: Vec<Json>) -> Vec<Json> {
     let mut emitted: Vec<Json> = Vec::new();
     while !queries.is_empty() {
@@ -111,7 +155,16 @@ pub(super) fn resolve(wb: &Workbook, p: &Json) -> Result<Option<Json>> {
     }
     let name = str_param(p, "refreshQuery").ok_or_else(|| problem("Enter a saved query name."))?;
     let saved = definitions(wb)?;
-    let q = &saved[find(&saved, name).ok_or_else(|| problem("Query not found."))?];
+    let i = find(&saved, name).ok_or_else(|| problem("Query not found."))?;
+    // New steps replace the saved ones, so they can also break a cycle.
+    let mut planned = saved.clone();
+    if p["steps"].is_array() {
+        planned[i]["steps"] = p["steps"].clone();
+    }
+    if reads_itself(&planned, i) {
+        return Err(problem("This query reads its own results through its append or merge steps. Change the steps first."));
+    }
+    let q = &saved[i];
     let mut params = if q["remote"].is_object() {
         // A remote refresh is confirmed by matching identifiers; the host
         // supplies the file bytes afresh, so nothing stale can be reused.
@@ -268,6 +321,9 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
     }
     q["sheet"] = json!(sheet_name);
     q["range"] = json!(area.a1());
+    if prior.is_none() && depends_on(&q, &q) {
+        return Err(problem("Load the query outside the sheet its append or merge steps read."));
+    }
     let from = read.sheet(src.sheet).ok_or(EngineError::NoDocument)?;
     commit(s.doc_mut()?, |cx| {
         if new_sheet {
@@ -304,6 +360,8 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
             cx.sheet_mut(index)?.set_cell(dest, super::Cell { value, formula: None, py: None, style });
             cx.changed.push((index, dest));
         }
+        // The stamp is of the values the commit keeps.
+        crate::cmd::round_area_as_displayed(&mut cx.wb, index, area);
         q["stamp"] = json!(stamp(cx.sheet_mut(index)?, area)?);
         if let Some(i) = prior {
             saved[i] = q.clone();

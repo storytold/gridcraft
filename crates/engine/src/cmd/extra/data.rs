@@ -223,6 +223,16 @@ fn source_selection(wb: &Workbook, p: &Json) -> Result<Source> {
     Ok(Source { sheet, range, table_header: false })
 }
 
+fn has_dates(wb: &Workbook, source: &Source) -> bool {
+    let mut formats = std::collections::HashMap::new();
+    wb.sheet(source.sheet).is_some_and(|sh| {
+        sh.cells.iter_range(source.range).any(|(_, cell)| {
+            cell.value.is_number()
+                && *formats.entry(cell.style).or_insert_with(|| crate::display::parsed(wb.styles.get(cell.style).num_fmt.as_str()).is_date())
+        })
+    })
+}
+
 fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>) -> Result<()> {
     let sh = wb.sheet(source.sheet).ok_or(EngineError::NoDocument)?;
     // Spill children hold no stored cell at all, so scan the spill map too.
@@ -436,7 +446,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("Use File > Open for a GridCraft workbook.".into()));
     }
     let (wb, mut warnings) = if p["sourceColumns"].is_null() {
-        crate::io::open_bytes_values_only(&read_name, &bytes)?
+        crate::io::open_bytes_values_only(&read_name, &bytes, s.doc()?.wb.date_system)?
     } else {
         #[cfg(target_arch = "wasm32")]
         return Err(bad("sourceColumns", "Use the desktop app for Parquet."));
@@ -453,13 +463,14 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         result["warnings"] = json!(warnings);
         return Ok(result);
     }
-    if wb.date_system != s.doc()?.wb.date_system {
-        return Err(EngineError::Other("Use File > Open for a different date system.".into()));
-    }
     let source = source_selection(&wb, p)?;
     let src = source.range;
     if src.count() > MAX_IMPORT_CELLS {
         return Err(too_many_cells());
+    }
+    // A workbook's serials may lack a date format; other sources mark each date they hold.
+    if wb.date_system != s.doc()?.wb.date_system && (workbook || has_dates(&wb, &source)) {
+        return Err(EngineError::Other("Use File > Open for a different date system.".into()));
     }
     if workbook {
         check_saved_values(&wb, &source, &mut warnings)?;
@@ -478,15 +489,20 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         // loaded range. The field choice is inferred from the transformed
         // source: first column in Rows, numeric columns in Values.
         let pivot = (p["pivotTable"] == true).then(|| pivot_fields(&wb, &source));
-        let mut loaded = connections::load(s, p, &wb, &source)?;
-        if let Some(fields) = pivot {
-            let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
-            let range = loaded["range"].as_str().unwrap_or_default().to_owned();
-            let mut params = fields;
-            params["source"] = json!(format!("'{sheet}'!{range}"));
-            params["destination"] = json!("new");
-            loaded["pivot"] = s.execute("insert.pivotTable", params)?;
-        }
+        let loaded = if let Some(mut params) = pivot {
+            // One undo step, and no query left behind when its report can't be made.
+            s.grouped("Get Data", |s| {
+                let mut loaded = connections::load(s, p, &wb, &source)?;
+                let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
+                let range = loaded["range"].as_str().unwrap_or_default().to_owned();
+                params["source"] = json!(format!("'{sheet}'!{range}"));
+                params["destination"] = json!("new");
+                loaded["pivot"] = s.execute("insert.pivotTable", params)?;
+                Ok(loaded)
+            })?
+        } else {
+            connections::load(s, p, &wb, &source)?
+        };
         if p["dataModel"] == true {
             // Register the loaded range as a model table under the query's
             // name, so reports can build from it by name. A failed
@@ -1163,6 +1179,104 @@ mod tests {
         // Refreshing the query reloads its data without inserting another pivot.
         dest.execute("data.getData", json!({"path": path, "refreshQuery": "May's Sales"})).unwrap();
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_pivot_destination_leaves_no_query_and_a_good_one_is_one_undo_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        let mut dest = s();
+        let before = dest.doc().unwrap().wb.clone();
+        let load = json!({"path": path, "queryName": "Sales", "pivotTable": true});
+        std::fs::write(&path, "Region,,Qty\nEast,x,3\n").unwrap();
+        assert!(dest.execute("data.getData", load.clone()).is_err());
+        assert_eq!(dest.doc().unwrap().wb, before);
+        std::fs::write(&path, "Region,Area,Qty\nEast,x,3\n").unwrap();
+        dest.execute("data.getData", load).unwrap();
+        dest.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn imports_follow_the_workbooks_date_system_unless_they_hold_serials_of_the_other() {
+        use gridcraft_core::DateSystem;
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let csv = file("dates.csv", b"When\n2026-01-02\n");
+        let records = file("rows.json", br#"[{"Qty":3}]"#);
+        let mut table = s();
+        table.execute("range.setValues", json!({"range":"A1","values":[["Qty"],[3]]})).unwrap();
+        let plain = file("plain.parquet", &gridcraft_parquet::write(table.doc().unwrap().wb.active().unwrap()).unwrap());
+        let load = |system: DateSystem, path: &std::path::Path| {
+            let mut dest = s();
+            std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).date_system = system;
+            dest.execute("data.getData", json!({"path": path, "queryName": "In"})).unwrap();
+            match dest.doc().unwrap().wb.active().unwrap().value(super::CellRef::new(1, 0)) {
+                gridcraft_core::Value::Number(n) => n,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(load(DateSystem::D1900, &csv) - load(DateSystem::D1904, &csv), 1462.0);
+        assert_eq!(load(DateSystem::D1904, &records), 3.0);
+        assert_eq!(load(DateSystem::D1904, &plain), 3.0);
+        // A workbook's serials count from its own epoch, whatever their format.
+        let book = file("book.xlsx", &gridcraft_xlsx::write_xlsx(&table.doc().unwrap().wb).unwrap());
+        let mut dest = s();
+        std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).date_system = DateSystem::D1904;
+        assert!(dest.execute("data.getData", json!({"path": book, "queryName": "In"})).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_that_reads_its_own_results_is_not_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,3\n").unwrap();
+        let mut dest = s();
+        let append = |sheet: &str| json!([{"op": "append", "sheet": sheet}]);
+        dest.execute("data.getData", json!({"path": path, "queryName": "A"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "B", "steps": append("A")})).unwrap();
+        // A reading B, which reads A.
+        let before = dest.doc().unwrap().wb.clone();
+        assert!(dest.execute("data.getData", json!({"path": path, "refreshQuery": "A", "steps": append("b")})).is_err());
+        // Nor may a new query load onto the sheet it reads.
+        assert!(dest.execute("data.getData", json!({"path": path, "queryName": "C", "at": "A!E1", "steps": append("A")})).is_err());
+        assert_eq!(dest.doc().unwrap().wb, before);
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "B"})).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn queries_refresh_with_displayed_precision_and_after_their_sheets_are_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [1.234]]})).unwrap();
+        src.execute("home.numberFormat", json!({"range": "A2", "code": "0.00"})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Base"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Both", "steps": [{"op": "append", "sheet": "Base"}]})).unwrap();
+        for (old, new) in [("Base", "It's first"), ("Both", "Second")] {
+            dest.execute("sheet.rename", json!({"sheet": old, "name": new})).unwrap();
+        }
+        for name in ["Base", "Both"] {
+            dest.execute("data.getData", json!({"path": path, "refreshQuery": name})).unwrap();
+        }
+        let wb = &dest.doc().unwrap().wb;
+        let sheet = wb.sheet(wb.sheet_index("Second").unwrap()).unwrap();
+        assert_eq!(sheet.value(super::CellRef::new(1, 0)), gridcraft_core::Value::Number(1.23));
+        assert_eq!(sheet.value(super::CellRef::new(2, 0)), gridcraft_core::Value::Number(1.23));
+        // An edit by hand still stops the refresh.
+        dest.execute("cell.set", json!({"cell": "Second!A2", "input": "9"})).unwrap();
+        assert!(dest.execute("data.getData", json!({"path": path, "refreshQuery": "Both"})).is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -103,6 +103,8 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name))?;
+        crate::cmd::extra::rename_query_sheet(&mut cx.wb, &old, &name)?;
+        crate::cmd::pivot::rename_report_sheet(&mut cx.wb, &old, &name)?;
         cx.structural = true;
         Ok(Json::Null)
     })

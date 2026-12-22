@@ -771,7 +771,6 @@ impl Dialog {
                     Check { key: "comma", label: "Text to Columns|Comma" },
                     Check { key: "space", label: "Space" },
                     Text { key: "other", label: "Other:" },
-                    Text { key: "dateOrderText", label: "Column date orders (General, DMY, MDY, YMD)" },
                     Check { key: "treatConsecutive", label: "Treat consecutive delimiters as one" },
                     Text { key: "destination", label: "Destination:" },
                 ],

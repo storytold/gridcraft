@@ -90,6 +90,10 @@ fn refresh_all(app: &mut SheetApp) {
 }
 
 fn refresh_one(app: &mut SheetApp, name: &str, path: &str) {
+    // The refresh may read the cell being edited.
+    if !app.commit_edit(0, 0, false, false) {
+        return;
+    }
     match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
         Ok(_) => app.message = Some(("Refresh".into(), format!("Refreshed {name}."))),
         Err(e) => app.alert(e),
@@ -101,6 +105,9 @@ fn refresh_one(app: &mut SheetApp, name: &str, path: &str) {
 /// host supplies them, the engine refuses with a message naming what is
 /// missing; surface that instead of pretending the refresh ran.
 fn refresh_remote(app: &mut SheetApp, query: &Json) {
+    if !app.commit_edit(0, 0, false, false) {
+        return;
+    }
     let Some(name) = query.get("name").and_then(Json::as_str).map(str::to_owned) else { return };
     match app.run("data.getData", json!({"remote": query["remote"], "format": query["format"], "refreshQuery": name})) {
         Ok(_) => app.message = Some(("Refresh".into(), format!("Refreshed {name}."))),

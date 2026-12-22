@@ -274,7 +274,12 @@ fn combo_popup(
 }
 
 pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
-    let mut buttons = Vec::new();
+    menu_items_after(app, ui, None, items);
+}
+
+/// [`menu_items`] below a submenu, whose button the arrows reach as the menu's first item.
+pub(super) fn menu_items_after(app: &mut SheetApp, ui: &mut Ui, submenu: Option<egui::Response>, items: &[(&str, &str, serde_json::Value)]) {
+    let mut buttons: Vec<_> = submenu.into_iter().collect();
     for (label, id, p) in items {
         if *label == "-" {
             ui.separator();
