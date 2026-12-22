@@ -2510,6 +2510,22 @@ fn sorting_a_column_with_a_note_above_the_data_expands_to_the_data() {
     }
 }
 
+/// A header row the selection left out is not sorted in with the records, even when it looks like
+/// them (all text), and the Custom Sort dialog is told about it too.
+#[test]
+fn sort_expansion_keeps_a_text_header_above_the_selection_in_place() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "City"], ["b", "Zurich"], ["c", "Athens"], ["a", "Berlin"]]})).unwrap();
+    s.execute("selection.set", json!({"range": "B2:B4"})).unwrap();
+    s.execute("data.sort", json!({})).unwrap();
+    let reqs = s.take_ui_requests();
+    assert!(reqs.iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, a) if name == "sort" && a["header"] == true)), "{reqs:?}");
+    s.execute("data.sortAscending", json!({})).unwrap();
+    for (cell, want) in [("A1", "Name"), ("B1", "City"), ("A2", "c"), ("A3", "a"), ("A4", "b")] {
+        assert_eq!(v(&s, cell), Value::from(want), "{cell}");
+    }
+}
+
 /// The expansion has limits: an explicit `range` is sorted as given, a sort by columns is not
 /// widened, and a region that takes in a table the selection is not in is left alone.
 #[test]

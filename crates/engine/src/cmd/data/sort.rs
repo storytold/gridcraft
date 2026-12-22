@@ -1,6 +1,7 @@
 use super::{
     Anchor, AnchorMode, Arc, Cell, CellRef, Comment, EngineError, Formula, Hyperlink, Json, LineInfo, Ordering, RangeRef, Result, Session, Sheet,
-    Value, bad, bool_param, col_param, current_region, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param, target_sheet,
+    Value, Workbook, bad, bool_param, col_param, current_region, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param,
+    target_sheet,
 };
 
 #[derive(Clone)]
@@ -29,8 +30,8 @@ fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
 }
 
 /// A selected block one column wide (a whole column, or part of one) next to more data would sort
-/// that column alone and scramble the rows: take Excel's "Expand the selection" choice and sort the
-/// whole current region around it, whether or not that region holds the whole selection. An explicit
+/// that column alone and scramble the rows, so the whole current region around it is sorted
+/// instead, whether or not that region holds the whole selection. An explicit
 /// `range` is sorted as given, and so is a region that takes in a table the selection is not in.
 fn expand_sort_range(s: &Session, p: &Json, sheet: usize, r: RangeRef) -> Result<RangeRef> {
     if p.get("range").is_some() || r.width() != 1 || r.is_single() {
@@ -59,6 +60,12 @@ fn expand_sort_range(s: &Session, p: &Json, sheet: usize, r: RangeRef) -> Result
     Ok(r)
 }
 
+/// Whether `r` starts with a header row. A region that grew upwards from the `picked` selection
+/// keeps its first row in place: the user left that row out, so it is not sorted as a record.
+fn has_header(wb: &Workbook, sh: &Sheet, picked: RangeRef, r: RangeRef) -> bool {
+    r.start.row < picked.start.row || guess_header(wb, sh, r)
+}
+
 /// The worksheet (index), range and header guess the Custom Sort dialog works on: the sheet named by
 /// `sheet` or a `Sheet!` prefix on `range`, else the active one.
 pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
@@ -71,8 +78,9 @@ pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
         Some(used) if p.get("range").is_none() && !sel.is_single() => sel.intersection(&used).unwrap_or(sel),
         _ => explicit,
     };
-    let r = expand_sort_range(s, p, sheet, r)?;
-    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r))))
+    let picked = r;
+    let r = expand_sort_range(s, p, sheet, picked)?;
+    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| has_header(&d.wb, sh, picked, r))))
 }
 
 pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
@@ -81,7 +89,7 @@ pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     let col = col_param(p.get("column"), picked.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    let header = guess_header(&d.wb, sh, r);
+    let header = has_header(&d.wb, sh, picked, r);
     do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
 }
 
@@ -91,7 +99,7 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
     let r = if by_cols { picked } else { expand_sort_range(s, p, sheet, picked)? };
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    let header = bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r));
+    let header = bool_param(p, "header").unwrap_or_else(|| has_header(&d.wb, sh, picked, r));
     let case = bool_param(p, "matchCase").unwrap_or(false);
     let mut keys: Vec<SortKey> = Vec::new();
     for k in p.get("keys").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
