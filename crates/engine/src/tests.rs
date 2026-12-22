@@ -1843,7 +1843,8 @@ fn a_range_that_is_not_text_does_not_stand_for_the_selection() {
         ("edit.autoFill", json!({"source": "A3 to B4", "target": "A3:B9"})),
         ("selection.set", json!({"sheet": "Two", "range": 4})),
     ] {
-        assert!(s.execute(command, params.clone()).is_err(), "{command} {params}");
+        let error = s.execute(command, params.clone()).expect_err(command).to_string();
+        assert!(error.starts_with("invalid parameters for `"), "{command} {params}: {error}");
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "{command} {params} changed the workbook");
     }
     let error = s.execute("home.deleteRows", json!({"rows": 4})).unwrap_err().to_string();
