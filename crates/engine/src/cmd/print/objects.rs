@@ -203,6 +203,27 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         }
     }
     pg.restore();
+    // Charts paint first: their labels are required output, and decorative 3-D copies must not
+    // spend the stream budget a chart label needs.
+    pg.save();
+    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
+    for (chi, ch) in sh.charts.iter().enumerate() {
+        let r = anchor_rect(sh, &ch.anchor);
+        if !visible(r, false) {
+            continue;
+        }
+        let (x, y, _, _) = place(r);
+        // As for pictures, each page gets its own copy of the drawing commands.
+        let prims = pics.chart((si, chi), || {
+            let data = gridcraft_chart::resolve(wb, si, ch);
+            gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
+        });
+        if let Some(prims) = prims {
+            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+        }
+    }
+    pg.restore();
+
     // Only a projected 3-D card may leave the print block; ordinary floating shapes stay inside
     // the body so they cannot paint over repeated title rows or the top margin.
     // Room the page must keep for required text: the front runs, drop shadows and outline copies
@@ -265,24 +286,6 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         draw_shape(pg, wb, shp, b, (x, y, w, h), &mut reserve);
         pg.restore();
     }
-    pg.save();
-    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
-    for (chi, ch) in sh.charts.iter().enumerate() {
-        let r = anchor_rect(sh, &ch.anchor);
-        if !visible(r, false) {
-            continue;
-        }
-        let (x, y, _, _) = place(r);
-        // As for pictures, each page gets its own copy of the drawing commands.
-        let prims = pics.chart((si, chi), || {
-            let data = gridcraft_chart::resolve(wb, si, ch);
-            gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
-        });
-        if let Some(prims) = prims {
-            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
-        }
-    }
-    pg.restore();
 }
 
 fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, block: RangeRef) {
