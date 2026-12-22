@@ -477,7 +477,15 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             // selectable. The zoom and view controls sense clicks and handle their own. On macOS a drag on the bar outside
             // them moves the window, as the title bar does.
             let sense = if cfg!(target_os = "macos") { Sense::click_and_drag() } else { Sense::click() };
-            let background = crate::ribbon::window_drag_area(ui, ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), sense);
+            let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), sense);
+            // A click-only control can own the press while the bar underneath still senses the drag.
+            if background.drag_started_by(egui::PointerButton::Primary)
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                && let Some((_, Some(click), _)) = ui.ctx().widgets_at(ui.ctx().viewport_id(), origin)
+                && click == background.id
+            {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             background.context_menu(|ui| status_bar_menu(app, ui));
             let text = |ui: &mut Ui, rich: egui::RichText| {
                 ui.add(egui::Label::new(rich).selectable(false));
