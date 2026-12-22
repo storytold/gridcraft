@@ -738,7 +738,10 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         } else {
                             ui.add(egui::TextEdit::singleline(&mut s).desired_width(320.0)).labelled_by(label.id)
                         };
-                        take_first_focus(d, &r);
+                        // Data Validation's message boxes must not take the initial focus from its value.
+                        if d.name != "dataValidation" || key == "formula1" {
+                            take_first_focus(d, &r);
+                        }
                         if r.changed() {
                             d.set_value(key, json!(s));
                         }

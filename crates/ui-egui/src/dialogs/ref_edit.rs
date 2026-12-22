@@ -63,14 +63,16 @@ struct Home {
     uid: SheetUid,
     /// The ranges and active cell on the dialog's sheet from before picking began, taken when a
     /// box starts picking (from the sheet's kept selection when another sheet is shown then), and
-    /// put back once when the dialog runs its command or closes.
+    /// put back once when the dialog runs its command or closes. For a dialog that applies to
+    /// the cells it was opened on ([`acts_on_opening_selection`]): those cells, taken when it
+    /// opens and put back every time, so an OK that failed doesn't lose them.
     selection: Option<(String, String)>,
 }
 
-/// Whether the dialog has reference boxes: Goal Seek, Solver, Data Analysis, and any form with a
-/// [`Field::Ref`].
+/// Whether the dialog has reference boxes: Goal Seek, Solver, Data Analysis, Data Validation (its
+/// List source, shown once List is chosen), and any form with a [`Field::Ref`].
 fn has_reference_boxes(d: &Dialog) -> bool {
-    matches!(d.name.as_str(), "goalSeek" | "solver" | "analysisToolPak") || d.fields.iter().any(|f| matches!(f, Field::Ref { .. }))
+    matches!(d.name.as_str(), "goalSeek" | "solver" | "analysisToolPak" | "dataValidation") || d.fields.iter().any(|f| matches!(f, Field::Ref { .. }))
 }
 
 /// Records the sheet shown as the dialog's own when a dialog with reference boxes opens, from the
@@ -81,8 +83,14 @@ pub(super) fn record_home(app: &SheetApp, d: &mut Dialog) {
     if !has_reference_boxes(d) {
         return;
     }
-    if let Some(sheet) = app.session.active().and_then(|doc| doc.wb.active()) {
-        d.refs.home = Some(Home { uid: sheet.uid, selection: None });
+    if let Some(doc) = app.session.active()
+        && let Some(sheet) = doc.wb.active()
+    {
+        let mut home = Home { uid: sheet.uid, selection: None };
+        if acts_on_opening_selection(&d.name) {
+            home.selection = home_selection(doc, &home);
+        }
+        d.refs.home = Some(home);
     }
 }
 
@@ -149,6 +157,18 @@ fn ref_edit_id(key: &str) -> egui::Id {
 /// as a single reference.
 fn takes_several_areas(dialog: &str, key: &str) -> bool {
     dialog == "solver" && key == "variables"
+}
+
+/// Whether the dialog's command applies to the cells that were selected when it opened (Data
+/// Validation's rule): cells selected meanwhile only fill its boxes.
+fn acts_on_opening_selection(dialog: &str) -> bool {
+    dialog == "dataValidation"
+}
+
+/// Whether the reference box `key` of dialog `dialog` holds a formula, so a reference picked into
+/// it starts with `=`. Data Validation's Source does: it also takes a typed list (`Yes,No`).
+fn takes_formula(dialog: &str, key: &str) -> bool {
+    dialog == "dataValidation" && key == "formula1"
 }
 
 /// The grid selection as a reference, with the sheet name when the selection is on another sheet
@@ -337,7 +357,8 @@ pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String>
     if !active_sheet_name(app).eq_ignore_ascii_case(&sheet) {
         app.run("sheet.activate", json!({"sheet": sheet}))?;
     }
-    if let Some((range, active)) = home.selection.take() {
+    let selection = if acts_on_opening_selection(&d.name) { home.selection.clone() } else { home.selection.take() };
+    if let Some((range, active)) = selection {
         let _ = app.run("selection.set", json!({"range": range, "active": active}));
     }
     Ok(())
@@ -356,9 +377,18 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             RefLabel::By(label) => r.labelled_by(label),
             RefLabel::Named(name) => r.accessible_name(lang.tr(name)),
         };
-        // F4 cycles the anchors of the reference in the box, as in Excel's reference boxes.
+        if takes_formula(&d.name, key) {
+            // Typed into as often as picked into: ready for either when the dialog opens.
+            super::show::take_first_focus(d, &r);
+        }
+        // F4 cycles the anchors of the reference in the box. A formula box holds one only after
+        // its `=`: the entries of a typed list stay as they are.
         if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4)) {
-            s = cycle_anchors(&s);
+            if !takes_formula(&d.name, key) {
+                s = cycle_anchors(&s);
+            } else if let Some(reference) = s.strip_prefix('=') {
+                s = format!("={}", cycle_anchors(reference));
+            }
         }
         if r.gained_focus() {
             begin_pick(app, d, key);
@@ -373,7 +403,7 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             } else if pressed || sel != d.refs.seen {
                 // The person selected on the grid, even the cell already selected: the selection
                 // becomes the reference.
-                s = sel.clone();
+                s = if takes_formula(&d.name, key) { format!("={sel}") } else { sel.clone() };
                 d.refs.seen = sel;
                 d.refs.seen_sheet = sheet;
                 d.refs.refocus = true;
