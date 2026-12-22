@@ -546,7 +546,7 @@ pub(crate) fn body_text(tb: &El) -> String {
 
 /// A rejected Office Math box still needs its visible run text. Do not reinterpret
 /// that text as LaTeX. Keep traversal and output bounded independently of conversion.
-fn math_body_text(tb: &El) -> String {
+pub(crate) fn math_body_text(tb: &El) -> String {
     const MAX_BYTES: usize = 1 << 20;
     fn append(text: &str, out: &mut String) {
         let mut end = text.len().min(MAX_BYTES.saturating_sub(out.len()));

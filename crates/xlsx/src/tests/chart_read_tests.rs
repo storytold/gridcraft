@@ -395,6 +395,9 @@ fn titles_keep_the_line_breaks_in_a_paragraph() {
         let runs = text.replace('\n', "</a:t></a:r><a:br/><a:r><a:t>");
         xml = xml.replace(&plain, &format!("<cx:rich><a:p><a:r><a:t>{runs}</a:t></a:r></a:p></cx:rich>"));
     }
+    // A field shows the text saved with it.
+    let xml = xml.replace("<a:r><a:t>Sales</a:t></a:r>", "<a:fld id=\"{0}\" type=\"TxLink\"><a:t>Sales</a:t></a:fld>");
+    assert_eq!(xml.matches("<a:fld").count(), 1, "{xml}");
     assert_eq!(titles(crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap()), lines);
 }
 
