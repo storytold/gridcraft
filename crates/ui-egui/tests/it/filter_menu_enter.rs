@@ -85,3 +85,54 @@ fn enter_with_nothing_checked_keeps_the_menu_open() {
     assert!(h.state().grid.filter_menu.is_some(), "the menu stays open");
     assert_eq!(active(&h), "A1");
 }
+
+#[test]
+fn a_wildcard_in_the_search_box_filters_by_pattern() {
+    let mut h = filter_menu_open();
+    h.input_mut().events.push(Event::Text("b*n".into()));
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(hidden(&h), [true, false, true], "only Banana matches the pattern");
+}
+
+#[test]
+fn a_matched_value_stays_shown_when_hidden_rows_change_its_label() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session
+        .execute(
+            "range.setValues",
+            json!({
+                "range": "A1",
+                "parse": false,
+                "values": [
+                    ["A", "B"],
+                    [1, "hide"],
+                    ["1", "hide"],
+                    ["1 (number)", "keep"]
+                ]
+            }),
+        )
+        .unwrap();
+    session.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+    session.execute("data.filterBy", json!({"column": "B", "values": ["keep"]})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.state().grid.filter_menu.is_some());
+
+    h.input_mut().events.push(Event::Text("?umber)".into()));
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(3), "A4 must remain visible after applying the matched choice");
+    assert!(h.state().grid.filter_menu.is_none());
+}

@@ -78,7 +78,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 app.grid.filter_narrow_search = false;
                 app.grid.filter_edited_search = None;
             }
-            let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
+            let matches = |v: &str| gridcraft_engine::cmd::data::filter_search_matches(v, &needle);
             let mut edited = false;
             let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
             let mut all_new = all;
@@ -139,7 +139,9 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 if apply.clicked() || (enter && any) {
                     let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
                     if narrow {
-                        for c in &mut merged {
+                        // Labels can change when hidden rows are merged in, so an offered choice keeps its state by identity.
+                        let offered: std::collections::HashSet<_> = visible_checks.iter().map(|c| &c.identity).collect();
+                        for c in merged.iter_mut().filter(|c| !offered.contains(&c.identity)) {
                             c.checked &= matches(&c.label);
                         }
                     }

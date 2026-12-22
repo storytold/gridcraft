@@ -1030,6 +1030,26 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
     filter_choices(wb, sheet, col).into_iter().map(|c| (c.label, c.checked)).collect()
 }
 
+/// Whether a filter menu choice's label matches the menu's search text, ignoring case.
+///
+/// The text may match anywhere in the label. When it holds `*` (any run of characters) or
+/// `?` (any one character) it is a pattern, in which `~` makes the next character literal.
+pub fn filter_search_matches(label: &str, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = label.to_lowercase();
+    if needle.contains(['*', '?']) {
+        // An unpaired `~` at the end would escape the `*` added after it.
+        let trailing_tildes = needle.chars().rev().take_while(|&c| c == '~').count();
+        let trimmed = if trailing_tildes % 2 == 1 { &needle[..needle.len() - 1] } else { needle.as_str() };
+        crate::cmd::edit::wildcard(&hay, &format!("*{trimmed}*"))
+    } else {
+        hay.contains(&needle)
+    }
+}
+
 #[cfg(test)]
 mod unicode_filter_tests {
     use super::*;
@@ -1304,5 +1324,17 @@ mod unicode_filter_tests {
         assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
         assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
+    }
+
+    #[test]
+    fn a_filter_search_pattern_matches_anywhere_in_the_label() {
+        assert!(filter_search_matches("web-PROD-014", "prod-01?"));
+        assert!(!filter_search_matches("web-PROD-024", "prod-01?"));
+    }
+
+    #[test]
+    fn an_unpaired_tilde_ending_a_filter_search_pattern_is_dropped() {
+        assert!(filter_search_matches("xab", "*a~"));
+        assert!(!filter_search_matches("xab", "*a~~"), "an escaped `~` is literal");
     }
 }
