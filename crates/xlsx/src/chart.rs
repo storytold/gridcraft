@@ -3706,13 +3706,14 @@ struct SeriesStyle<'a> {
     si: usize,
     spec: Option<&'a gridcraft_model::ChartSeriesFormat>,
     stock_close: bool,
+    data_labels: bool,
 }
 
 /// Series `s` in group `g`, drawn as `style.own`: a line or scatter series keeps its own markers
 /// or lines within its group.
 #[allow(clippy::cognitive_complexity)]
 fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut dyn PictureSink) -> String {
-    let SeriesStyle { own, wb, si, spec, stock_close } = style;
+    let SeriesStyle { own, wb, si, spec, stock_close, data_labels } = style;
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
@@ -3793,7 +3794,7 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
             }
         }
         // Series-scoped label overrides stay on their series; they never become chart-wide.
-        if !points.label_points.is_empty() {
+        if data_labels && !points.label_points.is_empty() {
             x.push_str("<c:dLbls>");
             for (index, label) in &points.label_points {
                 if *label != gridcraft_model::ChartPointLabels::default() {
@@ -4103,6 +4104,7 @@ fn group_xml(
                     si,
                     spec: ch.format.series.get(i),
                     stock_close: g == G::Stock && position + 1 == series.len(),
+                    data_labels: ch.data_labels,
                 },
                 sink,
             )
@@ -4591,7 +4593,7 @@ mod marker_safety_tests {
             &series,
             0,
             G::Line { grouping: "standard", markers: true },
-            SeriesStyle { own: ChartKind::LineMarkers, wb: &Workbook::default(), si: 0, spec: Some(&format), stock_close: false },
+            SeriesStyle { own: ChartKind::LineMarkers, wb: &Workbook::default(), si: 0, spec: Some(&format), stock_close: false, data_labels: true },
             &mut NoPicture,
         );
         assert!(xml.contains("<c:symbol val=\"circle\"/>"));
