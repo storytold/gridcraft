@@ -258,6 +258,19 @@ mod inner {
     }
 
     #[test]
+    fn cumulative_t_calls_accept_more_than_two_million_degrees_of_freedom() {
+        // The Student-t tail pairs one large shape with 0.5; only two large shapes are cut off.
+        // The normal CDF at 1.5 is 0.933192798731; at this many degrees of freedom the t value
+        // differs from it by about 5e-8.
+        let cdf = number("T.DIST(1.5, 3000000, TRUE)");
+        assert!((cdf - 0.933_192_798_731_141_9).abs() < 1e-6, "cdf {cdf}");
+        close(number("T.DIST(1.5, 3000000, TRUE)") + number("T.DIST.RT(1.5, 3000000)"), 1.0);
+        close(number("T.DIST.2T(1.5, 3000000)"), 2.0 * number("T.DIST.RT(1.5, 3000000)"));
+        let quantile = number("T.INV(0.95, 3000000)");
+        assert!((quantile - 1.644_853_626_951_472_7).abs() < 1e-5, "quantile {quantile}");
+    }
+
+    #[test]
     fn t_inverse_handles_a_far_tail_with_one_degree_of_freedom() {
         // The Cauchy quantile is tan(pi*(1/2 - p)); bisection capped at 1e60 cannot reach it.
         let value = number("T.INV(1e-80, 1)");
