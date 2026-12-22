@@ -411,6 +411,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             // KEEPFILTERS applies its inner filter and intersects it with what is already there.
             let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a filter"))?;
             let mut applied = filters.clone();
+            applied.tuples.clear();
             apply_filter_arg(ev, inner, &mut applied, ctx)?;
             for (key, values) in applied.filters {
                 let merged = match filters.filters.get(&key) {
@@ -418,6 +419,9 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     None => values,
                 };
                 filters.filters.insert(key, merged);
+            }
+            for (table, restrictions) in applied.tuples {
+                filters.tuples.entry(table).or_default().extend(restrictions);
             }
             Ok(())
         }
