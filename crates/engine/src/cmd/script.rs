@@ -350,8 +350,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let end = s.script_recording_end.unwrap_or(s.journal.len()).min(s.journal.len());
     s.script_recording_end = Some(end);
 
-    let store = write_store(s)?;
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
+    let dropped = start.saturating_sub(s.journal.len());
     let start = start.min(s.journal.len());
     // A recorded `cell.set` replays what its own command stored, not the typed text: each step
     // carries the value its command read back when it ran (like `range.setValues`' capture), so
@@ -420,6 +420,13 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             .collect()
     };
     let recording = gridcraft_script::recorder::record(&steps);
+    let store = match write_store(s) {
+        Ok(store) => store,
+        Err(e) => {
+            s.script_recording_pending = Some(steps.clone());
+            return Err(e);
+        }
+    };
     let base = str_param(p, "name").unwrap_or("Recorded Script");
     let mut base = base.to_string();
     let saved = loop {
@@ -454,6 +461,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         "code": saved.code,
         "steps": recording.calls.len(),
         "skipped": skipped,
+        "dropped": dropped,
         "revision": saved.revision,
         "modified": saved.modified,
     }))

@@ -34,7 +34,7 @@ pub fn find_exe() -> Option<PathBuf> {
     let dir = root.join("runtimes").join("bun");
     for name in [bun_exe_name(), "bun"] {
         let candidate = dir.join(name);
-        if candidate.is_file() {
+        if executable_file(&candidate) {
             return Some(candidate);
         }
     }
