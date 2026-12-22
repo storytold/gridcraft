@@ -324,7 +324,7 @@ pub(crate) fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
         let last = wb.sheet(active).ok_or(EngineError::NoDocument)?.charts.len().checked_sub(1);
         return last.map(|i| (active, i)).ok_or_else(|| bad("chart", "no chart on this sheet"));
     }
-    let id = u32_param(p, "chart");
+    let id = p.get("chart").and_then(Json::as_u64).and_then(|v| u32::try_from(v).ok());
     std::iter::once(active)
         .chain((0..wb.sheets.len()).filter(|&i| i != active))
         .find_map(|si| wb.sheet(si)?.charts.iter().position(|c| Some(c.id) == id).map(|i| (si, i)))

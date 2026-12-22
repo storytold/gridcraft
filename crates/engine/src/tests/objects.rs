@@ -476,7 +476,7 @@ fn a_chart_is_found_by_its_id_from_another_sheet() {
     // Should two sheets hold the same id, the one on screen is meant.
     let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
     let twin = wb.sheet(0).unwrap().charts[0].clone();
-    wb.sheet_mut(1).unwrap().charts.push(twin);
+    wb.sheet_mut(1).unwrap().charts.push(twin.clone());
     let both = place(&s);
     for wrong in [json!(chart.to_string()), json!(-1), json!(1.5)] {
         assert!(s.execute("chart.delete", json!({"chart": wrong})).is_err(), "{wrong} is no id");
@@ -485,6 +485,13 @@ fn a_chart_is_found_by_its_id_from_another_sheet() {
     s.execute("chart.delete", json!({"chart": chart})).unwrap();
     assert_eq!(place(&s), [(0, chart, at("F9"))]);
     s.execute("chart.delete", json!({"chart": chart})).unwrap();
+    assert_eq!(place(&s), []);
+
+    // A number too large for an id doesn't mean the largest id, which a file may use.
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().charts.push(gridcraft_model::Chart { id: u32::MAX, ..twin });
+    assert!(s.execute("chart.delete", json!({"chart": 1u64 << 32})).is_err());
+    s.execute("chart.delete", json!({"chart": u32::MAX})).unwrap();
     assert_eq!(place(&s), []);
 }
 
