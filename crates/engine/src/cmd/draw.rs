@@ -1,7 +1,7 @@
 //! Draw tab: pen and eraser tools, ink strokes, the pen gallery, Ink to Shape.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, Color, InkEffect, InkStyle, InkTexture, InkTool, MAX_INK_TEXTURES, Shape, ShapeKind};
+use gridcraft_model::{Anchor, Color, InkEffect, InkStyle, InkTexture, InkTool, MAX_INK_TEXTURES, Shape, ShapeKind, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, EngineError, Result, Session, bad, cmd, edit, has_doc, ok};
@@ -686,6 +686,12 @@ fn validate_texture(data: &[u8]) -> Result<(&'static str, u32, u32)> {
     Ok((mime, width, height))
 }
 
+fn protected_texture_users(wb: &Workbook, id: &str) -> bool {
+    wb.sheets
+        .iter()
+        .any(|sheet| sheet.is_protected() && sheet.shapes.iter().any(|shape| shape.ink.as_ref().and_then(|ink| ink.texture.as_deref()) == Some(id)))
+}
+
 /// `draw.textureImport`: stores an imported PNG or JPEG in the workbook's texture store, or reuses
 /// the entry the same bytes already made. The command is one undo step, and a refused image leaves
 /// the workbook untouched.
@@ -725,6 +731,11 @@ fn texture_import(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.ink_textures.len() >= MAX_INK_TEXTURES && d.wb.ink_texture(&id).is_none() {
         return Err(bad("draw.textureImport", "the workbook already holds the most brush textures it can (1024)"));
     }
+    // Importing bytes that restore a missing referenced texture would change ink on a protected
+    // sheet without editing that sheet; refuse until it is unprotected.
+    if d.wb.ink_texture(&id).is_none() && protected_texture_users(&d.wb, &id) {
+        return Err(EngineError::Other(super::PROTECTED.into()));
+    }
     edit(s, |cx| {
         let Some((index, added)) = cx.wb.add_ink_texture(texture) else {
             return Err(bad("draw.textureImport", "the workbook's brush textures already fill their 64 MiB budget"));
@@ -751,8 +762,12 @@ fn texture_import(s: &mut Session, p: &Json) -> Result<Json> {
 /// failing, so a repeated removal (or one racing an undo) is harmless.
 fn texture_remove(s: &mut Session, p: &Json) -> Result<Json> {
     let id = text(p, "id", "draw.textureRemove")?.ok_or_else(|| bad("draw.textureRemove", "missing `id`"))?.to_string();
-    if s.doc()?.wb.ink_texture(&id).is_none() {
+    let d = s.doc()?;
+    if d.wb.ink_texture(&id).is_none() {
         return Ok(json!({"removed": false}));
+    }
+    if protected_texture_users(&d.wb, &id) {
+        return Err(EngineError::Other(super::PROTECTED.into()));
     }
     if s.draw_texture == id {
         s.draw_texture.clear();

@@ -285,8 +285,42 @@ struct PendingOwner {
 pub fn register_copied_pending_owners(wb: &mut Workbook, copy: &Sheet, source_name: &str) -> Result<(), IoError> {
     let Some(pending) = wb.ink_pending.as_deref() else { return Ok(()) };
     let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return Ok(()) };
-    let Some(source) = wb.sheets.iter().find(|sheet| sheet.name == source_name) else { return Ok(()) };
+    // Retire owners whose picture no longer exists in the live workbook (for example a copy that
+    // was deleted after being registered), reclaiming capacity before charging new owners.
+    let current: Vec<(&Sheet, std::collections::HashMap<u32, Vec<&Image>>)> = wb
+        .sheets
+        .iter()
+        .map(|sheet| {
+            let mut images: std::collections::HashMap<u32, Vec<&Image>> = std::collections::HashMap::new();
+            for img in &sheet.images {
+                images.entry(img.id).or_default().push(img);
+            }
+            (sheet.as_ref(), images)
+        })
+        .collect();
     let mut changed = false;
+    let mut retired = Vec::new();
+    for (key, owners) in deferred.owners.iter_mut() {
+        let before = owners.len();
+        owners.retain(|owner| {
+            current.iter().any(|(sheet, images)| {
+                owner_sheet_matches(owner, sheet) && images.get(&owner.id).is_some_and(|imgs| imgs.iter().any(|img| owner_image_matches(owner, img)))
+            })
+        });
+        if owners.len() != before {
+            changed = true;
+        }
+        if owners.is_empty() {
+            retired.push(key.clone());
+        }
+    }
+    for key in retired {
+        deferred.owners.remove(&key);
+        deferred.traces.remove(&key);
+        deferred.ink.remove(&key);
+        deferred.pressure.remove(&key);
+    }
+    let Some(source) = wb.sheets.iter().find(|sheet| sheet.name == source_name) else { return Ok(()) };
     for (index, image) in copy.images.iter().enumerate() {
         let Some(key) = fallback_key(&image.alt) else { continue };
         let Some(owners) = deferred.owners.get_mut(&key) else { continue };

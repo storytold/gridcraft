@@ -237,6 +237,27 @@ fn a_removed_texture_is_charged_to_the_undo_budget() {
     assert!(removed >= bytes.len(), "the removed image is charged to the snapshot that keeps it: {removed}");
 }
 
+#[test]
+fn texture_remove_and_restoring_import_respect_a_protected_sheet() {
+    let mut s = s();
+    let bytes = png(4, 4);
+    let id = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&bytes)})).unwrap()["id"].as_str().unwrap().to_string();
+    s.execute("draw.pen", json!({"texture": id})).unwrap();
+    s.execute("draw.stroke", json!({"points": [[0, 0], [40, 40]]})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let err = s.execute("draw.textureRemove", json!({"id": id})).unwrap_err().to_string();
+    assert!(err.contains("protected"), "{err}");
+    assert!(s.doc().unwrap().wb.ink_texture(&id).is_some(), "the protected stroke's texture stays");
+    // Remove it while unprotected; the stroke keeps the dangling id and paints plainly.
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("draw.textureRemove", json!({"id": id})).unwrap();
+    assert!(s.doc().unwrap().wb.ink_texture(&id).is_none());
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let err = s.execute("draw.textureImport", json!({"name": "a.png", "base64": b64(&bytes)})).unwrap_err().to_string();
+    assert!(err.contains("protected"), "restoring a protected stroke's texture is refused: {err}");
+    assert!(s.doc().unwrap().wb.ink_texture(&id).is_none(), "the protected sheet's stroke stays plain");
+}
+
 /// A stroke painted with an imported texture keeps the colour it was given.
 #[test]
 fn a_textured_stroke_keeps_the_colour_it_was_given() {

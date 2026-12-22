@@ -903,6 +903,46 @@ fn a_copied_sheet_registers_its_deferred_owner() {
 }
 
 #[test]
+fn retired_copy_owners_are_pruned_before_registering_another_copy() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let image = |id| Image { id, anchor, data: Arc::new(png_payload(4, 1, 1)), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;10,10".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+        fallback_pads: None,
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    let mut wb = Workbook::new();
+    Arc::make_mut(&mut wb.sheets[0]).images.push(image(1));
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("deferred");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    let source = wb.sheets[0].name.clone();
+    let mut first = (*wb.sheets[0]).clone();
+    first.uid = gridcraft_model::SheetUid::fresh();
+    first.name = "Copy 1".into();
+    first.images[0].id = 2;
+    crate::ink_sheet::register_copied_pending_owners(&mut wb, &first, &source).expect("first copy");
+    // The first copy is deleted without ever being saved; registering another copy must prune it.
+    let mut second = (*wb.sheets[0]).clone();
+    second.uid = gridcraft_model::SheetUid::fresh();
+    second.name = "Copy 2".into();
+    second.images[0].id = 3;
+    crate::ink_sheet::register_copied_pending_owners(&mut wb, &second, &source).expect("second copy");
+    let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("pending")).expect("JSON");
+    let owners = pending["owners"][key].as_array().expect("owners");
+    assert_eq!(owners.len(), 2, "only the original and surviving copy owners remain: {owners:?}");
+    assert!(owners.iter().any(|owner| owner["id"] == 1));
+    assert!(owners.iter().any(|owner| owner["id"] == 3));
+    assert!(!owners.iter().any(|owner| owner["id"] == 2), "the retired copy owner was pruned");
+}
+
+#[test]
 fn a_deferred_record_survives_while_one_owner_picture_remains() {
     let key = "{11111111-2222-3333-4444-555555555555}";
     let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
