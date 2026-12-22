@@ -412,8 +412,9 @@ fn clear_line_formats(cx: &mut super::Ctx<'_>, sheet: usize, range: RangeRef, sk
             return Ok(());
         }
         let styles: std::collections::BTreeSet<StyleId> = sh.rows.values().chain(sh.cols.values()).filter_map(|line| line.style).collect();
+        let normal = cx.wb.styles.get(StyleId::DEFAULT).clone();
         for id in styles {
-            plain.insert(id, cx.wb.styles.derive(id, |st| *st = Style { protection: st.protection, ..Style::default() }));
+            plain.insert(id, cx.wb.styles.derive(id, |st| *st = Style { protection: st.protection, ..normal.clone() }));
         }
     }
     let sh = cx.sheet_mut(sheet)?;
