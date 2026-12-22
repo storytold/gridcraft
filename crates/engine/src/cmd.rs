@@ -331,7 +331,8 @@ pub(crate) fn target_sheet(s: &Session, p: &Json) -> Result<usize> {
         let named = d.wb.sheet_index(&name);
         let same = match p.get("sheet") {
             Some(Json::String(n)) => d.wb.sheet_index(n) == named,
-            Some(Json::Number(n)) => n.as_u64() == named.map(|i| i as u64),
+            // Not an index: such a number names no sheet at all.
+            Some(Json::Number(n)) => n.as_u64().is_none_or(|i| named.is_some_and(|k| k as u64 == i)),
             _ => true,
         };
         if !same {
