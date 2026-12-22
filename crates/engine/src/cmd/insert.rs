@@ -340,8 +340,11 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     // A picture must decode before it replaces the current fill: the fill has priority over the
     // gradient and solid colours at paint and PDF export, so a signature-only or truncated file
     // would leave the element with no fill at all.
+    let mut seen_pictures = std::collections::HashSet::new();
     for picture in format_pictures(f) {
-        validate_picture(cmd, picture)?;
+        if seen_pictures.insert(std::sync::Arc::as_ptr(&picture.data) as usize) {
+            validate_picture(cmd, picture)?;
+        }
     }
     Ok(())
 }
