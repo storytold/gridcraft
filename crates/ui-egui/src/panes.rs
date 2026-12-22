@@ -1278,8 +1278,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::Legend | ChartElement::DataLabels => chart_element_box_effects(&mut format, selected, label_point),
                 _ => None,
             };
+            let mut box_edited = false;
             if let Some(effects) = effects {
-                changed |= chart_effects_controls(ui, effects);
+                box_edited = chart_effects_controls(ui, effects);
+                changed |= box_edited;
             } else if let Some(role) = crate::chart_tools::text_role(selected) {
                 let text = format.text.entry(role.to_string()).or_default();
                 let edited = chart_effects_controls(ui, &mut text.effects);
@@ -1290,6 +1292,20 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
             } else {
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
+            }
+            if box_edited {
+                match selected {
+                    ChartElement::Legend => format.legend.effects_explicit = true,
+                    ChartElement::DataLabels => {
+                        let options = format.data_label_options.get_or_insert_default();
+                        if label_point > 0 {
+                            options.points.entry((label_point - 1) as u16).or_default().fill.effects_explicit = true;
+                        } else {
+                            options.fill.effects_explicit = true;
+                        }
+                    }
+                    _ => {}
+                }
             }
         } else {
             ui.push_id(("chart_format", id, format!("{selected:?}")), |ui| match selected {

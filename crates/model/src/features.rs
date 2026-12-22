@@ -1133,6 +1133,9 @@ pub struct ChartSurface {
     /// Effects written into the surface's `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,
+    /// Whether `effects` is an explicit local choice (including an empty No Effects list).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effects_explicit: bool,
 }
 
 impl ChartSurface {
