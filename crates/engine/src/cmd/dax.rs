@@ -720,17 +720,18 @@ fn split_qualified_implicit_measure(measure: &str) -> Option<(String, String)> {
 
 fn select_implicit_measure(entries: &[ImplicitMeasure], requested: &str) -> Result<Option<ImplicitMeasure>> {
     let requested = requested.trim();
+    let matches: Vec<&ImplicitMeasure> = entries.iter().filter(|entry| entry.name.eq_ignore_ascii_case(requested)).collect();
+    match matches.as_slice() {
+        [single] => return Ok(Some((*single).clone())),
+        [first, ..] => {
+            return Err(EngineError::Other(format!("implicit measure `{requested}` is ambiguous; qualify it as `{}[{}]`", first.table, first.name)));
+        }
+        [] => {}
+    }
     if let Some((table, caption)) = split_qualified_implicit_measure(requested) {
         return Ok(entries.iter().find(|entry| entry.table.eq_ignore_ascii_case(&table) && entry.name.eq_ignore_ascii_case(&caption)).cloned());
     }
-    let matches: Vec<&ImplicitMeasure> = entries.iter().filter(|entry| entry.name.eq_ignore_ascii_case(requested)).collect();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [single] => Ok(Some((*single).clone())),
-        [first, ..] => {
-            Err(EngineError::Other(format!("implicit measure `{requested}` is ambiguous; qualify it as `{}[{}]`", first.table, first.name)))
-        }
-    }
+    Ok(None)
 }
 
 /// Every implicit measure the model exposes: one per visible column with a summarization other
@@ -883,7 +884,13 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let model = s.dax_model.as_ref().ok_or_else(|| EngineError::Other("no data model loaded".into()))?;
     let evaluator = Evaluator::new(model).map_err(|error| EngineError::Other(error.to_string()))?;
     if let Some(measure) = p.get("measure").and_then(Json::as_str) {
-        if let Some(index) = model.measure_index(measure) {
+        let explicit = model.measure_index(measure).or_else(|| {
+            let (table, caption) = split_qualified_implicit_measure(measure)?;
+            model.measures.iter().position(|candidate| {
+                candidate.name.eq_ignore_ascii_case(&caption) && candidate.table.as_deref().is_some_and(|home| home.eq_ignore_ascii_case(&table))
+            })
+        });
+        if let Some(index) = explicit {
             let value =
                 evaluator.evaluate_measure(&model.measures[index].name, Default::default()).map_err(|error| EngineError::Other(error.to_string()))?;
             let format = model.measures[index].format.clone();
@@ -2929,6 +2936,19 @@ mod tests {
             "Sales[Amount] is a real column, not a reference to the measure named Amount"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn implicit_measure_literal_caption_wins_over_qualified_parse() {
+        let entries = vec![ImplicitMeasure {
+            name: "Sum of Amount [USD]".into(),
+            table: "Sales".into(),
+            column: "Amount [USD]".into(),
+            aggregate: "Sum",
+            formula: "SUM(Sales[[Amount [USD]]])".into(),
+        }];
+        let selected = select_implicit_measure(&entries, "Sum of Amount [USD]").expect("selection").expect("entry");
+        assert_eq!(selected.column, "Amount [USD]");
     }
 
     #[test]

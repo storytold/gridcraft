@@ -866,20 +866,39 @@ fn cells_only_tabular_blank_leaf_resolves_the_blank_shared_item() {
 
 #[test]
 fn cells_only_columns_without_row_fields_infer_offsets() {
-    let mut spec = spec();
-    spec.row_fields.clear();
-    spec.row_members.clear();
-    spec.filters.clear();
-    spec.column_fields = vec![field("Products", "Category")];
-    spec.column_members = vec![vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())]];
-    spec.layout = ModelPivotLayout::Tabular;
-    spec.row_subtotals = false;
-    spec.column_subtotals = false;
-    spec.grand_totals = false;
+    let mut layout_spec = spec();
+    layout_spec.row_fields.clear();
+    layout_spec.row_members.clear();
+    layout_spec.filters.clear();
+    layout_spec.column_fields = vec![field("Products", "Category")];
+    layout_spec.column_members = vec![vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())]];
+    layout_spec.layout = ModelPivotLayout::Tabular;
+    layout_spec.row_subtotals = false;
+    layout_spec.column_subtotals = false;
+    layout_spec.grand_totals = false;
     let report = vec![vec![Value::text("Hardware"), Value::text("Software")], vec![Value::number(10.0), Value::number(20.0)]];
-    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).expect("columns-only report");
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &layout_spec, &report, None).expect("columns-only report");
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     assert!(table.contains("firstHeaderRow=\"0\" firstDataRow=\"1\""), "{table}");
+    assert!(table.contains("<colItems count=\"2\">"), "{table}");
+
+    let mut filtered = spec();
+    filtered.row_fields.clear();
+    filtered.row_members.clear();
+    filtered.column_fields = vec![field("Products", "Category")];
+    filtered.column_members = vec![vec![ModelPivotScalar::Text("Hardware".into()), ModelPivotScalar::Text("Software".into())]];
+    filtered.layout = ModelPivotLayout::Tabular;
+    filtered.row_subtotals = false;
+    filtered.column_subtotals = false;
+    filtered.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Segment"), Value::text("Consumer")],
+        vec![Value::text("Hardware"), Value::text("Software")],
+        vec![Value::number(10.0), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &filtered, &report, None).expect("filtered columns-only report");
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("firstHeaderRow=\"1\" firstDataRow=\"2\""), "{table}");
     assert!(table.contains("<colItems count=\"2\">"), "{table}");
 }
 

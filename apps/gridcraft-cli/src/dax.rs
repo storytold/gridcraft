@@ -728,15 +728,22 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     }
     let published = match expected_identity {
         Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity, existing.as_ref(), &file),
-        None => {
-            publish_fresh_bound(&staging, &parent, file_name).map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })
-        }
+        None => publish_fresh_bound(&staging, &parent, file_name)
+            .map(|()| false)
+            .map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true }),
     };
     match published {
-        Ok(()) => {
-            // `out.tmp` is gone after a rename, still links the published inode after `linkat`,
-            // and holds the displaced destination after an exchange: unlink it before the rmdir.
-            discard();
+        Ok(displaced_retained) => {
+            if displaced_retained {
+                let where_ = staging_recovery_location(&staging)
+                    .map(|retained| retained.display().to_string())
+                    .unwrap_or_else(|| "the private staging directory (pathname could not be verified)".into());
+                eprintln!("gridcraft-cli: the displaced previous workbook was preserved at {where_}");
+            } else {
+                // `out.tmp` is gone after a rename or still links the published inode after
+                // `linkat`; unlink it before the rmdir.
+                discard();
+            }
             Ok(())
         }
         Err(rejection) => {
@@ -807,7 +814,7 @@ fn publish_existing_bound(
     expected: FileIdentity,
     expected_access: Option<&ExistingAccess>,
     file: &std::fs::File,
-) -> Result<(), PublishRejection> {
+) -> Result<bool, PublishRejection> {
     use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, statat};
     use std::os::unix::fs::PermissionsExt;
     // Preflight the policy inside the private 0700 staging directory, then restore owner-only
@@ -884,7 +891,7 @@ fn publish_existing_bound(
                 cleanup_staging: false,
             });
         }
-        return Ok(());
+        return Ok(true);
     }
     let conflict = if !identity_same {
         "the destination was replaced during publication"
@@ -1129,6 +1136,11 @@ fn output_directory_differs(input: &str, output: &str) -> bool {
         if let (Ok(left_meta), Ok(right_meta)) = (std::fs::metadata(&left), std::fs::metadata(&right)) {
             return !(left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino());
         }
+    }
+    #[cfg(not(unix))]
+    {
+        let (Ok(left), Ok(right)) = (std::fs::canonicalize(&left), std::fs::canonicalize(&right)) else { return true };
+        return left != right;
     }
     true
 }
@@ -1745,6 +1757,12 @@ mod tests {
         let real_source = moved.join("book.xlsx");
         write_atomically_bound(real_source.to_str().ok_or("path is not UTF-8")?, b"edited", Some(identity))?;
         assert_eq!(std::fs::read(&real_source)?, b"edited", "the original workbook is replaced in place");
+        let retained = std::fs::read_dir(&moved)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("out.tmp"))
+            .find(|path| path.exists())
+            .ok_or("the displaced destination inode was not retained")?;
+        assert_eq!(std::fs::read(&retained)?, b"source", "the displaced workbook is retained for a writer holding its descriptor");
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

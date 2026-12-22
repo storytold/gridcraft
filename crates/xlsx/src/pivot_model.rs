@@ -1247,6 +1247,7 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
     };
     let columns_only =
         row_x.is_empty() && report.rows.is_empty() && report.columns.is_empty() && report.header_row.is_none() && report.data_start.is_none();
+    let columns_only_header = columns_only.then(|| spec.filters.len().min(report.cells.len().saturating_sub(1)));
     let data_start = report.data_start.unwrap_or_else(|| {
         if !report.rows.is_empty() {
             return report
@@ -1255,8 +1256,8 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
                 .position(|row| !matches!(row.kind, ModelPivotRowKind::Header | ModelPivotRowKind::Page))
                 .unwrap_or(default_data_row.min(report.cells.len()));
         }
-        if columns_only {
-            return usize::from(!report.cells.is_empty());
+        if let Some(header) = columns_only_header {
+            return (header + 1).min(report.cells.len());
         }
         report
             .cells
@@ -1277,7 +1278,7 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
             })
             .unwrap_or(default_data_row.min(report.cells.len()))
     });
-    let header_row = report.header_row.unwrap_or(if columns_only { 0 } else { data_start.saturating_sub(1) });
+    let header_row = report.header_row.unwrap_or_else(|| columns_only_header.unwrap_or(data_start.saturating_sub(1)));
     let data_col = report.data_col.unwrap_or(match spec.layout {
         ModelPivotLayout::Compact => usize::from(!spec.row_fields.is_empty()),
         _ => spec.row_fields.len(),

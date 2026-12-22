@@ -194,7 +194,7 @@ fn data_model_extension(ext: &El) -> Option<String> {
                 for table in &child.children {
                     let mut attrs = String::new();
                     for name in ["id", "name", "connection"] {
-                        if let Some(value) = table.attr(name).map(str::trim).filter(|value| !value.is_empty()) {
+                        if let Some(value) = table.attr(name).filter(|value| !value.trim().is_empty()) {
                             let _ = write!(attrs, " {name}=\"{}\"", esc_attr(value));
                         }
                     }
@@ -212,7 +212,7 @@ fn data_model_extension(ext: &El) -> Option<String> {
                 for rel in &child.children {
                     let mut attrs = String::new();
                     for name in ["fromTable", "fromColumn", "toTable", "toColumn"] {
-                        let value = rel.attr(name).map(str::trim).filter(|value| !value.is_empty())?;
+                        let value = rel.attr(name).filter(|value| !value.trim().is_empty())?;
                         let _ = write!(attrs, " {name}=\"{}\"", esc_attr(value));
                     }
                     x.push_str("<x15:modelRelationship");
@@ -405,5 +405,16 @@ mod tests {
         sheet.preserved = Some(Arc::new(Preserved { elements: vec![PreservedXml { slot: "ext".into(), xml: plv.clone() }], ..Default::default() }));
         assert_eq!(sheet_exts(&sheet, ""), plv);
         assert_eq!(sheet_exts(&sheet, r#"<ext uri="{64002731-a6b0-56b0-2670-7721b7c09600}">"#), "");
+    }
+
+    #[test]
+    fn data_model_extension_keeps_identity_attributes_untrimmed() {
+        let e = ext(
+            r#"<ext uri="{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}"><dataModel><modelTables><modelTable id=" T " name="Name" connection=" Connection!Sales"/></modelTables><modelRelationships><modelRelationship fromTable=" S " fromColumn=" C " toTable="T" toColumn="C"/></modelRelationships></dataModel></ext>"#,
+        );
+        let xml = data_model_extension(&e).expect("rebuild extension");
+        assert!(xml.contains("id=\" T \""), "{xml}");
+        assert!(xml.contains("connection=\" Connection!Sales\""), "{xml}");
+        assert!(xml.contains("fromTable=\" S \""), "{xml}");
     }
 }

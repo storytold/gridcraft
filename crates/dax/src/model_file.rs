@@ -689,6 +689,13 @@ impl<'a> Container<'a> {
     }
 }
 
+fn check_file_content_size(len: usize) -> Result<()> {
+    if len > MAX_FILE_CONTENT {
+        return Err(ModelFileError::TooLarge);
+    }
+    Ok(())
+}
+
 fn raw_file_content(body: &[u8], limit: usize) -> Result<Vec<u8>> {
     if body.len() > limit {
         return Err(ModelFileError::TooLarge);
@@ -1642,9 +1649,7 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
     let new_xml = rewrite_script(&script_text, measures)?;
     // The decoded size limit is enforced when reading; enforce it before encoding too, or a
     // stream can be written that the reader then refuses as TooLarge.
-    if new_xml.len() > MAX_FILE_CONTENT {
-        return Err(ModelFileError::TooLarge);
-    }
+    check_file_content_size(new_xml.len())?;
     let new_script_blob = encode_file(new_xml.as_bytes(), container.header.apply_compression, container.header.error_code)?;
 
     let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(container.entries.len());
@@ -1661,6 +1666,7 @@ pub fn write_measures(data: &[u8], measures: &[ModelMeasure]) -> Result<Vec<u8>>
         let log_content = container.decode_entry(&container.entries[log_index])?;
         match update_log_content(&log_content, &script_entry.path, new_xml.len())? {
             Some(updated) => {
+                check_file_content_size(updated.len())?;
                 let blob = encode_file(&updated, false, container.header.error_code)?;
                 if let Some(slot) = blobs.get_mut(log_index) {
                     *slot = blob;
@@ -1692,6 +1698,8 @@ mod tests {
     fn raw_file_content_applies_the_file_limit() {
         assert_eq!(raw_file_content(b"abcd", 4).expect("at limit"), b"abcd");
         assert!(matches!(raw_file_content(b"abcde", 4), Err(ModelFileError::TooLarge)));
+        check_file_content_size(MAX_FILE_CONTENT).expect("at file content limit");
+        assert!(matches!(check_file_content_size(MAX_FILE_CONTENT + 1), Err(ModelFileError::TooLarge)));
     }
 
     #[test]

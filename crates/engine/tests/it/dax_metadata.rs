@@ -138,6 +138,32 @@ fn implicit_measures_disambiguate_by_table_and_keep_explicit_precedence() {
 }
 
 #[test]
+fn qualified_explicit_measure_wins_over_implicit_for_the_same_table() {
+    let mut s = Session::new();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]},
+                {"name":"Costs","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[20]]}
+            ],
+            "relationships": [],
+            "measures": [{"name":"Sum of Amount","formula":"99","table":"Sales"}]
+        }"#}),
+    )
+    .expect("load");
+    s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+    let explicit = s.execute("dataModel.evaluate", json!({"measure": "Sales[Sum of Amount]"})).expect("qualified explicit");
+    assert_eq!(explicit["value"].as_f64(), Some(99.0));
+    assert!(explicit.get("implicit").is_none());
+    let implicit = s.execute("dataModel.evaluate", json!({"measure": "Costs[Sum of Amount]"})).expect("qualified implicit");
+    assert_eq!(implicit["value"].as_f64(), Some(20.0));
+    assert_eq!(implicit["implicit"], json!(true));
+    let unqualified = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("unqualified explicit");
+    assert_eq!(unqualified["value"].as_f64(), Some(99.0));
+}
+
+#[test]
 fn show_hidden_and_hide_a_column() {
     let mut s = load();
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Region"})).expect("hide");

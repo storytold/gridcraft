@@ -913,6 +913,7 @@ pub fn file_stored_contents(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 
 /// Rewrites the data model described by `model` on top of the `base` container.
 pub fn write_model(base: &[u8], model: &ModelData) -> Result<Vec<u8>> {
+    charge_model_strings(model, super::MAX_FILE_CONTENT)?;
     let loaded = Base::load(base)?;
     let layout = ModelLayout::load(&loaded)?;
     // Preserve every stored byte of a column whose values did not change: Excel's own ids,
@@ -1921,6 +1922,24 @@ fn apply_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pl
     super::rebuild(header, &base.container.entries, &blobs)
 }
 
+fn charge_model_strings(model: &ModelData, limit: usize) -> Result<()> {
+    let mut used = 0usize;
+    for table in &model.tables {
+        for column in &table.columns {
+            for value in &column.values {
+                if let Scalar::String(text) = value {
+                    let next = used.checked_add(text.len()).ok_or(ModelFileError::TooLarge)?;
+                    if next > limit {
+                        return Err(ModelFileError::TooLarge);
+                    }
+                    used = next;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_logical_file_size(len: usize) -> Result<()> {
     if len > super::MAX_FILE_CONTENT {
         return Err(ModelFileError::TooLarge);
@@ -2022,6 +2041,21 @@ mod tests {
 
     #[test]
     fn model_io_helpers_handle_non_ascii_and_integer_limits() {
+        let model = ModelData {
+            tables: vec![ModelTableData {
+                name: "T".into(),
+                visible: true,
+                columns: vec![ModelColumnData {
+                    name: "S".into(),
+                    data_type: "String".into(),
+                    values: vec![Scalar::String("abcd".into()), Scalar::String("ef".into())],
+                }],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        charge_model_strings(&model, 6).expect("string budget at limit");
+        assert!(matches!(charge_model_strings(&model, 5), Err(ModelFileError::TooLarge)));
         assert!(matches!(check_logical_file_size(super::super::MAX_FILE_CONTENT + 1), Err(ModelFileError::TooLarge)));
         check_logical_file_size(super::super::MAX_FILE_CONTENT).expect("at limit");
         let mut budget = super::super::MAX_FILE_CONTENT - 3;
