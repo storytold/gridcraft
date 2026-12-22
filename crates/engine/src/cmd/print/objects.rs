@@ -284,25 +284,10 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         let (x, y, w, h) = place(r);
-        // Only WordArt and text boxes paint a projected card; other kinds keep the body clip.
-        let card = shp.format.three_d.is_some()
-            && (rgb_of(shp.fill, wb).is_some() || !shp.format.text_box_frame(shp.kind))
-            && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
-        let projected_card = card
-            && shp
-                .format
-                .three_d
-                .as_ref()
-                .and_then(|td| td.scene.as_ref())
-                .and_then(|s| s.camera.rotation.as_ref())
-                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
         pg.save();
-        if projected_card {
-            // A projected card may overhang horizontally, but never above or below the body band.
-            pg.clip_rect(0.0, by, pg.width(), bh);
-        } else {
-            pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
-        }
+        // The card's horizontal overhang is clipped to the page width inside draw_shape; text
+        // stays under the selected body rectangle.
+        pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
         if shp.kind == ShapeKind::Equation {
             let ink = rgb_of(shp.line, wb).unwrap_or([0, 0, 0]);
             match shp.math.get(&shp.text) {
@@ -457,6 +442,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         // The extruder's faces are built after the camera projection; the shape's own rotation
         // applies to every emitted point, not only the outline.
+        let band_by = b.ys.first().copied().unwrap_or(0.0);
+        let band_bh = b.ys.last().copied().unwrap_or(band_by) - band_by;
+        let card_projected = rotated;
+        if card_projected {
+            pg.save();
+            pg.clip_rect(0.0, band_by, pg.width(), band_bh);
+        }
         draw_card_3d(
             pg,
             CardPaint {
@@ -475,6 +467,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let pts: Vec<[f32; 2]> =
                 [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].iter().map(|p| turn(rotate_card(*p, [cx, cy], (rx, ry, rz)))).collect();
             pg.polygon(&pts, None, Some((c, cw)));
+        }
+        if card_projected {
+            pg.restore();
         }
     }
     if shp.text.is_empty() {
@@ -521,7 +516,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // front styling below applies only while this outline draws.
     let outline = fm
         .text_outline
-        .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
+        .or_else(|| {
+            (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && !fm.outline_removed)
+                .then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
+        })
         .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
     for (li, l) in lines.iter().take(500).enumerate() {
@@ -658,6 +656,12 @@ fn prim_room(p: &gridcraft_chart::Prim) -> usize {
     match p {
         gridcraft_chart::Prim::Text { text, .. } => text_room(text),
         gridcraft_chart::Prim::Line { pts, .. } | gridcraft_chart::Prim::Polygon { pts, .. } => 256usize.saturating_add(pts.len().saturating_mul(24)),
+        gridcraft_chart::Prim::Wedge { r_inner, a0, a1, .. } => {
+            let span = (a1 - a0).abs().min(std::f32::consts::TAU);
+            let n = ((span / (std::f32::consts::PI / 36.0)).ceil() as usize).clamp(2, 400);
+            let pts = if *r_inner > 0.0 { 2 * (n + 1) } else { n + 2 };
+            256usize.saturating_add(pts.saturating_mul(24))
+        }
         _ => 512,
     }
 }

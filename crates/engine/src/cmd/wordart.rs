@@ -139,6 +139,10 @@ fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Jso
     let explicit_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null());
     if explicit_outline {
         shape.format.generated_outline = false;
+        shape.format.outline_removed = false;
+    }
+    if outline_disabled {
+        shape.format.outline_removed = true;
     }
     if let Some(st) = style {
         shape.format.text_color = Some(st.fill);
@@ -165,6 +169,7 @@ fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Jso
         f.text_outline = Some((c, w.clamp(0.25, 20.0) as f32));
     } else if let Some(w) = width_override
         && !outline_disabled
+        && !f.outline_removed
         && f.text_outline.is_none()
         && f.three_d.is_some()
         && shape.kind == gridcraft_model::ShapeKind::WordArt

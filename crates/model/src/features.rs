@@ -1357,6 +1357,10 @@ pub struct ShapeFormat {
     /// setting: disabling 3-D clears it (save/reopen restores the flag from that exact value).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generated_outline: bool,
+    /// `wordArt.set outline: false` on 3-D WordArt: the writer must not generate the navy
+    /// outline such a shape would otherwise get.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outline_removed: bool,
     /// Text drop shadow colour (`a:rPr/a:effectLst/a:outerShdw`); `None` is no shadow.
     pub text_shadow: Option<Color>,
     /// `None`: the shape's default (left for text boxes, centred for other shapes).

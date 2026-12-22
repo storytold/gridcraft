@@ -359,6 +359,11 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
+    if kind == ShapeKind::WordArt && format.three_d.is_some() && format.text_outline.is_none() {
+        // A 3-D WordArt saved without a run outline had `outline: false`: the writer always emits
+        // the generated one otherwise.
+        format.outline_removed = true;
+    }
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -518,7 +523,7 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
             return None;
         }
         let child = backdrop.child(name)?;
-        if !child.children.is_empty() {
+        if !child.children.is_empty() || child.attrs.len() != 3 {
             return None;
         }
         for attr in attrs {
@@ -1105,7 +1110,7 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
         attrs.push_str(" i=\"1\"");
     }
     let mut body = String::new();
-    let generating_outline = wordart_3d && f.text_outline.is_none();
+    let generating_outline = wordart_3d && f.text_outline.is_none() && !f.outline_removed;
     // The provenance marker travels with an existing generated outline on later saves too.
     let marks_generated = wordart_3d && (generating_outline || f.generated_outline);
     if generating_outline {

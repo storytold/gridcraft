@@ -405,13 +405,17 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let f = &sp.format;
     let text = shape_text_layout(p, wb, sp, r, z);
     let (g, color, size) = (text.galley, text.color, text.font.size);
-    let rot = f
-        .three_d
-        .as_ref()
-        .and_then(|td| td.scene.as_ref())
-        .and_then(|s| s.camera.rotation.as_ref())
-        .map(|r| (r.x, r.y, r.z))
-        .filter(|(x, y, z)| *x != 0.0 || *y != 0.0 || *z != 0.0);
+    // Only WordArt and text boxes paint a projected card; other kinds keep a flat label.
+    let rot = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        f.three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .map(|r| (r.x, r.y, r.z))
+            .filter(|(x, y, z)| *x != 0.0 || *y != 0.0 || *z != 0.0)
+    } else {
+        None
+    };
     let local_clip = p.with_clip_rect(r.intersect(p.clip_rect()));
     let sheet_clip = p.with_clip_rect(p.clip_rect());
     let draw = |pos: Pos2, g: std::sync::Arc<egui::Galley>, color: Color32| {

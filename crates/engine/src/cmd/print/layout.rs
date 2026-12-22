@@ -169,6 +169,60 @@ fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool 
     filled_card && turned
 }
 
+/// Measured text bounds of a shape without 3-D formatting (wrapped or no-wrap), under its own
+/// rotation and the right-to-left mirror.
+fn flat_text_bounds(
+    s: &gridcraft_model::Shape,
+    (x, y, w, h): (f64, f64, f64, f64),
+    k: f64,
+    fit_to_page: bool,
+    rtl: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    if s.text.is_empty() {
+        return None;
+    }
+    let fm = &s.format;
+    let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
+    let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+    let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+    let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
+    let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
+    let height = wrapped.len() as f32 * size * 1.2;
+    let k_min = fit_k(k, fit_to_page);
+    let size_page = size * k as f32;
+    let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
+    let outline = fm.text_outline;
+    let half = outline.map_or(0.0, |(_, sw)| f64::from((sw / 2.0).clamp(0.25, 20.0)) / k_min);
+    let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
+    let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
+    let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
+    let left = match (align, rtl) {
+        (gridcraft_model::ShapeTextAlign::Center, _) => x + (w - f64::from(widest)) / 2.0,
+        (gridcraft_model::ShapeTextAlign::Left, false) | (gridcraft_model::ShapeTextAlign::Right, true) => x + 2.0,
+        (gridcraft_model::ShapeTextAlign::Right, false) | (gridcraft_model::ShapeTextAlign::Left, true) => x + w - 2.0 - f64::from(widest),
+    };
+    let top = match anchor {
+        gridcraft_model::ShapeTextAnchor::Top => y + 2.0,
+        gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
+        gridcraft_model::ShapeTextAnchor::Bottom => y + h - 2.0 - f64::from(height),
+    };
+    let (left, top) = (left - half - if rtl { shadow } else { 0.0 }, top - half);
+    let (widest, height) = (f64::from(widest) + half * 2.0 + shadow, f64::from(height) + half * 2.0 + shadow);
+    let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]] {
+        let (mx, my) = if rtl { (-p[0], p[1]) } else { (p[0], p[1]) };
+        let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+        let (dx, dy) = (mx - pcx, my - pcy);
+        let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+        let (qx, qy) = if rtl { (-qx, qy) } else { (qx, qy) };
+        b = (b.0.min(qx), b.1.min(qy), b.2.max(qx), b.3.max(qy));
+    }
+    Some(b)
+}
+
 /// Bounds of the flat face: the anchor rectangle under the shape rotation alone (mirrored for
 /// right-to-left). A projected zero-depth card replaces it, so it contributes nothing.
 fn flat_face_bounds(replaces_flat: bool, rtl: bool, angle: f64, (cx, cy): (f64, f64), (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
@@ -232,8 +286,13 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     let scale = f32::from(sh.print.scale.max(10)) / 100.0;
     let k = f64::from(PX_TO_PT * scale);
     for s in &sh.shapes {
+        let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
+        let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let Some(td) = &s.format.three_d else {
             grow_anchor(sh, &mut r, &s.anchor);
+            if let Some((x0, y0, x1, y1)) = flat_text_bounds(s, (x, y, w, h), k, fit_to_page, sh.right_to_left) {
+                grow(sh, &mut r, x0, y0, x1, y1);
+            }
             continue;
         };
         // A projected zero-depth card without a bevel replaces the flat face: the anchor itself
@@ -244,8 +303,6 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         if !replaces_flat {
             grow_anchor(sh, &mut r, &s.anchor);
         }
-        let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
-        let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
@@ -298,14 +355,11 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            // A fitted page may shrink the render scale to 10%: page-point wraps and widths cover
-            // that much more in sheet pixels, so measure with the fitted scale's k.
-            let k_min_early = fit_k(k, fit_to_page);
-            let wrap = if fm.no_wrap { (1_000_000.0 / k_min_early) as f32 } else { (w as f32 - 4.0).max(size) };
+            // Text scales with the page, so its sheet extent is the same at any render scale.
+            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
-            let widest = widest * (k / k_min_early) as f32;
-            let height = wrapped.len() as f32 * size * 1.2 * (k / k_min_early) as f32;
+            let height = wrapped.len() as f32 * size * 1.2;
             // The shadow paints down and right; the outline paints symmetrically. Both are
             // measured in the renderer's page points and converted to sheet pixels. A fitted page
             // may shrink the render scale to 10%, where their minimum point widths cover the most
