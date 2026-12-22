@@ -293,8 +293,8 @@ fn report_style(
 /// Only a report with subtotal or parent lines is checked: in any other, every item line looks the
 /// same. On each item line, the row label the file has must be a label the layout gives some item
 /// line of that kind (parent or not, same indent, same column). The order is not compared, since
-/// Excel can order equal items another way, nor are captions ("Grand Total", a subtotal's), which
-/// Excel writes in its own language.
+/// the program that saved the file can order equal items another way, nor are captions ("Grand
+/// Total", a subtotal's), which it writes in its own language.
 fn lines_where_saved(sh: &gridcraft_model::Sheet, area: RangeRef, out: &Output) -> bool {
     if !out.row_kinds.iter().any(|k| matches!(k, RowKind::Subtotal | RowKind::Item(true))) {
         return true;
@@ -318,8 +318,8 @@ fn lines_where_saved(sh: &gridcraft_model::Sheet, area: RangeRef, out: &Output) 
 /// Most report lines [`style_loaded_reports`] lets a PivotTable's layout take, by a quick estimate.
 const MAX_LINES_ON_OPEN: u64 = 4 * MAX_OUTPUT_CELLS;
 
-/// Shows each PivotTable's style on a report a file brought: Excel keeps a style's formatting out
-/// of the cells and paints it when it shows the sheet, so the cells of a report it saved carry
+/// Shows each PivotTable's style on a report a file brought: a file keeps a style's formatting out
+/// of the cells, to be painted when the sheet is shown, so the cells of a saved report carry
 /// only their own formatting. The style goes under that formatting. A report whose size is not
 /// what its PivotTable computes, whose lines are not where the layout puts them
 /// ([`lines_where_saved`]), or that could be too large to lay out, is left as the file has it.
