@@ -76,10 +76,10 @@ fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
     });
 }
 
-/// A protected sheet keeps its scenarios as they are: replacing or deleting one is refused,
-/// as Excel does with "Edit scenarios" off (GridCraft scenarios are all "Prevent changes").
+/// A protected sheet keeps its scenarios as they are: replacing or deleting one is refused
+/// unless the protection allows editing scenarios.
 fn check_scenario_unprotected(wb: &Workbook, sc: &Scenario) -> Result<()> {
-    if wb.sheet_index(&sc.sheet).and_then(|i| wb.sheet(i)).is_some_and(|sh| sh.is_protected()) {
+    if wb.sheet_index(&sc.sheet).and_then(|i| wb.sheet(i)).is_some_and(|sh| sh.locks_scenarios()) {
         return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
     }
     Ok(())

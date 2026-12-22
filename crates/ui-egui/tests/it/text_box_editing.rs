@@ -234,3 +234,15 @@ fn protected_sheet_refuses_to_open_the_text_box_editor() {
     assert_eq!(shape(&h, id).text, ORIGINAL);
     assert_cell_unchanged(&h);
 }
+
+#[test]
+fn a_protected_sheet_that_allows_editing_objects_opens_the_text_box_editor() {
+    let (mut h, id) = fixture();
+    h.state_mut().session.execute("review.protectSheet", json!({"editObjects": true})).unwrap();
+    edit_box(&mut h, id);
+    assert!(h.state().text_box_editor.is_some(), "the text box is editable: {:?}", h.state().message);
+    replace(&mut h, "Changed");
+    h.state_mut().commit_text_box_edit().unwrap();
+    assert_eq!(shape(&h, id).text, "Changed");
+    assert_cell_unchanged(&h);
+}
