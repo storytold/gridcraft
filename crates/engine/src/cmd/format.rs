@@ -275,6 +275,11 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
 
 /// Applies `f` to the style of every targeted cell (whole rows/columns set the line format too).
 pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<Json> {
+    apply_style_changes(s, p, f).map(|_| Json::Null)
+}
+
+/// [`apply_style`], returning the formats it met with what became of them.
+fn apply_style_changes(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<std::collections::HashMap<StyleId, StyleId>> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     let guarded = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.protection.is_some());
@@ -307,10 +312,9 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let crossing = if by_rows { &sh.cols } else { &sh.rows };
                 let styles: std::collections::HashSet<StyleId> =
                     crossing.values().filter_map(|i| i.style).chain([base, StyleId::default()]).collect();
-                for st in styles {
-                    cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
-                }
-                let after = |st: StyleId| cache.get(&st).copied().unwrap_or(st);
+                // Some of these may turn out not to be shown by any cell.
+                let trial: std::collections::HashMap<_, _> = styles.into_iter().map(|st| (st, cx.wb.styles.derive(st, &f))).collect();
+                let after = |st: StyleId| trial.get(&st).copied().unwrap_or(st);
                 // A cell that ends up with the row's new format needs none of its own, nor does one
                 // whose row looks the same afterwards. Changed permissions are refused below.
                 let flags = |st: StyleId| cx.wb.styles.get(st).protection;
@@ -361,7 +365,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 }
             }
         }
-        Ok(Json::Null)
+        Ok(cache)
     })
 }
 
@@ -380,11 +384,13 @@ fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, differs: impl Fn(Sty
         ),
         _ => (sh.rows.iter().filter(|(_, i)| i.style.is_some_and(&differs)).map(|(n, _)| *n).collect(), (r.start.col..=r.end.col).collect()),
     };
-    if rows.len().saturating_mul(cols.len()) > 4_000_000 {
+    let crossings = rows.iter().flat_map(|row| cols.iter().map(move |col| CellRef::new(*row, *col)));
+    let empty = crossings.filter(|c| sh.cells.get(*c).is_none());
+    let cells: Vec<_> = empty.map(|c| (c, sh.style_id(c))).take(4_000_001).collect();
+    if cells.len() > 4_000_000 {
         return Err(bad("format", "selection too large to format cell by cell"));
     }
-    let crossings = rows.iter().flat_map(|row| cols.iter().map(move |col| CellRef::new(*row, *col)));
-    Ok(crossings.filter(|c| sh.cells.get(*c).is_none()).map(|c| (c, sh.style_id(c))).collect())
+    Ok(cells)
 }
 
 /// The style of the active cell (what toggles read).
@@ -690,24 +696,24 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
-    // The warning is for an edit that turns an effect on, not one that leaves it as it was.
-    let turned_on = std::cell::Cell::new(false);
-    apply_style(s, p, |st| {
+    let changed = apply_style_changes(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
             && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
         {
-            let (old, now) = (&st.font, &new.font);
-            if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
-                turned_on.set(true);
-            }
             *st = new;
         }
     })?;
+    // The warning is for an edit that turns an effect on, not one that leaves it as it was.
+    let styles = &s.doc()?.wb.styles;
+    let turned_on = changed.iter().any(|(old, new)| {
+        let (old, now) = (&styles.get(*old).font, &styles.get(*new).font);
+        (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend)
+    });
     // A number format set here widens columns as the ribbon's do (observed: Excel 16.0).
     if patch.get("num_fmt").is_some() {
         widen_for_numbers(s, p)?;
     }
-    if turned_on.get() {
+    if turned_on {
         return Ok(json!({"warnings": [UNDRAWN_FONT_EFFECTS]}));
     }
     ok()
@@ -1276,13 +1282,15 @@ mod tests {
     fn format_cells_warns_that_font_effects_are_not_drawn() {
         let mut s = crate::Session::new();
         s.new_workbook();
-        let mut set = |font: Json| s.execute("home.formatCells", json!({"range": "A1", "style": {"font": font}})).unwrap();
-        for effect in ["outline", "shadow", "condense", "extend"] {
-            assert!(set(json!({effect: true}))["warnings"][0].is_string(), "{effect} on");
-            assert!(set(json!({effect: true})).get("warnings").is_none(), "{effect} already on");
-            assert!(set(json!({effect: false})).get("warnings").is_none(), "{effect} off");
+        let mut set = |range: &str, font: Json| s.execute("home.formatCells", json!({"range": range, "style": {"font": font}})).unwrap();
+        for range in ["A1", "B:B", "2:2"] {
+            for effect in ["outline", "shadow", "condense", "extend"] {
+                assert!(set(range, json!({effect: true}))["warnings"][0].is_string(), "{range}: {effect} on");
+                assert!(set(range, json!({effect: true})).get("warnings").is_none(), "{range}: {effect} already on");
+                assert!(set(range, json!({effect: false})).get("warnings").is_none(), "{range}: {effect} off");
+            }
         }
-        assert!(set(json!({"bold": true})).get("warnings").is_none());
+        assert!(set("A1", json!({"bold": true})).get("warnings").is_none());
     }
 
     #[test]
