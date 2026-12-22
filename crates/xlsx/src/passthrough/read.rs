@@ -38,7 +38,7 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
 /// graphs keep the same lenient relationship reader.
 fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
-    let bytes = match cx.pkg.read_limited(&name, MAX_META) {
+    let bytes = match cx.pkg.read_optional_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
         Ok(None) if part.is_empty() => return Ok(incomplete_roots(false)),
         Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: PropertyRoots::Complete(0), leaf: certify_leaf }),
@@ -131,6 +131,9 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// The pictures read so far by part name, `None` for a part that turned out damaged: one that
+    /// several sheets show is read and held once.
+    pictures: HashMap<String, Option<PreservedPart>>,
     /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
     /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
     /// the package held and the reader refused is unusable, whatever the part is called.
@@ -159,6 +162,7 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: kept_parts(),
+            pictures: HashMap::new(),
             model_dropped: false,
             dropped_model: None,
             pivot_caches: vec![],
@@ -221,7 +225,7 @@ impl KeptReader {
         let mut queue = VecDeque::from([(root.target.clone(), 0usize)]);
         while let Some((name, depth)) = queue.pop_front() {
             let key = normalize(&name);
-            if seen.contains(&key) || !local.insert(key) {
+            if seen.contains(&key) || !local.insert(key.clone()) {
                 continue;
             }
             if depth > MAX_CHAIN {
@@ -230,16 +234,33 @@ impl KeptReader {
             if parts.len() >= self.parts_left {
                 return Err(format!("it has too many parts: no slot left for {name} ({} parts)", self.parts_left));
             }
+            match self.pictures.get(&key) {
+                Some(Some(picture)) => {
+                    parts.push(picture.clone());
+                    continue;
+                }
+                Some(None) => return Err(format!("{name} is damaged")),
+                None => {}
+            }
             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
-            let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
+            // Neither a damaged part nor one that doesn't fit may use up what the package allows to
+            // be read: the sheets after this one still have to open.
+            let left = self.budget.saturating_sub(bytes);
+            let limit = MAX_KEPT_PART.min(u64::try_from(left).unwrap_or(u64::MAX));
+            let data = match cx.pkg.read_optional_limited(&name, limit) {
                 Ok(Some(d)) => d,
                 Ok(None) => return Err(format!("{name} is missing")),
-                Err(e) => return Err(e.to_string()),
+                Err(IoError::TooLarge(_)) if limit < MAX_KEPT_PART => {
+                    return Err(format!("it is too large: {name} has more bytes than can still be kept (only {left} are left)"));
+                }
+                Err(e) => {
+                    if matches!(e, IoError::Zip(_)) {
+                        self.pictures.insert(key, None);
+                    }
+                    return Err(e.to_string());
+                }
             };
             bytes = bytes.saturating_add(data.len());
-            if bytes > self.budget {
-                return Err(format!("it is too large: {name} needs {bytes} bytes and only {} are left", self.budget));
-            }
             let rels = raw_rels(cx, &name)?;
             for r in rels.iter().filter(|r| !r.external) {
                 if blocked(r) {
@@ -256,6 +277,9 @@ impl KeptReader {
         }
         self.budget = self.budget.saturating_sub(bytes);
         self.parts_left = self.parts_left.saturating_sub(parts.len());
+        for p in parts.iter().filter(|p| is_picture(p)) {
+            self.pictures.entry(normalize(&p.name)).or_insert_with(|| Some(p.clone()));
+        }
         Ok(parts)
     }
 
@@ -1284,7 +1308,9 @@ fn map_start(e: &BytesStart<'_>, prefixes: &mut HashSet<String>, map: &mut dyn F
             let new = map(&a.value)?;
             out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new)) });
         } else {
-            out.push_attribute(Attribute { key: QName(key), value: a.value.clone() });
+            // A value that was quoted with `'` can hold a `"`.
+            let value = if a.value.contains('"') { Cow::Owned(a.value.replace('"', "&quot;")) } else { a.value.clone() };
+            out.push_attribute(Attribute { key: QName(key), value });
         }
     }
     Some(out)

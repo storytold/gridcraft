@@ -202,6 +202,11 @@ fn rewritten(r: &PreservedRel) -> bool {
     !r.external && REWRITTEN.contains(&kind(&r.rel_type).to_ascii_lowercase().as_str())
 }
 
+/// A picture part, which the drawings of several sheets can show.
+fn is_picture(p: &PreservedPart) -> bool {
+    p.rels.is_empty() && p.content_type.starts_with("image/")
+}
+
 /// A chart without its id and position: what a kept chart is compared on.
 fn unplaced(ch: &Chart) -> Chart {
     Chart { id: 0, anchor: Anchor::default(), ..ch.clone() }

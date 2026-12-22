@@ -8,6 +8,11 @@ use super::*;
 pub struct KeptOut {
     used: HashSet<String>,
     n: u32,
+    /// The names of the kept parts written so far.
+    written: HashSet<String>,
+    /// The names of the pictures among them by where their bytes are: the sheets that show a
+    /// picture share those (`KeptReader::closure`), and it is written once.
+    pictures: HashMap<usize, String>,
     /// The highest VML shape block a kept header and footer drawing uses: notes go after it.
     vml_blocks: u32,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
@@ -66,6 +71,20 @@ impl KeptOut {
                 return cand;
             }
         }
+    }
+
+    /// [`Self::claim`] for `part`, or the name it has when it is a picture written before.
+    fn claim_part(&mut self, part: &PreservedPart) -> String {
+        if !is_picture(part) {
+            return self.claim(&part.name);
+        }
+        let bytes = part.data.as_ptr().addr();
+        if let Some(name) = self.pictures.get(&bytes) {
+            return name.clone();
+        }
+        let name = self.claim(&part.name);
+        self.pictures.insert(bytes, name.clone());
+        name
     }
 }
 
@@ -174,16 +193,15 @@ pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
 /// [`write_parts`] with some parts' new names already chosen in `names`.
 fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
     for p in parts {
-        names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim(&p.name));
+        names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim_part(p));
     }
     let own: HashSet<String> = names.values().cloned().collect();
     for (k, v) in &out.kept.wb_names {
         names.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    let mut written = HashSet::new();
     for p in parts {
         let Some(new) = names.get(&normalize(&p.name)).cloned() else { continue };
-        if !own.contains(&new) || !written.insert(new.clone()) {
+        if !own.contains(&new) || !out.kept.written.insert(new.clone()) {
             continue;
         }
         // The model database is found by extension, as Excel writes it (`Default

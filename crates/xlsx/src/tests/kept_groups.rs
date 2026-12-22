@@ -35,27 +35,43 @@ fn relationships(items: &[(&str, &str, &str)]) -> String {
 
 /// A workbook whose sheet "Data" has the drawing part `drawing` with the relationships `rels`.
 fn package(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)]) -> Vec<u8> {
+    package_with(root_rel, drawing, rels, 1, PNG)
+}
+
+/// [`package`] with `sheets` sheets that each have such a drawing of their own, and `picture` as
+/// the one picture they all can show.
+fn package_with(root_rel: &str, drawing: &str, rels: &[(&str, &str, &str)], sheets: usize, picture: &[u8]) -> Vec<u8> {
     let ct = "application/vnd.openxmlformats-officedocument";
     let types = format!(
         r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/xl/charts/chart1.xml" ContentType="{ct}.drawingml.chart+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="{ct}.drawing+xml"/></Types>"#
     );
     let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-    let workbook = format!(r#"<workbook xmlns="{ns}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#);
+    let entry = |i: usize| format!(r#"<sheet name="Data{}" sheetId="{i}" r:id="rId{i}"/>"#, if i == 1 { String::new() } else { i.to_string() });
+    let entries: String = (1..=sheets).map(entry).collect();
+    let workbook = format!(r#"<workbook xmlns="{ns}" xmlns:r="{NS_R}"><sheets>{entries}</sheets></workbook>"#);
     let sheet = format!(
         r#"<worksheet xmlns="{ns}" xmlns:r="{NS_R}"><sheetData><row r="1"><c r="A1"><v>4</v></c></row><row r="2"><c r="A2"><v>9</v></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#
     );
-    make_zip(&[
-        ("[Content_Types].xml", types.as_bytes()),
-        ("_rels/.rels", relationships(&[("rId1", root_rel, "xl/workbook.xml")]).as_bytes()),
-        ("xl/workbook.xml", workbook.as_bytes()),
-        ("xl/_rels/workbook.xml.rels", relationships(&[("rId1", "worksheet", "worksheets/sheet1.xml")]).as_bytes()),
-        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
-        ("xl/worksheets/_rels/sheet1.xml.rels", relationships(&[("rId1", "drawing", "../drawings/drawing1.xml")]).as_bytes()),
-        ("xl/drawings/drawing1.xml", drawing.as_bytes()),
-        ("xl/drawings/_rels/drawing1.xml.rels", relationships(rels).as_bytes()),
-        ("xl/media/image1.png", PNG),
-        ("xl/charts/chart1.xml", CHART.as_bytes()),
-    ])
+    let targets: Vec<_> = (1..=sheets).map(|i| (format!("rId{i}"), format!("worksheets/sheet{i}.xml"))).collect();
+    let targets: Vec<_> = targets.iter().map(|(id, target)| (id.as_str(), "worksheet", target.as_str())).collect();
+    let mut parts = vec![
+        ("[Content_Types].xml".to_string(), types.into_bytes()),
+        ("_rels/.rels".into(), relationships(&[("rId1", root_rel, "xl/workbook.xml")]).into_bytes()),
+        ("xl/workbook.xml".into(), workbook.into_bytes()),
+        ("xl/_rels/workbook.xml.rels".into(), relationships(&targets).into_bytes()),
+        ("xl/media/image1.png".into(), picture.to_vec()),
+        ("xl/charts/chart1.xml".into(), CHART.into()),
+    ];
+    for i in 1..=sheets {
+        let own = relationships(&[("rId1", "drawing", &format!("../drawings/drawing{i}.xml"))]);
+        parts.extend([
+            (format!("xl/worksheets/sheet{i}.xml"), sheet.clone().into_bytes()),
+            (format!("xl/worksheets/_rels/sheet{i}.xml.rels"), own.into_bytes()),
+            (format!("xl/drawings/drawing{i}.xml"), drawing.into()),
+            (format!("xl/drawings/_rels/drawing{i}.xml.rels"), relationships(rels).into_bytes()),
+        ]);
+    }
+    make_zip(&parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect::<Vec<_>>())
 }
 
 /// A drawing part: `body` in a root with the usual declarations and the attributes `more`.
@@ -101,7 +117,7 @@ fn group(id: u32, content: &str) -> String {
 /// A group with two boxes, a connector from one to the other, a picture in a group of its own and
 /// a chart (ids 2 to 8).
 fn cover() -> String {
-    let connector = r#"<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="5" name="Line"/><xdr:cNvCxnSpPr><a:stCxn id="3" idx="2"/><a:endCxn id="4" idx="0"/></xdr:cNvCxnSpPr></xdr:nvCxnSpPr><xdr:spPr/></xdr:cxnSp>"#;
+    let connector = r#"<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="5" name='The "main" line'/><xdr:cNvCxnSpPr><a:stCxn id="3" idx="2"/><a:endCxn id="4" idx="0"/></xdr:cNvCxnSpPr></xdr:nvCxnSpPr><xdr:spPr/></xdr:cxnSp>"#;
     let content = [shape(3, "R &amp; D &lt;2026&gt; "), shape(4, "Plan"), connector.into(), group(6, &picture(7, "rId7")), frame(8)].concat();
     anchor(2, &group(2, &content))
 }
@@ -306,4 +322,40 @@ fn a_group_is_kept_before_a_chart_that_can_be_written_again() {
     assert_eq!(charts, 1);
     // Room for the group alone.
     assert_eq!(kept(size.unwrap()), (size, 0));
+}
+
+#[test]
+fn a_picture_grouped_on_several_sheets_is_read_and_written_once() {
+    let source = package_with("officeDocument", &drawing("", &cover()), &[LOGO, PLOT], 3, PNG);
+    // Room for the three groups with one picture and three charts, not for a second picture.
+    let group = {
+        let (wb, _) = read_xlsx(&source).unwrap();
+        wb.sheet(0).unwrap().preserved.as_ref().unwrap().drawing.as_ref().unwrap().elements[0].xml.len()
+    };
+    KEPT_TOTAL_FOR_TEST.with(|c| c.set(PNG.len() + 3 * (CHART.len() + group)));
+    let (wb, report) = read_xlsx(&source).unwrap();
+    KEPT_TOTAL_FOR_TEST.with(|c| c.set(MAX_KEPT_TOTAL));
+    assert_eq!(report.warnings.iter().filter(|w| w.contains(KEPT)).count(), 3, "{:?}", report.warnings);
+
+    let saved = write_xlsx(&wb).unwrap();
+    let mut p = Package::open(&saved).unwrap();
+    let pictures: Vec<_> = p.names().into_iter().filter(|n| n.starts_with("xl/media/")).collect();
+    assert_eq!(pictures.len(), 1, "{pictures:?}");
+    for i in 1..=3 {
+        let rels = p.rels(&format!("xl/drawings/drawing{i}.xml")).unwrap();
+        assert_eq!(rels.iter().find(|r| r.kind == "image").map(|r| &r.target), Some(&pictures[0]), "drawing {i}");
+    }
+    assert_eq!(p.read(&pictures[0]).unwrap().unwrap(), PNG);
+}
+
+#[test]
+fn a_damaged_picture_in_a_group_does_not_keep_the_workbook_from_opening() {
+    let noise: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    // More sheets than parts of the largest size fit into a package.
+    let mut source = package_with("officeDocument", &drawing("", &cover()), &[LOGO, PLOT], 20, &noise);
+    let start = source.windows(19).position(|w| w == b"xl/media/image1.png").unwrap() + 19;
+    source[start + 1000..start + 1040].fill(0xff);
+    let (wb, report) = read_xlsx(&source).expect("the sheets are fine");
+    assert_eq!(report.warnings.iter().filter(|w| w.contains(SKIPPED)).count(), 20, "{:?}", report.warnings);
+    assert_eq!(wb.sheets.len(), 20);
 }
