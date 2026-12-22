@@ -101,6 +101,11 @@ fn rounding() {
     close(ev2("CEILING", 1.5, 0.1), 1.5);
     close(ev2("CEILING", 0.234, 0.01), 0.24);
     is_err(ev2("CEILING", 2.5, -1.0), Num);
+    // ECMA.CEILING is CEILING under a second name (Excel table from #2776).
+    close(ev2("ECMA.CEILING", 1.5, 1.0), 2.0);
+    close(ev2("ECMA.CEILING", -2.5, -2.0), -4.0);
+    close(ev2("ECMA.CEILING", 2.5, 0.0), 0.0);
+    is_err(ev2("ECMA.CEILING", 1.5, -1.0), Num);
     close(ev2("FLOOR", 3.7, 2.0), 2.0);
     close(ev2("FLOOR", -2.5, -2.0), -2.0);
     close(ev2("FLOOR", -2.5, 2.0), -4.0);
@@ -135,16 +140,22 @@ fn rounding() {
 }
 
 #[test]
-fn mod_tiny_divisor_stays_in_range() {
-    for (x, d) in [(3.0, 1e-300), (-1.0, 1e-300), (3.0, -1e-300), (-1.0, -1e-300)] {
-        match ev2("MOD", x, d) {
-            Value::Number(r) => {
-                assert!(r == 0.0 || (r < 0.0) == (d < 0.0), "MOD({x}, {d}) = {r}");
-                assert!(r.abs() < d.abs(), "MOD({x}, {d}) = {r}");
-            }
-            other => panic!("MOD({x}, {d}) = {other:?}"),
-        }
+fn mod_quotient_limit() {
+    // Excel 16: #NUM! whenever |number / divisor| >= 1.1259E12.
+    for (x, d) in [
+        (3.0, 1e-300),
+        (-1.0, 1e-300),
+        (3.0, -1e-300),
+        (-1.0, -1e-300),
+        (1e15, 7.0),
+        (1e10, 0.001),
+        (1_125_900_000_000.0, 1.0),
+        (-1_125_900_000_000.0, 1.0),
+    ] {
+        is_err(ev2("MOD", x, d), Num);
     }
+    close(ev2("MOD", 1e12 * 7.0 + 3.0, 7.0), 3.0);
+    close(ev2("MOD", 1_125_899_999_999.99, 1.0), 0.989_990_234_375);
 }
 
 #[test]
@@ -216,6 +227,20 @@ fn combinatorics() {
     close(ev2("LCM", 5.0, 0.0), 0.0);
     close(ev("MULTINOMIAL", vec![n(2.0), n(3.0), n(4.0)]), 1260.0);
     is_err(ev("MULTINOMIAL", vec![n(-1.0), n(2.0)]), Num);
+}
+
+#[test]
+fn gcd_and_lcm_reject_negative_fractions_before_truncation() {
+    for name in ["GCD", "LCM"] {
+        for x in [-0.1, -0.5, -0.999] {
+            is_err(ev2(name, x, 2.0), Num);
+            is_err(ev(name, vec![rf(row(&[2.0, x]))]), Num);
+            // A zero elsewhere must not hide an invalid negative argument.
+            is_err(ev2(name, 0.0, x), Num);
+        }
+        close(ev2(name, -0.0, 2.0), if name == "GCD" { 2.0 } else { 0.0 });
+        close(ev2(name, 12.9, 18.9), if name == "GCD" { 6.0 } else { 36.0 });
+    }
 }
 
 #[test]
@@ -327,6 +352,98 @@ fn minverse_scale_relative() {
     close_tol(r[0][0].clone(), 1e20, 1e10);
 }
 
+fn minverse_numbers(m: &[f64], n: usize) -> Vec<f64> {
+    let grid = arr(m.chunks(n).map(|r| r.iter().map(|&x| nv(x)).collect()).collect());
+    rows_of(&ev("MINVERSE", vec![av(grid)]))
+        .concat()
+        .iter()
+        .map(|v| match v {
+            Value::Number(x) => *x,
+            other => panic!("size {n}: {other:?}"),
+        })
+        .collect()
+}
+
+fn assert_inverse(m: &[f64], n: usize) {
+    let inv = minverse_numbers(m, n);
+    for i in 0..n {
+        for j in 0..n {
+            let dot: f64 = (0..n).map(|k| m[i * n + k] * inv[k * n + j]).sum();
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((dot - want).abs() < 1e-8, "size {n} at {i},{j}: {dot}");
+        }
+    }
+}
+
+fn xorshift(seed: u64) -> impl FnMut() -> f64 {
+    let mut seed = seed;
+    move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 10.0 - 5.0
+    }
+}
+
+#[test]
+fn minverse_times_matrix_is_identity() {
+    let mut next = xorshift(0x2545_f491_4f6c_dd1d);
+    for n in (1..=24).chain([40, 64]) {
+        let m: Vec<f64> = (0..n * n).map(|_| next()).collect();
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_sparse_times_matrix_is_identity() {
+    // Mostly zero entries, so the substitutions skip most factors: a shifted permutation (forces row
+    // swaps and keeps the matrix invertible) plus a few small random entries.
+    let mut next = xorshift(0x9e37_79b9_7f4a_7c15);
+    for n in [2, 3, 5, 8, 13, 30, 64] {
+        let mut m = vec![0.0; n * n];
+        for i in 0..n {
+            m[i * n + (i + n / 2) % n] = 2.0 + next().abs();
+        }
+        for _ in 0..n / 2 {
+            let (i, j) = ((next().abs() * 1e3) as usize % n, (next().abs() * 1e3) as usize % n);
+            m[i * n + j] += next() * 0.02;
+        }
+        assert_inverse(&m, n);
+    }
+}
+
+#[test]
+fn minverse_tiny_pivot_keeps_unrelated_entries() {
+    // The pivot 1E-309 overflows its own inverse entry (#NUM!), but a zero factor must not
+    // multiply that infinity (0 * inf = NaN): every other entry stays a finite number.
+    let tiny = arr(vec![vec![nv(2.0), nv(0.0), nv(0.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(tiny)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(0.0)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+    // Same with a non-zero entry next to the tiny pivot: the entries it does not touch stay finite.
+    let mixed = arr(vec![vec![nv(2.0), nv(0.0), nv(1.0)], vec![nv(0.0), nv(1e-309), nv(0.0)], vec![nv(0.0), nv(0.0), nv(4.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(mixed)]));
+    assert_eq!(r[0], vec![nv(0.5), nv(0.0), nv(-0.125)]);
+    assert_eq!(r[1], vec![nv(0.0), Value::Error(Num), nv(0.0)]);
+    assert_eq!(r[2], vec![nv(0.0), nv(0.0), nv(0.25)]);
+}
+
+#[test]
+fn minverse_diagonal_skips_off_diagonal_factors() {
+    let n = 500;
+    let mut diagonal = vec![0.0; n * n];
+    for i in 0..n {
+        diagonal[i * n + i] = 1.0 + i as f64;
+    }
+    matrix::FACTOR_VISITS.with(|visits| visits.set((0, 0)));
+    let inv = minverse_numbers(&diagonal, n);
+    assert!((0..n).all(|i| inv[i * n + i] == 1.0 / (1.0 + i as f64)));
+    assert_eq!(inv.iter().filter(|&&x| x != 0.0).count(), n);
+    // One forward line and n backward lines per inverse column, with no off-diagonal factors.
+    assert_eq!(matrix::FACTOR_VISITS.with(std::cell::Cell::get), (n + n * n, 0));
+}
+
 #[test]
 fn matrices() {
     let a = arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(3.0), nv(4.0)]]);
@@ -352,6 +469,27 @@ fn matrices() {
     close(r[1][0].clone(), -1.0);
     close(r[1][1].clone(), 2.0);
     is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(2.0), nv(4.0)]]))]), Num);
+    // MINVERSE matches Excel 365: only an exactly zero pivot is singular (#NUM!).
+    is_err(ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(0.0), nv(0.0)]]))]), Num);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e-16)]]))]));
+    assert_eq!(r, vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1e16)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(arr(vec![vec![nv(4e8), nv(2.0)], vec![nv(2.0), nv(3e-8)]]))]));
+    let Value::Number(x) = r[0][0] else { panic!("not a number: {:?}", r[0][0]) };
+    assert!((x - 3.75e-9).abs() <= 3.75e-9 * 1e-9, "{x}");
+    close(r[0][1].clone(), -0.25);
+    close(r[1][0].clone(), -0.25);
+    close(r[1][1].clone(), 5e7);
+    // Excel returns a huge inverse for this matrix, not #NUM!. Excel shows these values rounded
+    // to 2 to 5 significant digits, so they are compared to a relative 1e-3.
+    let nine = arr(vec![vec![nv(1.0), nv(2.0), nv(3.0)], vec![nv(4.0), nv(5.0), nv(6.0)], vec![nv(7.0), nv(8.0), nv(9.0)]]);
+    let r = rows_of(&ev("MINVERSE", vec![av(nine)]));
+    let excel = [[-4.5036e15, 9.01e15, -4.5e15], [9.0072e15, -1.8e16, 9.01e15], [-4.5036e15, 9.01e15, -4.5e15]];
+    for (row, want) in r.iter().zip(excel) {
+        for (got, w) in row.iter().zip(want) {
+            let Value::Number(g) = got else { panic!("not a number: {got:?}") };
+            assert!((g - w).abs() <= w.abs() * 1e-3, "{g} vs {w}");
+        }
+    }
     assert_eq!(rows_of(&ev1("MUNIT", 2.0)), vec![vec![nv(1.0), nv(0.0)], vec![nv(0.0), nv(1.0)]]);
     is_err(ev1("MUNIT", 0.0), CellError::Value);
     is_err(ev1("MUNIT", 1e6), Num);

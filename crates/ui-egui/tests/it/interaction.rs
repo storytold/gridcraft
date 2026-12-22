@@ -1,7 +1,7 @@
 //! UI interaction tests: real egui input through the whole app (no GPU needed).
 
 use egui::{Event, Key, Modifiers, PointerButton};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::i18n::Language;
@@ -17,6 +17,71 @@ fn blank() -> Session {
     let mut s = Session::new();
     s.new_workbook();
     s
+}
+
+/// The Borders icon follows successful commands but never failed formatting.
+#[test]
+fn border_icon_tracks_only_successful_commands() {
+    let mut h = harness(blank());
+    let app = h.state_mut();
+
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Menu-style dispatch must remember the selected preset.
+    app.run_or_alert("home.borders", json!({"preset": "thickOutside"}));
+    assert_eq!(app.grid.last_border, "thickOutside");
+
+    // Direct and keyboard-style command dispatch use the same success path.
+    app.run("home.borders", json!({"preset": "doubleBottom"})).unwrap();
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // A protected worksheet rejects formatting; neither dispatch route may
+    // replace the last successful preset.
+    app.run("review.protectSheet", json!({})).unwrap();
+
+    assert!(app.run("home.borders", json!({"preset": "all"})).is_err());
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    app.run_or_alert("home.borders", json!({"preset": "none"}));
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // The engine defaults an omitted preset to Bottom Border.
+    app.run("review.unprotectSheet", json!({})).unwrap();
+    app.run("home.borders", json!({})).unwrap();
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Unknown or non-string preset parameters are rejected under `home.borders` without mutating `last_border`.
+    app.run("home.borders", json!({"preset": "thickOutside"})).unwrap();
+    assert_eq!(app.grid.last_border, "thickOutside");
+    let err = app.run("home.borders", json!({"preset": "outsidee"})).unwrap_err();
+    assert!(err.contains("home.borders"), "{err}");
+    assert_eq!(app.grid.last_border, "thickOutside");
+    assert!(app.run("home.borders", json!({"preset": 42})).is_err());
+    assert_eq!(app.grid.last_border, "thickOutside");
+}
+
+#[test]
+fn the_formulas_ribbon_keeps_watch_window_inside_the_ribbon() {
+    // Regression test for #360 (#342): Watch Window was a fourth small button in a column of
+    // three, so it hung below the ribbon and was cut off.
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => {}
+        }
+    }
+    let mut h = harness(blank());
+    h.state_mut().ui.ribbon_tab = "Formulas".into();
+    h.run_steps(3);
+    // Ribbon button labels are painted text: find them among the frame's shapes.
+    let mut painted = Vec::new();
+    h.output().shapes.iter().for_each(|c| texts(&c.shape, &mut painted));
+    let bottom_of = |word: &str| painted.iter().filter(|(s, _)| s.contains(word)).map(|(_, r)| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    // "Calculation Options" is a big button whose second line sits at the foot of the ribbon.
+    let (watch, foot) = (bottom_of("Window"), bottom_of("Options"));
+    assert!(watch.is_finite() && foot.is_finite(), "the Formulas ribbon paints Watch Window and Calculation Options");
+    assert!(watch <= foot + 0.5, "Watch Window's label ends at y={watch}, below the ribbon's last label row (y={foot})");
 }
 
 #[test]
@@ -313,6 +378,77 @@ fn arrows_escape_and_undo() {
 }
 
 #[test]
+fn undo_and_redo_reach_the_sheet_while_find_and_replace_is_open() {
+    let mut h = harness(blank());
+    for t in ["x1", "x2"] {
+        text(&mut h, t);
+        key(&mut h, Key::Enter, Modifiers::NONE);
+    }
+    h.state_mut().open_dialog("find", json!({"replace": true}));
+    h.run_steps(3);
+    if let Some(d) = h.state_mut().dialog.as_mut() {
+        d.values.insert("what".into(), json!("x"));
+        d.values.insert("with".into(), json!("y"));
+    }
+    h.run_steps(2);
+    h.get_by_label("Replace All").click();
+    h.run_steps(3);
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::from("y1"), Value::from("y2")));
+    // Keyboard focus on a button must not reserve Undo/Redo for text editing.
+    h.get_by_label("Replace All").focus();
+    h.run_steps(2);
+    assert!(h.ctx.egui_wants_keyboard_input());
+    assert!(!h.ctx.text_edit_focused());
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert!(h.state().dialog.is_some(), "the dialog stays open");
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::from("x1"), Value::from("x2")), "one Undo takes back the whole Replace All");
+    key(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::from("y1"), Value::from("y2")));
+    // The Mac Redo shortcut works too, as it does on the sheet.
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(value(&h, "A1"), Value::from("x1"));
+    key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::from("y1"), Value::from("y2")));
+    assert!(h.state().dialog.is_some(), "the dialog is still open");
+    h.get_by_label("Find what:").focus();
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused());
+    let before = h.state().dialog.as_ref().unwrap().values.get("what").cloned();
+    h.input_mut().events.push(Event::Text("extra".into()));
+    h.run_steps(2);
+    assert_ne!(h.state().dialog.as_ref().unwrap().values.get("what"), before.as_ref());
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values.get("what"), before.as_ref(), "Undo restores the Find field");
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::from("y1"), Value::from("y2")), "text-field Undo leaves the sheet alone");
+}
+
+#[test]
+fn find_message_blocks_workbook_undo_and_redo() {
+    let mut session = blank();
+    session.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    session.execute("cell.set", json!({"cell": "A1", "input": "second"})).unwrap();
+    session.execute("edit.undo", json!({})).unwrap();
+    let mut h = harness(session);
+    h.state_mut().open_dialog("find", json!({"replace": true}));
+    h.run_steps(3);
+    // An empty search raises the real modal error over Find and Replace.
+    h.get_by_label("Replace All").click();
+    h.run_steps(3);
+    assert!(h.state().message.is_some());
+    assert!(!h.ctx.text_edit_focused());
+    for (key_code, modifiers) in [(Key::Z, Modifiers::COMMAND), (Key::Y, Modifiers::COMMAND), (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)] {
+        key(&mut h, key_code, modifiers);
+        assert_eq!(value(&h, "A1"), Value::from("first"), "the message blocks workbook shortcuts");
+        assert!(h.state().message.is_some());
+    }
+    h.state_mut().message = None;
+    h.run_steps(2);
+    h.get_by_label("Replace All").focus();
+    h.run_steps(2);
+    key(&mut h, Key::Y, Modifiers::COMMAND);
+    assert_eq!(value(&h, "A1"), Value::from("second"), "Redo works again after dismissing the message");
+}
+#[test]
 fn shift_arrows_in_point_mode_extend_from_the_pointed_cell() {
     let mut s = blank();
     s.execute("selection.set", json!({"cell": "A11"})).unwrap();
@@ -329,6 +465,43 @@ fn shift_arrows_in_point_mode_extend_from_the_pointed_cell() {
     }
     key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
     assert_eq!(edited(&h).as_deref(), Some("=SUM(A8:A10"), "Shift+Down shrinks back towards the anchor");
+}
+
+#[test]
+fn ctrl_arrows_in_point_mode_jump_to_the_edge_of_the_data() {
+    // Typing `=COUNTIF(`, clicking the top of a column and pressing Ctrl+Shift+Down (⌘⇧↓) points
+    // at the whole column of data, as the same keys select it outside an edit.
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1:B5", "values": [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    let mut h = harness(s);
+    text(&mut h, "=COUNTIF(");
+    click_cell(&mut h, "A1");
+    let edited = |h: &egui_kittest::Harness<'static, SheetApp>| h.state().editor.as_ref().map(|e| e.text.clone());
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(A1"));
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::SHIFT));
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(A1:A5"), "Ctrl+Shift+Down extends to the last filled cell");
+    key(&mut h, Key::ArrowRight, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(A1:B5"), "Ctrl+Shift+Right extends the moving end across the data");
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(A:B"), "past the data, Ctrl+Shift+Down reaches the sheet edge (written as whole columns)");
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND));
+    key(&mut h, Key::ArrowUp, Modifiers::COMMAND);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(B5"), "Ctrl+Up without Shift points at the next filled cell");
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(B4"), "a plain arrow still moves one cell");
+    // An automation tool (osascript `key code`) presses and releases within one frame, so by the
+    // time the frame runs `i.modifiers` is already empty: the modifiers that count are the ones on
+    // the press event.
+    h.input_mut().events.extend([
+        Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::ModifiersChanged(Modifiers::NONE),
+        Event::Key { key: Key::ArrowUp, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(2);
+    assert_eq!(edited(&h).as_deref(), Some("=COUNTIF(B1"), "Command released in the same frame as the press still jumps");
 }
 
 #[test]
@@ -355,12 +528,12 @@ fn delete_key_removes_the_selected_chart() {
 
     click_cell(&mut h, "C10");
     click_chart(&mut h, id);
-    assert_eq!(h.state().selected_chart, Some(id));
+    assert_eq!(h.state().selected_chart(), Some(id));
 
     key(&mut h, Key::Delete, Modifiers::NONE);
 
     assert!(h.state().session.active().unwrap().wb.active().unwrap().charts.is_empty());
-    assert_eq!(h.state().selected_chart, None);
+    assert_eq!(h.state().selected_chart(), None);
     assert_eq!(value(&h, "A1"), Value::Number(1.0));
 }
 
@@ -375,7 +548,7 @@ fn inserted_chart_is_selected_so_delete_removes_it() {
 
     let id = h.state_mut().run("insert.chart", json!({"type": "column"})).unwrap()["chart"].as_u64().unwrap() as u32;
     h.run_steps(2);
-    assert_eq!(h.state().selected_chart, Some(id), "the new chart is selected");
+    assert_eq!(h.state().selected_chart(), Some(id), "the new chart is selected");
 
     key(&mut h, Key::Delete, Modifiers::NONE);
 
@@ -405,6 +578,29 @@ fn insert_column_or_bar_menu_inserts_a_hundred_percent_stacked_bar() {
     h.run_steps(2);
     let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [gridcraft_engine::model::ChartKind::BarStacked100]);
+}
+
+#[test]
+fn insert_line_or_area_menu_inserts_hundred_percent_stacked_lines() {
+    // Insert › Line or Area (keytip N, N1) lists both 100% stacked line types.
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C3"})).unwrap();
+    let mut h = harness(s);
+    for label in ["100% Stacked Line", "100% Stacked Line with Markers"] {
+        key(&mut h, Key::F10, Modifiers::NONE);
+        for (k, t) in [(Key::N, "n"), (Key::N, "n"), (Key::Num1, "1")] {
+            h.input_mut().events.push(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            h.input_mut().events.push(Event::Text(t.into()));
+            h.input_mut().events.push(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+        h.run_steps(2);
+    }
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::LineStacked100, gridcraft_engine::model::ChartKind::LineStacked100Markers]);
 }
 
 #[test]
@@ -531,6 +727,51 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn format_cells_still_highlights_accounting_after_the_default_currency_changes() {
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
+    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(highlighted, "a dollar Accounting cell is still Accounting");
+}
+
+#[test]
+fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx() {
+    let mut session = blank();
+    session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
+    for (cell, font) in [("A1", json!({"shadow": true, "extend": true})), ("B1", json!({"condense": true}))] {
+        session.execute("home.formatCells", json!({"range": cell, "style": {"font": font}})).unwrap();
+    }
+    let original = gridcraft_xlsx::write_xlsx(&session.active().unwrap().wb).unwrap();
+    let mut h = harness(blank());
+    h.state_mut().run("file.open", json!({"name": "font-effects.xlsx", "base64": gridcraft_engine::io::base64_encode(&original)})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B1"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    h.get_by_label("0.00").click();
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let book = &h.state().session.active().unwrap().wb;
+    let updated = gridcraft_xlsx::write_xlsx(book).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&updated).unwrap();
+    for book in [book.as_ref(), &reopened] {
+        let sheet = book.active().unwrap();
+        for (col, expected) in [(0, (true, false, true)), (1, (false, true, false))] {
+            let style = book.styles.get(sheet.style_id(CellRef::new(0, col)));
+            assert_eq!(style.num_fmt.as_str(), "0.00");
+            assert_eq!((style.font.shadow, style.font.condense, style.font.extend), expected, "column {col}");
+        }
+    }
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).
@@ -584,7 +825,7 @@ fn recommended_charts_dialog_inserts_the_chosen_chart() {
     assert!(h.state().dialog.is_none());
     let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [gridcraft_engine::model::ChartKind::Pie]);
-    assert!(h.state().selected_chart.is_some(), "the new chart is selected");
+    assert!(h.state().selected_chart().is_some(), "the new chart is selected");
 
     // Without numbers there is nothing to recommend: a message, no dialog.
     h.state_mut().session.run("selection.set", json!({"range": "A1:A4"})).unwrap();
@@ -623,6 +864,24 @@ fn all_charts_inserts_a_hundred_percent_stacked_area() {
 }
 
 #[test]
+fn all_charts_inserts_a_hundred_percent_stacked_line_with_markers() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("recommendedCharts", json!({"tab": "All Charts"}));
+    h.run_steps(4);
+    assert!(h.query_by_label("100% Stacked Line").is_some(), "the list has 100% Stacked Line");
+    h.get_by_label("100% Stacked Line with Markers").click();
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none());
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::LineStacked100Markers]);
+}
+
+#[test]
 fn recommended_charts_command_without_a_type_opens_the_dialog() {
     // #1399: the ribbon button and the NR keytip ran the command directly and inserted the first
     // recommendation (a scatter plot) instead of showing the chart picker.
@@ -643,7 +902,7 @@ fn select_data_dialog_sets_the_category_axis_labels() {
     s.execute("range.setValues", json!({"range": "A1", "values": [["Year", "Sales"], [2020, 5], [2021, 7], [2022, 9]]})).unwrap();
     let id = s.execute("insert.chart", json!({"range": "A1:B4", "type": "line"})).unwrap()["chart"].as_u64().unwrap();
     let mut h = harness(s);
-    h.state_mut().selected_chart = Some(id as u32);
+    h.state_mut().select_object_id(Some(id as u32));
     h.state_mut().open_dialog("selectData", json!({"chart": id}));
     h.run_steps(2);
     let d = h.state_mut().dialog.as_mut().unwrap();
@@ -727,6 +986,117 @@ fn data_analysis_dialog_runs_a_tool_and_asks_before_overwriting() {
 }
 
 #[test]
+fn data_analysis_dialog_opens_every_tool_form() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2], [2, 4], [3, 6]]})).unwrap();
+    let mut h = harness(s);
+    for (id, label) in gridcraft_engine::cmd::analysis::TOOLS {
+        h.state_mut().open_dialog("analysisToolPak", json!({"tool": id}));
+        h.run_steps(2);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.title.clone()).as_deref(), Some(*label), "{id}");
+        h.state_mut().dialog = None;
+    }
+    // The z-Test form runs with the known variances typed in.
+    h.state_mut().open_dialog("analysisToolPak", json!({"tool": "zTest"}));
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        for (k, v) in [("range1", "A1:A3"), ("range2", "B1:B3"), ("variance1", "1"), ("variance2", "4"), ("outputTo", "range"), ("output", "D1")] {
+            d.values.insert(k.into(), json!(v));
+        }
+    }
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none(), "OK runs the tool and closes the dialog");
+    assert_eq!(value(&h, "D1"), Value::from("z-Test: Two Sample for Means"));
+    // Random Number Generation draws from the chosen distribution with the typed seed.
+    h.state_mut().open_dialog("analysisToolPak", json!({"tool": "randomNumberGeneration"}));
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        for (k, v) in [("count", "3"), ("distribution", "bernoulli"), ("seed", "1"), ("outputTo", "range"), ("output", "H1")] {
+            d.values.insert(k.into(), json!(v));
+        }
+    }
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert!(matches!(value(&h, "H3"), Value::Number(x) if x == 0.0 || x == 1.0));
+}
+
+#[test]
+fn two_factor_anova_without_replication_labels_caption_names_the_first_column() {
+    // Ticked, Labels makes the tool take the first cell of every data row as the row's name, so
+    // the caption must not say the labels are only in the first row.
+    let mut h = harness(blank());
+    h.state_mut().open_dialog("analysisToolPak", json!({"tool": "anovaTwoFactorWithout"}));
+    h.run_steps(2);
+    assert!(h.query_by_label("Labels in first row and first column").is_some());
+    assert!(h.query_by_label("Labels in first row").is_none());
+}
+
+#[test]
+fn random_number_generation_form_hides_the_count_for_a_patterned_sequence() {
+    // A patterned sequence ignores the count (its from, to, step and repeats set the length), so
+    // the form offers the count only for the random distributions.
+    let mut h = harness(blank());
+    h.state_mut().open_dialog("analysisToolPak", json!({"tool": "randomNumberGeneration"}));
+    h.run_steps(2);
+    assert!(h.query_by_label("Number of Random Numbers:").is_some());
+    h.state_mut().dialog.as_mut().unwrap().values.insert("distribution".into(), json!("patterned"));
+    h.run_steps(2);
+    assert!(h.query_by_label("Number of Random Numbers:").is_none());
+    assert!(h.query_by_label("Repeating each sequence (times):").is_some());
+}
+
+#[test]
+fn random_seed_caption_says_blank_draws_a_new_sequence() {
+    // A blank seed doesn't mean "no seed": the engine picks a new one, so the numbers differ on
+    // each run. The caption says so for both tools that draw random numbers.
+    let mut h = harness(blank());
+    for tool in ["randomNumberGeneration", "sampling"] {
+        h.state_mut().open_dialog("analysisToolPak", json!({"tool": tool}));
+        h.state_mut().dialog.as_mut().unwrap().values.insert("method".into(), json!("random"));
+        h.run_steps(2);
+        assert!(h.query_by_label("Random Seed (blank for a new sequence):").is_some(), "{tool}");
+        assert!(h.query_by_label("Random Seed (blank for none):").is_none(), "{tool}");
+        h.state_mut().dialog = None;
+    }
+}
+
+#[test]
+fn data_analysis_form_keeps_ok_on_screen_in_a_short_window() {
+    // The patterned Random Number Generation form is the tallest; in a 600-point-high window the
+    // tool's options scroll and the output options and OK stay reachable.
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1280.0, 600.0)), crate::common::app(blank()), 4);
+    h.state_mut().open_dialog("analysisToolPak", json!({"tool": "randomNumberGeneration"}));
+    h.state_mut().dialog.as_mut().unwrap().values.insert("distribution".into(), json!("patterned"));
+    h.run_steps(4);
+    // OK's label is padded; a button clipped off the window has no node at all.
+    let ok = h.query_by_label("   OK   ").map(|n| n.rect());
+    assert!(ok.is_some_and(|r| r.bottom() <= 600.0), "OK at {ok:?} in a 600-point window");
+    let output = h.query_by_label("New Worksheet Ply:").map(|n| n.rect());
+    assert!(output.is_some_and(|r| r.bottom() <= 600.0), "the output options at {output:?}");
+}
+
+#[test]
+fn random_seed_shows_only_where_numbers_are_drawn() {
+    // Patterned generation and periodic sampling draw nothing, so their forms have no seed.
+    let seed = "Random Seed (blank for a new sequence):";
+    let mut h = harness(blank());
+    for (tool, key, value, shown) in [
+        ("randomNumberGeneration", "distribution", "uniform", true),
+        ("randomNumberGeneration", "distribution", "patterned", false),
+        ("sampling", "method", "random", true),
+        ("sampling", "method", "periodic", false),
+    ] {
+        h.state_mut().open_dialog("analysisToolPak", json!({"tool": tool}));
+        h.state_mut().dialog.as_mut().unwrap().values.insert(key.into(), json!(value));
+        h.run_steps(2);
+        assert_eq!(h.query_by_label(seed).is_some(), shown, "{tool} {value}");
+        h.state_mut().dialog = None;
+    }
+}
+
+#[test]
 fn solver_dialog_loads_the_saved_model_and_results_can_restore() {
     let mut s = blank();
     for (c, v) in [("A1", "0"), ("A2", "0"), ("B1", "=3*A1+5*A2"), ("B2", "=2*A2"), ("B3", "=3*A1+2*A2")] {
@@ -758,6 +1128,346 @@ fn solver_dialog_loads_the_saved_model_and_results_can_restore() {
 }
 
 #[test]
+fn solver_results_skip_the_sensitivity_report_for_integer_models() {
+    let mut s = blank();
+    for (c, v) in [("A1", "0"), ("B1", "=3*A1")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let r =
+        s.execute("data.solver", json!({"objective": "B1", "variables": "A1", "constraints": ["A1 <= 4.5", "A1 int"], "method": "simplex"})).unwrap();
+    let mut h = harness(s);
+    // Sensitivity stays off for an integer model, so the Answer report is still written.
+    h.state_mut().open_dialog("solverResults", r);
+    for key in ["answerReport", "sensitivityReport"] {
+        h.state_mut().dialog.as_mut().unwrap().values.insert(key.into(), json!(true));
+    }
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let names: Vec<String> = h.state().session.active().unwrap().wb.sheets.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Answer Report 1", "Sheet1"]);
+}
+
+#[test]
+fn solver_results_offer_sensitivity_only_after_an_optimum() {
+    // Rosenbrock's function with 60 evaluations stops at the limit with a solution that is not
+    // an optimum: Sensitivity is disabled, and Answer with Sensitivity ticked writes the Answer
+    // report.
+    let mut s = blank();
+    for (c, v) in [("A1", "-1.2"), ("A2", "1"), ("B1", "=(1-A1)^2+100*(A2-A1^2)^2")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let r = s
+        .execute("data.solver", json!({"objective": "B1", "goal": "min", "variables": "A1:A2", "nonNegative": false, "maxEvaluations": 60}))
+        .unwrap();
+    assert_eq!(r["status"], "iterationLimit", "{r}");
+    let mut h = harness(s);
+    h.state_mut().open_dialog("solverResults", r.clone());
+    h.run_steps(2);
+    assert!(h.get_by_label("Sensitivity").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Answer").accesskit_node().is_disabled());
+    for key in ["answerReport", "sensitivityReport"] {
+        h.state_mut().dialog.as_mut().unwrap().values.insert(key.into(), json!(true));
+    }
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none(), "{:?}", h.state().message);
+    let names: Vec<String> = h.state().session.active().unwrap().wb.sheets.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Answer Report 1", "Sheet1"]);
+    // The same model after an optimum offers it.
+    let mut ok = r;
+    ok["status"] = json!("converged");
+    h.state_mut().open_dialog("solverResults", ok);
+    h.run_steps(2);
+    assert!(!h.get_by_label("Sensitivity").accesskit_node().is_disabled());
+}
+
+#[test]
+fn solver_dialog_saves_loads_and_resets_the_model() {
+    let mut s = blank();
+    for (c, v) in [("A1", "0"), ("A2", "0"), ("B1", "=3*A1+5*A2"), ("B2", "=2*A2")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("solver", json!({}));
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        for (k, v) in [
+            ("objective", json!("B1")),
+            ("variables", json!("A1:A2")),
+            ("constraints", json!(["B2 <= 12", "A1 <= 4"])),
+            ("modelArea", json!(true)),
+            ("modelRange", json!("H1")),
+        ] {
+            d.values.insert(k.into(), v);
+        }
+    }
+    h.run_steps(2);
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    let note = |h: &egui_kittest::Harness<'_, SheetApp>| h.state().dialog.as_ref().unwrap().values.get("modelNote").cloned();
+    assert_eq!(note(&h), Some(json!("The model was saved to H1:H5.")));
+    // Reset All clears the form; Load fills it again from the saved cells.
+    h.get_by_label("Reset All").click();
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values.get("objective"), Some(&json!("")));
+    h.get_by_label("Load").click();
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().unwrap();
+    assert_eq!(d.values.get("objective"), Some(&json!("B1")), "{:?}", d.values.get("modelNote"));
+    assert_eq!(d.values.get("constraints"), Some(&json!(["B2 <= 12", "A1 <= 4"])));
+    let saved = gridcraft_engine::cmd::solver::saved_model(&h.state().session.active().unwrap().wb, 0);
+    assert_eq!(saved.map(|m| m["variables"].clone()), Some(json!("A1:A2")));
+}
+
+#[test]
+fn solver_dialog_asks_before_save_model_replaces_data() {
+    let mut s = blank();
+    for (c, v) in [("A1", "0"), ("B1", "=3*A1"), ("H2", "kept")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    let form = json!({"objective": "B1", "variables": "A1", "constraints": ["A1 <= 4"], "modelArea": true, "modelRange": "H1"});
+    h.state_mut().open_dialog("solver", form);
+    h.run_steps(2);
+    let values = |h: &egui_kittest::Harness<'_, SheetApp>| h.state().dialog.as_ref().unwrap().values.clone();
+    // Save over data asks first and writes nothing; Don't Replace keeps the data.
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    assert_eq!(values(&h).get("askModelOverwrite"), Some(&json!("H1")));
+    assert_eq!(value(&h, "H2"), Value::text("kept"));
+    h.get_by_label("Don't Replace").click();
+    h.run_steps(2);
+    assert_eq!((values(&h).get("askModelOverwrite"), value(&h, "H2")), (None, Value::text("kept")));
+    // Editing the range drops the question, so Replace never writes somewhere else.
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("modelRange".into(), json!("J1"));
+    h.run_steps(2);
+    assert_eq!(values(&h).get("askModelOverwrite"), None);
+    assert!(h.query_by_label("Replace").is_none());
+    // Replace writes the model in one undo step.
+    h.state_mut().dialog.as_mut().unwrap().values.insert("modelRange".into(), json!("H1"));
+    h.run_steps(2);
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    h.get_by_label("Replace").click();
+    h.run_steps(2);
+    assert_eq!(values(&h).get("modelNote"), Some(&json!("The model was saved to H1:H4.")));
+    assert_eq!(values(&h).get("askModelOverwrite"), None);
+    assert_eq!(value(&h, "H2"), Value::Number(1.0));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(value(&h, "H2"), Value::text("kept"));
+}
+
+#[test]
+fn solver_reset_all_and_load_model_drop_the_old_models_options() {
+    let mut s = blank();
+    for (c, v) in [("A1", "1"), ("B1", "=ABS(A1-4)")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    // A GRG Nonlinear model on cells, which has no Evolutionary options.
+    s.execute("data.solverSaveModel", json!({"to": "H1", "model": {"objective": "B1", "goal": "min", "variables": "A1"}})).unwrap();
+    let mut h = harness(s);
+    let old = json!({"objective": "B1", "goal": "min", "variables": "A1", "method": "evolutionary", "maxEvaluations": "7", "integerOptimality": "5", "requireBounds": false, "convergence": "0.5", "randomSeed": "11", "populationSize": "40", "mutationRate": "0.5", "generationsWithoutImprovement": "5", "modelArea": true, "modelRange": "H1"});
+    h.state_mut().open_dialog("solver", old.clone());
+    h.run_steps(2);
+    let keys = [
+        "maxEvaluations",
+        "integerOptimality",
+        "requireBounds",
+        "convergence",
+        "randomSeed",
+        "populationSize",
+        "mutationRate",
+        "generationsWithoutImprovement",
+    ];
+    let left = |h: &egui_kittest::Harness<'_, SheetApp>| -> Vec<&str> {
+        let d = h.state().dialog.as_ref().unwrap();
+        keys.into_iter().filter(|k| d.values.contains_key(*k)).collect()
+    };
+    let kept = |h: &egui_kittest::Harness<'_, SheetApp>| -> Vec<&str> {
+        let d = h.state().dialog.as_ref().unwrap();
+        keys.into_iter().filter(|k| d.values.get(*k) == old.get(*k)).collect()
+    };
+    // Load Model keeps none of the old options: the loaded model's own, or none.
+    h.get_by_label("Load").click();
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values.get("method"), Some(&json!("grg")));
+    assert_eq!(kept(&h), Vec::<&str>::new());
+    // Reset All drops them.
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        for (k, v) in old.as_object().unwrap() {
+            d.values.insert(k.clone(), v.clone());
+        }
+    }
+    h.run_steps(2);
+    h.get_by_label("Reset All").click();
+    h.run_steps(2);
+    assert_eq!(left(&h), Vec::<&str>::new());
+    // A new Evolutionary model then solves with the default options.
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        for (k, v) in [
+            ("objective", json!("B1")),
+            ("goal", json!("min")),
+            ("variables", json!("A1")),
+            ("constraints", json!(["A1 <= 10"])),
+            ("method", json!("evolutionary")),
+        ] {
+            d.values.insert(k.into(), v);
+        }
+    }
+    h.run_steps(2);
+    h.get_by_label("  Solve  ").click();
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("solverResults"), "{:?}", h.state().message);
+    let saved = gridcraft_engine::cmd::solver::saved_model(&h.state().session.active().unwrap().wb, 0).unwrap();
+    assert_eq!(
+        (saved["requireBounds"].as_bool(), saved["randomSeed"].as_f64(), saved["convergence"].as_f64()),
+        (Some(true), Some(0.0), Some(0.0001)),
+        "{saved}"
+    );
+    assert_eq!((saved["populationSize"].as_f64(), saved["generationsWithoutImprovement"].as_f64()), (Some(100.0), Some(50.0)), "{saved}");
+    assert_eq!((saved["maxEvaluations"].as_f64(), saved["integerOptimality"].as_f64()), (Some(20000.0), Some(0.0)), "{saved}");
+}
+
+#[test]
+fn solver_options_go_with_the_solve() {
+    let mut s = blank();
+    for (c, v) in [("A1", "1"), ("B1", "=ABS(A1-4)")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("solver", json!({"objective": "B1", "goal": "min", "variables": "A1", "method": "evolutionary"}));
+    h.run_steps(2);
+    // Switching between the parameters and the options changes the window's height, and it
+    // re-centres over the next frames, so each switch is followed by a few frames.
+    h.get_by_label("Options").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Solver Options");
+    // Cancel keeps the options as they were; OK keeps the edits.
+    let put = |h: &mut egui_kittest::Harness<'_, SheetApp>, k: &str, v: serde_json::Value| {
+        h.state_mut().dialog.as_mut().unwrap().values.insert(k.into(), v);
+    };
+    put(&mut h, "maxEvaluations", json!("7"));
+    h.get_by_label(" Cancel ").click();
+    h.run_steps(4);
+    let d = h.state().dialog.as_ref().unwrap();
+    assert_eq!((d.title.as_str(), d.values.get("maxEvaluations")), ("Solver Parameters", Some(&json!("20000"))));
+    h.get_by_label("Options").click();
+    h.run_steps(4);
+    put(&mut h, "requireBounds", json!(false));
+    put(&mut h, "randomSeed", json!("11"));
+    h.get_by_label("  OK  ").click();
+    h.run_steps(4);
+    h.get_by_label("  Solve  ").click();
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("solverResults"), "{:?}", h.state().message);
+    assert!(matches!(value(&h, "A1"), Value::Number(v) if (v - 4.0).abs() < 1e-6));
+    let saved = gridcraft_engine::cmd::solver::saved_model(&h.state().session.active().unwrap().wb, 0).unwrap();
+    assert_eq!((saved["randomSeed"].as_f64(), saved["requireBounds"].as_bool()), (Some(11.0), Some(false)));
+}
+
+#[test]
+fn solver_reset_all_resets_the_options() {
+    let mut s = blank();
+    for (c, v) in [("A1", "1"), ("B1", "=ABS(A1-4)")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    let options = json!({"objective": "B1", "goal": "min", "variables": "A1", "method": "evolutionary", "maxEvaluations": "7", "integerOptimality": "5", "randomSeed": "11", "requireBounds": false});
+    h.state_mut().open_dialog("solver", options);
+    h.run_steps(2);
+    h.get_by_label("Reset All").click();
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().unwrap();
+    for key in ["maxEvaluations", "integerOptimality", "randomSeed", "requireBounds"] {
+        assert_eq!(d.values.get(key), None, "{key}");
+    }
+    // Options shows the defaults again.
+    h.get_by_label("Options").click();
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().unwrap();
+    assert_eq!((d.values.get("maxEvaluations"), d.values.get("randomSeed")), (Some(&json!("20000")), Some(&json!("0"))));
+}
+
+#[test]
+fn escape_in_solver_options_cancels_the_options_only() {
+    let mut s = blank();
+    for (c, v) in [("A1", "1"), ("B1", "=ABS(A1-4)")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    h.state_mut().open_dialog("solver", json!({"objective": "B1", "goal": "min", "variables": "A1", "method": "evolutionary"}));
+    h.run_steps(2);
+    // A parameter edited before opening Options stays; the option edited there is undone.
+    h.state_mut().dialog.as_mut().unwrap().values.insert("constraints".into(), json!(["A1 <= 9"]));
+    h.get_by_label("Options").click();
+    h.run_steps(2);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("maxEvaluations".into(), json!("7"));
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    let d = h.state().dialog.as_ref().expect("Escape leaves the Solver dialog open");
+    assert_eq!((d.title.as_str(), d.values.get("maxEvaluations")), ("Solver Parameters", Some(&json!("20000"))));
+    assert_eq!(d.values.get("constraints"), Some(&json!(["A1 <= 9"])));
+    // In the parameters, Escape closes the dialog as before.
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+}
+
+#[test]
+fn solver_dialog_opened_in_its_options_shows_the_defaults_and_cancel_restores_them() {
+    let mut s = blank();
+    for (c, v) in [("A1", "1"), ("B1", "=ABS(A1-4)")] {
+        s.execute("cell.set", json!({"cell": c, "input": v})).unwrap();
+    }
+    let mut h = harness(s);
+    let params =
+        json!({"objective": "B1", "goal": "min", "variables": "A1", "constraints": ["A1 <= 10"], "method": "evolutionary", "optionsView": true});
+    let put = |h: &mut egui_kittest::Harness<'_, SheetApp>, k: &str, v: serde_json::Value| {
+        h.state_mut().dialog.as_mut().unwrap().values.insert(k.into(), v);
+    };
+    let get = |h: &egui_kittest::Harness<'_, SheetApp>, k: &str| h.state().dialog.as_ref().unwrap().values.get(k).cloned();
+    // With no saved model, the fields show the defaults, as after the Options button.
+    h.state_mut().open_dialog("solver", params.clone());
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Solver Options");
+    assert!(h.query_all_by_label("Max Evaluations:").next().is_some());
+    assert_eq!(
+        (get(&h, "maxEvaluations"), get(&h, "randomSeed"), get(&h, "integerOptimality")),
+        (Some(json!("20000")), Some(json!("0")), Some(json!("0")))
+    );
+    // Cancel restores them.
+    put(&mut h, "randomSeed", json!("11"));
+    put(&mut h, "requireBounds", json!(false));
+    h.get_by_label(" Cancel ").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Solver Parameters");
+    assert_eq!((get(&h, "randomSeed"), get(&h, "requireBounds")), (Some(json!("0")), Some(json!(true))));
+    // So does Escape.
+    h.state_mut().dialog = None;
+    h.state_mut().open_dialog("solver", params);
+    h.run_steps(4);
+    put(&mut h, "maxEvaluations", json!("7"));
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!((h.state().dialog.as_ref().unwrap().title.as_str(), get(&h, "maxEvaluations")), ("Solver Parameters", Some(json!("20000"))));
+    // The next Solve uses the defaults.
+    h.get_by_label("  Solve  ").click();
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("solverResults"), "{:?}", h.state().message);
+    let saved = gridcraft_engine::cmd::solver::saved_model(&h.state().session.active().unwrap().wb, 0).unwrap();
+    assert_eq!(
+        (saved["maxEvaluations"].as_f64(), saved["randomSeed"].as_f64(), saved["requireBounds"].as_bool()),
+        (Some(20000.0), Some(0.0), Some(true)),
+        "{saved}"
+    );
+}
+
+#[test]
 fn solver_results_write_the_chosen_reports() {
     let mut s = blank();
     for (c, v) in [("A1", "0"), ("A2", "0"), ("B1", "=3*A1+5*A2"), ("B2", "=2*A2"), ("B3", "=3*A1+2*A2")] {
@@ -770,9 +1480,9 @@ fn solver_results_write_the_chosen_reports() {
         )
         .unwrap();
     let mut h = harness(s);
-    // Restore Original Values with the Answer and Limits reports: the cells go back, the reports stay.
+    // Restore Original Values with the three reports: the cells go back, the reports stay.
     h.state_mut().open_dialog("solverResults", r);
-    for key in ["restore", "answerReport", "limitsReport"] {
+    for key in ["restore", "answerReport", "sensitivityReport", "limitsReport"] {
         h.state_mut().dialog.as_mut().unwrap().values.insert(key.into(), json!(true));
     }
     h.run_steps(2);
@@ -780,7 +1490,7 @@ fn solver_results_write_the_chosen_reports() {
     assert!(h.state().dialog.is_none());
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
     let names: Vec<String> = h.state().session.active().unwrap().wb.sheets.iter().map(|s| s.name.clone()).collect();
-    assert_eq!(names, ["Answer Report 1", "Limits Report 1", "Sheet1"]);
+    assert_eq!(names, ["Answer Report 1", "Sensitivity Report 1", "Limits Report 1", "Sheet1"]);
     assert_eq!(value(&h, "B1"), Value::Number(0.0));
 }
 
@@ -881,6 +1591,38 @@ fn column_autocomplete_folds_case_beyond_ascii() {
 }
 
 #[test]
+fn accounting_currency_option_validates_and_persists() {
+    use egui::accesskit::Role;
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "USD");
+
+    // Default currency box: EUR.
+    h.get_by_role_and_label(Role::ComboBox, "Default currency").click();
+    h.run_steps(3);
+    h.get_by_label("EUR (€)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR");
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "auto", "picking a currency leaves the position alone");
+
+    // Currency position box: before the number.
+    h.get_by_role_and_label(Role::ComboBox, "Currency position").click();
+    h.run_steps(3);
+    h.get_by_label("Before number").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "before");
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR", "picking a position leaves the currency alone");
+
+    // The Accounting command now applies the chosen currency and position.
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
+    assert!(text.contains("€ 1,234.50"), "{text:?}");
+}
+
+#[test]
 fn column_autocomplete_can_be_turned_off() {
     assert!(gridcraft_ui_egui::UiState::default().autocomplete);
     let old: gridcraft_ui_egui::UiState = serde_json::from_str(r#"{"dark": true}"#).unwrap();
@@ -909,6 +1651,28 @@ fn macro_workbook_bytes() -> Vec<u8> {
 }
 
 #[test]
+fn circle_invalid_data_warns_when_its_scan_was_cut_short() {
+    let mut h = harness(blank());
+    h.state_mut().run("range.setValues", json!({"range": "A1", "values": [[-1]]})).unwrap();
+    h.state_mut().run("range.setValues", json!({"range": "A200000", "values": [[-1]]})).unwrap();
+    h.state_mut().run("data.validation", json!({"range": "A1:A200000", "type": "whole", "operator": "greater", "formula1": "0"})).unwrap();
+    h.state_mut().run("data.circleInvalid", json!({})).unwrap();
+    let n = h.state().notice.clone().expect("a notice was shown");
+    assert!(n.text.contains("100,000 cell visits"), "{}", n.text);
+    // An open-time warning keeps its action when the scan note joins it.
+    h.state_mut().notice = Some(gridcraft_ui_egui::Notice {
+        text: "Macros.".into(),
+        kind: gridcraft_ui_egui::NoticeKind::Info,
+        action: Some(("More".into(), "macros".into())),
+    });
+    h.state_mut().run("data.circleInvalid", json!({})).unwrap();
+    let n = h.state().notice.clone().unwrap();
+    assert!(n.text.starts_with("Macros. ") && n.text.contains("cell visits"), "{}", n.text);
+    assert_eq!(n.action.as_ref().map(|a| a.1.as_str()), Some("macros"));
+    assert_eq!(n.kind, gridcraft_ui_egui::NoticeKind::Warning);
+}
+
+#[test]
 fn opening_a_macro_workbook_shows_a_notice() {
     // The reader's "macros kept but not executed" warning must reach a dismissible info bar,
     // not be silently dropped (issue #6 follow-up: Excel-style message bar).
@@ -933,6 +1697,51 @@ fn opening_a_macro_workbook_shows_a_notice() {
     h.state_mut().run("ui.notice.dismiss", json!({})).unwrap();
     h.run_steps(2);
     assert!(h.state().notice.is_none());
+}
+
+#[test]
+fn mixed_open_warning_wraps_the_advisory_and_leaves_the_macro_action_clickable() {
+    let size = egui::vec2(640.0, 700.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let advisory = "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells (4 total): 'Quarterly forecast'!A1, 'Quarterly forecast'!B1, 'Quarterly forecast'!C1, 'Quarterly forecast'!D1.";
+    h.state_mut().show_open_warnings(&json!({"warnings": [advisory, "macros (VBA project) were kept but not executed"]}));
+    h.run_steps(3);
+
+    let mut painted = Vec::new();
+    for shape in &h.output().shapes {
+        text_shapes(&shape.shape, shape.clip_rect, &mut painted);
+    }
+    let (message, message_clip) = painted.iter().find(|(t, _)| t.galley.text().contains(advisory)).expect("complete advisory painted");
+    let message_bounds = message.visual_bounding_rect();
+    let (button, button_clip) = painted.iter().find(|(t, _)| t.galley.text() == "What this means").expect("macro button painted");
+    let button_bounds = button.visual_bounding_rect();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(message.galley.text().contains("keeps them when you save as .xlsm"));
+    assert!(message_clip.intersect(viewport).expand(1.0).contains_rect(message_bounds), "notice is clipped: {message_bounds:?}");
+    assert!(button_clip.intersect(viewport).contains_rect(button_bounds), "action is clipped: {button_bounds:?}");
+    assert!(message_bounds.right() <= button_bounds.left(), "notice overlaps action: {message_bounds:?} and {button_bounds:?}");
+
+    click(&mut h, button_bounds.center());
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("macros"));
+}
+
+#[test]
+fn a_short_notice_takes_much_less_height_than_a_long_wrapped_one() {
+    let size = egui::vec2(700.0, 900.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let grid_top = |h: &crate::common::Harness| h.state().grid.rect.expect("grid drawn").top();
+    let none = grid_top(&h);
+    let notice = |text: String| gridcraft_ui_egui::Notice { text, kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+
+    h.state_mut().notice = Some(notice("The workbook has macros.".into()));
+    h.run_steps(3);
+    let short = grid_top(&h) - none;
+    h.state_mut().notice = Some(notice("A long notice that wraps over several lines. ".repeat(20)));
+    h.run_steps(3);
+    let long = grid_top(&h) - none;
+
+    assert!(short > 0.0, "the notice takes room: {short}");
+    assert!(short * 2.0 < long, "a one-line notice ({short}px) is much shorter than a wrapped one ({long}px)");
 }
 
 #[test]
@@ -1056,6 +1865,39 @@ fn general_numbers_fit_by_the_cells_own_font() {
     assert!(texts.iter().any(|t| t == "100"), "100 drawn in full: {texts:?}");
     // A number that really doesn't fit still shows #### (once: only B1).
     assert_eq!(texts.iter().filter(|t| t.starts_with('#')).count(), 1, "{texts:?}");
+}
+
+/// #1077: after Increase Decimal and the other ribbon number formats the column widens enough for
+/// the real font, so the number is drawn instead of ####, at the default size and a large bold one.
+#[test]
+fn ribbon_number_formats_widen_the_column_enough_to_draw_the_number() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.23456789, 1234567.891, 98765.4321], [0.5, 1, 2]]})).unwrap();
+    s.execute("home.fontSize", json!({"range": "C1", "size": 20})).unwrap();
+    s.execute("home.bold", json!({"range": "C1", "on": true})).unwrap();
+    for _ in 0..4 {
+        s.execute("home.increaseDecimal", json!({"range": "A1"})).unwrap();
+    }
+    s.execute("home.comma", json!({"range": "B1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "C1", "format": "Currency"})).unwrap();
+    s.execute("selection.set", json!({"cell": "E5"})).unwrap();
+    let want: Vec<String> =
+        ["A1", "B1", "C1"].iter().map(|a| s.execute("cell.get", json!({"cell": a})).unwrap()["text"].as_str().unwrap().trim().to_string()).collect();
+    assert_eq!(want, ["1.234567890000", "1,234,567.89", "$98,765.43"]);
+    let h = harness(s);
+    let texts: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    for t in &want {
+        assert!(texts.iter().any(|x| x.trim() == t), "{t} drawn in full: {texts:?}");
+    }
+    assert!(!texts.iter().any(|t| t.starts_with('#')), "no ####: {texts:?}");
 }
 
 fn text_shapes(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::TextShape, egui::Rect)>) {
