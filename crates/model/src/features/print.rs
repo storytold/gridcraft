@@ -212,10 +212,12 @@ pub struct SheetProtection {
     pub delete_rows: bool,
     pub sort: bool,
     pub autofilter: bool,
-    /// Edit objects (XLSX `objects="0"`): shapes, charts and notes stay editable.
+    /// Edit objects (XLSX `objects="0"`). Only kept from and written to XLSX: the engine does not
+    /// honour it yet, and its object guards refuse on any protected sheet.
     #[serde(default)]
     pub edit_objects: bool,
-    /// Edit scenarios (XLSX `scenarios="0"`).
+    /// Edit scenarios (XLSX `scenarios="0"`). Only kept from and written to XLSX: the engine does
+    /// not honour it yet.
     #[serde(default)]
     pub edit_scenarios: bool,
 }
