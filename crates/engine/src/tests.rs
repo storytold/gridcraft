@@ -3780,6 +3780,7 @@ fn autosum_of_a_range_on_another_sheet_totals_it_there() {
     s.execute("formulas.autoSum", json!({"range": "Two!C3"})).unwrap();
     assert_eq!(total(&s, "C3"), Some(("SUM(C1:C2)".into(), Value::Number(11.0))));
     assert!(s.execute("formulas.autoSum", json!({"range": "Three!B1:B2"})).is_err(), "no such sheet");
+    assert!(s.execute("formulas.autoSum", json!({"range": 5})).is_err(), "not a range, and not the selection");
     let d = s.doc().unwrap();
     assert!(std::sync::Arc::ptr_eq(&d.wb.sheets[0], &first), "the active sheet is left alone");
     assert_eq!(d.wb.active_sheet(), 0);

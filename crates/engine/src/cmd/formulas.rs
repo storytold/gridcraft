@@ -204,7 +204,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
     // A range can be on another sheet; the selection is on the active one.
     let (sheet, sel) = match p.get("range") {
         None | Some(Json::Null) => (d.wb.active_sheet(), d.selection.current()),
-        Some(_) => (target_sheet(s, p)?, target_range(s, p)?),
+        Some(Json::String(_)) => (target_sheet(s, p)?, target_range(s, p)?),
+        Some(v) => return Err(bad("range", format!("must be text such as \"A1:B2\", not `{v}`"))),
     };
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     if !sel.is_single() {
