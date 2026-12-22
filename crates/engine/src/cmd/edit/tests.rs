@@ -1502,11 +1502,17 @@ fn values_pasted_into_a_formatted_column_or_row_take_its_format() -> Result<()> 
     s.execute("edit.copy", json!({"range": "C9"}))?;
     s.execute("edit.paste", json!({"at": "D5"}))?;
     assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 2);
-    // A picture that a file holds without a cell is replaced as well.
+    // A picture that a file holds without a cell is replaced as well, and nothing else is stored.
+    // Pasted elsewhere, it gets a cell.
     let picture = gridcraft_model::CellPicture { data: vec![0], mime: "image/png".into(), alt: "".into() };
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?;
     sh.cell_pictures.insert(CellRef::new(5, 3), std::sync::Arc::new(picture));
-    s.execute("edit.pasteSpecial", json!({"at": "D6", "what": "values"}))?;
-    assert!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cell_pictures.is_empty());
+    for (from, to, cells) in [("D6", "D7", 3), ("C9", "D6", 3)] {
+        s.execute("edit.copy", json!({"range": from}))?;
+        s.execute("edit.pasteSpecial", json!({"at": to, "what": "values"}))?;
+        let sh = s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?;
+        assert_eq!((sh.cells.len(), sh.cell_pictures.contains_key(&CellRef::new(6, 3))), (cells, true), "{from} to {to}");
+    }
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cell_pictures.len(), 1);
     Ok(())
 }
