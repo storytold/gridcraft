@@ -200,6 +200,12 @@ impl NumberFormat {
         self.num_sections().iter().any(|s| s.kind == SecKind::Date)
     }
 
+    /// The millisecond unit the selected date section rounds to (1 ms, 10 ms, 100 ms or 1 s).
+    pub fn selected_date_unit(&self, value: f64) -> Option<u32> {
+        let section = self.select(value).map(|(section, _)| section).filter(|section| section.kind == SecKind::Date)?;
+        Some(10u32.pow(3 - u32::from(section.sub_digits.min(3))))
+    }
+
     /// Whether any section shows calendar parts (year, month, day), even next to elapsed-time tokens.
     pub fn selected_has_calendar(&self, value: f64) -> bool {
         let Some(section) = self.select(value).map(|(section, _)| section) else { return false };

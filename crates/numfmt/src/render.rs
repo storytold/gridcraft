@@ -125,6 +125,7 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
         dt.year = 1899;
         dt.month = 12;
         dt.day = 31;
+        dt.weekday = 0;
     }
     let ampm = sec.ampm;
     let hour = ms / 3_600_000;

@@ -2621,6 +2621,9 @@ fn read_table(
     let mut tables: Vec<ModelPivotTable> = model_tables.to_vec();
     for h in cache.hierarchies.iter().flatten() {
         if h.measure {
+            if !h.table.is_empty() && !tables.iter().any(|table| table.name == h.table) {
+                tables.push(ModelPivotTable { name: h.table.clone(), connection: String::new(), columns: Vec::new() });
+            }
             spec.measures.push(ModelPivotMeasure { table: h.table.clone(), name: h.name.clone(), formula: String::new(), number_format: None });
             continue;
         }

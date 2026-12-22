@@ -581,16 +581,8 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     {
         // A displayed clock is rounded to the second before the calendar correction; shifting a
         // serial that rounds up to 61 would otherwise land before its own rounded day.
-        let code = number_format.code();
-        let step = if code.contains("ss.") || code.contains(".000") {
-            86_400_000.0
-        } else if code.contains('s') {
-            86_400.0
-        } else if code.contains('h') {
-            1_440.0
-        } else {
-            1.0
-        };
+        let unit = number_format.selected_date_unit(*serial).unwrap_or(1_000) as f64;
+        let step = unit / 86_400_000.0;
         let rounded = (serial * step).round() / step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
         return number_format.format_serial(*serial, date, *serial, DateSystem::D1900, false).0.text;
