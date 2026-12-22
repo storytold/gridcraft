@@ -2843,6 +2843,17 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     sanitize_width(&mut format.vertical_gridline.width);
     sanitize_width(&mut format.border_width);
     sanitize_width(&mut format.legend.border_width);
+    if let Some(options) = &mut format.data_label_options {
+        sanitize_width(&mut options.fill.border_width);
+        for point in options.points.values_mut() {
+            sanitize_width(&mut point.fill.border_width);
+        }
+    }
+    for style in format.series.values_mut() {
+        for point in style.label_points.values_mut() {
+            sanitize_width(&mut point.fill.border_width);
+        }
+    }
     for axis in [&mut format.x_axis, &mut format.y_axis] {
         sanitize_width(&mut axis.line.width);
         sanitize_width(&mut axis.tick_line.width);

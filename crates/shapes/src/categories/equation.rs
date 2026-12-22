@@ -73,7 +73,8 @@ fn math_minus(w: f32, h: f32) -> Vec<Path> {
 fn math_multiply(w: f32, h: f32) -> Vec<Path> {
     // Twelve-vertex outline of two crossing diagonal bars. The fractions come from the ECMA-376
     // `mathMultiply` guides at the default adjustment, normalised to the shape box.
-    let p = |fx: f32, fy: f32| [w * fx, h * fy];
+    let ss = w.min(h);
+    let p = |fx: f32, fy: f32| [(w - ss) / 2.0 + ss * fx, (h - ss) / 2.0 + ss * fy];
     polygon(vec![
         p(0.0866, 0.2530),
         p(0.2530, 0.0866),

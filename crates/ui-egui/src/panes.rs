@@ -11,9 +11,9 @@ use gridcraft_engine::model::{
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
 
-/// The most per-point overrides a selector offers: the point maps are keyed by `u16`, so an index
-/// past `u16::MAX` would alias an earlier point.
-const MAX_POINT_SELECTOR: usize = u16::MAX as usize + 1;
+/// The most per-point overrides a selector offers: point maps now use `u32` keys and the chart
+/// renderer supports up to `MAX_POINTS` points per series.
+const MAX_POINT_SELECTOR: usize = 100_000;
 
 /// The number of points a selector may offer, bounded by the `u16` point-override keys.
 fn point_selector_count(values: usize) -> usize {
