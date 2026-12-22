@@ -12,7 +12,7 @@ pub(crate) enum CliError {
     NotUnicode(PathBuf),
     #[error("{}: {source}", path.display())]
     File { path: PathBuf, source: std::io::Error },
-    #[error("{out}: unknown output format (use .xlsx, .csv, .tsv, .json, .html or .pdf)")]
+    #[error("{out}: unknown output format (use .xlsx, .csv, .tsv, .prn, .json, .html or .pdf)")]
     OutputFormat { out: String },
     #[error("{} is the workbook {}: writing it would replace the input (pass --overwrite to replace it)", out.display(), input.display())]
     WouldReplace { out: PathBuf, input: PathBuf },

@@ -50,6 +50,7 @@ impl SheetApp {
             synthetic_injected_at_pass: None,
             links_from_synthetic: false,
             control_rx: None,
+            waiting_opens: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             #[cfg(not(target_arch = "wasm32"))]

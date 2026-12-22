@@ -173,8 +173,13 @@ pub struct Backstage {
 
 /// Save As file types: (extension, label). The first is the workbook itself; the others are
 /// exports that leave the workbook's own file and unsaved state alone.
-pub const SAVE_TYPES: [(&str, &str); 4] =
-    [("xlsx", "Excel Workbook (*.xlsx)"), ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"), ("html", "Web Page (*.html)"), ("pdf", "PDF (*.pdf)")];
+pub const SAVE_TYPES: [(&str, &str); 5] = [
+    ("xlsx", "Excel Workbook (*.xlsx)"),
+    ("csv", "CSV UTF-8 (Comma delimited) (*.csv)"),
+    ("prn", "Formatted Text (*.prn)"),
+    ("html", "Web Page (*.html)"),
+    ("pdf", "PDF (*.pdf)"),
+];
 
 impl Backstage {
     pub(crate) fn clear_recent_metadata(&mut self) {
@@ -826,7 +831,7 @@ fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome
     }
 }
 
-/// Exports the active workbook as `pdf`, `csv` or `html`: through the save picker on the desktop,
+/// Exports the active workbook as `pdf`, `csv`, `prn` or `html`: through the save picker on the desktop,
 /// as a browser download on the web. `params` go to the export command with the path (a PDF's
 /// page range). Returns whether a file was written or handed over.
 pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
@@ -837,6 +842,8 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         "pdf" => "file.exportPdf",
         "csv" => "file.exportCsv",
         "html" => "file.exportHtml",
+        // A text file never becomes the workbook's own file, so this writes a copy too.
+        "prn" => "file.saveAs",
         _ => return false,
     };
     let mut params = if params.is_object() { params } else { json!({}) };

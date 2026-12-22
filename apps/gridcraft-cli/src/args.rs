@@ -91,7 +91,7 @@ pub(crate) struct ConvertArgs {
     pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook to read
     pub(crate) input: PathBuf,
-    /// The file to write (.xlsx, .csv, .tsv, .json, .html or .pdf)
+    /// The file to write (.xlsx, .csv, .tsv, .prn, .json, .html or .pdf)
     pub(crate) output: PathBuf,
     /// The sheet to write, by name or index
     #[arg(long, value_name = "NAME")]

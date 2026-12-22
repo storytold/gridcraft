@@ -12,6 +12,7 @@ use super::names::{name_manager, paste_name};
 use super::paste::{paste_special, paste_special_shortcuts};
 use super::ref_edit::{RefLabel, SHEET_DELETED, end_pick, home_sheet_deleted, place_window, ref_edit, window_shown};
 use super::spelling::spelling;
+use super::text_import::{text_import, text_import_params};
 use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
@@ -33,6 +34,19 @@ fn go_to_special_params(d: &Dialog) -> Json {
         }
     }
     params
+}
+
+/// The `delimiter` parameter for a Separator choice and its Other box.
+pub(super) fn separator_param(d: &Dialog) -> &str {
+    match d.values.get("separator").and_then(Json::as_str) {
+        Some("auto") => "auto",
+        Some("none") => "none",
+        Some("semicolon") => ";",
+        Some("tab") => "\t",
+        Some("space") => " ",
+        Some("other") => d.values.get("other").and_then(Json::as_str).unwrap_or_default(),
+        _ => ",",
+    }
 }
 
 /// Builds the command params from form values for dialogs that need translation.
@@ -79,15 +93,9 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         }
         "goToSpecial" => v = go_to_special_params(d),
         "fromClipboard" => {
-            let delimiter = match d.values.get("separator").and_then(Json::as_str) {
-                Some("semicolon") => ";",
-                Some("tab") => "\t",
-                Some("space") => " ",
-                Some("other") => d.values.get("other").and_then(Json::as_str).unwrap_or_default(),
-                _ => ",",
-            };
-            v = json!({ "text": d.values.get("text"), "delimiter": delimiter, "at": d.values.get("at") });
+            v = json!({ "text": d.values.get("text"), "delimiter": separator_param(d), "at": d.values.get("at") });
         }
+        "textImport" => v = text_import_params(d),
         "textToColumns" => {
             let mut delims = Vec::new();
             for (k, c) in [("tab", "\t"), ("semicolon", ";"), ("comma", ","), ("space", " ")] {
@@ -206,6 +214,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let width = match d.name.as_str() {
         "formatCells" => 560.0,
         "about" => 820.0,
+        // Settings beside a preview, which gives way in a small window.
+        "textImport" => (ctx.content_rect().width() - 20.0).clamp(540.0, 760.0),
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
         | "equation" => 520.0,
         "macros" => 480.0,
@@ -256,6 +266,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "manageRules" => manage_rules(app, ui),
                 "newFormattingRule" => super::cond_format_rules::new_formatting_rule(ui, &mut d, &mut confirm, &mut open),
                 "recommendedCharts" => recommended_charts(app, ui, &mut d, &mut confirm, &mut open),
+                "textImport" => text_import(app, ui, &mut d, &mut confirm, &mut open),
                 "selectData" => select_data(app, ui, &mut d, &mut confirm, &mut open),
                 "commandSearch" => command_search(app, ui, &mut d, &mut confirm),
                 "goalSeek" => goal_seek(app, ui, &mut d, &mut confirm, &mut open),
@@ -519,7 +530,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 open = false;
                 if d.name == "solver" {
                     app.open_dialog("solverResults", r);
-                } else if d.name == "openPassword" {
+                } else if matches!(d.name.as_str(), "openPassword" | "textImport") {
                     let path = d.values.get("path").and_then(Json::as_str).map(str::to_string);
                     app.after_open(path.as_deref(), &r);
                 }
@@ -772,8 +783,9 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
                         let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true)).labelled_by(label.id);
-                        // Later Page Setup margins must not replace the first margin's initial focus request.
-                        if d.name != "pageSetup" || key == "left" {
+                        // Later Page Setup margins must not replace the first margin's initial focus request,
+                        // nor Open Text File's first line the Other box's.
+                        if d.name != "textImport" && (d.name != "pageSetup" || key == "left") {
                             take_first_focus(d, &r);
                         }
                         if r.changed() {

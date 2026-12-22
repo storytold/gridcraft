@@ -26,10 +26,41 @@ pub enum FileKind {
     Ods,
     Csv,
     Tsv,
+    /// Formatted text: the sheet laid out in columns of characters.
+    Prn,
     Json,
     Html,
     /// SYLK symbolic link text (import only).
     Sylk,
+}
+
+/// How a text file (CSV, TSV, TXT, PRN) is read.
+#[derive(Clone, Debug, Default)]
+pub struct TextOpen {
+    pub split: TextSplit,
+    /// The reader's other settings; `split` decides `delimiter` and `whole_lines`.
+    pub options: gridcraft_xlsx::CsvOptions,
+}
+
+impl TextOpen {
+    /// Every field as the text it holds, if `as_text`; otherwise read as typed.
+    fn as_text(as_text: bool) -> TextOpen {
+        TextOpen { options: gridcraft_xlsx::CsvOptions { parse_values: !as_text, ..Default::default() }, ..Default::default() }
+    }
+}
+
+/// How the lines of a text file split into fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextSplit {
+    /// By the file's extension: tabs for `.txt`, `.tsv` and `.tab`, whole lines for `.prn`,
+    /// otherwise detected.
+    #[default]
+    ByKind,
+    /// At a `sep=` line's delimiter, else the one [`guess_separator`] picks.
+    Detect,
+    At(u8),
+    /// Each line in one cell.
+    Lines,
 }
 
 impl FileKind {
@@ -42,6 +73,7 @@ impl FileKind {
             "ods" => FileKind::Ods,
             "csv" => FileKind::Csv,
             "tsv" | "tab" | "txt" => FileKind::Tsv,
+            "prn" => FileKind::Prn,
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
             "html" | "htm" => FileKind::Html,
             "slk" => FileKind::Sylk,
@@ -81,8 +113,14 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    open_bytes_text(name, bytes, password, &TextOpen::as_text(csv_as_text))
+}
+
+/// [`open_bytes_with_password`], reading a text file as `text` says. It does not apply to other
+/// formats; a web page's table only takes whether fields stay text.
+pub fn open_bytes_text(name: &str, bytes: &[u8], password: Option<&str>, text: &TextOpen) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
-        let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
+        let (mut wb, warnings) = open_plain(name, bytes, text)?;
         fit_imported_rows(&mut wb);
         return Ok((wb, warnings));
     }
@@ -96,7 +134,7 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
+    let (mut wb, mut warnings) = open_plain(name, &plain, text)?;
     fit_imported_rows(&mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
@@ -145,8 +183,8 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
 /// Parses bytes that aren't encrypted, then takes the workbook's macros, and the button actions
 /// xlsx has no place for, out of their hidden names, and adopts the Python cells they hold (see
 /// [`adopt_python`]) within the limits of [`enforce_python_limits`].
-fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
-    let (mut wb, mut warnings) = read_plain(name, bytes, csv_as_text)?;
+fn open_plain(name: &str, bytes: &[u8], text: &TextOpen) -> Result<(Workbook, Vec<String>)> {
+    let (mut wb, mut warnings) = read_plain(name, bytes, text)?;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
@@ -314,7 +352,7 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 }
 
 /// Parses bytes that aren't encrypted, as they are.
-fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+fn read_plain(name: &str, bytes: &[u8], text: &TextOpen) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
     if sniffed == gridcraft_xlsx::Format::Xls {
@@ -353,7 +391,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             })?;
         return Ok((wb, report.warnings));
     }
-    if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
+    if let Some(read) = read_html_table(name, kind, bytes, !text.options.parse_values) {
         return read;
     }
     match kind {
@@ -395,16 +433,16 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
-            let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
-            // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
-            wb.csv_delimiter = None;
+            let (mut wb, report) = read_text(kind, bytes, text)?;
+            // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default. Another
+            // delimiter it was split at stays, if a `sep=` line can name it (a space can't).
+            wb.csv_delimiter = wb.csv_delimiter.filter(u8::is_ascii_graphic);
             rename_first_sheet(&mut wb, name);
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
-            let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            let (mut wb, report) = read_text(kind, bytes, text)?;
+            wb.csv_delimiter = wb.csv_delimiter.filter(|&d| d == b'\t' || d.is_ascii_graphic());
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
             {
@@ -420,6 +458,51 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
     }
+}
+
+/// Reads a text file of `kind` with the CSV reader and the settings in `text`.
+fn read_text(kind: Option<FileKind>, bytes: &[u8], text: &TextOpen) -> Result<(Workbook, gridcraft_xlsx::ReadReport)> {
+    let split = match (text.split, kind) {
+        (TextSplit::ByKind, Some(FileKind::Tsv)) => TextSplit::At(b'\t'),
+        (TextSplit::ByKind, Some(FileKind::Prn)) => TextSplit::Lines,
+        (split, _) => split,
+    };
+    let opts = gridcraft_xlsx::CsvOptions {
+        delimiter: if let TextSplit::At(d) = split { d } else { 0 },
+        whole_lines: split == TextSplit::Lines,
+        ..text.options.clone()
+    };
+    gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// The most of a file the text import preview reads.
+pub const PREVIEW_BYTES: usize = 1 << 20;
+/// The most columns the text import preview returns.
+const PREVIEW_COLS: u32 = 100;
+
+/// The first rows of a text file as [`open_bytes_text`] would read them.
+pub struct TextPreview {
+    /// The text each cell shows in the preview's region, up to the row's last value.
+    pub rows: Vec<Vec<String>>,
+    /// The delimiter the lines were split at, when the reader kept one.
+    pub delimiter: Option<char>,
+    pub warnings: Vec<String>,
+}
+
+/// Previews at most `rows` rows of the text file `name` from its first bytes.
+pub fn preview_text(name: &str, head: &[u8], text: &TextOpen, rows: u32, region: &'static gridcraft_core::Region) -> Result<TextPreview> {
+    let (mut wb, report) = read_text(FileKind::from_path(name), head, text)?;
+    wb.region = region;
+    let mut out = Vec::new();
+    if let Some((sh, used)) = wb.sheet(0).and_then(|sh| Some((sh, sh.used_range()?))) {
+        for row in 0..=used.end.row.min(rows.saturating_sub(1)) {
+            let mut cells: Vec<String> =
+                (0..=used.end.col.min(PREVIEW_COLS - 1)).map(|col| crate::display::cell_text(&wb, sh, CellRef::new(row, col))).collect();
+            cells.truncate(cells.iter().rposition(|t| !t.is_empty()).map_or(0, |last| last + 1));
+            out.push(cells);
+        }
+    }
+    Ok(TextPreview { rows: out, delimiter: wb.csv_delimiter.map(char::from), warnings: report.warnings })
 }
 
 fn normalize_json_calculation_settings(name: &str, calc: &mut CalcSettings, warnings: &mut Vec<String>) {
@@ -578,7 +661,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .prn, .json or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -611,6 +694,7 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        FileKind::Prn => wb.sheet(sheet).map(|sh| prn(wb, sh)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
@@ -693,6 +777,119 @@ fn iso(d: &gridcraft_core::date::DateTime, date: bool, time: bool) -> Option<Str
         (false, true) => clock,
         _ => day,
     })
+}
+
+/// Formatted text (`.prn`): the active sheet laid out in columns of characters, one line per row
+/// from A1 to the end of the used range:
+/// - a visible column is as wide as its width in characters, rounded down, and at least 1; one of
+///   the standard width is 10; hidden columns are left out;
+/// - text is left-aligned, numbers right-aligned and narrowed as in the grid (`#`s when they
+///   don't fit), booleans and errors centred, unless the cell has a horizontal alignment
+///   (right-aligned text keeps one space after it);
+/// - left-aligned text runs on into empty cells to its right, and past the last column;
+/// - spaces at the end of a line are dropped; line ends are CRLF, the encoding is UTF-8.
+///
+/// Numbers and dates are written as [`csv`] writes them, with en-US separators and names.
+fn prn(wb: &Workbook, sh: &Sheet) -> Result<Vec<u8>> {
+    use gridcraft_model::HAlign;
+    let Some(r) = sh.used_range() else { return Ok(Vec::new()) };
+    let limit = gridcraft_xlsx::MAX_CSV_BYTES;
+    let standard = (gridcraft_model::points_to_chars(f64::from(sh.default_col_width)).floor() as usize).saturating_add(2);
+    let cols: Vec<(u32, usize)> = (0..=r.end.col)
+        .filter(|c| !sh.cols.get(c).is_some_and(|i| i.hidden))
+        .map(|c| {
+            let chars = sh.cols.get(&c).and_then(|i| i.size).map(|px| gridcraft_model::points_to_chars(f64::from(px)).floor() as usize);
+            // At least 1, so the size check below also bounds the number of columns.
+            (c, chars.unwrap_or(standard).max(1))
+        })
+        .collect();
+    let line_width = cols.iter().fold(0u64, |a, (_, w)| a.saturating_add(*w as u64));
+    let least = (u64::from(r.end.row) + 1).saturating_mul(line_width.saturating_add(2));
+    if least > limit as u64 {
+        return Err(EngineError::Other(format!(
+            "the text file would be at least {} MiB, over the limit of {} MiB; export a smaller range",
+            least >> 20,
+            limit >> 20
+        )));
+    }
+    // Where each column starts on a line (the sum fits: it is below the limit checked above).
+    let offsets: Vec<usize> = cols
+        .iter()
+        .scan(0usize, |at, (_, w)| {
+            let start = *at;
+            *at = at.saturating_add(*w);
+            Some(start)
+        })
+        .collect();
+    let mut out = String::new();
+    for row in 0..=r.end.row {
+        let mut line: Vec<char> = Vec::new();
+        for (i, ((col, width), at)) in cols.iter().zip(offsets.iter().copied()).enumerate() {
+            let c = CellRef::new(row, *col);
+            let v = sh.value(c);
+            if matches!(v, gridcraft_core::Value::Empty) {
+                continue;
+            }
+            let style = wb.styles.get(sh.style_id(c));
+            let number = v.is_number();
+            let text = match v {
+                gridcraft_core::Value::Number(n) if style.num_fmt.as_str().eq_ignore_ascii_case("General") => {
+                    gridcraft_numfmt::format_general_fit(n, *width).unwrap_or_else(|| "#".repeat(*width))
+                }
+                _ => {
+                    let t = crate::display::value_text(wb, sh, c);
+                    if number && t.chars().count() > *width { "#".repeat(*width) } else { t }
+                }
+            };
+            // A line break inside a cell would end the row's line.
+            let text: Vec<char> = text.chars().map(|ch| if matches!(ch, '\r' | '\n') { ' ' } else { ch }).collect();
+            let centred = matches!(v, gridcraft_core::Value::Bool(_) | gridcraft_core::Value::Error(_));
+            let align = match style.align.h {
+                HAlign::Left => HAlign::Left,
+                HAlign::Center | HAlign::CenterAcross => HAlign::Center,
+                HAlign::Right => HAlign::Right,
+                _ if number => HAlign::Right,
+                _ if centred => HAlign::Center,
+                _ => HAlign::Left,
+            };
+            // Left-aligned text overflows into the empty cells after it, and past the end.
+            let room = if align == HAlign::Left && !number {
+                let mut room = *width;
+                let mut open = true;
+                for (next, w) in cols.iter().skip(i + 1) {
+                    if !matches!(sh.value(CellRef::new(row, *next)), gridcraft_core::Value::Empty) {
+                        open = false;
+                        break;
+                    }
+                    room = room.saturating_add(*w);
+                }
+                if open { usize::MAX } else { room }
+            } else {
+                *width
+            };
+            let shown: Vec<char> = match align {
+                HAlign::Right if !number => text.iter().copied().take(width.saturating_sub(1)).collect(),
+                _ => text.iter().copied().take(room).collect(),
+            };
+            let pad = match align {
+                HAlign::Right if number => width.saturating_sub(shown.len()),
+                HAlign::Right => width.saturating_sub(shown.len() + 1),
+                HAlign::Center => width.saturating_sub(shown.len()) / 2,
+                _ => 0,
+            };
+            // The cell starts at its column; text running on from the left stops there.
+            line.resize(at, ' ');
+            line.resize(at.saturating_add(pad), ' ');
+            line.extend(shown);
+        }
+        let text: String = line.into_iter().collect();
+        out.push_str(text.trim_end_matches(' '));
+        out.push_str("\r\n");
+        if out.len() > limit {
+            return Err(EngineError::Other(format!("the text file would be more than {} MiB (stopped at row {})", limit >> 20, row + 1)));
+        }
+    }
+    Ok(out.into_bytes())
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -1099,11 +1296,19 @@ fn script_sandbox_check(path: &str) -> Result<()> {
 
 /// The largest native file the reader still touches: its own cap plus one, used to stop
 /// reads whose bytes arrive faster than metadata can claim (device files, growing files).
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
+    let buf = read_file_head(path, MAX_READ_BYTES + 1)?;
+    if buf.len() as u64 > MAX_READ_BYTES {
+        return Err(EngineError::Other("files larger than 2 GB aren't supported".into()));
+    }
+    Ok(buf)
+}
+
+/// At most the first `max` bytes of the file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_file_head(path: &str, max: u64) -> Result<Vec<u8>> {
     use std::io::Read;
     script_sandbox_check(path)?;
     let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
@@ -1113,16 +1318,13 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
         return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
     }
     let mut buf = Vec::new();
-    let mut limited = (&f).take(MAX_READ_BYTES + 1);
+    let mut limited = (&f).take(max);
     limited.read_to_end(&mut buf).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    if buf.len() as u64 > MAX_READ_BYTES {
-        return Err(EngineError::Other("files larger than 2 GB aren't supported".into()));
-    }
     Ok(buf)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn read_file(path: &str) -> Result<Vec<u8>> {
+pub fn read_file_head(path: &str, _max: u64) -> Result<Vec<u8>> {
     script_sandbox_check(path)?;
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }

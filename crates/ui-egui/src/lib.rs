@@ -295,6 +295,8 @@ pub struct SheetApp {
     /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
     pub(crate) links_from_synthetic: bool,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
+    /// Files opened while Open Text File was asking about another one: they open when it closes.
+    pub(crate) waiting_opens: std::collections::VecDeque<String>,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]
@@ -418,6 +420,14 @@ pub struct SheetApp {
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who GridCraft is to the framework's dialogs.
     framework_host: std::sync::Arc<craft_host::Host>,
+}
+
+/// A file whose separator opening it in the interface asks for first: `.txt` and `.prn`.
+pub fn wants_text_import(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("prn"))
 }
 
 /// Strips the engine's error prefixes for message boxes.

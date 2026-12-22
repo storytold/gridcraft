@@ -47,7 +47,7 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
-use gridcraft_core::DateSystem;
+use gridcraft_core::{DateSystem, Region};
 use gridcraft_model::{CalcSettings, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
@@ -288,11 +288,33 @@ pub struct CsvOptions {
     /// Refuse (with [`IoError::TooLarge`], while reading) a file whose used range, from its first to
     /// its last non-empty cell, would pass this many cells; `None` for no limit.
     pub max_used_cells: Option<u64>,
+    /// Several delimiters in a row separate two fields, not empty ones.
+    pub merge_delimiters: bool,
+    /// Quotes are ordinary characters (`quote` doesn't apply).
+    pub no_quote: bool,
+    /// Each line is one field, quotes included (`delimiter` and `quote` don't apply).
+    pub whole_lines: bool,
+    /// Lines left out before the first row; a `sep=` line isn't counted.
+    pub skip_lines: u32,
+    /// How `parse_values` reads fields: the region's decimal separator, digit groups, dates and
+    /// currency.
+    pub region: &'static Region,
 }
 
 impl Default for CsvOptions {
     fn default() -> Self {
-        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, max_used_cells: None }
+        CsvOptions {
+            delimiter: b',',
+            quote: b'"',
+            date_system: DateSystem::D1900,
+            parse_values: true,
+            max_used_cells: None,
+            merge_delimiters: false,
+            no_quote: false,
+            whole_lines: false,
+            skip_lines: 0,
+            region: gridcraft_core::region::default_region(),
+        }
     }
 }
 

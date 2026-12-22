@@ -193,7 +193,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [ui-parity.md](ui-parity.md#accessibility)
 
 ### 19. XLSB/ODS beyond values; minor formats (FF)
-- XLSB and ODS import values only, no write; no `.prn`, `.dif` or XML Spreadsheet 2003; `.slk` imports values, formulas, number formats and widths. CSV writes displayed values. `.xltx`/`.xltm` save with their template content types, but “new from template” is missing.
+- XLSB and ODS import values only, no write; no `.dif` or XML Spreadsheet 2003; `.slk` imports values, formulas, number formats and widths. CSV writes displayed values. `.xltx`/`.xltm` save with their template content types, but “new from template” is missing.
   **Estimate:** 15–23 h.
 
 ### 20. Multiple windows; pen pressure (H)

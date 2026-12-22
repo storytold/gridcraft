@@ -1,7 +1,20 @@
 use super::{Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 
 impl SheetApp {
+    fn asks_about_text_file(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| d.name() == "textImport")
+    }
+
     pub fn open_path(&mut self, path: &str) {
+        if self.asks_about_text_file() {
+            self.waiting_opens.push_back(path.to_string());
+            return;
+        }
+        // A text file asks how its lines split first; one already open is only switched to.
+        if crate::wants_text_import(path) && !self.session.documents().iter().any(|d| d.path.as_deref() == Some(path)) {
+            self.open_dialog("textImport", json!({"path": path}));
+            return;
+        }
         match self.run("file.open", json!({"path": path})) {
             Ok(r) => self.after_open(Some(path), &r),
             // A password-protected workbook: ask for the password; the dialog opens it.
@@ -95,16 +108,25 @@ impl SheetApp {
             .collect()
     }
 
-    /// Opens files that arrived asynchronously (web file picker, dropped files).
+    /// Opens files that arrived asynchronously (web file picker, dropped files) and those that
+    /// waited for Open Text File, in order: one that asks first holds the ones after it.
     pub(super) fn poll_async_opens(&mut self) {
-        let arrived: Vec<(String, Vec<u8>)> = self
-            .services
-            .inbox
-            .as_ref()
-            .map(|i| std::mem::take(&mut *i.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
-            .unwrap_or_default();
-        for (name, bytes) in arrived {
+        while !self.asks_about_text_file() {
+            if let Some(path) = self.waiting_opens.pop_front() {
+                self.open_path(&path);
+                continue;
+            }
+            let next = self.services.inbox.as_ref().and_then(|i| {
+                let mut inbox = i.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                (!inbox.is_empty()).then(|| inbox.remove(0))
+            });
+            let Some((name, bytes)) = next else { return };
             let b64 = gridcraft_engine::io::base64_encode(&bytes);
+            if crate::wants_text_import(&name) {
+                self.backstage = None;
+                self.open_dialog("textImport", json!({"name": name, "base64": b64}));
+                continue;
+            }
             match self.run("file.open", json!({"name": &name, "base64": &b64})) {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
                 Ok(r) => {
