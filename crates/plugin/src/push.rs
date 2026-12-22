@@ -124,6 +124,11 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
             if !matches!(incoming, Incoming::Message(_)) {
                 q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
                 q.bytes = q.bytes.saturating_add(bytes);
+            } else if matches!(&incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) == Some("collab/leave")) {
+                // A terminal room notification is always admitted, even if the queue is full of
+                // other close records; leaving the room must reach the engine.
+                q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
+                q.bytes = q.bytes.saturating_add(bytes);
             } else {
                 if let Incoming::Message(msg) = &incoming
                     && msg.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync1" || m == "collab/sync2")
