@@ -1364,6 +1364,30 @@ fn sorting_cells_a_formula_criteria_column_reads_refilters() {
     }
 }
 
+/// A criteria formula can read cells that a sort moves below the filter's rows. Those cells are
+/// outside the filter's row range, but the criteria still change, so the sort must reapply the filter.
+#[test]
+fn sorting_cells_below_the_filter_refilters_formula_criteria() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 30], ["R02", "", 10], ["R03", "", 20], ["R04", "Hide", 40], ["R05", "Hide", 5]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "H10", "values": [[30], [10], [20]]})).unwrap();
+    for (r, src) in [(2, 10), (3, 11), (4, 12)] {
+        s.execute("cell.set", json!({"cell": format!("B{r}"), "input": format!("=IF(H{src}>25,\"Keep\",\"Hide\")")})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+
+    s.execute("data.sort", json!({"range": "H10:H12", "header": false, "keys": [{"column": "H", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow the criteria its formulas now read");
+    }
+}
+
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
 /// Excel (#1419); rows hidden by hand are cleared with the rest.
 #[test]
