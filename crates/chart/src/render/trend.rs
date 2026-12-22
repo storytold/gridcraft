@@ -46,7 +46,9 @@ type ClippedSegment = ((f64, f64), (f64, f64), bool, bool);
 fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [(-dx, a.0), (dx, 1.0 - a.0), (-dy, a.1), (dy, 1.0 - a.1)] {
+    let (mut e0, mut e1): (Option<usize>, Option<usize>) = (None, None);
+    let bounds = [0.0, 1.0, 0.0, 1.0];
+    for (i, (p, q)) in [(-dx, a.0), (dx, 1.0 - a.0), (-dy, a.1), (dy, 1.0 - a.1)].into_iter().enumerate() {
         if p == 0.0 {
             if q < 0.0 {
                 return None;
@@ -57,16 +59,35 @@ fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
                 if r > t1 {
                     return None;
                 }
-                t0 = t0.max(r);
+                if r > t0 {
+                    t0 = r;
+                    e0 = Some(i);
+                }
             } else {
                 if r < t0 {
                     return None;
                 }
-                t1 = t1.min(r);
+                if r < t1 {
+                    t1 = r;
+                    e1 = Some(i);
+                }
             }
         }
     }
-    Some(((a.0 + t0 * dx, a.1 + t0 * dy), (a.0 + t1 * dx, a.1 + t1 * dy), t0 > 0.0, t1 < 1.0))
+    // A huge finite endpoint loses precision in `a + t * d`. When the cut lies on a box edge,
+    // pin that coordinate exactly, which keeps the two crossing endpoints distinct.
+    let at = |t: f64, edge: Option<usize>| -> (f64, f64) {
+        let mut p = (a.0 + t * dx, a.1 + t * dy);
+        if let Some(edge) = edge {
+            if edge < 2 {
+                p.0 = bounds[edge];
+            } else {
+                p.1 = bounds[edge];
+            }
+        }
+        p
+    };
+    Some((at(t0, e0), at(t1, e1), t0 > 0.0, t1 < 1.0))
 }
 
 /// Clips a sampled polyline in plot fractions (`None` = gap) to the plot box (the unit

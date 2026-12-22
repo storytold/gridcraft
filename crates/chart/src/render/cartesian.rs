@@ -1111,12 +1111,20 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 } else {
                     // Keep raw fractions in f64 so a huge finite X value is clipped, not
                     // narrowed to an infinite f32 and dropped.
-                    let units: Vec<Option<(f64, f64)>> = (0..s.values.len())
+                    let mut units: Vec<Option<(f64, f64)>> = (0..s.values.len())
                         .map(|j| {
-                            let x = s.x.as_ref().and_then(|xs| xs.get(j).copied().flatten()).unwrap_or((j + 1) as f64);
-                            s.values[j].map(|y| (xs.frac_raw_f64(x), 1.0 - ys.frac_raw_f64(y)))
+                            let x = match s.x.as_ref() {
+                                Some(xs) => xs.get(j).copied().flatten(),
+                                None => Some((j + 1) as f64),
+                            };
+                            x.zip(s.values[j]).map(|(x, y)| (xs.frac_raw_f64(x), 1.0 - ys.frac_raw_f64(y)))
                         })
                         .collect();
+                    for j in 1..units.len() {
+                        if points::point(chart, i, j).is_some_and(|point| point.line_color.is_some() || point.line_width.is_some()) {
+                            units[j] = None;
+                        }
+                    }
                     draw_clipped_units(ctx, &units, s.color, plot, false);
                 }
             }
@@ -1125,7 +1133,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             }
             style_series(ctx, style_start, spec, s.color);
             let width = spec.and_then(|s| s.line_width).unwrap_or(2.25);
-            if lines && !smooth && !spec.is_some_and(|s| s.no_line) {
+            if lines && !spec.is_some_and(|s| s.no_line) {
                 draw_point_segments(ctx, chart, i, &px, width, s.color, Some(plot));
             }
             draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot));

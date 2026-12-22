@@ -380,10 +380,10 @@ mod tests {
 
     #[test]
     fn an_over_work_coverage_is_refused_instead_of_partial() {
-        let points: Vec<[f32; 2]> = (0..70_000)
+        let points: Vec<[f32; 2]> = (0..200_000)
             .map(|i| {
-                let x = i as f32 / 70_000.0 * 4_000.0;
-                [x, if i % 2 == 0 { 0.0 } else { 4_000.0 }]
+                let x = i as f32 / 200_000.0 * 2_000.0;
+                [x, if i % 2 == 0 { 0.0 } else { 2_000.0 }]
             })
             .collect();
         assert!(coverage(&points, 0.0).is_none(), "a partial scan must not become a filter mask");
