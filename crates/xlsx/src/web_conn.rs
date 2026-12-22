@@ -67,7 +67,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use gridcraft_model::{MAX_WEB_CONNECTIONS, PreservedPart, PreservedRel, WebConnection, WebFormat, Workbook};
+use gridcraft_model::{MAX_WEB_CONNECTIONS, Preserved, PreservedPart, PreservedRel, WebConnection, WebFormat, Workbook};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -357,13 +357,6 @@ fn is_kind(rel_type: &str, kind: &str) -> bool {
 /// cache that a save writes names in its `cacheSource`. A kept part is
 /// read in whatever encoding the file saved it; its bytes are not changed.
 fn table_refs(wb: &Workbook) -> HashSet<u32> {
-    let query = |q: &[u8]| xml::first_start(&xml::to_utf8(q), "queryTable").and_then(|e| e.attr_u32("connectionId"));
-    let tables = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| written(t));
-    let tables = tables.flat_map(|t| written_connection_id(t).into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
-    let kept = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|p| {
-        let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "queryTable"));
-        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target))).filter_map(move |q| query(&q.data))
-    });
     let caches = wb.preserved.as_deref().into_iter().flat_map(|p| {
         // A cache no kept PivotTable uses any more is not written, so it holds on to nothing.
         let used = used_pivot_caches(wb, p);
@@ -371,7 +364,28 @@ fn table_refs(wb: &Workbook) -> HashSet<u32> {
         rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target)))
             .filter_map(|q| xml::first_start(&xml::to_utf8(&q.data), "cacheSource").and_then(|e| e.attr_u32("connectionId")))
     });
-    tables.chain(kept).chain(caches).collect()
+    sheet_refs(wb).chain(caches).collect()
+}
+
+/// The connection ids the model connection must not take when the Data Model's writer adds it:
+/// those of the web connections, which the connections part may not hold yet, those a web
+/// connection was read under, and those a table or query table refers to. Any of these may be in
+/// use while the workbook keeps no connections part.
+pub(crate) fn held_ids(wb: &Workbook) -> HashSet<u32> {
+    let web = wb.web_connections.iter().filter_map(|c| c.connection_id);
+    web.chain(wb.web_connections_read.iter().copied()).chain(sheet_refs(wb)).collect()
+}
+
+/// The part of [`table_refs`] that worksheets hold: every id but those of pivot caches.
+fn sheet_refs(wb: &Workbook) -> impl Iterator<Item = u32> + '_ {
+    let query = |q: &[u8]| xml::first_start(&xml::to_utf8(q), "queryTable").and_then(|e| e.attr_u32("connectionId"));
+    let tables = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| written(t));
+    let tables = tables.flat_map(move |t| written_connection_id(t).into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
+    let kept = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(move |p| {
+        let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "queryTable"));
+        rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target))).filter_map(move |q| query(&q.data))
+    });
+    tables.chain(kept)
 }
 
 /// The connections part of a workbook whose file had none. `names` holds the name each worksheet
@@ -464,11 +478,18 @@ fn removed_in_use(wb: &Workbook, mut read: impl Iterator<Item = u32>, live: &Has
 
 /// The file's connections part that pass-through keeps, with its relationship.
 pub(crate) fn kept_part(wb: &Workbook) -> Option<(&PreservedRel, &PreservedPart)> {
-    let p = wb.preserved.as_deref()?;
-    let rel = p.rels.iter().find(|r| !r.external && is_kind(&r.rel_type, "connections"))?;
+    kept_part_in(wb.preserved.as_deref()?)
+}
+
+/// The connections part in `p`, with its relationship: the Data Model's connection goes in it too,
+/// whatever its name.
+pub(crate) fn kept_part_in(p: &Preserved) -> Option<(&PreservedRel, &PreservedPart)> {
+    let mut rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "connections"));
     // A relationship whose part was not kept is not written either.
-    let target = normalize(&rel.target);
-    Some((rel, p.parts.iter().find(|q| normalize(&q.name) == target)?))
+    rels.find_map(|r| {
+        let target = normalize(&r.target);
+        Some((r, p.parts.iter().find(|q| normalize(&q.name) == target)?))
+    })
 }
 
 /// One `<connection>` child of the root, as byte offsets, with its id and, when it is one the
@@ -887,13 +908,19 @@ fn merge(data: &[u8], wb: &Workbook, names: &HashMap<u32, String>) -> Result<Kep
     let Ok(text) = std::str::from_utf8(&decoded) else { return fail("is not text") };
     let Some(mut found) = scan(text) else { return fail("does not parse") };
     cap(&mut found);
-    if wb.web_connections.is_empty() && found.read == 0 {
+    let none = wb.web_connections.is_empty() && found.read == 0;
+    if none && wb.web_connections_read.is_empty() {
         return Ok(Kept::Unchanged);
     }
     let taken: HashSet<u32> = found.blocks.iter().filter(|b| b.saved.is_none()).filter_map(|b| b.id).collect();
     let refs = table_refs(wb);
     let live: HashSet<u32> = taken.iter().copied().chain(wb.web_connections.iter().filter_map(|c| c.connection_id)).collect();
-    removed_in_use(wb, found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id), &live)?;
+    // The ones read before the Data Model's writer made this part, which never held them, included.
+    let read = found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id).chain(wb.web_connections_read.iter().copied());
+    removed_in_use(wb, read, &live)?;
+    if none {
+        return Ok(Kept::Unchanged);
+    }
     if wb.web_connections.is_empty() && !found.other && found.blocks.iter().all(|b| b.saved.is_some()) {
         return Ok(Kept::Dropped);
     }

@@ -50,7 +50,7 @@
 //! PivotTable definition. Calculated members, value filters, grouping and member properties are
 //! reported as warnings, following the range-pivot reader's style.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -61,6 +61,7 @@ use crate::IoError;
 use crate::ReadReport;
 use crate::package::Package;
 use crate::passthrough::MAX_KEPT_PART;
+use crate::web_conn::{held_ids, kept_part_in};
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -1165,13 +1166,15 @@ fn model_connection_id(xml: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok()
 }
 
-/// `wanted` when no other connection in `text` declares it, else the lowest free connection id.
+/// `wanted` when no other connection in `text` declares it and it is not `held`, else the lowest
+/// free connection id.
 ///
 /// The ids are read through the XML parser: attribute spacing, quoting and line breaks are the
 /// document's business, and a missed `id` here would duplicate one.
-fn free_connection_id(text: &str, wanted: u32) -> u32 {
-    let used: std::collections::BTreeSet<u32> =
+fn free_connection_id(text: &str, wanted: u32, held: &HashSet<u32>) -> u32 {
+    let mut used: std::collections::BTreeSet<u32> =
         crate::xml::parse(text.as_bytes()).map(|root| root.kids("connection").filter_map(|c| c.attr_u32("id")).collect()).unwrap_or_default();
+    used.extend(held);
     if !used.contains(&wanted) {
         return wanted;
     }
@@ -1182,18 +1185,25 @@ fn free_connection_id(text: &str, wanted: u32) -> u32 {
     id
 }
 
-/// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
-/// (the cache must point at it).
-fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoError> {
+/// The name of the workbook's connections part: the one it relates to, else `xl/connections.xml`.
+fn connections_part(p: &Preserved) -> String {
+    kept_part_in(p).map_or("xl/connections.xml", |(_, part)| part.name.as_str()).to_string()
+}
+
+/// Makes sure the connections part declares the model connection; returns the `id` it has there
+/// (the cache must point at it). A connection added here takes none of the `held` ids, which the
+/// workbook uses for connections the part may not hold yet ([`held_ids`]).
+fn ensure_connections(p: &mut Preserved, connection_id: u32, held: &HashSet<u32>) -> Result<u32, IoError> {
     let wanted = connection_id.max(1);
-    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
+    let name = connections_part(p);
+    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&name)) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         if let Some(id) = model_connection_id(&text) {
             return Ok(id);
         }
         // The requested id may already name another connection: the cache must point at an id the
         // part really declares, so the next free one is used instead.
-        let id = free_connection_id(&text, wanted);
+        let id = free_connection_id(&text, wanted, held);
         let mut patched = text;
         if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
             // A valid empty connections part (`<connections …/>`) has no close tag to insert
@@ -1208,14 +1218,10 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoEr
         part.data = Arc::from(patched.into_bytes());
         return Ok(id);
     }
-    let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
-    p.parts.push(PreservedPart {
-        name: "xl/connections.xml".to_string(),
-        content_type: CT_CONNECTIONS.to_string(),
-        data: Arc::from(xml.into_bytes()),
-        ..Default::default()
-    });
-    Ok(wanted)
+    let id = free_connection_id("", wanted, held);
+    let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(id));
+    p.parts.push(PreservedPart { name, content_type: CT_CONNECTIONS.to_string(), data: Arc::from(xml.into_bytes()), ..Default::default() });
+    Ok(id)
 }
 
 /// Fills the tables without a connection name from the workbook's kept `xl/connections.xml`: Excel
@@ -1225,7 +1231,8 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
     if spec.tables.iter().all(|t| !t.connection.trim().is_empty()) {
         return spec.clone();
     }
-    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) else { return spec.clone() };
+    let name = connections_part(p);
+    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&name)) else { return spec.clone() };
     let text = String::from_utf8_lossy(&part.data);
     let names: Vec<&str> = text.split("name=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
     let mut out = spec.clone();
@@ -1631,7 +1638,7 @@ pub fn attach_model_pivot(
     }
     let built = &built;
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1), report);
-    let connection_id = ensure_connections(p, built.connection_id)?;
+    let connection_id = ensure_connections(p, built.connection_id, &held_ids(wb))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) if !shared_cache => (cache_part.clone(), table_part.clone()),
@@ -1698,7 +1705,7 @@ pub fn attach_model_pivot(
         }
     }
     let cache_rid = ensure_rel(p, REL_PIVOT_CACHE, &cache_part);
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
+    if kept_part_in(p).is_none() && p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
         let _ = ensure_rel(p, REL_CONNECTIONS, "xl/connections.xml");
     }
     if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&model_part)) {

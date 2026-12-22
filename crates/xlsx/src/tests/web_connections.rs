@@ -14,6 +14,7 @@ use crate::{read_xlsx, write_xlsx};
 
 const NS_MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const PART: &str = "xl/connections.xml";
+const CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml";
 /// Another program's connections: a database query and a deleted connection, around a comment
 /// that holds an end tag.
 const FOREIGN_QUERY: &str = r#"<connection id="1" keepAlive="1" name="Query - Sales" type="5" refreshedVersion="8" background="1"><dbPr connection="Provider=Example;Location=Sales" command="SELECT * FROM [Sales]"/></connection>"#;
@@ -1313,4 +1314,174 @@ fn a_file_with_two_tables_of_one_name_binds_its_connection_to_neither() {
     again.sheet_mut(1).unwrap().tables.clear();
     let (again, _) = read_xlsx(&write_xlsx(&again).unwrap()).unwrap();
     assert_eq!(again.web_connections[0].table_id, None);
+}
+
+/// Adds a Data Model PivotTable to `wb` on a sheet of its own, asking for connection id `id`.
+fn attach_model(wb: &mut Workbook, id: u32) {
+    use crate::{ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotLayout, ModelPivotMeasure, ModelPivotScalar};
+    use crate::{ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot};
+    let column = |name: &str, data_type| ModelPivotColumn { name: name.into(), caption: name.into(), data_type };
+    let spec = ModelPivotSpec {
+        name: "ModelPivot".into(),
+        cache_id: 1,
+        connection_id: id,
+        tables: vec![ModelPivotTable {
+            name: "Sales".into(),
+            connection: "WorksheetConnection_book.xlsx!Sales".into(),
+            columns: vec![column("Region", ModelPivotDataType::Text), column("Amount", ModelPivotDataType::Number)],
+        }],
+        relationships: vec![],
+        measures: vec![ModelPivotMeasure { table: "Sales".into(), name: "Total".into(), formula: "SUM(Sales[Amount])".into(), number_format: None }],
+        row_fields: vec![ModelPivotFieldRef { table: "Sales".into(), column: "Region".into() }],
+        row_members: vec![vec![ModelPivotScalar::Text("East".into())]],
+        column_fields: vec![],
+        column_members: vec![],
+        filters: vec![],
+        values: vec![ModelPivotValue { measure: "Total".into(), caption: "Total".into(), number_format: None }],
+        layout: ModelPivotLayout::Tabular,
+        row_subtotals: false,
+        column_subtotals: false,
+        subtotal_top: false,
+        grand_totals: false,
+        style: None,
+    };
+    let report = [vec![Value::text("Region"), Value::text("Total")], vec![Value::text("East"), Value::Number(10.0)]];
+    if wb.sheet_index("Pivot").is_none() {
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Pivot")));
+    }
+    attach_model_pivot(wb, "Pivot", CellRef::parse("A3").unwrap(), &spec, &report, None).unwrap();
+}
+
+/// The id of the one model connection in a saved file. The file's connections must be in one part,
+/// related and declared once, under ids of their own, and the PivotTable's cache must name the
+/// model connection.
+fn model_id(bytes: &[u8]) -> u32 {
+    let parts = unzip(bytes);
+    let text = |name: &str| String::from_utf8(parts[name].clone()).unwrap();
+    let roots: Vec<(&String, El)> =
+        parts.iter().filter_map(|(n, data)| Some((n, xml::parse(data).ok()?))).filter(|(_, x)| x.name == "connections").collect();
+    let names: Vec<&String> = roots.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    let (name, root) = &roots[0];
+    let rels = xml::parse(&parts["xl/_rels/workbook.xml.rels"]).unwrap();
+    let targets: Vec<&str> =
+        rels.kids("Relationship").filter(|r| r.attr("Type").unwrap().ends_with("/connections")).filter_map(|r| r.attr("Target")).collect();
+    assert!(targets.len() == 1 && name.ends_with(targets[0].trim_start_matches('/')), "{name}: {targets:?}");
+    assert_eq!(text("[Content_Types].xml").matches(&format!("PartName=\"/{name}\" ContentType=\"{CT}\"")).count(), 1);
+    let ids: Vec<u32> = root.kids("connection").map(|c| c.attr_u32("id").unwrap()).collect();
+    assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len(), "{ids:?}");
+    let model: Vec<u32> =
+        root.kids("connection").filter(|c| c.attr("name") == Some("ThisWorkbookDataModel")).filter_map(|c| c.attr_u32("id")).collect();
+    assert_eq!(model.len(), 1, "{model:?}");
+    let cache = text("xl/pivotCache/pivotCacheDefinition1.xml");
+    assert!(cache.contains(&format!("connectionId=\"{}\"", model[0])), "{cache}");
+    model[0]
+}
+
+#[test]
+fn web_connections_and_the_data_models_share_one_part() {
+    // The web connections are saved first, and the model connection joins their part.
+    let (mut web_first, _) = read_xlsx(&write_xlsx(&workbook()).unwrap()).unwrap();
+    attach_model(&mut web_first, 1);
+    // The model connection is saved first, and the web connections join its part.
+    let mut model_first = workbook();
+    model_first.web_connections.clear();
+    attach_model(&mut model_first, 1);
+    let (mut model_first, _) = read_xlsx(&write_xlsx(&model_first).unwrap()).unwrap();
+    model_first.web_connections = workbook().web_connections;
+    model_first.web_connections[0].table_id = model_first.sheets[0].tables.first().map(|t| t.id);
+    model_first.web_connections[1].table_id = None;
+    // Both are new in one save.
+    let mut both_new = workbook();
+    attach_model(&mut both_new, 1);
+    for (wb, id) in [(web_first, 4), (model_first, 1), (both_new, 1)] {
+        let bytes = write_xlsx(&wb).unwrap();
+        assert_eq!(model_id(&bytes), id);
+        assert_eq!(saved(&bytes).len(), 4);
+        // The model connection is not read as a web connection, and both come back again.
+        let (again, _) = read_xlsx(&bytes).unwrap();
+        assert_eq!(plain(&again.web_connections), bound_to(&wb, &again));
+        let resaved = write_xlsx(&again).unwrap();
+        assert_eq!(connections_text(&resaved), connections_text(&bytes));
+        assert_eq!(model_id(&resaved), id);
+        assert_eq!(crate::read_model_pivots(&resaved).unwrap().0.len(), 1);
+    }
+}
+
+#[test]
+fn the_model_connection_joins_a_connections_part_of_another_name() {
+    let mut parts = unzip(&file_with(&feed()));
+    let part = parts.remove(PART).unwrap();
+    parts.insert("xl/connections2.xml".into(), part);
+    for name in ["[Content_Types].xml", "xl/_rels/workbook.xml.rels"] {
+        let text = String::from_utf8(parts[name].clone()).unwrap();
+        let types = format!("<Override PartName=\"/xl/connections2.xml\" ContentType=\"{CT}\"/></Types>");
+        parts.insert(name.into(), text.replace("connections.xml", "connections2.xml").replace("</Types>", &types).into_bytes());
+    }
+    let (mut wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    attach_model(&mut wb, 1);
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_eq!(model_id(&bytes), 2);
+    assert_eq!(read_xlsx(&bytes).unwrap().0.web_connections, wb.web_connections);
+}
+
+#[test]
+fn removing_the_last_web_connection_keeps_the_model_connection() {
+    let mut wb = workbook();
+    attach_model(&mut wb, 1);
+    let (mut wb, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(wb.web_connections.len(), 3);
+    wb.web_connections.clear();
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_eq!(model_id(&bytes), 1);
+    assert_eq!(file_ids(&bytes), [1]);
+    assert_eq!(crate::read_model_pivots(&bytes).unwrap().0.len(), 1);
+}
+
+#[test]
+fn the_model_connection_does_not_take_an_id_a_web_connection_or_table_holds() {
+    // No connections part is kept, so only the model says that id 1 is taken.
+    let (mut wb, _) = read_xlsx(&file_not_kept(&feed())).unwrap();
+    let mut table = workbook().sheets[0].tables[0].clone();
+    table.connection_id = Some(1);
+    wb.sheet_mut(0).unwrap().tables.push(table);
+    attach_model(&mut wb, 1);
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_eq!(model_id(&bytes), 2);
+    let feed = saved(&bytes).into_iter().find(|c| c.attr("name") == Some("Feed")).expect("the web connection is saved");
+    assert_eq!(feed.attr_u32("id"), Some(1));
+    // Removed while the table still uses it: the part the model connection made never held it.
+    wb.web_connections.clear();
+    let err = match write_xlsx(&wb) {
+        Ok(_) => panic!("the table would be left on no connection"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("unlink"), "{err}");
+    // Nor does it take the id of a connection the model never read, which a table still names.
+    let mut table_only = workbook();
+    table_only.web_connections.clear();
+    table_only.sheet_mut(0).unwrap().tables[0].connection_id = Some(1);
+    attach_model(&mut table_only, 1);
+    assert_eq!(model_id(&write_xlsx(&table_only).unwrap()), 2);
+}
+
+#[test]
+fn removing_a_web_connection_a_model_pivot_cache_names_fails_the_save() {
+    let mut wb = workbook();
+    attach_model(&mut wb, 1);
+    let (mut wb, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let id = wb.web_connections[0].connection_id.unwrap();
+    // The PivotTable attached to the workbook, before a reopen moves it to its sheet.
+    attach_model(&mut wb, 1);
+    let mut kept = wb.preserved.as_deref().cloned().unwrap();
+    for part in kept.parts.iter_mut().filter(|q| q.name.contains("pivotCacheDefinition")) {
+        let text = String::from_utf8(part.data.to_vec()).unwrap();
+        assert!(text.contains("connectionId=\"1\""), "{text}");
+        part.data = text.replace("connectionId=\"1\"", &format!("connectionId=\"{id}\"")).into_bytes().into();
+    }
+    wb.preserved = Some(std::sync::Arc::new(kept));
+    assert!(write_xlsx(&wb).is_ok());
+    wb.web_connections.remove(0);
+    assert!(write_xlsx(&wb).is_err(), "the PivotTable would be left on no connection");
 }
