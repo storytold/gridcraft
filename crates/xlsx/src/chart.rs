@@ -2116,12 +2116,16 @@ pub(crate) fn reconcile_label_role(
             role.effects = native.effects.clone();
             if let Some(options) = &mut options {
                 options.effects = gridcraft_model::ChartEffects::default();
+                // The native edit supersedes any local explicit-effect choice.
+                options.effects_explicit = false;
             }
         }
     } else if states_effects {
         role.effects = gridcraft_model::ChartEffects::default();
         if let Some(options) = &mut options {
             options.effects = gridcraft_model::ChartEffects::default();
+            // An empty native `effectLst` is an explicit No Effects, not "inherit".
+            options.effects_explicit = true;
         }
     }
 }
