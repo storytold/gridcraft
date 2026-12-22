@@ -145,14 +145,17 @@ fn hostile_threaded_comments_persons_and_note_vml() {
     let mut wb = Workbook::new();
     let s = std::sync::Arc::make_mut(&mut wb.sheets[0]);
     let c = |threaded| Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded,
         resolved: false,
         visible: false,
         dates: vec![],
         note_box: None,
+        preserved_note_text: None,
     };
     s.comments.insert(CellRef::new(0, 0), c(true));
     s.comments.insert(CellRef::new(1, 1), c(false));
@@ -163,7 +166,7 @@ fn hostile_threaded_comments_persons_and_note_vml() {
         let mut f = z.by_index(i).unwrap();
         let mut d = vec![];
         std::io::Read::read_to_end(&mut f, &mut d).unwrap();
-        parts.push((f.name().to_string(), d));
+        parts.push((f.name().unwrap().to_string(), d));
     }
     let ns = r#"xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments""#;
     let deep = "<v:group>".repeat(300) + &"</v:group>".repeat(300);
@@ -310,6 +313,33 @@ fn a_row_wider_than_the_grid_is_refused() {
     let merges = format!("<sheetData/><mergeCells>{}</mergeCells>", r#"<mergeCell ref="A1:B2"/>"#.repeat(crate::xml::MAX_XML_NODES + 1));
     let (wb, rep) = read_xlsx(&minimal(&merges, &[], "", "")).unwrap();
     assert!(wb.sheet(0).unwrap().merges.is_empty());
+    assert!(rep.warnings.iter().any(|w| w.contains("damaged")), "{:?}", rep.warnings);
+}
+
+#[test]
+fn partial_sheet_read_retains_rows_and_pre_damage_layout() {
+    let mut body = String::from(
+        r#"<sheetFormatPr defaultRowHeight="24" customHeight="1"/><cols><col min="1" max="1" width="20" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"><v>5</v></c></row></sheetData><extLst>"#,
+    );
+    for _ in 0..5000 {
+        body.push_str("<x>");
+    }
+    let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.value(gridcraft_core::CellRef::new(0, 0)), gridcraft_core::Value::Number(5.0));
+    assert!((s.default_row_height - 32.0).abs() < 0.01, "{}", s.default_row_height);
+    assert!(s.cols.contains_key(&0), "pre-damage column width should be retained");
+    assert!(rep.warnings.iter().any(|w| w.contains("damaged") && w.contains("kept 1 rows")), "{:?}", rep.warnings);
+
+    // Oversized mergeCells drops the merges without discarding earlier rows.
+    let merges = format!(
+        r#"<sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData><mergeCells>{}</mergeCells>"#,
+        r#"<mergeCell ref="A1:B2"/>"#.repeat(crate::xml::MAX_XML_NODES + 1)
+    );
+    let (wb, rep) = read_xlsx(&minimal(&merges, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.value(gridcraft_core::CellRef::new(0, 0)), gridcraft_core::Value::Number(7.0));
+    assert!(s.merges.is_empty());
     assert!(rep.warnings.iter().any(|w| w.contains("damaged")), "{:?}", rep.warnings);
 }
 
@@ -469,11 +499,11 @@ fn style_copies_are_bounded() {
     );
     let st = crate::styles::read_styles(&crate::xml::parse(styles.as_bytes()).unwrap(), &[], "");
     assert_eq!(st.xfs.len(), 10_002);
-    let first = &st.xfs[0].num_fmt.0;
+    let first = st.xfs[0].num_fmt.shared_code();
     assert_eq!(first.len(), 50_000);
-    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(&s.num_fmt.0, first) && s.font.name.chars().count() == 255));
+    assert!(st.xfs[..10_000].iter().all(|s| std::sync::Arc::ptr_eq(s.num_fmt.shared_code(), first) && s.font.name.chars().count() == 255));
     assert_eq!(st.xfs[10_000].num_fmt.as_str(), "0.000\"x\"");
-    assert!(std::sync::Arc::ptr_eq(&st.xfs[10_000].num_fmt.0, &st.xfs[10_001].num_fmt.0));
+    assert!(std::sync::Arc::ptr_eq(st.xfs[10_000].num_fmt.shared_code(), st.xfs[10_001].num_fmt.shared_code()));
     assert_eq!(st.dxfs[0].num_fmt.as_str(), code);
 
     // The same styles part read through the package.
