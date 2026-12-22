@@ -2,11 +2,12 @@
 
 The formula entry and display language is chosen by the interface language together with the
 **Decimal separator** preference (File ▸ Options ▸ General). Dot selects English formula syntax;
-Comma selects Spanish syntax for a Spanish interface and Polish syntax for a Polish interface.
-Choose **Español** and set the decimal separator to **Comma** for Spanish formula entry and display;
-**Polski** with **Comma** for the Polish table. The decimal separator is Dot by default, and on first
-run the interface language follows the system language, so a Spanish or Polish interface starts with
-Comma. The other interface languages use the English formula table and separators.
+Comma selects Polish syntax on a Polish interface and Spanish syntax otherwise. Choose **Español**
+and set the decimal separator to **Comma** for Spanish formula entry and display; **Polski** with
+**Comma** for the Polish table. The decimal separator is Dot by default, and on first run the
+interface language follows the system language, so a Spanish or Polish interface starts with
+Comma. The other interface languages use the English formula table with Dot, and the Spanish table
+with Comma.
 
 | Spanish | Canonical English |
 | --- | --- |

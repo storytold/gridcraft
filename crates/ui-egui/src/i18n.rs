@@ -388,6 +388,12 @@ pub fn saved_language(ui_json: &serde_json::Value) -> Option<Language> {
     ui_json.get("language").and_then(serde_json::Value::as_str).and_then(Language::parse)
 }
 
+/// Whether `ui.json` carries a saved `decimalSeparator`, as opposed to a legacy save that predates
+/// the preference.
+pub fn saved_decimal_separator(ui_json: &serde_json::Value) -> bool {
+    ui_json.get("decimalSeparator").is_some_and(|value| !value.is_null())
+}
+
 /// egui context-data key holding the language of the frame being drawn. Widgets that only get a
 /// `Ui` (not the app) read it to translate their labels; [`set_current`] writes it once per frame.
 fn lang_key() -> egui::Id {
@@ -841,6 +847,23 @@ mod tests {
         // An explicitly saved Dot is retained even for Spanish and Polish.
         let dot: crate::UiState = serde_json::from_str(r#"{"language": "es", "decimalSeparator": "dot"}"#).unwrap();
         assert_eq!(dot.decimal_separator, DecimalSeparator::Dot);
+        assert!(saved_decimal_separator(&serde_json::json!({"decimalSeparator": "dot"})));
+        assert!(!saved_decimal_separator(&serde_json::json!({"language": "es"})));
+        assert!(!saved_decimal_separator(&serde_json::json!({"decimalSeparator": null})));
+        // A legacy save without a separator follows the language resolved at startup (system or
+        // browser), not the English deserialization default.
+        let legacy: crate::UiState = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        let es = legacy.clone().at_startup_with_language(Language::Es, false);
+        assert_eq!(es.decimal_separator, DecimalSeparator::Comma);
+        assert_eq!(es.language, Language::Es);
+        let pl = legacy.clone().at_startup_with_language(Language::Pl, false);
+        assert_eq!(pl.decimal_separator, DecimalSeparator::Comma);
+        let en = legacy.at_startup_with_language(Language::En, false);
+        assert_eq!(en.decimal_separator, DecimalSeparator::Dot);
+        // An explicitly saved Dot stays Dot even when the resolved language is Spanish.
+        let explicit: crate::UiState = serde_json::from_str(r#"{"decimalSeparator": "dot"}"#).unwrap();
+        let kept = explicit.at_startup_with_language(Language::Es, true);
+        assert_eq!(kept.decimal_separator, DecimalSeparator::Dot);
     }
 
     #[test]

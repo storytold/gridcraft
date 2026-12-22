@@ -105,6 +105,17 @@ pub enum DecimalSeparator {
     Comma,
 }
 
+impl DecimalSeparator {
+    /// The default separator for `language` when no preference was saved: Comma for the languages
+    /// whose formula syntax uses decimal commas (Spanish and Polish), Dot otherwise.
+    pub fn default_for(language: i18n::Language) -> Self {
+        match language {
+            i18n::Language::Es | i18n::Language::Pl => Self::Comma,
+            _ => Self::Dot,
+        }
+    }
+}
+
 /// Parses a direction keyword into an `egui::ResizeDirection`, or `None` for an unknown one.
 fn parse_resize_direction(value: &str) -> Option<egui::ResizeDirection> {
     match value {
@@ -271,13 +282,7 @@ impl<'de> Deserialize<'de> for UiState {
         D: serde::Deserializer<'de>,
     {
         let raw = Raw::deserialize(deserializer)?;
-        let decimal_separator = match raw.decimal_separator {
-            Some(sep) => sep,
-            None => match raw.language {
-                i18n::Language::Es | i18n::Language::Pl => DecimalSeparator::Comma,
-                _ => DecimalSeparator::Dot,
-            },
-        };
+        let decimal_separator = raw.decimal_separator.unwrap_or_else(|| DecimalSeparator::default_for(raw.language));
         Ok(UiState {
             dark: raw.dark,
             system_theme: raw.system_theme,
@@ -307,6 +312,20 @@ impl UiState {
     /// (Table Design) cannot come back with nothing selected to justify it.
     pub fn at_startup(mut self) -> Self {
         self.ribbon_tab = "Home".into();
+        self
+    }
+
+    /// The state saved by an earlier run, with the interface language resolved to `language`
+    /// (the saved one, or the system/browser language when the save has none). A save without
+    /// `decimalSeparator` predates the preference, so its separator follows the resolved
+    /// language instead of the deserialization-time English default; an explicitly saved
+    /// separator is kept.
+    pub fn at_startup_with_language(mut self, language: i18n::Language, decimal_separator_saved: bool) -> Self {
+        self = self.at_startup();
+        self.language = language;
+        if !decimal_separator_saved {
+            self.decimal_separator = DecimalSeparator::default_for(language);
+        }
         self
     }
 

@@ -22,8 +22,8 @@ pub fn restore(app: &mut SheetApp, ui: Option<&str>, prefs: Option<&str>) {
     {
         // No usable saved language: keep the browser's, as the desktop keeps the system's.
         let language = gridcraft_ui_egui::i18n::saved_language(&json).unwrap_or(app.ui.language);
-        app.ui = state.at_startup();
-        app.ui.language = language;
+        let separator_saved = gridcraft_ui_egui::i18n::saved_decimal_separator(&json);
+        app.ui = state.at_startup_with_language(language, separator_saved);
     }
     if let Some(s) = prefs.filter(readable)
         && let Ok(p) = serde_json::from_str(s)
@@ -146,6 +146,19 @@ mod tests {
         assert_eq!(a.ui.language, Language::De);
         restore(&mut a, Some(r#"{"language":"fr"}"#), None);
         assert_eq!(a.ui.language, Language::Fr);
+    }
+
+    /// A legacy save without `decimalSeparator` follows the browser language resolved at
+    /// startup; an explicitly saved Dot stays Dot.
+    #[test]
+    fn a_legacy_save_defaults_the_separator_from_the_browser_language() {
+        use gridcraft_ui_egui::DecimalSeparator;
+        let mut es = app();
+        es.ui.language = Language::Es;
+        restore(&mut es, Some(r#"{"dark":true}"#), None);
+        assert_eq!(es.ui.decimal_separator, DecimalSeparator::Comma);
+        restore(&mut es, Some(r#"{"language":"es","decimalSeparator":"dot"}"#), None);
+        assert_eq!(es.ui.decimal_separator, DecimalSeparator::Dot);
     }
 
     #[test]
