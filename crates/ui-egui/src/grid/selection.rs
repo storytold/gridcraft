@@ -133,8 +133,54 @@ pub fn outline_sides(cells: Rect, ppp: f32, mirror: Option<f32>) -> [Rect; 4] {
     ]
 }
 
-/// The selection's outline round `cells` as it is painted: the sides of [`outline_sides`], cut to
-/// `clip` (a little beyond it).
+/// The sides of an outline round `cells` (left, top, right and bottom, as [`outline_sides`] gives
+/// them, `None` for one left out), moved into `pane` where their cell edge lies against its edge.
+/// `pane` is where their painter is clipped to, before a right-to-left sheet's painting is
+/// reflected across `mirror`.
+///
+/// A side reaches outward from its gridline, so against the pane's edge (A1 under the column
+/// headers, the first row under frozen rows, the last frozen row) the clip would hide it, or all
+/// but a pixel of it. It is moved in by as much as the clip cuts off and shows whole, on the
+/// cells' side of the edge. A side whose cell edge has been scrolled out of the pane stays where
+/// it is, hidden with the rest of that cell.
+pub(crate) fn sides_in_pane(sides: [Option<Rect>; 4], cells: Rect, ppp: f32, mirror: Option<f32>, pane: Rect) -> [Option<Rect>; 4] {
+    if !cells.is_finite() || !pane.is_finite() {
+        return sides;
+    }
+    let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    // Where the clip cuts: on whole device pixels, once the painting has been reflected.
+    let snap = |at: f32| (at * ppp).round() / ppp;
+    let (left, right) = match mirror {
+        Some(axis) => (axis - snap(axis - pane.left()), axis - snap(axis - pane.right())),
+        None => (snap(pane.left()), snap(pane.right())),
+    };
+    let (top, bottom) = (snap(pane.top()), snap(pane.bottom()));
+    // An edge counts as in the pane when no more than half a pixel of its cell is cut off.
+    let (near, cut) = (0.5 / ppp, 1e-3);
+    let [l, t, r, b] = sides;
+    [
+        l.map(|s| {
+            let moved = cells.left() >= pane.left() - near && s.left() < left - cut;
+            if moved { Rect::from_min_max(pos2(left, s.top()), pos2(left + s.width(), s.bottom())) } else { s }
+        }),
+        t.map(|s| {
+            let moved = cells.top() >= pane.top() - near && s.top() < top - cut;
+            if moved { Rect::from_min_max(pos2(s.left(), top), pos2(s.right(), top + s.height())) } else { s }
+        }),
+        r.map(|s| {
+            let moved = cells.right() <= pane.right() + near && s.right() > right + cut;
+            if moved { Rect::from_min_max(pos2(right - s.width(), s.top()), pos2(right, s.bottom())) } else { s }
+        }),
+        b.map(|s| {
+            let moved = cells.bottom() <= pane.bottom() + near && s.bottom() > bottom + cut;
+            if moved { Rect::from_min_max(pos2(s.left(), bottom - s.height()), pos2(s.right(), bottom)) } else { s }
+        }),
+    ]
+}
+
+/// The selection's outline round `cells` as it is painted in a pane clipped to `clip`: the sides
+/// of [`outline_sides`], moved into the pane where they lie against its edge
+/// ([`sides_in_pane`]), and cut to `clip` (a little beyond it).
 ///
 /// A side that spans a whole column (20 million points tall) loses its precision in the
 /// tessellator and vanishes; sides that stay near the viewport do not. Sides wholly outside
@@ -143,12 +189,9 @@ pub(crate) fn outline_bands(cells: Rect, ppp: f32, mirror: Option<f32>, clip: Re
     if !cells.is_finite() || !clip.is_finite() {
         return Vec::new();
     }
+    let sides = sides_in_pane(outline_sides(cells, ppp, mirror).map(Some), cells, ppp, mirror, clip);
     let clip = clip.expand(OUTLINE_W * 2.0);
-    outline_sides(cells, ppp, mirror)
-        .into_iter()
-        .map(|s| s.intersect(clip))
-        .filter(|s| s.is_finite() && s.width() > 0.0 && s.height() > 0.0)
-        .collect()
+    sides.into_iter().flatten().map(|s| s.intersect(clip)).filter(|s| s.is_finite() && s.width() > 0.0 && s.height() > 0.0).collect()
 }
 
 /// `outline` is where the current area's border is drawn this frame (see `selection_glide`).
@@ -498,6 +541,59 @@ mod outline_band_tests {
         // In view, it is the four sides of `outline_sides`, as they are.
         let cells = Rect::from_min_max(pos2(100.0, 40.0), pos2(180.0, 60.0));
         assert_eq!(outline_bands(cells, 1.5, None, clip), outline_sides(cells, 1.5, None).to_vec());
+    }
+
+    #[test]
+    fn a_side_against_the_panes_edge_is_moved_into_it_and_one_scrolled_out_is_not() {
+        let pane = Rect::from_min_max(pos2(40.0, 20.0), pos2(800.0, 600.0));
+        let whole = |sides: [Option<Rect>; 4]| sides.map(|s| s.unwrap_or(Rect::NOTHING));
+        for ppp in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let on_pixels = |x: f32| (x * ppp - (x * ppp).round()).abs() < 1e-3;
+            // Inside the pane across its width, and as wide as it was. (Along its length it may
+            // still reach out of the pane at a corner, where the clip trims it.)
+            let inside = |now: Rect, was: Rect, side: usize| {
+                let across = if side.is_multiple_of(2) {
+                    now.left() >= pane.left() && now.right() <= pane.right()
+                } else {
+                    now.top() >= pane.top() && now.bottom() <= pane.bottom()
+                };
+                across && (now.size() - was.size()).length() < 1e-3
+            };
+            // A1, under the headers: the left and top sides go inside the pane, whole.
+            let a1 = Rect::from_min_max(pane.min, pos2(104.0, 40.0));
+            let sides = outline_sides(a1, ppp, None);
+            let moved = whole(sides_in_pane(sides.map(Some), a1, ppp, None, pane));
+            for side in 0..2 {
+                assert!(inside(moved[side], sides[side], side), "{ppp}: {:?} moved to {:?}", sides[side], moved[side]);
+            }
+            assert_eq!(moved[2..], sides[2..], "{ppp}: the far sides are inside already");
+            // A cell against the pane's far edges: its right and bottom sides go inside.
+            let corner = Rect::from_min_max(pos2(736.0, 580.0), pane.max);
+            let sides = outline_sides(corner, ppp, None);
+            let moved = whole(sides_in_pane(sides.map(Some), corner, ppp, None, pane));
+            assert_eq!(moved[..2], sides[..2], "{ppp}");
+            for side in 2..4 {
+                assert!(inside(moved[side], sides[side], side), "{ppp}: {:?} moved to {:?}", sides[side], moved[side]);
+            }
+            // Scrolled half out at the top: its top edge has gone, and no side is brought back
+            // for it. A side left out stays out.
+            let half = a1.translate(vec2(0.0, -10.0));
+            let sides = outline_sides(half, ppp, None);
+            assert_eq!(sides_in_pane(sides.map(Some), half, ppp, None, pane)[1], Some(sides[1]), "{ppp}");
+            assert_eq!(sides_in_pane([None; 4], a1, ppp, None, pane), [None; 4]);
+            // Right to left: A1 is painted at the left and reflected to the right. Its left side,
+            // reflected, is inside the reflected pane and on whole pixels.
+            let axis = 900.0;
+            let sides = outline_sides(a1, ppp, Some(axis));
+            let left = whole(sides_in_pane(sides.map(Some), a1, ppp, Some(axis), pane))[0];
+            let (from, to) = (axis - left.right(), axis - left.left());
+            assert!(from >= axis - pane.right() && to <= axis - pane.left() + 0.5 / ppp, "{ppp}: {from}..{to}");
+            assert!(on_pixels(from) && on_pixels(to) && ((to - from) - sides[0].width()).abs() < 1e-3, "{ppp}: {from}..{to}");
+        }
+        // Numbers that make no sense leave the sides as they are.
+        let sides = outline_sides(Rect::from_min_max(pane.min, pos2(104.0, 40.0)), 1.0, None).map(Some);
+        assert_eq!(sides_in_pane(sides, Rect::NAN, 1.0, None, pane), sides);
+        assert_eq!(sides_in_pane(sides, pane, 1.0, None, Rect::NAN), sides);
     }
 
     #[test]
