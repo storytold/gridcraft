@@ -281,6 +281,13 @@ fn services() -> Services {
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
+        pick_text: Some(Box::new(|| {
+            rfd::FileDialog::new()
+                .add_filter(TEXT_TYPES[0].0, TEXT_TYPES[0].1)
+                .add_filter(TEXT_TYPES[1].0, TEXT_TYPES[1].1)
+                .pick_file()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new().add_filter(PICTURE_TYPES.0, PICTURE_TYPES.1).pick_file().and_then(|p| p.to_str().map(str::to_string))
         })),
@@ -312,6 +319,9 @@ const OPEN_TYPES: [(&str, &[&str]); 6] = [
     ("OpenDocument Spreadsheet (data import)", &["ods"]),
     ("CSV", &["csv"]),
 ];
+
+/// Data › Get Data's file types.
+const TEXT_TYPES: [(&str, &[&str]); 2] = [("Text files", &["csv", "tsv", "txt", "json"]), ("CSV", &["csv"])];
 
 /// Insert › Pictures' file types.
 const PICTURE_TYPES: (&str, &[&str]) = ("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]);
@@ -363,6 +373,13 @@ mod sheets {
             PathPick::Open => {
                 let mut dialog = rfd::AsyncFileDialog::new();
                 for (label, exts) in super::OPEN_TYPES {
+                    dialog = dialog.add_filter(label, exts);
+                }
+                Box::pin(dialog.pick_file())
+            }
+            PathPick::Text => {
+                let mut dialog = rfd::AsyncFileDialog::new();
+                for (label, exts) in super::TEXT_TYPES {
                     dialog = dialog.add_filter(label, exts);
                 }
                 Box::pin(dialog.pick_file())

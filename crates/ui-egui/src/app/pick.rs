@@ -17,8 +17,10 @@ pub(crate) enum AfterPick {
     },
     /// `file.exportPdf` with the caller's other params (range, sheets, fitToPage).
     ExportPdf(Json),
-    /// A Backstage export: the command and the extension it writes.
-    Export(&'static str, String),
+    /// A Backstage export: the command, the extension it writes and the caller's other params.
+    Export(&'static str, String, Json),
+    /// `data.getData` with the caller's import options (delimiter, sheet).
+    GetData(Json),
     /// Save a Copy, in this format.
     SaveCopy(String),
 }
@@ -43,6 +45,7 @@ impl SheetApp {
         }
         let path = match &pick {
             PathPick::Open => self.services.pick_open.as_ref().and_then(|p| p()),
+            PathPick::Text => self.services.pick_text.as_ref().and_then(|p| p()),
             PathPick::Save(suggested) => self.services.pick_save.as_ref().and_then(|p| p(suggested)),
         };
         Some(self.after_pick(then, path))
@@ -122,16 +125,10 @@ impl SheetApp {
                 self.save_then(super::SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, after, &ctx);
                 true
             }
-            AfterPick::ExportPdf(mut params) => {
+            AfterPick::ExportPdf(params) => {
                 // The picker may suggest a workbook extension; the export writes a PDF.
                 let path = std::path::Path::new(&path).with_extension("pdf").to_string_lossy().into_owned();
-                match &mut params {
-                    Json::Object(map) => {
-                        map.insert("path".into(), Json::String(path));
-                    }
-                    other => *other = json!({"path": path}),
-                }
-                match self.run("file.exportPdf", params) {
+                match self.run("file.exportPdf", with_path(params, path)) {
                     Ok(_) => true,
                     Err(e) => {
                         self.alert(e);
@@ -139,16 +136,20 @@ impl SheetApp {
                     }
                 }
             }
-            AfterPick::Export(id, fmt) => {
+            AfterPick::Export(id, fmt, params) => {
                 // The picker may suggest a workbook extension; the export writes the chosen format.
                 let path = std::path::Path::new(&path).with_extension(&fmt).to_string_lossy().into_owned();
-                match self.run(id, json!({"path": path})) {
+                match self.run(id, with_path(params, path)) {
                     Ok(_) => true,
                     Err(e) => {
                         self.message = Some(("GridCraft".into(), clean_error(&e)));
                         false
                     }
                 }
+            }
+            AfterPick::GetData(params) => {
+                self.run_or_alert("data.getData", with_path(params, path));
+                true
             }
             AfterPick::SaveCopy(fmt) => {
                 let id = match fmt.as_str() {
@@ -166,5 +167,16 @@ impl SheetApp {
     fn save_to(&mut self, path: String) {
         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
         self.run_or_alert("file.save", json!({"path": path}));
+    }
+}
+
+/// `params` with the picked `path` added.
+fn with_path(mut params: Json, path: String) -> Json {
+    match params.as_object_mut() {
+        Some(map) => {
+            map.insert("path".into(), Json::String(path));
+            params
+        }
+        None => json!({"path": path}),
     }
 }

@@ -265,8 +265,13 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
-            "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
-            "ui.printSubmit" => self.submit_print(p.clone()),
+            "ui.printSettings" => printing::settings(&mut self.printing, &mut self.print_pages, p, self.services.printers.as_ref()),
+            "ui.printSubmit" => {
+                // The Print view's page range applies unless the call names its own.
+                let mut params = p.clone();
+                self.print_pages.apply(&mut params);
+                self.submit_print(params)
+            }
             "ui.ribbonTab" => {
                 self.ui.ribbon_tab = p.get("tab").and_then(Json::as_str).unwrap_or("Home").to_string();
                 Ok(Json::Null)
@@ -516,6 +521,18 @@ impl SheetApp {
                     start();
                 } else {
                     self.pick_path(crate::PathPick::Open, super::AfterPick::Open);
+                }
+            }
+            // Data › Get Data: pick a text file and import it into a new sheet of the open workbook
+            // (`file.open` would replace the workbook). Without a native picker, fall back to Open.
+            "getData" => {
+                if self.services.pick_text.is_some() {
+                    if !self.commit_edit(0, 0, false, false) {
+                        return;
+                    }
+                    self.pick_path(crate::PathPick::Text, super::AfterPick::GetData(params));
+                } else {
+                    self.open_dialog("open", json!({}));
                 }
             }
             "saveAs" => {
