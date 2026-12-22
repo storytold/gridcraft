@@ -297,9 +297,27 @@ pub(crate) fn bold_face_is_synthetic() -> bool {
     face(Script::Arabic, true).ok().flatten().is_some_and(|face| face.synthetic_bold)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_FONT_DIRS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `draw` with `dirs` as the only place this thread finds shaped faces.
+#[cfg(test)]
+pub(crate) fn with_font_dirs<T>(dirs: &[PathBuf], draw: impl FnOnce() -> T) -> T {
+    TEST_FONT_DIRS.set(Some(dirs.to_vec()));
+    let drawn = draw();
+    TEST_FONT_DIRS.set(None);
+    drawn
+}
+
 /// The face for a script and weight, or `None` when none is bundled or installed. The search
 /// runs once per script and weight, so measuring text never rescans the font directories.
 fn face(script: Script, is_bold: bool) -> Result<Option<&'static Face>, Error> {
+    #[cfg(test)]
+    if let Some(dirs) = TEST_FONT_DIRS.with_borrow(Clone::clone) {
+        return find_face(script, &[], &dirs, is_bold).map(|face| face.map(|face| &*Box::leak(Box::new(face))));
+    }
     static FACES: [OnceLock<Result<Option<Face>, Error>>; 6] = [const { OnceLock::new() }; 6];
     let cache = &FACES[script as usize * 2 + usize::from(is_bold)];
     cache.get_or_init(|| find_face(script, script.bundled(), &system_font_dirs(), is_bold)).as_ref().map(Option::as_ref).map_err(Error::clone)
@@ -443,12 +461,11 @@ fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
 /// Whether an OS/2 table of `version` with this `fsType` allows embedding a subset of the face's
 /// outlines, which is what the Type3 fonts here are. Restricted-licence faces can't be embedded at
 /// all; faces marked "no subsetting" or "bitmap embedding only" can't be embedded as outline
-/// subsets. The OpenType specification defines those two flags from version 2 and has readers ignore
-/// them before that; this writer refuses such a face on any version, because the flags state what
-/// the font's maker wants and another face or a warning can take its place. From version 3 the
-/// usage permission (bits 0–3) must be exactly one value, and any other combination is refused; in
-/// versions 0–2 several may be set and the least restrictive applies, as the specification says.
-/// Bit 0 is reserved and grants nothing.
+/// subsets. The OpenType specification gives those two bits a meaning only from version 2. Refusing
+/// them in versions 0 and 1 too is GridCraft's export policy, a conservative choice: there the bits
+/// say nothing about what the font permits. From version 3 the usage permission (bits 0–3) must be
+/// exactly one value, and any other combination is refused; in versions 0–2 several may be set and
+/// the least restrictive applies, as the specification says. Bit 0 is reserved and grants nothing.
 fn outline_subset_allowed(version: u16, fs_type: u16) -> bool {
     const RESTRICTED: u16 = 0x0002;
     const PREVIEW_AND_PRINT: u16 = 0x0004;
@@ -1093,7 +1110,7 @@ mod tests {
         ] {
             assert_eq!(super::outline_subset_allowed(1, fs_type), allowed, "version 1, {fs_type:#06x}: {what}");
         }
-        // The subsetting and bitmap flags refuse a face on every version, older tables included.
+        // GridCraft's export policy refuses bits 8 and 9 on every version, older tables included.
         for version in 0..=5 {
             for fs_type in [0x0100, 0x0108, 0x0200, 0x0204] {
                 assert!(!super::outline_subset_allowed(version, fs_type), "version {version}, {fs_type:#06x}");

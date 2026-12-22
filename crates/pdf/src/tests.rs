@@ -1497,6 +1497,86 @@ fn a_character_the_indic_face_lacks_is_reported_missing() {
     check_xref(&doc.finish().unwrap()).unwrap();
 }
 
+/// A TrueType font that draws every Gujarati code point as one square, with an OS/2 table of
+/// version 1 and the given `fsType`.
+fn legacy_gujarati_font(fs_type: u16) -> Vec<u8> {
+    fn put(table: &mut [u8], at: usize, value: u16) {
+        table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    let mut os2 = vec![0; 86];
+    put(&mut os2, 0, 1);
+    put(&mut os2, 8, fs_type);
+    let mut head = vec![0; 54];
+    put(&mut head, 0, 1);
+    head[12..16].copy_from_slice(&0x5f0f_3cf5_u32.to_be_bytes());
+    put(&mut head, 18, 1000); // unitsPerEm
+    put(&mut head, 50, 1); // long loca offsets
+    let mut hhea = vec![0; 36];
+    put(&mut hhea, 0, 1);
+    put(&mut hhea, 4, 800);
+    put(&mut hhea, 34, 2); // horizontal metrics
+    let mut maxp = vec![0; 32];
+    put(&mut maxp, 0, 1);
+    put(&mut maxp, 4, 2); // .notdef and the square
+    let words = |words: &[i16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
+    let hmtx = words(&[500, 0, 500, 0]);
+    // One contour of four on-curve points: header, last point, no instructions, flags, x and y steps.
+    let mut glyf = words(&[1, 0, 0, 400, 400, 3, 0]);
+    glyf.extend([1; 4]);
+    glyf.extend(words(&[0, 400, 0, -400, 0, 0, 400, 0, 0]));
+    let loca: Vec<u8> = [0, 0, glyf.len() as u32].iter().flat_map(|at| at.to_be_bytes()).collect();
+    // A format 12 character map with one group per code point, each mapped to the square.
+    let mut cmap = words(&[0, 1, 3, 10, 0, 12, 12, 0]);
+    let block = 0x0a80..=0x0aff_u32;
+    let groups = block.clone().count() as u32;
+    cmap.extend([16 + 12 * groups, 0, groups].iter().flat_map(|value| value.to_be_bytes()));
+    cmap.extend(block.flat_map(|ch| [ch, ch, 1]).flat_map(u32::to_be_bytes));
+
+    let tables: [(&[u8; 4], Vec<u8>); 8] =
+        [(b"OS/2", os2), (b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+    let mut font = words(&[1, 0, 8, 128, 3, 0]);
+    let mut at = font.len() + 16 * tables.len();
+    let mut body = Vec::new();
+    for (tag, table) in tables {
+        font.extend(tag);
+        font.extend([0, at as u32, table.len() as u32].iter().flat_map(|value| value.to_be_bytes()));
+        body.extend(&table);
+        body.resize(body.len().next_multiple_of(4), 0);
+        at = 12 + 16 * 8 + body.len();
+    }
+    font.extend(body);
+    font
+}
+
+#[test]
+fn a_refused_legacy_face_gives_way_to_another_or_is_reported_missing() {
+    let root = std::env::temp_dir().join(format!("gridcraft-legacy-fonts-{}", std::process::id()));
+    let install = |dir: &str, fs_type| {
+        let dir = root.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("NotoSansGujarati-Regular.ttf"), legacy_gujarati_font(fs_type)).unwrap();
+        dir
+    };
+    // The same font, apart from the flags GridCraft refuses on any OS/2 version.
+    let refused = [install("no-subsetting", 0x0100), install("bitmap-only", 0x0200)];
+    let eligible = install("installable", 0x0000);
+    let export = |dirs: &[std::path::PathBuf]| {
+        arabic::with_font_dirs(dirs, || {
+            let mut doc = PdfDoc::new();
+            doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], "ગુજરાતી");
+            let missing = doc.missing_indic_font();
+            let pdf = doc.finish().unwrap();
+            check_xref(&pdf).unwrap();
+            (missing, find(&pdf, b"/Subtype /Type3").is_some())
+        })
+    };
+    for refused in refused {
+        assert_eq!(export(std::slice::from_ref(&refused)), (true, false), "{}: alone, reported missing and not embedded", refused.display());
+        assert_eq!(export(&[refused.clone(), eligible.clone()]), (false, true), "{}: the next face is embedded instead", refused.display());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_danda_with_no_indian_letters_still_uses_an_indian_script_face() {
     if !arabic::shaped(Font::Helvetica, "हिन्दी") || arabic::glyph_id(arabic::Script::Devanagari, Font::Helvetica, '।').is_none() {
