@@ -241,7 +241,15 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 if filter {
                     let _ = write!(out, " filter=\"url(#{fx_id})\"");
                 }
-                let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", *color), esc(text));
+                // The soft-edge mask already contains the text alpha; use the square root for
+                // the source fill so the composite yields the requested opacity once.
+                let fill_opacity_color = if color[3] != 255 && format.effects.soft_edge.is_some() {
+                    let a = ((f32::from(color[3]).sqrt() * 255.0).round() as u8).max(1);
+                    [color[0], color[1], color[2], a]
+                } else {
+                    *color
+                };
+                let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", fill_opacity_color), esc(text));
                 if let Some(reflection) = reflection {
                     write_reflection(&mut out, &text_id, key, index, *y + dy, *size, reflection);
                 }

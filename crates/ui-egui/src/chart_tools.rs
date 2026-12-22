@@ -87,7 +87,7 @@ fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut Cha
     }
     // A point-level explicit "No Effects" is a complete choice; clear any inherited local
     // effects that would mask it, while an unrelated chart-wide edit still only clears fields.
-    if old.effects_explicit != new.effects_explicit && new.effects_explicit {
+    if old.effects_explicit != new.effects_explicit && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
     } else if !local.effects_explicit {
@@ -137,7 +137,7 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
         local.caps = None;
     }
     // A point-level explicit "No Effects" wins over an inherited local effect list.
-    if old.effects_explicit != new.effects_explicit && new.effects_explicit {
+    if old.effects_explicit != new.effects_explicit && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
     } else if !local.effects_explicit {
