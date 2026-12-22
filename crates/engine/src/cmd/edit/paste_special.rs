@@ -436,7 +436,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             None => {}
                         }
                     }
-                    if what != What::Comments {
+                    // An empty cell that stays as it is needs no record.
+                    if what != What::Comments && (new.has_content() || new.style != old.style || sh.cell(dest).is_some()) {
                         sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {

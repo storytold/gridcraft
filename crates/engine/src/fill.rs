@@ -317,7 +317,9 @@ pub fn fill_except(
             if let Some(picture) = sh.cell_pictures.get(&sc) {
                 pictures.push((*t, picture.clone()));
             }
-            writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
+            // Filled without formats, an empty cell that stays empty needs no record.
+            let untouched = mode == FillMode::ValuesOnly && !cell.has_content() && sh.cell(*t).is_none();
+            writes.push((*t, if untouched || cell.is_blank() { None } else { Some(cell) }));
         }
     }
     let sh = cx.sheet_mut(sheet)?;

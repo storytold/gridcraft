@@ -1487,5 +1487,16 @@ fn values_pasted_into_a_formatted_column_or_row_take_its_format() -> Result<()> 
             );
         }
     }
+    // An empty cell that stays empty shows that format by itself. A record of it at the end of the
+    // sheet would keep rows from being inserted.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.bold", json!({"range": "D:D"}))?;
+    s.execute("home.italic", json!({"range": "C8"}))?;
+    s.execute("edit.copy", json!({"range": "C8"}))?;
+    s.execute("edit.pasteSpecial", json!({"at": "D1048576", "what": "values"}))?;
+    s.execute("edit.autoFill", json!({"source": "D1048574", "target": "D1048574:D1048576", "mode": "values"}))?;
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 1);
+    s.execute("home.insertRows", json!({"rows": "2:2"}))?;
     Ok(())
 }
