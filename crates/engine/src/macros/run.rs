@@ -1159,7 +1159,8 @@ impl Saved {
 /// Shows the sheet the run started from again. A rollback leaves the active sheet alone, and an
 /// answer to the run's question must find the start the question was about.
 fn show_start_sheet(s: &Session, p: &Prepared) {
-    if let Some(d) = s.docs.iter().find(|d| d.uid == p.doc) {
+    // Setting the sheet also deselects an imported chart, so leave it when nothing moved.
+    if let Some(d) = s.docs.iter().find(|d| d.uid == p.doc && d.wb.active_sheet() != p.sheet) {
         d.wb.set_active_sheet(p.sheet);
     }
 }
@@ -1491,11 +1492,13 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
             let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
                 return Err(EngineError::NoDocument);
             };
-            let pending = s.macro_confirmations.get(&key).filter(|q| q.matches(&current, &b.prepared)).map(|q| q.id);
-            if pending.is_some() && pending == b.confirm_id {
+            let pending = s.macro_confirmations.get(&key);
+            let named = pending.filter(|q| Some(q.id) == b.confirm_id);
+            if named.is_some_and(|q| q.matches(&current, &b.prepared)) {
                 s.macro_confirmations.remove(&key);
             } else {
-                if pending.is_none() {
+                // The current question may be about other inputs than this reply's.
+                if named.is_some() || !pending.is_some_and(|q| q.is_current(&current)) {
                     let question = s.next_overwrite_question(&current, &b.prepared);
                     s.macro_confirmations.insert(key, question);
                 }
