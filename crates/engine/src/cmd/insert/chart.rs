@@ -283,6 +283,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
             width: f64_param(p, "width").unwrap_or(480.0) as f32,
             height: f64_param(p, "height").unwrap_or(288.0) as f32,
             mode: anchor_mode_param(p).unwrap_or_default(),
+            ..Default::default()
         },
         title,
         series,
