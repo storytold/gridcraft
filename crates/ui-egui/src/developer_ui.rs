@@ -811,6 +811,7 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                         Ok(_) => {
                             e.insert_module(name, source);
                             e.new_module.clear();
+                            e.error = None;
                         }
                         Err(err) => e.error = Some(err),
                     }

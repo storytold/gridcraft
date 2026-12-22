@@ -119,7 +119,20 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
             .iter()
             .position(|m| matches!(&m.pushed.incoming, Incoming::Message(msg) if msg.get("method").and_then(Json::as_str) != Some("collab/leave")))
         else {
-            log::warn!("plugin {plugin}: the push queue holds only close notifications; the new message was dropped");
+            // A lifecycle transition (the process exited) is never dropped: it is what marks
+            // the transport's rooms offline. Payloads are rejected so the queue stays bounded.
+            if !matches!(incoming, Incoming::Message(_)) {
+                q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
+                q.bytes = q.bytes.saturating_add(bytes);
+            } else {
+                log::warn!("plugin {plugin}: the push queue holds only close notifications; the new message was dropped");
+            }
+            // Report updates already evicted before this admission decision.
+            for (plugin, generation) in overflowed {
+                q.items
+                    .retain(|m| !(matches!(m.pushed.incoming, Incoming::Overflow) && m.pushed.plugin == plugin && m.pushed.generation == generation));
+                q.items.push_back(Queued { pushed: Pushed { plugin, incoming: Incoming::Overflow, generation }, bytes: 0 });
+            }
             return;
         };
         let Some(old) = q.items.remove(i) else { break };

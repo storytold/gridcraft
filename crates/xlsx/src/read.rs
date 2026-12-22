@@ -415,7 +415,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
         if !seen_targets.insert(r.target.clone()) {
             continue;
         }
-        match cx.pkg.read_optional_limited(&r.target, OPTIONAL_PART_MAX) {
+        match cx.pkg.read_optional_limited(&r.target, RIBBON_PART_MAX) {
             Ok(Some(data)) => parts.push((r.target.clone(), data)),
             Ok(None) => {}
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
@@ -429,7 +429,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     }
     if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {
         if let Some(meta) = root_rels.iter().find(|r| r.kind == crate::RIBBON_REL && !r.external) {
-            match cx.pkg.read(&meta.target) {
+            match cx.pkg.read_optional_limited(&meta.target, RIBBON_PART_MAX) {
                 Ok(Some(bytes)) => {
                     crate::custom_ui::apply_plugins(&bytes, &mut ribbon);
                     ids.push(meta.id.clone());
@@ -450,13 +450,15 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
 
 /// Ribbon and chat are optional metadata: a damaged or oversized part must not poison the
 /// package's shared inflation budget for later required parts.
-const OPTIONAL_PART_MAX: u64 = crate::package::MAX_PART;
+const RIBBON_PART_MAX: u64 = 16 * 1024 * 1024;
+/// Chat is workbook content the writer can produce at any size; ribbon is small metadata.
+const CHAT_PART_MAX: u64 = crate::package::MAX_PART;
 
 /// The document chat (`/craft/chat.json`, craft-collab `docs/chat.md`). A damaged part is
 /// skipped with a warning; it never stops the file from opening.
 fn read_chat(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook) -> Result<(), IoError> {
     let Some(r) = root_rels.iter().find(|r| r.kind == crate::CHAT_REL && !r.external) else { return Ok(()) };
-    let bytes = match cx.pkg.read_optional_limited(&r.target, OPTIONAL_PART_MAX) {
+    let bytes = match cx.pkg.read_optional_limited(&r.target, CHAT_PART_MAX) {
         Ok(Some(b)) => b,
         Ok(None) => {
             cx.warn("the document chat's part is missing; the workbook opened without it");
