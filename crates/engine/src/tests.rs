@@ -3829,9 +3829,10 @@ fn autosum_over_whole_columns_totals_them_below_the_data() {
     s.execute("cell.set", json!({"cell": "E10", "input": "note"})).unwrap();
     s.execute("home.bold", json!({"range": "B8", "on": true})).unwrap();
     let held = |s: &Session| s.doc().unwrap().wb.active().unwrap().cells.iter().filter(|(_, x)| x.has_content()).count();
-    for (range, count) in [("C:C", 7), ("B:B", 8)] {
+    let before = s.doc().unwrap().undo.len();
+    for (range, count, steps) in [("C:C", 7, 0), ("B:B", 8, 1)] {
         s.execute("formulas.autoSum", json!({"range": range})).unwrap();
-        assert_eq!(held(&s), count, "{range}");
+        assert_eq!((held(&s), s.doc().unwrap().undo.len() - before), (count, steps), "{range}");
     }
     assert_eq!(formula_at(&s, "B4").as_deref(), Some("SUM(B1:B3)"));
 }

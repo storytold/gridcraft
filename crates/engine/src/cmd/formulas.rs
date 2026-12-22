@@ -217,7 +217,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
         None => d.selection.current(),
     };
     if !sel.is_single() {
-        let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
+        // Without totals there is nothing to undo either.
+        let Some(writes) = selection_totals(sh, sel, &func)?.filter(|w| !w.is_empty()) else { return ok() };
         let sheet = d.wb.active_sheet();
         edit(s, |cx| {
             // The totals are entered as typed formulas are (one cell goes through `cell.set`).
