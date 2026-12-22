@@ -1565,7 +1565,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         && let Some(column) = model.column_index(index, &sort.column)
     {
         let key_of = |row: usize| -> Option<ScalarKey> {
-            let key = rows.get(row)?.get(column).map(ScalarKey::from);
+            let key = rows.get(row).map(|cells| ScalarKey::from(cells.get(column).unwrap_or(&Scalar::Blank)));
             match &related {
                 Some(Some(map)) => key.filter(eligible_relationship_key).map(|key| relationship_key_of(&key)).and_then(|key| map.get(&key).cloned()),
                 _ => key,

@@ -465,6 +465,11 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable uses {}[{}] on more than one axis", f.table, f.column)));
         }
     }
+    for m in &spec.measures {
+        if !m.table.is_empty() && !spec.tables.iter().any(|t| t.name == m.table) {
+            return Err(IoError::Format(format!("the model PivotTable measure \"{}\" is homed on unknown table {}", m.name, m.table)));
+        }
+    }
     for v in &spec.values {
         if !spec.measures.iter().any(|m| m.name == v.measure) {
             return Err(IoError::Format(format!("the model PivotTable value \"{}\" is not a declared measure", v.measure)));
@@ -1619,7 +1624,7 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
         return;
     };
     let tags = |xml: &str, name: &str| -> Vec<String> {
-        let needle = format!("<x15:{name}");
+        let needle = format!("<x15:{name} ");
         let mut out = Vec::new();
         let mut rest = xml;
         while let Some(at) = rest.find(&needle) {

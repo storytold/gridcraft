@@ -519,7 +519,8 @@ fn float_ratio(number: f64) -> Option<(i128, i128)> {
         if shift > 100 {
             return None;
         }
-        let numerator = i128::from(mantissa).checked_shl(shift as u32)?;
+        let factor = 1i128.checked_shl(shift as u32)?;
+        let numerator = i128::from(mantissa).checked_mul(factor)?;
         Some((signed(numerator), 1))
     } else {
         if -shift > 100 {
