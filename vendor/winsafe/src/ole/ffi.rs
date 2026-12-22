@@ -1,0 +1,32 @@
+use crate::kernel::ffi_types::*;
+use crate::macros::*;
+
+extern_sys! { "ole32";
+	CLSIDFromProgID(PCSTR, PVOID) -> HRES
+	CLSIDFromProgIDEx(PCSTR, PVOID) -> HRES
+	CLSIDFromString(PCSTR, PVOID) -> HRES
+	CoCreateGuid(PVOID) -> HRES
+	CoCreateInstance(PCVOID, COMPTR, u32, PCVOID, *mut COMPTR) -> HRES
+	CoInitializeEx(PVOID, u32) -> HRES
+	CoLockObjectExternal(COMPTR, BOOL, BOOL) -> HRES
+	CoTaskMemAlloc(usize) -> PVOID
+	CoTaskMemFree(PVOID)
+	CoTaskMemRealloc(PVOID, usize) -> PVOID
+	CoUninitialize()
+	CreateBindCtx(u32, *mut COMPTR) -> HRES
+	CreateClassMoniker(PCVOID, *mut COMPTR) -> HRES
+	CreateFileMoniker(PCSTR, *mut COMPTR) -> HRES
+	CreateItemMoniker(PCSTR, PCSTR, *mut COMPTR) -> HRES
+	CreateObjrefMoniker(COMPTR, *mut COMPTR) -> HRES
+	CreatePointerMoniker(COMPTR, *mut COMPTR) -> HRES
+	OleInitialize(PVOID) -> HRES
+	OleUninitialize()
+	RegisterDragDrop(HANDLE, COMPTR) -> HRES
+	ReleaseStgMedium(PVOID)
+	RevokeDragDrop(HANDLE) -> HRES
+	StringFromCLSID(PCVOID, *mut PSTR) -> HRES
+}
+
+extern_sys! { "ole32";
+ GetClassFile(PCSTR, PVOID) -> HRES
+}

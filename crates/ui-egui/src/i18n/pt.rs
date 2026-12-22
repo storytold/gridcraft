@@ -4,6 +4,184 @@
 /// Returns the Portuguese translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Saved editor session available" => "Sessão salva do editor disponível",
+        "Recover editor session" => "Recuperar sessão do editor",
+        "Discard recovery" => "Descartar recuperação",
+        "Parameter help" => "Dicas de parâmetros",
+        "Active parameter" => "Parâmetro ativo",
+        "Draft declaration" => "Declaração no rascunho",
+        "Saved project signature" => "Assinatura salva do projeto",
+        "VBA / GridCraft subset" => "Subconjunto VBA / GridCraft",
+        "Ctrl+Shift+Space · Escape closes" => "Ctrl+Shift+Espaço · Esc fecha",
+        "Ctrl+Space suggestions · Ctrl+Shift+Space parameters · F2 browser" => {
+            "Ctrl+Espaço sugestões · Ctrl+Shift+Espaço parâmetros · F2 navegador"
+        }
+        "Object Browser" => "Navegador de objetos",
+        "Search project symbols" => "Pesquisar símbolos do projeto",
+        "Parsed project symbols. External COM type libraries are not loaded." => {
+            "Símbolos analisados do projeto. Bibliotecas de tipos COM externas não são carregadas."
+        }
+        "Symbol limit reached" => "Limite de símbolos atingido",
+        "No matching project symbols. Save and refresh the project." => "Nenhum símbolo correspondente. Salve e atualize o projeto.",
+        "Go to definition" => "Ir para definição",
+        "Complete code" => "Completar código",
+        "Ctrl+Space suggestions · F2 Object Browser" => "Ctrl+Espaço sugestões · F2 navegador de objetos",
+        "Saved declarations and VBA suggestions" => "Declarações salvas e sugestões VBA",
+        "No matching suggestions" => "Nenhuma sugestão correspondente",
+        "Inspection depth" => "Profundidade de inspeção",
+        "Cyclic reference" => "Referência cíclica",
+        "Inspection limit reached; watch an indexed element to inspect more." => {
+            "Limite de inspeção atingido; observe um elemento pelo índice para ver mais."
+        }
+        "Increase inspection depth to read stored children." => "Aumente a profundidade de inspeção para ler os campos armazenados.",
+        "Never" => "Nunca",
+        "Pause execution" => "Pausar execução",
+        "Set Next Statement" => "Definir próxima instrução",
+        "Break on errors" => "Interromper em erros",
+        "Unhandled errors" => "Erros não tratados",
+        "All runtime errors" => "Todos os erros de execução",
+        "Retry failed statement" => "Tentar novamente a instrução",
+        "Continue delivers the error to VBA; Retry executes the failed statement again." => {
+            "Continuar entrega o erro ao VBA; Tentar novamente reexecuta a instrução que falhou."
+        }
+        "Watches" => "Observações",
+        "Immediate" => "Imediata",
+        "Breakpoints" => "Pontos de interrupção",
+        "Watch expression" => "Expressão observada",
+        "Add watch" => "Adicionar observação",
+        "Immediate command" => "Comando imediato",
+        "Execute command" => "Executar comando",
+        "Condition" => "Condição",
+        "Hit count" => "Contagem de passagens",
+        "Apply debug settings" => "Aplicar ajustes de depuração",
+        "Use F9 or the source gutter to add a breakpoint." => "Use F9 ou a margem do código para adicionar um ponto de interrupção.",
+        "Watches read stored values without calling VBA properties or external objects." => {
+            "As observações leem valores armazenados sem chamar propriedades VBA ou objetos externos."
+        }
+        "Pause a macro to query (? expression), assign a value or call a procedure in the selected frame." => {
+            "Pause uma macro para consultar (? expressão), atribuir um valor ou chamar uma rotina no quadro selecionado."
+        }
+        "Import forms" => "Importar formulários",
+        "Binary designer editing and other FRX resource formats remain unsupported." => {
+            "A edição do designer binário e outros formatos de recursos FRX ainda não são suportados."
+        }
+        "Import UserForm files" => "Importar arquivos UserForm",
+        "FRM path" => "Caminho do FRM",
+        "FRX path" => "Caminho do FRX",
+        "Import files" => "Importar arquivos",
+        "Enter explicit paths. FRX is optional for text forms. Importing does not enable macros." => {
+            "Informe os caminhos. FRX é opcional para formulários em texto. Importar não habilita macros."
+        }
+        "Binary data file" => "Arquivo de dados binários",
+        "Authorized file path" => "Caminho do arquivo autorizado",
+        "File writes are outside worksheet Undo. Only this file is authorized." => {
+            "Gravações em arquivo ficam fora do Desfazer da planilha. A permissão vale só para este arquivo."
+        }
+        "Authorize file" => "Autorizar arquivo",
+        "Revoke file" => "Revogar arquivo",
+        "Debug" => "Depurar",
+        "Step into" => "Entrar na rotina",
+        "Step over" => "Avançar sem entrar",
+        "Step out" => "Sair da rotina",
+        "Run to cursor" => "Executar até o cursor",
+        "Clear breakpoints" => "Limpar pontos de interrupção",
+        "Paused before statement" => "Pausado antes da instrução",
+        "Call stack" => "Pilha de chamadas",
+        "Locals" => "Variáveis locais",
+        "Module variables" => "Variáveis do módulo ativo",
+        "Inspector limit reached" => "Limite de inspeção atingido",
+        "Procedure" => "Procedimento",
+        "Go to procedure" => "Ir para procedimento",
+        "Toggle breakpoint at line" => "Alternar ponto de interrupção na linha",
+        "F5 continue · F8 step · Shift+F8 step over · F9 breakpoint" => "F5 continuar · F8 entrar · Shift+F8 avançar · F9 interrupção",
+        "Text UserForms have a visual designer. The debugger supports breakpoints, stepping and live variable previews. Binary designer editing remains incomplete." => {
+            "UserForms de texto têm designer visual. O depurador oferece pontos de interrupção, execução passo a passo e inspeção de variáveis. A edição do designer binário ainda está incompleta."
+        }
+        "Save active form" => "Salvar formulário ativo",
+        "Form designer" => "Designer de formulários",
+        "New UserForm" => "Novo UserForm",
+        "Design" => "Design",
+        "Design properties" => "Propriedades do controle",
+        "Select a form" => "Selecionar formulário",
+        "Selected design control" => "Controle selecionado no designer",
+        "Save form design" => "Salvar formulário",
+        "Undo design" => "Desfazer design",
+        "Redo design" => "Refazer design",
+        "Remove control" => "Remover controle",
+        "Discard design changes" => "Descartar alterações do formulário",
+        "Close designer" => "Fechar designer",
+        "Discard unsaved form design?" => "Descartar o formulário não salvo?",
+        "Discard design" => "Descartar formulário",
+        "Toolbox" => "Caixa de ferramentas",
+        "Drag to move. Drag a handle to resize. Snap: 4 pt." => "Arraste para mover. Use as alças para redimensionar. Grade: 4 pt.",
+        "Names stay fixed to preserve existing VBA event handlers." => "Os nomes são fixos para preservar os eventos VBA existentes.",
+        "Saving a design resets stopped VBA variables and unloads forms. Save the XLSM to persist it." => {
+            "Salvar o design reinicia as variáveis VBA e descarrega os formulários. Salve o XLSM para manter as alterações."
+        }
+        "Create a UserForm or open a text form with Design in Project Explorer." => {
+            "Crie um UserForm ou clique em Design em um formulário de texto no Explorador de Projetos."
+        }
+        "Select a UserForm in Project Explorer. Text forms can be edited on the Form designer page." => {
+            "Selecione um UserForm no Explorador de Projetos. Formulários de texto podem ser editados na página Designer de formulários."
+        }
+        "Fill workspace" => "Maximizar editor",
+        "Restore editor window" => "Restaurar janela do editor",
+        "Close editor" => "Fechar editor",
+        "Back to sheet" => "Voltar à planilha",
+        "Show code" => "Mostrar código",
+        "Show form preview" => "Mostrar prévia do formulário",
+        "Run" => "Executar",
+        "Tools" => "Ferramentas",
+        "Window" => "Janela",
+        "Help" => "Ajuda",
+        "Module" => "Módulo",
+        "Project" => "Projeto",
+        "Saved" => "Salvo",
+        "Conflict" => "Conflito",
+        "Lines" => "Linhas",
+        "List macros" => "Listar macros",
+        "Save or discard source edits before running a macro." => "Salve ou descarte as edições antes de executar uma macro.",
+        "VBA Editor" => "Editor VBA",
+        "Project Explorer" => "Explorador de Projetos",
+        "Save module" => "Salvar módulo",
+        "Refresh project" => "Atualizar projeto",
+        "New module" => "Novo módulo",
+        "Class module" => "Módulo de classe",
+        "Class modules" => "Módulos de classe",
+        "Workbook objects" => "Objetos da pasta de trabalho",
+        "Forms" => "Formulários",
+        "Modules" => "Módulos",
+        "Output" => "Saída",
+        "Permissions" => "Permissões",
+        "Form preview" => "Prévia do formulário",
+        "Code" => "Código",
+        "Copy source" => "Copiar código",
+        "Activate project" => "Ativar projeto",
+        "Read-only inspection" => "Inspeção somente leitura",
+        "Commands and execution results" => "Comandos e resultados de execução",
+        "Ready. Open a module, save and run a macro." => "Pronto. Abra um módulo, salve e execute uma macro.",
+        "Import text UserForm" => "Importar UserForm de texto",
+        "UserForm source" => "Código do UserForm",
+        "Import UserForm" => "Importar UserForm",
+        "VBA source" => "Código VBA",
+        "Enable Content" => "Habilitar Conteúdo",
+        "Disable macros" => "Desabilitar macros",
+        "Discard unsaved changes to" => "Descartar alterações não salvas em",
+        "Discard and close" => "Descartar e fechar",
+        "Keep editing" => "Continuar editando",
+        "Reload saved source" => "Recarregar código salvo",
+        "Discard draft and reload" => "Descartar rascunho e recarregar",
+        "Open a module from Project Explorer." => "Abra um módulo no Explorador de Projetos.",
+        "Read-only form preview. Select a control to inspect its properties." => {
+            "Prévia somente leitura. Selecione um controle para inspecionar suas propriedades."
+        }
+        "Select an imported UserForm in Project Explorer. The visual designer is not implemented yet." => {
+            "Selecione um UserForm importado no Explorador de Projetos. O designer visual ainda não foi implementado."
+        }
+        "Editor capabilities" => "Recursos do editor",
+        "Paste the text form definition and its VBA code." => "Cole a definição textual do formulário e seu código VBA.",
+        "Run macro" => "Executar macro",
+        "Form import diagnostics" => "Diagnóstico de importação de formulários",
         "Linear Trend" => "Tendência Linear",
         "Growth Trend" => "Tendência de Crescimento",
         "Diagram" => "Diagrama",

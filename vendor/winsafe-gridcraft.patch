@@ -1,0 +1,180 @@
+diff --git a/src/ole/ffi.rs b/src/ole/ffi.rs
+--- a/src/ole/ffi.rs
++++ b/src/ole/ffi.rs
+@@ -26,3 +26,7 @@
+ 	RevokeDragDrop(HANDLE) -> HRES
+ 	StringFromCLSID(PCVOID, *mut PSTR) -> HRES
+ }
++
++extern_sys! { "ole32";
++ GetClassFile(PCSTR, PVOID) -> HRES
++}
+diff --git a/src/ole/funcs.rs b/src/ole/funcs.rs
+--- a/src/ole/funcs.rs
++++ b/src/ole/funcs.rs
+@@ -349,3 +349,12 @@
+ 		.to_hrresult()
+ 		.map(|_| htaskmem_ptr_to_str(pstr))
+ }
++
++/// Obtains a file's COM class before binding/activating it.
++/// https://learn.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-getclassfile
++#[must_use]
++pub fn GetClassFile(path: &str) -> HrResult<co::CLSID> {
++    let mut clsid = co::CLSID::default();
++    HrRet(unsafe { ffi::GetClassFile(WString::from_str(path).as_ptr(), pvoid(&mut clsid)) })
++        .to_hrresult().map(|_| clsid)
++}
+diff --git a/src/oleaut/com_interfaces/idispatch.rs b/src/oleaut/com_interfaces/idispatch.rs
+--- a/src/oleaut/com_interfaces/idispatch.rs
++++ b/src/oleaut/com_interfaces/idispatch.rs
+@@ -248,4 +248,20 @@
+ 			self.Invoke(member_ids[0], LCID::USER_DEFAULT, co::DISPATCH::PROPERTYPUT, &mut dp)?;
+ 		Variant::from_raw(&vari).map_err(|err| err.into())
+ 	}
++    /// Property assignment with source-order indexes and an explicit PUT/PUTREF kind.
++    /// VARIANTs own their references and live through Invoke, including on error.
++    fn invoke_put_indexed(&self, property_name: &str, indexes: &[&Variant], value: &Variant, by_ref: bool) -> AnyResult<Variant> {
++        let ids = self.GetIDsOfNames(&[property_name], LCID::USER_DEFAULT)?;
++        let id = ids.first().copied().ok_or(co::HRESULT::DISP_E_UNKNOWNNAME)?;
++        let mut vars = Vec::with_capacity(indexes.len() + 1);
++        vars.push(value.to_raw()?);
++        for arg in indexes.iter().rev() { vars.push(arg.to_raw()?); }
++        let mut named = [co::DISPID::PROPERTYPUT];
++        let mut params = DISPPARAMS::default();
++        params.set_rvarg(Some(&mut vars));
++        params.set_rgdispidNamedArgs(Some(&mut named));
++        let flags = if by_ref { co::DISPATCH::PROPERTYPUTREF } else { co::DISPATCH::PROPERTYPUT };
++        let result = self.Invoke(id, LCID::USER_DEFAULT, flags, &mut params)?;
++        Variant::from_raw(&result).map_err(|e| e.into())
++    }
+ }
+diff --git a/src/oleaut/enums.rs b/src/oleaut/enums.rs
+--- a/src/oleaut/enums.rs
++++ b/src/oleaut/enums.rs
+@@ -195,6 +195,8 @@
+ /// enumeration.
+ #[derive(Clone)]
+ pub enum Variant {
++    /// A null Automation interface (VBA Nothing), with no AddRef/Release target.
++    Nothing,
+ 	/// Nothing.
+ 	Empty,
+ 	/// 2 byte signed int (`i16`).
+@@ -270,12 +272,14 @@
+ 				let bstr = ManuallyDrop::new(unsafe { BSTR::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
+ 				Self::Bstr(bstr.to_string())
+ 			},
++			co::VT::DISPATCH if unsafe { v.data.ptr }.is_null() => Self::Nothing,
+ 			co::VT::DISPATCH => {
+ 				let obj = ManuallyDrop::new(unsafe { IDispatch::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
+ 				let cloned = IDispatch::clone(&obj); // call AddRef
+ 				Self::Dispatch(cloned)
+ 			},
+ 			co::VT::BOOL => Self::Bool(unsafe { v.data.iVal != 0 }),
++			co::VT::UNKNOWN if unsafe { v.data.ptr }.is_null() => Self::Nothing,
+ 			co::VT::UNKNOWN => {
+ 				let obj = ManuallyDrop::new(unsafe { IUnknown::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
+ 				let cloned = IUnknown::clone(&obj); // call AddRef
+@@ -296,6 +300,7 @@
+ 	pub(crate) fn to_raw(&self) -> HrResult<VARIANT> {
+ 		let mut v = VARIANT::default();
+ 		match self {
++            Self::Nothing => { v.vt = co::VT::DISPATCH; },
+ 			Self::Empty => {},
+ 			Self::I2(n) => {
+ 				v.vt = co::VT::I2;
+@@ -433,3 +438,24 @@
+ 		}
+ 	}
+ }
++
++impl Variant {
++    /// A null IDispatch reference (VBA Nothing), distinct from Empty and Null.
++    #[must_use]
++    pub fn nothing() -> Self { Self::Nothing }
++}
++
++#[cfg(test)]
++mod gridcraft_variant_tests {
++    use super::*;
++    #[test]
++    fn null_dispatch_roundtrip_does_not_addref_a_null_pointer() {
++        let value = Variant::nothing();
++        let copy = value.clone();
++        assert!(matches!(copy, Variant::Nothing));
++        let raw = value.to_raw().unwrap();
++        assert_eq!(raw.vt, co::VT::DISPATCH);
++        assert!(unsafe { raw.data.ptr }.is_null());
++        assert!(matches!(Variant::from_raw(&raw).unwrap(), Variant::Nothing));
++    }
++}
+diff --git a/src/oleaut/ffi.rs b/src/oleaut/ffi.rs
+--- a/src/oleaut/ffi.rs
++++ b/src/oleaut/ffi.rs
+@@ -23,3 +23,7 @@
+ extern_sys! { "propsys";
+ 	PSGetNameFromPropertyKey(PCVOID, *mut PSTR) -> HRES
+ }
++
++extern_sys! { "oleaut32";
++ GetActiveObject(PCVOID, PVOID, *mut COMPTR) -> HRES
++}
+diff --git a/src/oleaut/funcs.rs b/src/oleaut/funcs.rs
+--- a/src/oleaut/funcs.rs
++++ b/src/oleaut/funcs.rs
+@@ -113,3 +113,12 @@
+ 		.to_invalidparm()
+ 		.map(|_| st)
+ }
++
++/// Retrieves an existing Automation object from the ROT; never creates one.
++/// https://learn.microsoft.com/en-us/windows/win32/api/oleauto/nf-oleauto-getactiveobject
++#[must_use]
++pub fn GetActiveObject(clsid: &co::CLSID) -> HrResult<IUnknown> {
++    let mut object = unsafe { IUnknown::null() };
++    HrRet(unsafe { ffi::GetActiveObject(pcvoid(clsid), std::ptr::null_mut(), object.as_mut()) })
++        .to_hrresult().map(|_| object)
++}
+diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
+--- a/src/kernel/handles/hfile.rs
++++ b/src/kernel/handles/hfile.rs
+@@ -6,6 +6,26 @@
+ use crate::kernel::{ffi, privs::*};
+ use crate::macros::*;
+ use crate::prelude::*;
++
++/// Nonblocking exclusive byte-range lock on a live standard-library file handle.
++/// The caller releases exactly this range with `UnlockFileRegion` or closes the file.
++/// No raw handle escapes and this function never takes ownership of the borrowed file.
++pub fn LockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
++    use std::os::windows::io::AsRawHandle;
++    if length == 0 || offset.checked_add(length).is_none() {
++        return Err(co::ERROR::INVALID_PARAMETER);
++    }
++    BoolRet(unsafe { ffi::LockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
++}
++
++/// Release a byte range previously locked on this same standard-library file handle.
++pub fn UnlockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
++    use std::os::windows::io::AsRawHandle;
++    if length == 0 || offset.checked_add(length).is_none() {
++        return Err(co::ERROR::INVALID_PARAMETER);
++    }
++    BoolRet(unsafe { ffi::UnlockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
++}
+ 
+ handle! { HFILE;
+ 	/// Handle to a
+diff --git a/src/kernel/handles/mod.rs b/src/kernel/handles/mod.rs
+--- a/src/kernel/handles/mod.rs
++++ b/src/kernel/handles/mod.rs
+@@ -18,7 +18,7 @@
+ pub mod decl {
+ 	pub use super::hactctx::HACTCTX;
+ 	pub use super::hevent::HEVENT;
+-	pub use super::hfile::HFILE;
++	pub use super::hfile::{HFILE, LockFileRegion, UnlockFileRegion};
+ 	pub use super::hfilemap::HFILEMAP;
+ 	pub use super::hfilemapview::HFILEMAPVIEW;
+ 	pub use super::hfindfile::HFINDFILE;

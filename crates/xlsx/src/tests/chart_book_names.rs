@@ -36,6 +36,7 @@ fn file_chart_references_keep_their_scope() {
 
 fn series(name: &str, values: &str) -> Series {
     Series {
+        uid: Default::default(),
         name: Some(name.into()),
         categories: Some("Items".into()),
         values: values.into(),
@@ -62,6 +63,8 @@ fn chart_names_are_written_qualified() {
     let mut wb = Workbook::default();
     let mut s = Sheet::new("Data");
     s.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::BarStacked,
         anchor: Anchor { cell: gridcraft_core::CellRef::new(0, 3), width: 480.0, height: 300.0, ..Anchor::default() },
@@ -150,6 +153,8 @@ fn chart_names_keep_spaces_around_a_quoted_sheet_name() {
     let mut wb = Workbook::default();
     let mut s = Sheet::new("Sales");
     s.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::BarStacked,
         anchor: Anchor { cell: gridcraft_core::CellRef::new(0, 3), width: 480.0, height: 300.0, ..Anchor::default() },

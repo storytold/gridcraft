@@ -44,6 +44,7 @@ impl SheetApp {
             printing: Default::default(),
             print_pages: Default::default(),
             print_feedback_seen: None,
+            vba_print_queue: Default::default(),
             synthetic: Default::default(),
             ctrl_wheel: false,
             synthetic_pending: false,
@@ -97,6 +98,7 @@ impl SheetApp {
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
+            vba_ui: crate::vba_ui::VbaUi::default(),
             started: now_ms(),
             allow_close: false,
             window_controls: false,
@@ -164,11 +166,14 @@ impl SheetApp {
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
         // frames still see worker completion. `ui` and the desktop app no longer poll it.
         self.poll_printing(ctx);
+        crate::vba_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
-        self.autosave(ctx);
+        if !self.session.vba.busy() {
+            self.autosave(ctx);
+        }
         self.update_title(ctx);
         self.request_hidden_paint(ctx);
         // One window always shows a workbook, unless each workbook has a native window of its own
@@ -256,6 +261,7 @@ impl SheetApp {
         } else {
             ribbon::show(self, ui);
             widgets::notice_bar(self, ui);
+            crate::vba_ui::security(self, ui);
             // Python mode edits only in the formula bar: it shows while a Python edit is open,
             // also when the preference hides it.
             if self.session.prefs.formula_bar || self.editor.as_ref().is_some_and(|e| e.python) {
@@ -281,6 +287,7 @@ impl SheetApp {
             widgets::message_box(self, &ctx);
         }
         dialogs::show(self, &ctx);
+        crate::vba_ui::show(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
         if !had_message {

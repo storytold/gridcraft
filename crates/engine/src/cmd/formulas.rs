@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Name…",
             ["Formulas", "Defined Names"],
             None,
-            "{name, refersTo?: \"=Sheet1!$A$1:$A$10\" (default: the selection), scope?: \"Workbook\"|sheet name, comment?, oldName?, oldScope?, force?: bool} (oldName: edit that name (Name Manager › Edit); a new name also renames it in formulas; a hidden name GridCraft keeps its own data in, `_gc_<key>_<n>` or `_sc_<key>`, is refused unless force is true)",
+            "{name, refersTo?: \"=Sheet1!$A$1:$A$10\" (default: the selection), scope?: \"Workbook\"|sheet name, comment?, hidden?: bool, oldName?, oldScope?, force?: bool} (oldName: edit that name (Name Manager › Edit); a new name also renames it in formulas; a hidden name GridCraft keeps its own data in, `_gc_<key>_<n>` or `_sc_<key>`, is refused unless force is true)",
             has_doc,
             define_name
         ),
@@ -391,6 +391,10 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("There's a problem with this formula.".into()));
     }
     let comment = str_param(p, "comment").unwrap_or("").to_string();
+    let hidden = match p.get("hidden") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("formulas.defineName", "hidden must be boolean"))?,
+    };
     // Editing an existing name (Name Manager › Edit…): it must exist, and its new name must not
     // collide with another name in the target scope.
     let old = match str_param(p, "oldName") {
@@ -424,7 +428,7 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
             names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
         }
         names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
-        names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
+        names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden });
         drop(names);
         cx.structural = true;
         Ok(json!({"name": name, "refersTo": format!("={refers}")}))

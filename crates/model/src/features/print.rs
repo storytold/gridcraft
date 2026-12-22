@@ -24,6 +24,9 @@ pub struct PrintSettings {
     /// Percent scale, or fit to pages (wide, tall).
     pub scale: u16,
     pub fit_to: Option<(u16, u16)>,
+    /// Remember fit dimensions while percentage Zoom is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
     /// Print worksheet cells without graphics or gridlines (XLSX `pageSetup draft`).
@@ -254,6 +257,7 @@ impl Default for PrintSettings {
             title_cols: None,
             scale: 100,
             fit_to: None,
+            inactive_fit_to: None,
             gridlines: false,
             headings: false,
             draft: false,

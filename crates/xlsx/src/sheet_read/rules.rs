@@ -84,6 +84,7 @@ fn push_cf(cx: &mut Ctx<'_>, sheet: &mut Sheet, ranges: &[RangeRef], block_cells
     }
     *kept_cells = total;
     sheet.cond_formats.push(CondFormat {
+        uid: Default::default(),
         ranges: ranges.to_vec(),
         rule,
         priority: r.attr_u32("priority").unwrap_or(0),

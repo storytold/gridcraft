@@ -1567,3 +1567,39 @@ mod style_tests {
         }
     }
 }
+
+/// Keep a table's identity through edits, but invalidate positional member leases on shape changes.
+pub(crate) fn refresh_shape_ids(old: &Workbook, new: &mut Workbook) {
+    let prior: std::collections::BTreeMap<_, _> = old
+        .sheets
+        .iter()
+        .flat_map(|sh| {
+            sh.tables.iter().map(move |t| {
+                ((sh.uid.get(), t.uid.get()), (t.range, t.header_row, t.totals_row, t.columns.len(), t.shape_uid.get(), t.columns_uid.get()))
+            })
+        })
+        .collect();
+    if prior.is_empty() {
+        return;
+    }
+    for sh in &mut new.sheets {
+        let sid = sh.uid.get();
+        if !sh.tables.iter().any(|t| {
+            prior
+                .get(&(sid, t.uid.get()))
+                .is_some_and(|(r, h, tot, c, _, _)| *r != t.range || *h != t.header_row || *tot != t.totals_row || *c != t.columns.len())
+        }) {
+            continue;
+        }
+        for t in &mut std::sync::Arc::make_mut(sh).tables {
+            if let Some((r, h, tot, c, stamp, col_stamp)) = prior.get(&(sid, t.uid.get())) {
+                if (*r != t.range || *h != t.header_row || *tot != t.totals_row || *c != t.columns.len()) && *stamp == t.shape_uid.get() {
+                    t.shape_uid = Default::default();
+                }
+                if *c != t.columns.len() && *col_stamp == t.columns_uid.get() {
+                    t.columns_uid = Default::default();
+                }
+            }
+        }
+    }
+}

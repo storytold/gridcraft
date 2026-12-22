@@ -12,10 +12,10 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, saveAsUI?: bool} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
-        cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
+        cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool, cancel?: bool, all?: bool, checkOnly?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             options
         ),
         cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
-        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
+        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool, cancel?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
         cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
     ]
 }
@@ -143,7 +143,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
-fn same_file(a: &str, b: &str) -> bool {
+pub(super) fn same_file(a: &str, b: &str) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -151,6 +151,9 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
+    save_impl(s, p, bool_param(p, "saveAsUI").unwrap_or(false))
+}
+fn save_impl(s: &mut Session, p: &Json, save_as_ui: bool) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
@@ -158,6 +161,11 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             return ok();
         }
     };
+    if s.doc()?.read_only
+        && s.doc()?.path.as_ref().and_then(|v| std::path::Path::new(v).canonicalize().ok()) == std::path::Path::new(&path).canonicalize().ok()
+    {
+        return Err(bad("file.save", "This workbook is read-only; use Save As to another filename."));
+    }
     if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
         return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
     }
@@ -165,6 +173,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     // document keeps its file and its unsaved changes.
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
+    }
+    if super::vba::events::before_file(s, "BeforeSave", save_as_ui)? {
+        return Ok(json!({"cancelled":true,"saved":false}));
     }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
@@ -194,6 +205,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+        d.read_only = false;
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
@@ -231,7 +243,7 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
     }
-    save(s, p)
+    save_impl(s, p, bool_param(p, "saveAsUI").unwrap_or(false))
 }
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
@@ -248,6 +260,15 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// File › Close closes the active window; the workbook closes with its last window.
 fn close(s: &mut Session, p: &Json) -> Result<Json> {
+    if bool_param(p, "cancel") == Some(true) {
+        let uid = s.doc()?.uid;
+        if bool_param(p, "all") == Some(true) {
+            s.vba.closing.clear();
+        } else {
+            super::vba::events::cancel_close(s, uid);
+        }
+        return Ok(json!({"closed":false,"cancelled":true}));
+    }
     if !bool_param(p, "document").unwrap_or(false)
         && let Some(id) = s.active_window()
         && let Some(doc) = s.window(id).map(|w| w.doc_uid)
@@ -256,11 +277,17 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
         s.close_window(id);
         return Ok(json!({"closed": true, "document": false}));
     }
+    if super::vba::events::before_close(s)? {
+        return Ok(json!({"closed":false,"cancelled":true}));
+    }
     let force = bool_param(p, "force").unwrap_or(false);
     let d = s.doc()?;
     if d.is_dirty() && !force {
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": d.display_title()})));
         return Ok(json!({"closed": false, "dirty": true}));
+    }
+    if bool_param(p, "checkOnly") == Some(true) {
+        return Ok(json!({"closed":false,"ready":true}));
     }
     let i = s.active_index();
     s.close_document(i);
@@ -343,8 +370,23 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         s.close_window(id);
         return Ok(json!({"closed": true, "document": false}));
     }
+    if bool_param(p, "cancel") == Some(true) {
+        super::vba::events::cancel_close(s, doc);
+        return Ok(json!({"closed":false,"cancelled":true}));
+    }
+    let previous = s.active_window();
+    s.activate_window(id);
+    let cancelled = super::vba::events::before_close(s);
+    if let Some(previous) = previous.filter(|w| s.window(*w).is_some()) {
+        s.activate_window(previous);
+    }
+    if cancelled? {
+        return Ok(json!({"closed":false,"cancelled":true}));
+    }
     let force = bool_param(p, "force").unwrap_or(false);
-    let d = s.documents().iter().find(|d| d.uid == doc).ok_or(crate::EngineError::NoDocument)?;
+    let Some(d) = s.documents().iter().find(|d| d.uid == doc) else {
+        return Ok(json!({"closed":true,"document":true}));
+    };
     if d.is_dirty() && !force {
         let title = d.display_title();
         s.activate_window(id);

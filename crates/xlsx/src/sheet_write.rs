@@ -150,8 +150,11 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     // sheetPr
     let fit = sheet.print.fit_to.is_some();
     let summary = !sheet.summary_below || !sheet.summary_right;
-    if sheet.tab_color.is_some() || fit || summary {
+    if sheet.tab_color.is_some() || fit || summary || sheet.code_name.is_some() {
         let mut pr = craft_xml::El::new("sheetPr");
+        if let Some(name) = &sheet.code_name {
+            pr.set_attr("codeName", name);
+        }
         if let Some(c) = &sheet.tab_color {
             let xml = format!("<tabColor {}/>", color_attrs(c));
             if let Some(el) = parse_craft_fragment(&xml) {
@@ -594,8 +597,8 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
         scale: (p.scale != 100 && (10..=400).contains(&p.scale)).then_some(u32::from(p.scale)),
         first_page_number: p.first_page_number,
-        fit_to_width: p.fit_to.map(|(w, _)| u32::from(w)),
-        fit_to_height: p.fit_to.map(|(_, h)| u32::from(h)),
+        fit_to_width: p.fit_to.or(p.inactive_fit_to).map(|(w, _)| u32::from(w)),
+        fit_to_height: p.fit_to.or(p.inactive_fit_to).map(|(_, h)| u32::from(h)),
         black_and_white: p.black_and_white,
         page_order: (p.page_order != PageOrder::DownThenOver).then(|| p.page_order.id().to_string()),
         orientation: Some(if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" }.to_string()),

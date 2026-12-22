@@ -68,6 +68,7 @@ mod text_direction;
 pub mod theme;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates_ui;
+pub mod vba_ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod viewports;
 pub mod widgets;
@@ -257,6 +258,7 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
 
 pub struct SheetApp {
+    pub vba_ui: vba_ui::VbaUi,
     pub session: Session,
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
@@ -279,6 +281,7 @@ pub struct SheetApp {
     /// has its own, parked with its other interface state while another window is active.
     pub print_pages: printing::PageRange,
     print_feedback_seen: Option<printing::Feedback>,
+    vba_print_queue: std::collections::VecDeque<gridcraft_engine::VbaPrintJob>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
     /// The current wheel touch has seen Ctrl/Cmd (see `grid::end_stuck_ctrl_wheel`).

@@ -58,6 +58,9 @@ fn workbook() -> Workbook {
         data.cells.set(CellRef::new(r, 5), Cell::value(Value::text(*ch)));
     }
     data.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "SalesTbl".into(),
         range: rr("A1:F9"),

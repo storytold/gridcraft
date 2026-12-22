@@ -6764,6 +6764,7 @@ fn icon_set_thresholds_from_files_pick_the_icon() {
     assert_eq!([icon(&s, "A1"), icon(&s, "A4"), icon(&s, "A5")], [Some(0), Some(0), Some(2)]);
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     sh.cond_formats = vec![CondFormat {
+        uid: Default::default(),
         ranges: vec![gridcraft_core::RangeRef::parse("A1:A5").unwrap()],
         rule: CfRule::IconSet {
             set: "3Arrows".into(),
@@ -8155,6 +8156,8 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         sh.set_value(CellRef::new(r, 2), Value::Number(i as f64 + 1.0));
     }
     sh.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: CellRef::new(0, 5), width: 480.0, height: 300.0, ..Anchor::default() },

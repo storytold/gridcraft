@@ -135,6 +135,17 @@ pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str
     render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX)
 }
 
+/// Renders only the selected pages while retaining whole-job header numbering.
+pub fn render_pdf_selection(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    selected: std::ops::RangeInclusive<usize>,
+) -> Result<RenderedPdf> {
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, selected)
+}
+
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures), for the pages numbered `pages`
 /// (1-based, over the whole job). Pages outside it are skipped, and `&P` and `&N` keep the
@@ -451,16 +462,23 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(sc) = scale {
             pr.scale = sc;
-            pr.fit_to = None;
+            pr.inactive_fit_to = pr.fit_to.take().or(pr.inactive_fit_to);
         }
         if fit_w.is_some() || fit_h.is_some() {
-            let (cw, ch) = pr.fit_to.unwrap_or((1, 1));
+            let (cw, ch) = pr.fit_to.or(pr.inactive_fit_to).unwrap_or((1, 1));
             pr.fit_to = Some((fit_w.unwrap_or(cw), fit_h.unwrap_or(ch)));
+            pr.inactive_fit_to = None;
         }
         match fit_page {
-            Some(true) if fit_w.is_none() && fit_h.is_none() => pr.fit_to = Some((1, 1)),
-            Some(false) => pr.fit_to = None,
-            Some(true) | None => {}
+            Some(true) if fit_w.is_none() && fit_h.is_none() => {
+                pr.fit_to = Some((1, 1));
+                pr.inactive_fit_to = None;
+            }
+            Some(true) => {
+                pr.inactive_fit_to = None;
+            }
+            Some(false) => pr.inactive_fit_to = pr.fit_to.take().or(pr.inactive_fit_to),
+            None => {}
         }
         for (i, v) in flags {
             if let Some(v) = v {

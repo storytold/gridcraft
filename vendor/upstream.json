@@ -1,0 +1,22 @@
+{
+  "crate": "winsafe",
+  "version": "0.0.29",
+  "url": "https://static.crates.io/crates/winsafe/winsafe-0.0.29.crate",
+  "sha256": "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6",
+  "license": "MIT",
+  "modifiedFiles": [
+    "src/ole/ffi.rs",
+    "src/ole/funcs.rs",
+    "src/oleaut/com_interfaces/idispatch.rs",
+    "src/oleaut/enums.rs",
+    "src/oleaut/ffi.rs",
+    "src/oleaut/funcs.rs",
+    "src/kernel/handles/hfile.rs",
+    "src/kernel/handles/mod.rs"
+  ],
+  "omittedPackagingFiles": [
+    ".cargo-ok",
+    ".cargo_vcs_info.json",
+    "Cargo.lock"
+  ]
+}

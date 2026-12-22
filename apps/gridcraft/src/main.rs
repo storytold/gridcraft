@@ -97,6 +97,9 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self) {
         print::finish_pending_jobs();
+        if let Err(error) = self.app.vba_ui.flush_recovery(&self.app.session) {
+            eprintln!("VBA editor recovery: {error}");
+        }
         save_prefs(&self.app);
         // A ready update installs once the process has exited. The macOS exit below skips
         // dropping the app, so the helper is started here. A nightly has no updater at all.
@@ -201,6 +204,9 @@ fn load_prefs(app: &mut SheetApp) {
     // ...and its light or dark appearance (#239), until a theme is chosen and saved in ui.json.
     app.ui.system_theme = true;
     let Some(dir) = config_dir() else { return };
+    if let Err(error) = app.vba_ui.configure_recovery(dir.join("vba-editor.json")) {
+        app.message = Some(("VBA".into(), format!("Editor recovery: {error}")));
+    }
     if let Ok(b) = std::fs::read(dir.join("ui.json"))
         && let Ok(ui) = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&b)
     {

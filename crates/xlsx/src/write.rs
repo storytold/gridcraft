@@ -514,6 +514,9 @@ fn write_workbook_xml(
     w.push_str(if file_version.is_empty() { "<fileVersion appName=\"gridcraft\"/>" } else { &file_version });
     append_file_sharing(&mut w, wb);
     w.push_str("<workbookPr");
+    if let Some(code_name) = &wb.code_name {
+        let _ = write!(w, " codeName=\"{}\"", esc_attr(code_name));
+    }
     match wb.show_objects {
         ShowObjects::All => {}
         ShowObjects::Placeholders => w.push_str(" showObjects=\"placeholders\""),

@@ -1,0 +1,14 @@
+[package]
+name = "gridcraft-com-broker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Isolated Windows IDispatch automation broker for GridCraft"
+[lints]
+workspace = true
+[dependencies]
+gridcraft-vba-bridge.workspace = true
+serde_json.workspace = true
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "=0.0.29", features = ["oleaut"] }

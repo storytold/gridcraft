@@ -133,6 +133,8 @@ impl PartialEq for SheetUid {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_name: Option<String>,
     /// The sheet's identity while the app runs ([`SheetUid`]). Not in JSON or the file.
     #[serde(skip)]
     pub uid: SheetUid,
@@ -250,6 +252,7 @@ impl Sheet {
     pub fn new(name: impl Into<String>) -> Sheet {
         Sheet {
             name: name.into(),
+            code_name: None,
             uid: SheetUid::fresh(),
             file_id: 0,
             cells: CellStore::new(),
@@ -997,6 +1000,8 @@ mod tests {
     fn push_object(s: &mut Sheet, kind: ObjKind, id: u32, anchor: Anchor) {
         match kind {
             ObjKind::Chart => s.charts.push(Chart {
+                uid: Default::default(),
+                name: None,
                 id,
                 kind: ChartKind::default(),
                 anchor,
@@ -1017,6 +1022,7 @@ mod tests {
             }),
             ObjKind::Image => s.images.push(Image { id, anchor, data: Arc::new(vec![]), mime: String::new(), alt: String::new() }),
             ObjKind::Shape | ObjKind::Equation => s.shapes.push(Shape {
+                uid: Default::default(),
                 id,
                 kind: if kind == ObjKind::Equation { ShapeKind::Equation } else { ShapeKind::default() },
                 anchor,

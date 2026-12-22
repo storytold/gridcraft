@@ -120,7 +120,7 @@ fn check_cf_value(cmd: &str, what: &str, v: &gridcraft_model::features::CfValueK
     Ok(())
 }
 
-fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
+pub(in crate::cmd) fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
     match rule {
         CfRule::CellIs { a, b, .. } => {
             check_cf_formula(cmd, "comparison value", a)?;
@@ -303,7 +303,7 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         for cf in sh.cond_formats.iter_mut() {
             cf.priority += 1;
         }
-        sh.cond_formats.insert(0, CondFormat { ranges: ranges.clone(), rule, priority: 1, stop_if_true: false });
+        sh.cond_formats.insert(0, CondFormat { uid: Default::default(), ranges: ranges.clone(), rule, priority: 1, stop_if_true: false });
         let _ = priority;
         Ok(json!({"rules": sh.cond_formats.len()}))
     })
@@ -393,6 +393,7 @@ pub(super) fn insert_icon(s: &mut Session, p: &Json) -> Result<Json> {
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let color = crate::cmd::format::color_param(p.get("color")).unwrap_or(Color::Theme(1, 0));
     let shape = Shape {
+        uid: Default::default(),
         id,
         kind: ShapeKind::Icon,
         anchor: Anchor { cell: at, dx: 4.0, dy: 4.0, width: size, height: size, mode: anchor_mode_param(p).unwrap_or_default() },

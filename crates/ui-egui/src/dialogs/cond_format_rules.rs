@@ -192,6 +192,7 @@ fn cf_stop_params(stop: &Json) -> Json {
             "color".into(),
             match source {
                 CellColor::Auto => json!("auto"),
+                CellColor::Indexed(i) => json!({"indexed": i}),
                 CellColor::Rgb(v) => json!(format!("#{v:06X}")),
                 CellColor::Theme(i, tint) => json!({"theme": i, "tint": tint as f64 / 1000.0}),
             },

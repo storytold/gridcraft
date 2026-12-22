@@ -70,20 +70,124 @@ impl SheetApp {
     /// `tests/native_print.rs` deliberately bypass the lifecycle to test this helper alone.
     pub fn poll_printing(&mut self, ctx: &egui::Context) {
         self.printing.poll(ctx);
-        if self.printing.message == self.print_feedback_seen {
-            return;
+        if self.printing.message != self.print_feedback_seen {
+            self.print_feedback_seen = self.printing.message.clone();
+            if let Some(message @ (printing::Feedback::Submitted(_) | printing::Feedback::Failed(_) | printing::Feedback::WorkerStopped)) =
+                self.printing.message.clone()
+            {
+                let text = printing::feedback(&message, self.ui.language, |label| self.ui.language.tr(label).to_owned());
+                if matches!(message, printing::Feedback::Submitted(_)) {
+                    self.toast = Some((text, now_ms()));
+                } else {
+                    self.alert(text);
+                }
+            }
         }
-        self.print_feedback_seen = self.printing.message.clone();
-        let Some(message @ (printing::Feedback::Submitted(_) | printing::Feedback::Failed(_) | printing::Feedback::WorkerStopped)) =
-            self.printing.message.clone()
-        else {
-            return;
-        };
-        let text = printing::feedback(&message, self.ui.language, |label| self.ui.language.tr(label).to_owned());
-        if matches!(message, printing::Feedback::Submitted(_)) {
-            self.toast = Some((text, now_ms()));
+        if !self.printing.busy()
+            && let Some(job) = self.vba_print_queue.pop_front()
+            && let Err(e) = self.submit_vba_print(&job)
+        {
+            self.alert(e);
+        }
+    }
+}
+
+impl SheetApp {
+    pub(super) fn accept_vba_print(&mut self, job: gridcraft_engine::VbaPrintJob) {
+        if job.preview {
+            let mut bs = crate::backstage::Backstage::new(crate::backstage::Page::Print);
+            bs.vba_print = Some(Box::new(job));
+            self.backstage = Some(bs);
+        } else if self.printing.busy() {
+            if self.vba_print_queue.len() < 8 {
+                self.vba_print_queue.push_back(job);
+            } else {
+                self.alert("The print queue is full.".into());
+            }
+        } else if let Err(e) = self.submit_vba_print(&job) {
+            self.alert(e);
+        }
+    }
+    pub(crate) fn submit_vba_print(&mut self, job: &gridcraft_engine::VbaPrintJob) -> Result<(), String> {
+        if let Some(submit) = &self.services.print_native {
+            if !self.printing.ready() {
+                return Err("Select an available printer in File > Print before submitting.".into());
+            }
+            let mut settings = self.printing.settings.clone();
+            settings.copies = job.copies;
+            if let Some(printer) = &job.printer {
+                if !self.printing.printers.iter().any(|p| p.name == *printer) {
+                    return Err("The requested printer is unavailable.".into());
+                }
+                settings.destination = printing::Destination::Printer(printer.clone());
+            }
+            self.printing.begin(submit(job.bytes.clone(), settings)).map_err(|_| "A print job is already being submitted.".to_string())?;
+            self.print_feedback_seen = None;
+        } else if let Some(print) = &self.services.print {
+            if job.copies != 1 || job.printer.is_some() {
+                return Err("This print backend does not support explicit copies or a printer name.".into());
+            }
+            print(&job.bytes);
         } else {
-            self.alert(text);
+            return Err("Printing is unavailable here; export a PDF instead.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Services,
+        printing::{Feedback, Printer},
+    };
+    use gridcraft_engine::{Session, VbaPrintJob};
+    fn job(s: &Session, preview: bool) -> VbaPrintJob {
+        let wb = s.active().unwrap().wb.clone();
+        let layouts = gridcraft_engine::cmd::print::layouts(&wb, &Default::default());
+        let rendered = gridcraft_engine::cmd::print::render_pdf(&wb, &layouts, "example", "").unwrap();
+        let (bytes, pages) = (rendered.bytes, rendered.pages);
+        VbaPrintJob { bytes, pages, layouts, workbook: wb, preview, copies: 2, printer: Some("Queue".into()) }
+    }
+    #[test]
+    fn v40_preview_does_not_spool_and_two_print_jobs_wait_for_the_worker() {
+        use std::{cell::RefCell, rc::Rc};
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell":"A1","input":"snapshot"})).unwrap();
+        let mut app = SheetApp::new(s, Services::default());
+        let jobs = Rc::new(RefCell::new(Vec::new()));
+        let observed = jobs.clone();
+        let completions = Rc::new(RefCell::new(Vec::new()));
+        let senders = completions.clone();
+        app.services.print_native = Some(Box::new(move |bytes, settings| {
+            observed.borrow_mut().push((bytes, settings));
+            let (tx, rx) = std::sync::mpsc::channel();
+            senders.borrow_mut().push(tx);
+            rx
+        }));
+        app.printing.printers.push(Printer::new("Queue").is_default(true));
+        app.run("ui.printSettings", json!({"printer":"Queue"})).unwrap();
+        app.accept_vba_print(job(&app.session, true));
+        assert!(jobs.borrow().is_empty());
+        let preview = app.backstage.as_ref().unwrap().vba_print.as_ref().unwrap();
+        assert_eq!(preview.preview_info()["pages"], 1);
+        app.accept_vba_print(job(&app.session, false));
+        app.accept_vba_print(job(&app.session, false));
+        assert_eq!(jobs.borrow().len(), 1);
+        assert_eq!(app.vba_print_queue.len(), 1);
+        completions.borrow_mut().remove(0).send(Err("offline".into())).unwrap();
+        app.poll_printing(&egui::Context::default());
+        assert_eq!(jobs.borrow().len(), 2);
+        assert!(app.message.as_ref().unwrap().1.contains("offline"));
+        completions.borrow_mut().remove(0).send(Ok("job 2".into())).unwrap();
+        app.poll_printing(&egui::Context::default());
+        assert_eq!(app.printing.message, Some(Feedback::Submitted("job 2".into())));
+        for (bytes, settings) in jobs.borrow().iter() {
+            assert!(bytes.starts_with(b"%PDF-"));
+            assert_eq!(settings.copies, 2);
+            assert_eq!(settings.destination, printing::Destination::Printer("Queue".into()));
         }
     }
 }

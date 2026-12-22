@@ -31,8 +31,11 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
         if bs.preview.as_ref().is_some_and(|(k, _)| k.pages != key.pages) {
             bs.preview_page = 0;
         }
-        // A range that starts after the last page is an error: nothing to print.
-        let preview = app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null);
+        let preview = bs
+            .vba_print
+            .as_ref()
+            .map(|j| j.preview_info())
+            .unwrap_or_else(|| app.session.run("file.printPreview", params.clone()).unwrap_or(Json::Null));
         bs.preview = Some((key, preview));
     }
     let preview = bs.preview.as_ref().map(|(_, p)| p);
@@ -49,7 +52,13 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()
                 && app.commit_edit(0, 0, false, false)
             {
-                app.print_now(params.clone());
+                if let Some(job) = &bs.vba_print {
+                    if let Err(e) = app.submit_vba_print(job) {
+                        app.message = Some(("GridCraft".into(), e));
+                    }
+                } else {
+                    app.print_now(params.clone());
+                }
                 out.close = app.services.print_native.is_none();
             }
             ui.add_space(16.0);
@@ -78,10 +87,12 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             });
             ui.add_space(8.0);
             if ui.checkbox(&mut bs.fit_to_page, lang.tr("Fit Sheet on One Page")).changed() {
+                bs.preview = None;
+                bs.vba_print = None;
                 bs.preview_page = 0;
             }
             ui.add_space(8.0);
-            if ui.link(lang.tr("Page Setup…")).clicked() {
+            if bs.vba_print.is_none() && ui.link(lang.tr("Page Setup…")).clicked() {
                 app.open_dialog("pageSetup", json!({}));
             }
         });
@@ -103,7 +114,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             p.rect_filled(rect.translate(vec2(2.0, 3.0)), 2.0, t.shadow);
             p.rect_filled(rect, 2.0, t.grid_bg);
             p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
-            if let Some(d) = app.session.active() {
+            if let Some(job) = &bs.vba_print {
+                paint_page(p, rect, w, page, &job.workbook, &t);
+            } else if let Some(d) = app.session.active() {
                 paint_page(p, rect, w, page, &d.wb, &t);
             }
             let sheet = page.get("sheet").and_then(Json::as_str).unwrap_or("");

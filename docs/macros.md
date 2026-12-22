@@ -1,6 +1,6 @@
 # Macros
 
-> **Last updated:** 2026-11-02 · **Change:** minor (form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
+> **Last updated:** 2026-11-09 · **Change:** minor (VBA v5 classes, document events, native Dictionary and persistent sheet identities; earlier: experimental cooperative VBA runtime and persistent state documented; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
 
 GridCraft macros are typed, declarative lists of commands, not VBA. Every step runs a GridCraft
 command (the same ids the ribbon, CLI and MCP use) or one of three bounded control steps. A macro
@@ -373,5 +373,6 @@ Automate scripts (`automate.recordActions`, `newScript`, `allScripts`, `runScrip
 neither read nor change their storage; a recording keeps the steps a script run ran while it
 recorded. A workbook can hold a script and a macro with the same name.
 
-A VBA project in an `.xlsm` or `.xltm` file is preserved on save and never run. GridCraft macros
-are stored apart from it.
+A VBA project in an `.xlsm` or `.xltm` file is preserved on save. An optional experimental [external runtime](vba-runtime.md) can execute a supported VBA subset with explicit consent for opened files. GridCraft macros
+are stored apart from it. Native UserForm import covers a flat MS-OFORMS subset; unsupported
+forms have [diagnostics](vba-binary-forms.md) and their original data remains preserved.

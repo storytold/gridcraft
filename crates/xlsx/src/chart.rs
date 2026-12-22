@@ -583,6 +583,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 .filter(|e| e.child("trendlineType").and_then(|c| c.attr("val")).and_then(TrendlineType::from_xml).is_some());
             let values_el = sel.and_then(|e| e.child("val").or_else(|| e.child("yVal")));
             let series = Series {
+                uid: Default::default(),
                 name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then(|| literal_name_from_file(s.name))),
                 categories: s
                     .refs
@@ -651,6 +652,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         None => dc.title,
     };
     let mut ch = Chart {
+        uid: Default::default(),
+        name: None,
         id: 0,
         kind: first_kind,
         anchor: Default::default(),

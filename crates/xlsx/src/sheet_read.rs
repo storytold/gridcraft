@@ -358,6 +358,7 @@ fn apply_craft_sheet_part(
         match child.name.as_str() {
             "sheetPr" => {
                 let e = from_craft_el(child);
+                sheet.code_name = e.attr("codeName").filter(|s| s.len() <= 256 && !s.contains('\0')).map(str::to_string);
                 if let Some(t) = e.child("tabColor") {
                     sheet.tab_color = Some(read_color(t, &cx.palette));
                 }
@@ -654,6 +655,8 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             let w = ps.fit_to_width.unwrap_or(1).min(32767) as u16;
             let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
             sheet.print.fit_to = Some((w, h));
+        } else if ps.fit_to_width.is_some() || ps.fit_to_height.is_some() {
+            sheet.print.inactive_fit_to = Some((ps.fit_to_width.unwrap_or(1).min(32767) as u16, ps.fit_to_height.unwrap_or(1).min(32767) as u16));
         }
         sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
     }

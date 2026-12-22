@@ -22,7 +22,26 @@ pub const RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Commands never recorded: recovery actions and the debugger, not steps of the person's work. A
 /// recording that replayed Stop Action would stop the run it is a step of, and the debugger runs
 /// on its own, never as a step of a script or macro.
-pub const NOT_RECORDED: [&str; 2] = ["automate.stopAction", "macro.debug"];
+// Runtime launches and consent cannot be replayed by stored macros or scripts.
+pub const NOT_RECORDED: [&str; 17] = [
+    "automate.stopAction",
+    "macro.debug",
+    "vba.enable",
+    "vba.database",
+    "vba.files",
+    "vba.com",
+    "vba.documentEvent",
+    "vba.reset",
+    "vba.start",
+    "vba.debug",
+    "vba.poll",
+    "vba.cancel",
+    "vba.run",
+    "vba.saveModule",
+    "vba.importForm",
+    "vba.formEvent",
+    "vba.hideForm",
+];
 
 /// One recorded command and where it ran.
 #[derive(Clone, Debug, PartialEq, Serialize)]

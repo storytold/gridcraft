@@ -394,7 +394,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                                 "html" => "file.exportHtml",
                                 _ => "file.saveAs",
                             };
-                            app.run_or_alert(id, json!({"path": t}));
+                            app.run_or_alert(id, json!({"path": t,"saveAsUI":true}));
                         }
                     }
                 }
