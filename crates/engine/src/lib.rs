@@ -644,6 +644,8 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
+    /// Undo groups opened by `history.beginGroup` and not yet ended, innermost last.
+    pub(crate) history_groups: Vec<GroupToken>,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
     /// macro run or dry run that is rolled back puts it back, so a debugger can tell whether a
     /// kept top-level command chose the zoom, at any depth, even to the value it already had.

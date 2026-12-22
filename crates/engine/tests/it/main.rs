@@ -22,6 +22,7 @@ mod filter_whitespace;
 mod font_scheme_minor;
 mod format_as_table_restyle;
 mod hidden_sheet_navigation;
+mod history_groups;
 mod ink_roundtrip;
 mod line_count_overflow;
 mod long_operator_chains;
