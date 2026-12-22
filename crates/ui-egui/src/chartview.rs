@@ -495,6 +495,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
+                if chart.format.plot_area.picture.is_some() && chart.format.chart_area.picture.is_none() {
+                    return remember(ChartElement::PlotArea);
+                }
                 None
             }
             Prim::Line { pts, color, .. } if near(pts) => {

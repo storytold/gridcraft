@@ -59,7 +59,7 @@ fn style_colours(colors: &[u32; 12]) -> [[u8; 4]; 3] {
         let base = colors[index];
         [(base >> 16) as u8, (base >> 8) as u8, base as u8, 255]
     };
-    [[0, 0, 0, 255], accent(4), accent(5)]
+    [accent(1), accent(4), accent(5)]
 }
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, element: ChartElement) {
