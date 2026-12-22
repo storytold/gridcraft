@@ -3,7 +3,7 @@ name = "gridcraft-numbers"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GridCraft file formats: reader for Apple .numbers packages (read-only, strict)"
+description = "GridCraft file formats: reader for .numbers documents (read-only, strict)"
 
 [lints]
 workspace = true
