@@ -323,7 +323,7 @@ fn links_in_a_group_keep_their_targets() {
         );
         shape(id, "go").replace(&format!(r#"<xdr:cNvPr id="{id}" name="Box {id}"/>"#), &props)
     };
-    let body = anchor(2, &group(2, &[link(3, "rId1"), link(4, "rId2"), link(5, ""), frame(6)].concat()));
+    let body = anchor(2, &group(2, &[link(3, "rId1"), link(4, "rId&#50;"), link(5, ""), frame(6)].concat()));
     let cell = ("rId1", "hyperlink", "#Data!A1");
     let rels = [cell, ("rId2", "hyperlink", "https://example.com/plan"), PLOT];
     let in_chart = [("xl/charts/_rels/chart1.xml.rels", relationships(&[cell]))];

@@ -1318,7 +1318,7 @@ fn map_start(e: &BytesStart<'_>, scope: &NamespaceResolver, map: &mut dyn FnMut(
         let key = a.key.as_ref();
         let is_rel = matches!(scope.resolve_attribute(a.key).0, ResolveResult::Bound(Namespace(ns)) if ns == NS_REL || ns == NS_REL_STRICT);
         if is_rel {
-            let new = map(&a.value)?;
+            let new = map(&a.normalized_value(XmlVersion::Explicit1_0).ok()?)?;
             out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new)) });
         } else {
             // A value that was quoted with `'` can hold a `"`.
