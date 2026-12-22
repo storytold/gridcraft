@@ -181,6 +181,30 @@ fn fill_without_formatting_keeps_the_targets_formats() {
 }
 
 #[test]
+fn a_refused_choice_leaves_the_fill_the_drag_made() {
+    let mut h = harness(|s| {
+        formatted(s);
+        s.execute("home.lockCell", json!({"range": "B1:B6", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": false})).unwrap();
+        s.execute("selection.set", json!({"range": "B1:B2"})).unwrap();
+    });
+    drag_handle(&mut h, "B2", "B4", PointerButton::Primary);
+    let steps = h.state().session.active().unwrap().undo.len();
+    h.get_by_label("Auto Fill Options").click();
+    h.run_steps(3);
+    h.get_by_label("Fill Formatting Only").click();
+    h.run_steps(3);
+
+    let message = h.state_mut().message.take().expect("the refusal is shown").1;
+    assert!(message.contains("Formatting cells"), "{message}");
+    assert_eq!(values(&h, &["B3", "B4"]), [n(3.0), n(4.0)]);
+    assert!(bold(&h, "B3") && bold(&h, "B4"));
+    assert_eq!((selection(&h).as_str(), h.state().session.active().unwrap().undo.len()), ("B1:B4", steps));
+    h.run_steps(3);
+    assert!(h.query_by_label("Auto Fill Options").is_some(), "another way can still be chosen");
+}
+
+#[test]
 fn the_button_goes_away_once_the_selection_moves() {
     let mut h = harness(one_two);
     drag_handle(&mut h, "B2", "B6", PointerButton::Primary);
