@@ -785,4 +785,10 @@ mod tests {
         assert_eq!(question_text("confirm: Replace it? (run again with `overwrite: true`)", "approve: "), None);
         assert_eq!(question_text("confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
     }
+
+    #[test]
+    fn approval_reason_keeps_each_runs_clause() {
+        let reason = "runs file.read, which reads a file and runs file.write, which writes a file";
+        assert_eq!(translate_approval_reason(Language::En, reason), "runs file.read, which reads a file and runs file.write, which writes a file");
+    }
 }
