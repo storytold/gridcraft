@@ -136,7 +136,8 @@ pub struct Out {
     /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
     pub persons: Vec<String>,
     pub table_id: u32,
-    /// Lowercased table names written so far: a table's name must be unique in the whole workbook.
+    /// Lowercased table names taken (the workbook's own and the renamed ones): a table's name must
+    /// be unique in the whole workbook.
     pub table_names: std::collections::HashSet<String>,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
@@ -334,7 +335,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         ctrl_props: 0,
         persons: vec![],
         table_id: 0,
-        table_names: Default::default(),
+        table_names: wb.sheets.iter().flat_map(|s| s.tables.iter()).map(|t| t.name.to_ascii_lowercase()).collect(),
         dynamic_arrays: false,
         needs_calc: false,
         cell_pictures: Default::default(),

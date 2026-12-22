@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, DefinedName, Formula, Sheet, Table, TableColumn, TotalsFn, Workbook};
+use gridcraft_model::{Cell, DefinedName, Formula, PivotField, PivotTable, Sheet, Table, TableColumn, TotalsFn, Workbook};
 
 use crate::package::Package;
 use crate::xml::El;
@@ -728,12 +728,27 @@ fn table_names_are_unique_across_sheets() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().tables.push(table(1, "A b"));
     let mut second = Sheet::new("Second");
+    second.cells.set(at("A1"), Cell::value(Value::text("Col")));
+    second.cells.set(at("A2"), Cell::value(Value::number(1.0)));
     second.tables.push(table(2, "A_b"));
+    let mut third = table(3, "A_b2");
+    third.range = range("C1:C2");
+    second.tables.push(third);
+    second.pivots.push(PivotTable {
+        name: "Report".into(),
+        source: "A_b".into(),
+        anchor: at("E3"),
+        rows: vec![PivotField { source_col: "Col".into(), ..Default::default() }],
+        ..Default::default()
+    });
     wb.sheets.push(Arc::new(second));
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
-    let first = pkg.read_xml("xl/tables/table1.xml").unwrap().unwrap();
-    let second = pkg.read_xml("xl/tables/table2.xml").unwrap().unwrap();
-    assert_eq!(first.attr("displayName"), Some("A_b"));
-    assert_eq!(second.attr("displayName"), Some("A_b2"));
+    let mut name = |part: &str| pkg.read_xml(part).unwrap().unwrap().attr("displayName").unwrap().to_string();
+    // Only the name that had to change is renamed, and not to one another table has.
+    assert_eq!(name("xl/tables/table1.xml"), "A_b3");
+    assert_eq!(name("xl/tables/table2.xml"), "A_b");
+    assert_eq!(name("xl/tables/table3.xml"), "A_b2");
+    let cache = pkg.read_xml("xl/pivotCache/pivotCacheDefinition1.xml").unwrap().unwrap();
+    assert_eq!(cache.child("cacheSource").unwrap().child("worksheetSource").unwrap().attr("name"), Some("A_b"));
 }
