@@ -22,8 +22,12 @@ pub(super) fn difference(a: f64, b: f64) -> (f64, f64) {
 /// large common offset is coarse next to the deviations from it (#4285). Their own mean, which
 /// should be 0, is that error.
 pub(super) fn mean_error(x: &[f64], m: f64) -> f64 {
-    // Beside a much larger value `m` is lost itself, so what the subtractions lose counts too.
-    let (sum, lost) = x.iter().map(|v| difference(*v, m)).fold((0.0, 0.0), |(sum, lost), (d, l)| (sum + d, lost + l));
+    // Beside a much larger value `m` is lost itself, and a small deviation in the sum, so what the
+    // subtractions and the additions lose counts too.
+    let (sum, lost) = x.iter().map(|v| difference(*v, m)).fold((0.0, 0.0), |(sum, lost), (d, l)| {
+        let (sum, rest) = difference(sum, -d);
+        (sum, lost + (l + rest))
+    });
     let error = (sum + lost) / x.len() as f64;
     // The sum can overflow where the deviations themselves fit.
     if error.is_finite() { error } else { 0.0 }
