@@ -197,4 +197,7 @@ fn an_icon_reopens_as_an_icon_unless_it_was_changed_elsewhere() {
     };
     assert_eq!(changed("<a:t>line chart</a:t>", "<a:t>Sales</a:t>"), vec![(ShapeKind::Rectangle, "Sales".to_string()); 2]);
     assert_eq!(changed(r#"prst="rect""#, r#"prst="ellipse""#), vec![(ShapeKind::Ellipse, "line chart".to_string()); 2]);
+    let preset = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let freeform = "<a:custGeom><a:pathLst/></a:custGeom>";
+    assert_eq!(changed(preset, freeform), vec![(ShapeKind::Rectangle, "line chart".to_string()); 2]);
 }
