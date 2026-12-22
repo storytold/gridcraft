@@ -11,6 +11,7 @@
 //! (`PassHost::iterate_loops`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Weak};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -45,6 +46,11 @@ pub use saved_formulas::SavedFormulaReason;
 #[derive(Clone, Debug)]
 pub struct Calc {
     pub graph: Graph,
+    /// Both the graph and its auxiliary state must match the exact snapshot. A weak pointer
+    /// neither retains a workbook nor follows a copy-on-write edit through `Arc::make_mut`.
+    snapshot: Weak<Workbook>,
+    #[cfg(test)]
+    rebuilds: usize,
     rng: u64,
     /// Fixed "now" for deterministic tests; `None` = system clock.
     pub fixed_now: Option<f64>,
@@ -170,6 +176,9 @@ impl Default for Calc {
     fn default() -> Self {
         Calc {
             graph: Graph::default(),
+            snapshot: Weak::new(),
+            #[cfg(test)]
+            rebuilds: 0,
             rng: 0x9E37_79B9_7F4A_7C15,
             fixed_now: None,
             circular: vec![],
@@ -260,6 +269,7 @@ impl Calc {
     /// cell until that formula is replaced. A reachable unavailable error can select it
     /// again after a successful calculation. Legacy arrays and saved spills calculate normally.
     pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
+        self.forget_snapshot();
         self.saved_formulas.clear();
         let mut retained = HashMap::default();
         for (sheet, sh) in wb.sheets.iter().enumerate() {
@@ -287,6 +297,11 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.forget_snapshot();
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         self.saved_formulas.retain(|&key, saved| saved.same_formula(wb, key));
         self.graph = Graph::default();
         self.iterative = wb.calc.iterative;
@@ -406,13 +421,69 @@ impl Calc {
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
     }
 
-    /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
+    /// Rebuilds the graph and recalculates every formula, including after loading or structural edits.
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
         self.recalc_all_recording(wb, None);
     }
 
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         self.rebuild(wb);
+        self.calculate_all(wb, retained);
+    }
+
+    fn matches_snapshot(&self, wb: &Arc<Workbook>) -> bool {
+        self.snapshot.ptr_eq(&Arc::downgrade(wb)) && self.graph.snapshot.ptr_eq(&self.snapshot) && self.iterative == wb.calc.iterative
+    }
+
+    fn forget_snapshot(&mut self) {
+        self.snapshot = Weak::new();
+        self.graph.snapshot = Weak::new();
+    }
+
+    fn remember_snapshot(&mut self, wb: &Arc<Workbook>) {
+        self.snapshot = Arc::downgrade(wb);
+        self.graph.snapshot = self.snapshot.clone();
+    }
+
+    /// F9: calculate every formula, reusing the dependency graph only on the snapshot we
+    /// calculated last or its successor after a manual scalar input. Invalidate before
+    /// touching the graph so an interrupted calculation cannot leave it eligible.
+    pub fn calculate_now(&mut self, wb: &mut Arc<Workbook>) {
+        let started = std::env::var_os("GRIDCRAFT_PROFILE").map(|_| prof_now());
+        let reuse = self.matches_snapshot(wb);
+        self.forget_snapshot();
+        let mut next = (**wb).clone();
+        if !reuse {
+            self.rebuild(&next);
+        }
+        // A lazy PivotTable index can change a GETPIVOTDATA reader from dynamic to
+        // static. Wait for a build with those indexes in place before reusing it.
+        let indexed = reuse || Self::unindexed_reports(&next) == 0;
+        self.calculate_all(&mut next, None);
+        *wb = Arc::new(next);
+        if indexed {
+            self.remember_snapshot(wb);
+        }
+        if let Some(started) = started {
+            let graph = if reuse { "reused" } else { "rebuilt" };
+            eprintln!("calculateNow: graph {graph}, total {:.1} ms", prof_now() - started);
+        }
+    }
+
+    /// Commit a manual input whose only content change is the scalar at `key`. The caller
+    /// has ruled out structural, name, formula, Python and table changes. Run the usual edit
+    /// bookkeeping even here (in particular for cached #SPILL! errors).
+    pub fn manual_input(&mut self, before: &Arc<Workbook>, mut after: Workbook, key: Key) -> Arc<Workbook> {
+        let reuse = self.matches_snapshot(before);
+        self.cells_changed(&mut after, &[key]);
+        let after = Arc::new(after);
+        if reuse {
+            self.remember_snapshot(&after);
+        }
+        after
+    }
+
+    fn calculate_all(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
         let mut areas: HashMap<Key, RangeRef> = HashMap::default();
@@ -493,6 +564,7 @@ impl Calc {
     /// Precedents and the what-if trials read the graph at once. A formula that doesn't parse
     /// leaves the graph, as [`Calc::rebuild`] leaves it out; a cell without a formula is skipped.
     pub fn resolve_again(&mut self, wb: &Workbook, keys: &[Key]) {
+        self.forget_snapshot();
         self.rebuild_for_iteration(wb);
         let mut names = NameCache::with_stored(self.name_areas);
         self.give_back_charges(&mut names, keys);
@@ -518,6 +590,7 @@ impl Calc {
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
+        self.forget_snapshot();
         self.rebuild_for_iteration(wb);
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
         // The budget on areas taken from names counts on from what the graph's formulas hold: an
@@ -1464,6 +1537,53 @@ pub(crate) mod tests {
             }
         }
         wb
+    }
+
+    #[test]
+    fn calculate_now_reuses_only_a_matching_graph() {
+        use std::sync::Arc;
+
+        let mut book = sum_rows(3);
+        book.calc.mode = gridcraft_model::CalcMode::Manual;
+        let mut wb = Arc::new(book);
+        let mut calc = Calc::new();
+        calc.calculate_now(&mut wb);
+        let built = calc.rebuilds;
+        assert!(built > 0);
+        for n in [10.0, 20.0] {
+            let mut after = (*wb).clone();
+            let input = CellRef::new(0, 4);
+            after.sheet_mut(0).unwrap().set_value(input, Value::Number(n));
+            wb = calc.manual_input(&wb, after, (0, input));
+            calc.calculate_now(&mut wb);
+            calc.calculate_now(&mut wb);
+            assert_eq!(calc.rebuilds, built);
+            assert_eq!(calc.last_recalc_cells, 3);
+            assert_eq!(wb.sheet(0).unwrap().value(CellRef::new(0, 10)), Value::Number(n + 35.0));
+        }
+
+        // A caller can replace the workbook, the graph, or just its auxiliary state.
+        let extra = CellRef::new(0, 11);
+        Arc::make_mut(&mut wb).sheet_mut(0).unwrap().set_cell(extra, Cell::formula(Formula::new("=K1+1")));
+        calc.calculate_now(&mut wb);
+        assert_eq!(wb.sheet(0).unwrap().value(extra), Value::Number(56.0));
+        calc.graph = super::Graph::default();
+        calc.calculate_now(&mut wb);
+        assert_eq!(calc.last_recalc_cells, 4);
+        // A public update on a detached copy leaves the original snapshot unchanged,
+        // but removes a node from this calculator.
+        let mut detached = (*wb).clone();
+        detached.sheet_mut(0).unwrap().set_value(extra, Value::Empty);
+        calc.cells_changed(&mut detached, &[(0, extra)]);
+        calc.calculate_now(&mut wb);
+        assert_eq!(calc.last_recalc_cells, 4);
+        let mut other = Calc::new();
+        other.graph = calc.graph;
+        other.calculate_now(&mut wb);
+        assert!(other.rebuilds > 0);
+        let before = other.rebuilds;
+        other.recalc_all(Arc::make_mut(&mut wb));
+        assert!(other.rebuilds > before);
     }
 
     /// Opening (full recalc), changing every value of a column, and re-entering every formula.
