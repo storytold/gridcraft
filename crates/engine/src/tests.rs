@@ -1304,6 +1304,26 @@ fn bulk_formula_history_is_bounded_and_latest_edit_still_undoes() {
 }
 
 #[test]
+fn undoing_bulk_edits_keeps_every_step_to_redo() {
+    // #3865 (fuzz seed 91): the bulk of a whole-column border lives in the current workbook while
+    // the step is on the undo stack, but in the snapshots once it is undone. Undoing must not
+    // drop redo steps for that: redoing them all gives back the workbook as it was.
+    let mut s = s();
+    for col in ["A:A", "C:C"] {
+        s.execute("home.borders", json!({"preset": "outside", "range": col})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": col})).unwrap();
+    }
+    let end = s.doc().unwrap().wb.clone();
+    let n = s.doc().unwrap().undo.len();
+    assert_eq!(n, 4);
+    s.execute("edit.undo", json!({"steps": n})).unwrap();
+    assert_eq!(s.doc().unwrap().redo.len(), n);
+    s.execute("edit.redo", json!({"steps": n})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &end));
+    assert_eq!(v(&s, "B1"), Value::from("C:C"));
+}
+
+#[test]
 fn small_edits_keep_the_full_undo_depth() {
     let mut session = s();
     for number in 0..100 {
@@ -9162,6 +9182,34 @@ fn format_cells_permission_on_a_protected_sheet_cannot_unlock_cells() {
     s.execute("home.lockCell", json!({"range": "B2", "on": false})).unwrap();
     s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
     assert_eq!(v(&s, "B2"), Value::text("x"));
+}
+
+#[test]
+fn conditional_formats_cannot_change_when_a_protected_sheet_disallows_formatting() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B1", "input": "8"})).unwrap();
+    let rule = |op: &str| json!({"range": "B1", "rule": {"type": "cellIs", "operator": op, "value": 4, "preset": "lightRedFill"}});
+    s.execute("home.conditionalFormat", rule("greater")).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": false})).unwrap();
+    let count = |s: &Session| s.doc().unwrap().wb.sheets[0].cond_formats.len();
+    for (cmd, params) in [
+        ("home.manageRules", json!({"delete": 0})),
+        ("home.manageRules", json!({"moveUp": 0})),
+        ("home.conditionalFormat", rule("less")),
+        ("home.clearRules", json!({"sheet": true})),
+    ] {
+        let err = s.execute(cmd, params).expect_err(cmd);
+        assert!(err.to_string().contains("protected"), "{cmd}: {err}");
+        assert_eq!(count(&s), 1, "{cmd} left the rules alone");
+    }
+    // Listing the rules still works, and with Format cells allowed the rules can change.
+    s.execute("home.manageRules", json!({})).unwrap();
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+    s.execute("home.conditionalFormat", rule("less")).unwrap();
+    assert_eq!(count(&s), 2);
+    s.execute("home.manageRules", json!({"delete": 0})).unwrap();
+    assert_eq!(count(&s), 1);
 }
 
 #[test]
