@@ -399,6 +399,10 @@ pub struct Ctx<'a> {
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
+    /// The command found nothing to change. The workbook stays the one it was, so the call makes no
+    /// undo step and a saved workbook stays saved, unless a recalculation the command asks for
+    /// changes a value.
+    pub unchanged: bool,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -435,9 +439,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        unchanged: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, unchanged, .. } = ctx;
+    if unchanged && !recalc_all {
+        return Ok(r);
+    }
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -484,6 +492,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
         eprintln!("commit: + recalc {:?}", since(t0));
+    }
+    if unchanged && wb == *d.wb {
+        return Ok(r);
     }
     fit_rows.sort_unstable();
     fit_rows.dedup();
