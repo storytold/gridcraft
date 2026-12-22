@@ -320,6 +320,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
         || f.gap_width.is_some_and(|n| !n.is_finite() || !(0.0..=500.0).contains(&n))
         || f.overlap.is_some_and(|n| !n.is_finite() || !(-100.0..=100.0).contains(&n))
         || f.series.len() > 256
+        || f.series.values().any(|style| style.points.len() > 1024 || style.label_points.len() > 1024)
         || f.series.values().any(|v| {
             !width_ok(v.line_width)
                 || !width_ok(v.border_width)
