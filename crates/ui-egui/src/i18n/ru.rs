@@ -1320,7 +1320,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Pen\nBlack" => "Перо\nчёрное",
         "Pen\nBlue" => "Перо\nсинее",
         "Pen\nRed" => "Перо\nкрасное",
-        "Percent" => "Процентный",
         "Place in Cell" => "Поместить в ячейку",
         "Place over Cells" => "Поместить над ячейками",
         "Print failed: the printing worker stopped." => "Сбой печати: процесс печати остановился.",
