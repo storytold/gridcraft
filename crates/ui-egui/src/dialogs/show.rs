@@ -435,6 +435,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         if let Some(t) = target {
                             let id = match fmt.as_str() {
                                 "csv" => "file.exportCsv",
+                                "parquet" => "file.exportParquet",
                                 "html" => "file.exportHtml",
                                 _ => "file.saveAs",
                             };

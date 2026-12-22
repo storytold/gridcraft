@@ -26,6 +26,7 @@ craft-csv = { workspace = true }
 craft-xml = { workspace = true }
 craft-pages = { workspace = true }
 craft-gridcraft-format = { workspace = true }
+gridcraft-parquet = { workspace = true }
 gridcraft-chart = { workspace = true }
 gridcraft-pdf = { workspace = true }
 gridcraft-math = { workspace = true }
@@ -35,7 +36,6 @@ url = "2.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = "4.0.3"
-gridcraft-parquet = { path = "../parquet" }
 getrandom = "0.4"
 
 [dev-dependencies]

@@ -8,7 +8,7 @@ use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 use crate::{EngineError, Result};
 
 mod json_table;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 mod parquet;
 mod sylk;
 mod xml_table;
@@ -50,12 +50,12 @@ pub enum FileKind {
     Xls,
     Xlsb,
     Ods,
+    Parquet,
     Csv,
     Tsv,
     Json,
     JsonLines,
     XmlTable,
-    Parquet,
     Html,
     /// SYLK symbolic link text (import only).
     Sylk,
@@ -103,6 +103,17 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     open_bytes_with_password(name, bytes, None)
 }
 
+/// Opens an owned input buffer. Parquet transfers the allocation directly to its decoder;
+/// other formats retain the same parsing, password and row-fitting behavior as borrowed input.
+pub fn open_owned_bytes_with_password(name: &str, bytes: Vec<u8>, password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    if gridcraft_parquet::is_parquet(&bytes) {
+        let (mut wb, report) = gridcraft_parquet::read_owned(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+        rename_first_sheet(&mut wb, name);
+        return Ok((wb, report.warnings));
+    }
+    open_bytes_with(name, &bytes, password, csv_as_text)
+}
+
 /// [`open_bytes`], first decrypting a password-protected workbook with `password`. Errors never
 /// quote the password.
 pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>) -> Result<(Workbook, Vec<String>)> {
@@ -126,7 +137,9 @@ pub fn open_bytes_values_only(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec
 fn open_bytes_flags(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool, values_only: bool) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
         let (mut wb, warnings) = open_plain(name, bytes, csv_as_text, values_only)?;
-        fit_imported_rows(&mut wb);
+        if !gridcraft_parquet::is_parquet(bytes) {
+            fit_imported_rows(&mut wb);
+        }
         return Ok((wb, warnings));
     }
     // A scheme no password opens is said straight away, rather than after asking for one.
@@ -360,6 +373,13 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
+    if gridcraft_parquet::is_parquet(bytes)
+        || (kind == Some(FileKind::Parquet) && matches!(sniffed, gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown))
+    {
+        let (mut wb, report) = gridcraft_parquet::read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+        rename_first_sheet(&mut wb, name);
+        return Ok((wb, report.warnings));
+    }
     if sniffed == gridcraft_xlsx::Format::Xls {
         let (wb, report) =
             gridcraft_xlsx::read_xls_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
@@ -402,12 +422,6 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool, values_only: bool) ->
             })
         })?;
         return Ok((wb, report.warnings));
-    }
-    if kind == Some(FileKind::Parquet) {
-        #[cfg(not(target_arch = "wasm32"))]
-        return parquet::read(bytes);
-        #[cfg(target_arch = "wasm32")]
-        return Err(EngineError::Other("Open Parquet files in the desktop app.".into()));
     }
     if kind == Some(FileKind::XmlTable) {
         return xml_table::read(bytes);
@@ -640,7 +654,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json, .parquet or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -673,12 +687,12 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
-        #[cfg(not(target_arch = "wasm32"))]
-        FileKind::Parquet => parquet::write(wb),
-        #[cfg(target_arch = "wasm32")]
-        FileKind::Parquet => Err(EngineError::Other("Export Parquet files in the desktop app.".into())),
         FileKind::XmlTable => Err(EngineError::Other("XML tables are supported for import only. Save as .xlsx.".into())),
         FileKind::JsonLines => Err(EngineError::Other("JSON Lines is supported for import only. Save as .xlsx.".into())),
+        FileKind::Parquet => wb
+            .sheet(sheet)
+            .ok_or_else(|| EngineError::Other("No active sheet to export".into()))
+            .and_then(|sh| gridcraft_parquet::write(sh).map_err(|e| EngineError::Other(e.to_string()))),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }

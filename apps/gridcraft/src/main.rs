@@ -274,10 +274,7 @@ fn spreadsheet_dialog() -> rfd::FileDialog {
 fn pick_synced_file() -> Option<String> {
     let title = gridcraft_ui_egui::i18n::Language::system().tr("Choose a file from a synced or mounted folder");
     let mut dialog = spreadsheet_dialog().set_title(title);
-    if let Some(root) = std::env::var_os("GRIDCRAFT_SYNCED_LIBRARY")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute())
-    {
+    if let Some(root) = std::env::var_os("GRIDCRAFT_SYNCED_LIBRARY").map(std::path::PathBuf::from).filter(|path| path.is_absolute()) {
         dialog = dialog.set_directory(root);
     }
     dialog.pick_file()?.into_os_string().into_string().ok()
@@ -330,7 +327,7 @@ fn services() -> Services {
         pick_save: Some(Box::new(|suggested: &str| {
             let path = std::path::Path::new(suggested);
             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
-            // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
+            // The suggested name's type (an export asks for .pdf, .csv, .parquet or .html) comes first.
             const TYPES: [(&str, &str); 6] = [
                 ("Excel Workbook (.xlsx)", "xlsx"),
                 ("CSV UTF-8 (.csv)", "csv"),

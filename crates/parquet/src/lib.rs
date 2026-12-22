@@ -42,7 +42,8 @@ const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// Recognizes Parquet even when it has an unrelated extension.
 pub fn is_parquet(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PAR1") || bytes.starts_with(b"PARE")
+    // A text header can start with PARENT_ID or PAR1. Require both signatures.
+    bytes.len() >= 12 && ((bytes.starts_with(b"PAR1") && bytes.ends_with(b"PAR1")) || (bytes.starts_with(b"PARE") && bytes.ends_with(b"PARE")))
 }
 
 /// Import notices for conversions that a worksheet cannot represent losslessly.
@@ -102,7 +103,12 @@ fn project(schema: &Type, columns: &[String]) -> Result<Type> {
     Ok(Type::group_type_builder(schema.name()).with_fields(chosen).build()?)
 }
 
-fn read_buffer(bytes: Bytes, footer_start: usize, mut text_budget: usize, columns: Option<&[String]>) -> Result<(Workbook, ReadReport)> {
+fn read_buffer(bytes: Bytes, footer_start: usize, text_budget: usize, columns: Option<&[String]>) -> Result<(Workbook, ReadReport)> {
+    // Both projected and full reads use the same decoder for damaged pages.
+    std::panic::catch_unwind(|| decode(bytes, footer_start, text_budget, columns)).map_err(|_| invalid("Cannot decode damaged Parquet data"))?
+}
+
+fn decode(bytes: Bytes, footer_start: usize, mut text_budget: usize, columns: Option<&[String]>) -> Result<(Workbook, ReadReport)> {
     let reader = SerializedFileReader::new(bytes.clone())?;
     let metadata = reader.metadata();
     let info = metadata.file_metadata();
