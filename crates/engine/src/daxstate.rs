@@ -1346,7 +1346,7 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
                     continue;
                 }
                 if same_table_shape(was, is) {
-                    if was.rows != is.rows {
+                    if !rows_equal(&was.rows, &is.rows) {
                         changed.push(Change::new(
                             Key::TableRows(name.clone()),
                             Entity::TableRows(Some(was.rows.clone())),
@@ -1459,6 +1459,17 @@ fn relative_order_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
 
 /// A table whose columns are the same on both sides: its rows and each declared type can change
 /// independently, so each is a change of its own.
+fn rows_equal(was: &[Vec<Scalar>], is: &[Vec<Scalar>]) -> bool {
+    was.len() == is.len()
+        && was.iter().zip(is).all(|(left, right)| {
+            left.len() == right.len()
+                && left.iter().zip(right).all(|(left, right)| match (left, right) {
+                    (Scalar::Decimal(a), Scalar::Decimal(b)) | (Scalar::DateTime(a), Scalar::DateTime(b)) => a == b || (a.is_nan() && b.is_nan()),
+                    _ => left == right,
+                })
+        })
+}
+
 fn same_table_shape(was: &ModelTable, is: &ModelTable) -> bool {
     was.name == is.name && was.columns.len() == is.columns.len() && was.columns.iter().zip(&is.columns).all(|(was, is)| was.name == is.name)
 }

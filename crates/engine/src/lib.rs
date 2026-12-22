@@ -1199,12 +1199,10 @@ impl Session {
     fn same_model_layout(before: &Option<gridcraft_dax::DataModel>, after: Option<&gridcraft_dax::DataModel>) -> bool {
         let (Some(before), Some(after)) = (before.as_ref(), after) else { return false };
         before.tables.len() == after.tables.len()
-            && before.tables.iter().all(|was| {
-                after.table_index(&was.name).is_some_and(|index| {
-                    let is = &after.tables[index];
-                    was.columns.len() == is.columns.len()
-                        && was.columns.iter().zip(&is.columns).all(|(column, other)| column.name.eq_ignore_ascii_case(&other.name))
-                })
+            && before.tables.iter().zip(&after.tables).all(|(was, is)| {
+                was.name == is.name
+                    && was.columns.len() == is.columns.len()
+                    && was.columns.iter().zip(&is.columns).all(|(column, other)| column.name == other.name)
             })
     }
 

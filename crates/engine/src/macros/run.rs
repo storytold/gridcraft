@@ -1167,7 +1167,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     fp.stopped = m.stopped.map(|(msg, _)| msg);
     fp.partial = m.partial.map(|(step, reason)| json!({"step": step, "reason": reason}));
     if model_changed && fp.partial.is_none() {
-        fp.partial = Some(json!({"step": 1, "reason": "the macro edits the Data Model, which the footprint does not preview"}));
+        fp.partial = Some(json!({"step": "1", "reason": "the macro edits the Data Model, which the footprint does not preview"}));
     }
     Ok(fp)
 }

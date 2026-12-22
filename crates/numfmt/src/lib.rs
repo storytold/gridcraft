@@ -343,7 +343,7 @@ impl NumberFormat {
                     None
                 } else {
                     let calendar = if !signed_calendar && select < 0.0 { date.abs() } else { date };
-                    render::render_date_parts(sec, calendar, elapsed.abs(), sys, date != select && select >= 0.0)
+                    render::render_date_parts(sec, calendar, elapsed.abs(), sys, signed_calendar && date != select)
                 }
             }
             SecKind::Number => Some(render::render_number(sec, select.abs())),
