@@ -365,6 +365,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maksymalizuj",
         "Restore Down" => "Przywróć w dół",
         "Close" => "Zamknij",
+        "Exit" => "Zakończ",
         "Options" => "Opcje",
         "Blank workbook" => "Pusty skoroszyt",
         "Recent" => "Ostatnie",
@@ -1049,6 +1050,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Picture: {alt}" => "Obraz: {alt}",
         "Format Control: {name}" => "Formatuj formant: {name}",
         "Error at character {position}: {message}" => "Błąd przy znaku {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Wystąpił problem z tą formułą: “{formula}”. Przy znaku {position} użyj separatora “{separator}” między argumentami funkcji."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Wystąpił problem z tą formułą: “{formula}”. Sprawdź tę formułę w pobliżu znaku {position}."
+        }
         "Macro definitions are not supported in equations." => "Definicje makr nie są obsługiwane w równaniach.",
         "A % can't be combined with a link in an equation." => "Znaku % nie można łączyć z linkiem w równaniu.",
         "Equations can nest at most 32 levels deep." => "Równania mogą być zagnieżdżone na co najwyżej 32 poziomach.",
