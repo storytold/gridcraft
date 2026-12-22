@@ -197,7 +197,13 @@ fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::
         return Some((x, false));
     }
     let mut prec = gridcraft_calc::DisplayedPrecision::new();
-    let rounded: Vec<f64> = ev.vars.iter().zip(&x).map(|(c, v)| prec.round(wb, ev.sheet, *c, *v)).collect();
+    // A locked cell on a protected sheet is not rounded by the commit, so it is not rounded here.
+    let rounded: Vec<f64> = ev
+        .vars
+        .iter()
+        .zip(&x)
+        .map(|(c, v)| if super::rounds_as_displayed(wb, ev.sheet, *c) { prec.round(wb, ev.sheet, *c, *v) } else { *v })
+        .collect();
     if rounded.iter().any(|v| !v.is_finite()) {
         return None;
     }

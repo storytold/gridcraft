@@ -346,7 +346,12 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let r = seek(x0, &mut f, max_iter, tol);
     // With Precision as displayed the commit stores the input rounded: report that value.
-    let x = if trial.base.calc.precision_as_displayed { DisplayedPrecision::new().round(&trial.base, csi, chg, r.x) } else { r.x };
+    // A locked cell on a protected sheet is not rounded by the commit, so it is not rounded here.
+    let x = if trial.base.calc.precision_as_displayed && super::rounds_as_displayed(&trial.base, csi, chg) {
+        DisplayedPrecision::new().round(&trial.base, csi, chg, r.x)
+    } else {
+        r.x
+    };
     edit(s, |cx| {
         let sh = cx.sheet_mut(csi)?;
         let style = sh.style_id(chg);
