@@ -1035,18 +1035,25 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
 /// The text may match anywhere in the label. When it holds `*` (any run of characters) or
 /// `?` (any one character) it is a pattern, in which `~` makes the next character literal.
 pub fn filter_search_matches(label: &str, query: &str) -> bool {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return true;
-    }
-    let hay = label.to_lowercase();
-    if needle.contains(['*', '?']) {
+    let query = query.trim();
+    if query.contains(['*', '?']) {
+        // One character in, one out, so `?` still takes exactly one: a letter whose lowercase is longer (`İ`) stays as it is.
+        let fold = |c: char| {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some('ς'), None) => 'σ',
+                (Some(l), None) => l,
+                _ => c,
+            }
+        };
         // An unpaired `~` at the end would escape the `*` added after it.
-        let trailing_tildes = needle.chars().rev().take_while(|&c| c == '~').count();
-        let trimmed = if trailing_tildes % 2 == 1 { &needle[..needle.len() - 1] } else { needle.as_str() };
-        crate::cmd::edit::wildcard(&hay, &format!("*{trimmed}*"))
+        let trailing_tildes = query.chars().rev().take_while(|&c| c == '~').count();
+        let pattern = if trailing_tildes % 2 == 1 { &query[..query.len() - 1] } else { query };
+        let label: String = label.chars().map(fold).collect();
+        let pattern: String = pattern.chars().map(fold).collect();
+        crate::cmd::edit::wildcard(&label, &format!("*{pattern}*"))
     } else {
-        hay.contains(&needle)
+        label.to_lowercase().contains(&query.to_lowercase())
     }
 }
 
@@ -1336,5 +1343,13 @@ mod unicode_filter_tests {
     fn an_unpaired_tilde_ending_a_filter_search_pattern_is_dropped() {
         assert!(filter_search_matches("xab", "*a~"));
         assert!(!filter_search_matches("xab", "*a~~"), "an escaped `~` is literal");
+    }
+
+    #[test]
+    fn a_filter_search_pattern_compares_one_letter_at_a_time() {
+        // Lowercasing whole text turns a word-final `Σ` into `ς`, and `İ` into two characters.
+        assert!(filter_search_matches("ΟΣΑ", "ΟΣ?"));
+        assert!(filter_search_matches("AİB", "a?b"));
+        assert!(filter_search_matches("AİB", "aİ*"));
     }
 }

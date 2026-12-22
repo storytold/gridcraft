@@ -78,7 +78,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 app.grid.filter_narrow_search = false;
                 app.grid.filter_edited_search = None;
             }
-            let matches = |v: &str| gridcraft_engine::cmd::data::filter_search_matches(v, &needle);
+            let matches = |v: &str| gridcraft_engine::cmd::data::filter_search_matches(v, &search);
             let mut edited = false;
             let all = checks.iter().filter(|c| matches(&c.label)).all(|c| c.checked);
             let mut all_new = all;
