@@ -1114,22 +1114,6 @@ fn removing_a_connection_a_table_uses_fails_when_its_part_is_not_kept() {
 }
 
 #[test]
-fn tables_on_different_sheets_are_written_under_different_names() {
-    // Both names are written as `Sales_Data`: the second must get another, which its connection names.
-    let mut wb = workbook();
-    wb.web_connections.truncate(1);
-    wb.sheet_mut(0).unwrap().tables[0].name = "Sales Data".into();
-    let mut second = gridcraft_model::Sheet::new("Two");
-    second.tables.push(Table { id: 2, name: "Sales_Data".into(), ..wb.sheets[0].tables[0].clone() });
-    wb.sheets.push(std::sync::Arc::new(second));
-    wb.web_connections[0].table_id = Some(2);
-    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    let (one, two) = (&again.sheets[0].tables[0], &again.sheets[1].tables[0]);
-    assert!(!one.name.eq_ignore_ascii_case(&two.name), "{} and {}", one.name, two.name);
-    assert_eq!(again.web_connections[0].table_id, Some(two.id));
-}
-
-#[test]
 fn an_imported_connection_keeps_the_form_the_file_gave_it() {
     // An HTML connection in GridCraft's own form, with an address short enough for a standard web
     // query: other programs were not told how to refresh it, and a save must not tell them.
@@ -1181,20 +1165,6 @@ fn an_edit_that_would_fit_a_standard_source_keeps_gridcrafts_own_form() {
     assert!(saved(&bytes).iter().all(|c| !standard(c)), "{:?}", connections_text(&bytes));
     let (again, _) = read_xlsx(&bytes).unwrap();
     assert!(saved(&write_xlsx(&again).unwrap()).iter().all(|c| !standard(c)));
-}
-
-#[test]
-fn a_valid_table_name_keeps_its_spelling_next_to_one_made_valid() {
-    // "Sales Data" is written as `Sales_Data`, the name another sheet's table already has.
-    let mut wb = workbook();
-    wb.web_connections.clear();
-    wb.sheet_mut(0).unwrap().tables[0].name = "Sales Data".into();
-    let mut second = gridcraft_model::Sheet::new("Two");
-    second.tables.push(Table { id: 2, name: "Sales_Data".into(), ..wb.sheets[0].tables[0].clone() });
-    wb.sheets.push(std::sync::Arc::new(second));
-    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    assert_eq!(again.sheets[1].tables[0].name, "Sales_Data");
-    assert!(!again.sheets[0].tables[0].name.eq_ignore_ascii_case("Sales_Data"), "{}", again.sheets[0].tables[0].name);
 }
 
 /// A GridCraft JSON connection under id 1.
@@ -1271,51 +1241,6 @@ fn a_table_written_under_a_connections_missing_table_name_does_not_bind_it() {
 }
 
 #[test]
-fn a_number_that_makes_a_table_name_unique_never_makes_a_reference() {
-    // "abc" and "r1c" take a number after "ABC" and "R1C", which alone would make the cell `abc2`
-    // and the R1C1 reference `r1c2`.
-    let mut wb = workbook();
-    wb.web_connections.clear();
-    let base = wb.sheets[0].tables[0].clone();
-    let sh = wb.sheet_mut(0).unwrap();
-    sh.tables[0].name = "ABC".into();
-    let mut add =
-        |id: u32, name: &str, range: &str| sh.tables.push(Table { id, name: name.into(), range: RangeRef::parse(range).unwrap(), ..base.clone() });
-    add(2, "abc", "D1:E2");
-    add(3, "R1C", "G1:H2");
-    add(4, "r1c", "J1:K2");
-    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    let names: Vec<String> = again.sheets[0].tables.iter().map(|t| t.name.to_ascii_lowercase()).collect();
-    assert_eq!(names.len(), 4);
-    assert_eq!(names.iter().collect::<HashSet<_>>().len(), 4, "{names:?}");
-    let numbered = [&names[1], &names[3]];
-    assert!(numbered.iter().all(|n| CellRef::parse(n).is_none() && !["r1c2", "r1c3"].contains(&n.as_str())), "{names:?}");
-}
-
-#[test]
-fn a_table_name_formulas_use_is_written_as_the_workbook_holds_it() {
-    // `R1C1` reads as an R1C1 reference, yet it was written as it is before connections named
-    // tables: formulas that name it must keep working.
-    let mut wb = workbook();
-    wb.web_connections.clear();
-    let sh = wb.sheet_mut(0).unwrap();
-    sh.tables[0].name = "R1C1".into();
-    sh.cells.set(CellRef::parse("D1").unwrap(), Cell::formula(gridcraft_model::Formula::new("SUM(R1C1[Rate])")));
-    wb.names.push(gridcraft_model::DefinedName {
-        name: "Rates".into(),
-        scope: None,
-        formula: "R1C1[Rate]".into(),
-        comment: String::new(),
-        hidden: false,
-    });
-    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    assert_eq!(again.sheets[0].tables[0].name, "R1C1");
-    let f = again.sheets[0].cells.get(CellRef::parse("D1").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
-    assert_eq!(f.as_deref(), Some("SUM(R1C1[Rate])"));
-    assert_eq!(again.names.iter().find(|n| n.name == "Rates").map(|n| n.formula.as_str()), Some("R1C1[Rate]"));
-}
-
-#[test]
 fn a_new_connection_does_not_take_an_id_held_in_compatibility_content() {
     // Another program's connection held only in a markup-compatibility fallback, under id 2.
     let alt = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><connection id="2" name="Other" type="5" refreshedVersion="6"><dbPr connection="Provider=Example" command="SELECT 17"/></connection></mc:Fallback></mc:AlternateContent>"#;
@@ -1328,17 +1253,6 @@ fn a_new_connection_does_not_take_an_id_held_in_compatibility_content() {
     let ids = file_ids(&bytes);
     assert_eq!(ids.len(), 2, "{text}");
     assert!(!ids[1..].iter().any(|id| [1, 2].contains(id)), "{ids:?}");
-}
-
-#[test]
-fn a_table_name_made_valid_is_written_within_the_limit() {
-    // 257 characters, the space made `_`: the name written is one the writer makes.
-    let mut wb = workbook();
-    wb.web_connections.clear();
-    wb.sheet_mut(0).unwrap().tables[0].name = format!("{} ", "a".repeat(256));
-    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    let name = &again.sheets[0].tables[0].name;
-    assert!(name.chars().count() <= 255, "{} characters", name.chars().count());
 }
 
 #[test]
@@ -1355,4 +1269,48 @@ fn a_native_connection_that_does_not_say_its_form_is_saved_in_gridcrafts_own() {
     let old: Workbook = serde_json::from_value(json).unwrap();
     let bytes = write_xlsx(&old).unwrap();
     assert!(!saved(&bytes).iter().any(standard), "{:?}", connections_text(&bytes));
+}
+
+/// [`workbook`] with one connection, bound to the second of two tables called "Rates" on different
+/// sheets.
+fn two_tables_of_one_name() -> Workbook {
+    let mut wb = workbook();
+    wb.web_connections.truncate(1);
+    let mut second = gridcraft_model::Sheet::new("Two");
+    second.tables.push(Table { id: 2, range: RangeRef::parse("D4:E9").unwrap(), ..wb.sheets[0].tables[0].clone() });
+    wb.sheets.push(std::sync::Arc::new(second));
+    wb.web_connections[0].table_id = Some(2);
+    wb
+}
+
+#[test]
+fn a_connection_does_not_reopen_on_another_table_of_the_same_name() {
+    let (again, report) = read_xlsx(&write_xlsx(&two_tables_of_one_name()).unwrap()).unwrap();
+    match again.web_connections[0].table_id {
+        Some(id) => assert_eq!(Some(id), again.sheets[1].tables.first().map(|t| t.id), "bound to the other table"),
+        None => assert!(report.warnings.iter().any(|w| w.starts_with("web connection number 1:")), "{:?}", report.warnings),
+    }
+}
+
+#[test]
+fn a_file_with_two_tables_of_one_name_binds_its_connection_to_neither() {
+    // Written under two names, then given one in the file, as another program may.
+    let mut wb = two_tables_of_one_name();
+    wb.sheet_mut(1).unwrap().tables[0].name = "Other".into();
+    let mut parts = unzip(&write_xlsx(&wb).unwrap());
+    for (name, data) in &mut parts {
+        if name.starts_with("xl/tables/table") || name == PART {
+            *data = String::from_utf8(data.clone()).unwrap().replace(r#"="Other""#, r#"="rates""#).into_bytes();
+        }
+    }
+    let (wb, report) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| t.name.eq_ignore_ascii_case("rates")).count(), 2);
+    assert_eq!(wb.web_connections[0].table_id, None);
+    assert!(report.warnings.iter().any(|w| w.contains("more than one table")), "{:?}", report.warnings);
+    // Nor once one of the tables is gone: which one it filled is still not known.
+    let (mut again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(again.web_connections[0].table_id, None);
+    again.sheet_mut(1).unwrap().tables.clear();
+    let (again, _) = read_xlsx(&write_xlsx(&again).unwrap()).unwrap();
+    assert_eq!(again.web_connections[0].table_id, None);
 }

@@ -10,9 +10,8 @@ pub struct KeptOut {
     n: u32,
     /// The highest VML shape block a kept header and footer drawing uses: notes go after it.
     vml_blocks: u32,
-    /// The file's connections part: its relationship id and what this save does with it
-    /// (`web_conn::plan`), applied when the workbook's kept parts are written.
-    pub(crate) connections: Option<(String, crate::web_conn::Kept)>,
+    /// The name the file's connections part was written under, for `web_conn::write`.
+    pub(crate) connections: Option<String>,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
     root: Vec<(String, String, bool)>,
     /// Names of the workbook's kept parts, which sheets' kept parts can refer to (the cache of a
@@ -517,24 +516,14 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     }
     let mut parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
     let mut rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
-    // The connections part as `web_conn::plan` decided: merged with the model's web connections,
-    // or left out with its relationship when no connection would be left in it.
-    if let Some((id, kept)) = out.kept.connections.take() {
-        let target = rels.iter().find(|r| r.id == id).map(|r| normalize(&r.target));
-        match (kept, target) {
-            (crate::web_conn::Kept::Merged(data), Some(target)) => {
-                if let Some(q) = parts.iter_mut().find(|q| normalize(&q.name) == target) {
-                    q.data = data.into();
-                }
-            }
-            (crate::web_conn::Kept::Dropped, Some(target)) => {
-                parts.retain(|q| normalize(&q.name) != target);
-                rels.retain(|r| r.id != id);
-            }
-            _ => {}
-        }
+    // A connections part that would hold no connection is left out with its relationship.
+    let connections = crate::web_conn::kept_part(wb).map(|(r, q)| (r.id.as_str(), normalize(&q.name)));
+    if let Some((id, part)) = connections.as_ref().filter(|_| crate::web_conn::drops_part(wb)) {
+        parts.retain(|q| normalize(&q.name) != *part);
+        rels.retain(|r| r.id != *id);
     }
     let names = write_parts(out, &parts);
+    out.kept.connections = connections.and_then(|(_, part)| names.get(&part).cloned());
     let ids = attach(wb_rels, &rels, &names);
     for r in &p.package_rels {
         if let Some(target) = rel_target(r, &names) {

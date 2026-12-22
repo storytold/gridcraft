@@ -140,7 +140,7 @@ impl PivotWriter {
     pub fn add_sheet(&mut self, wb: &Workbook, si: usize, out: &mut Out, rels: &mut Rels) {
         let Some(sheet) = wb.sheet(si) else { return };
         for (idx, pt) in sheet.pivots.iter().enumerate() {
-            let Some(cache) = build_cache(wb, pt, si, &out.table_names) else { continue };
+            let Some(cache) = build_cache(wb, pt, si) else { continue };
             let n = self.caches.len() as u32 + 1;
             let cache_id = self.next_cache_id();
             let cache_part = format!("xl/pivotCache/pivotCacheDefinition{n}.xml");
@@ -212,9 +212,8 @@ impl PivotWriter {
     }
 }
 
-/// Resolves a pivot source to (sheet, range including the header row, worksheetSource XML). A
-/// table is named as the worksheet writes it: `table_names` holds each written table's id and name.
-fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32, table_names: &[(u32, String)]) -> Option<(usize, RangeRef, String)> {
+/// Resolves a pivot source to (sheet, range including the header row, worksheetSource XML).
+fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -> Option<(usize, RangeRef, String)> {
     let t = text.trim().trim_start_matches('=').trim();
     if t.is_empty() || depth > 4 {
         return None;
@@ -228,11 +227,12 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32, t
         }
         let end_row = tb.range.end.row.saturating_sub(tb.totals_row as u32).max(tb.range.start.row);
         let r = RangeRef::new(tb.range.start, CellRef::new(end_row, tb.range.end.col));
-        let written = table_names.iter().find(|(id, _)| *id == tb.id).map(|(_, name)| name);
-        let xml = match written {
-            Some(name) => format!("<worksheetSource name=\"{}\"/>", esc_attr(name)),
-            None => range_source_xml(&sh.name, r),
-        };
+        // Table names are sanitized when written; refer by range when this one would change.
+        let valid = !tb.name.is_empty()
+            && tb.name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+            && tb.name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && CellRef::parse(&tb.name).is_none();
+        let xml = if valid { format!("<worksheetSource name=\"{}\"/>", esc_attr(&tb.name)) } else { range_source_xml(&sh.name, r) };
         return Some((si, r, xml));
     }
     let (sheet, body) = gridcraft_core::split_sheet(t);
@@ -248,7 +248,7 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32, t
     if sheet.is_none()
         && let Some(n) = wb.name(t, default_sheet)
     {
-        let (si, r, _) = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1, table_names)?;
+        let (si, r, _) = resolve_source(wb, &n.formula.clone(), default_sheet, depth + 1)?;
         let xml = if n.scope.is_none() {
             format!("<worksheetSource name=\"{}\"/>", esc_attr(&n.name))
         } else {
@@ -387,8 +387,8 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
     }
 }
 
-fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, table_names: &[(u32, String)]) -> Option<Cache> {
-    let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0, table_names)?;
+fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cache> {
+    let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
     if r.count() > MAX_SOURCE_CELLS {
         return None;
     }

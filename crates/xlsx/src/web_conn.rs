@@ -2,7 +2,8 @@
 //!
 //! Each [`WebConnection`] is one `<connection>` with a GridCraft extension that holds the format,
 //! the page table and the worksheet table the connection fills, by the name the worksheet writes
-//! (unique in the workbook, ignoring ASCII case). An HTML table or CSV connection GridCraft adds
+//! (when a file has more than one table of that name, an open binds the connection to none of
+//! them, with a warning). An HTML table or CSV connection GridCraft adds
 //! whose address fits Excel's limits is also a standard one: a web query (`type="4"` with
 //! `<webPr htmlTables="1">`) or a text source (`type="6"` with `<textPr>` and the
 //! `<textFields>` Excel requires, MS-OI29500 2.1.836), with the refresh interval in minutes
@@ -75,8 +76,8 @@ use crate::IoError;
 use crate::package::{Rel, normalize};
 use crate::passthrough::used_pivot_caches;
 use crate::read::Ctx;
-use crate::sheet_write::{written, written_connection_id, written_table_names};
-use crate::write::{NS_MAIN, XML_DECL};
+use crate::sheet_write::{written, written_connection_id};
+use crate::write::{NS_MAIN, Out, Rels, XML_DECL};
 use crate::xml::{self, El, esc_attr};
 
 pub(crate) const CT_CONNECTIONS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml";
@@ -149,10 +150,16 @@ fn saved(c: &El) -> Option<Saved> {
     Some(Saved { conn, table: gc.attr("table").map(str::to_string), stray_timing })
 }
 
-/// The id of the worksheet table named `name` (table names are unique in a workbook, ignoring
-/// ASCII case).
-fn table_id(wb: &Workbook, name: &str) -> Option<u32> {
-    wb.sheets.iter().flat_map(|s| s.tables.iter()).find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.id)
+/// The id of the worksheet table named `name`, ignoring ASCII case, or why there is none. Table
+/// names are unique in a workbook (ECMA-376 §18.5.1.2 `displayName`), but a file can hold one
+/// twice: which table a connection fills is not known then, so it is bound to none of them.
+fn table_id(wb: &Workbook, name: &str) -> Result<u32, &'static str> {
+    let mut named = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| t.name.eq_ignore_ascii_case(name));
+    match (named.next(), named.next()) {
+        (Some(t), None) => Ok(t.id),
+        (Some(_), Some(_)) => Err("more than one table has the name of the table it fills"),
+        (None, _) => Err("the table it fills was not found"),
+    }
 }
 
 /// Reads the workbook's GridCraft connections, each bound to the worksheet table it names. Runs
@@ -211,11 +218,13 @@ pub(crate) fn read(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) {
         let mut conn = s.conn;
         // A connection that names no table, like a JSON feed not yet placed, fills none.
         if let Some(name) = s.table {
-            conn.table_id = table_id(wb, &name);
-            if conn.table_id.is_none() {
-                // By its place: a name may hold an address.
-                let n = wb.web_connections.len() + 1;
-                cx.warn(format!("web connection number {n}: the table it fills was not found"));
+            match table_id(wb, &name) {
+                Ok(id) => conn.table_id = Some(id),
+                Err(why) => {
+                    // By its place: a name may hold an address.
+                    let n = wb.web_connections.len() + 1;
+                    cx.warn(format!("web connection number {n}: {why}"));
+                }
             }
         }
         wb.web_connections_read.extend(conn.connection_id);
@@ -237,7 +246,7 @@ fn standard(c: &WebConnection) -> bool {
 const SAVE_DATA: &str = " saveData=\"1\"";
 
 /// The name of the worksheet table `c` fills as the file will hold it: the name its table is
-/// written under ([`written_table_names`]), or `unresolved`, the table it named that the workbook
+/// written under ([`Out::written_tables`]), or `unresolved`, the table it named that the workbook
 /// does not hold, while it is bound to no table.
 fn destination<'a>(c: &WebConnection, names: &'a HashMap<u32, String>, unresolved: Option<&'a str>) -> Option<&'a str> {
     match c.table_id {
@@ -365,14 +374,14 @@ fn table_refs(wb: &Workbook) -> HashSet<u32> {
     tables.chain(kept).chain(caches).collect()
 }
 
-/// The connections part of a workbook whose file had none.
-pub(crate) fn part(wb: &Workbook) -> Vec<u8> {
+/// The connections part of a workbook whose file had none. `names` holds the name each worksheet
+/// table was written under, by its id.
+fn part(wb: &Workbook, names: &HashMap<u32, String>) -> Vec<u8> {
     let mut x = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">");
     // Ids can't run out among the model's own connections and what its sheets refer to.
     let ids = ids(&wb.web_connections, &HashSet::new(), &table_refs(wb)).unwrap_or_default();
-    let names: HashMap<u32, String> = written_table_names(wb).into_iter().collect();
     for (c, &id) in wb.web_connections.iter().zip(&ids) {
-        connection_xml(&mut x, c, id, false, SAVE_DATA, destination(c, &names, None));
+        connection_xml(&mut x, c, id, false, SAVE_DATA, destination(c, names, None));
     }
     x.push_str("</connections>");
     x.into_bytes()
@@ -396,7 +405,7 @@ fn check(wb: &Workbook) -> Result<(), IoError> {
 
 /// What a save does with the connections part the file had.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Kept {
+enum Kept {
     /// Writes it back unchanged.
     Unchanged,
     /// Writes these bytes in its place.
@@ -405,19 +414,38 @@ pub(crate) enum Kept {
     Dropped,
 }
 
-/// The file's connections part, from the workbook's pass-through content: its relationship id and
-/// what the save does with it. `None` when the file had none, and the model's connections then
-/// get a part of their own ([`part`]). An error when a connection can't be saved as it is.
-pub(crate) fn plan(wb: &Workbook) -> Result<Option<(String, Kept)>, IoError> {
+/// Whether a save leaves the file's connections part out, as it would hold no connection.
+pub(crate) fn drops_part(wb: &Workbook) -> bool {
+    // Only the model's own connections name a table, and with one the part is not empty.
+    let drops = |q: &PreservedPart| matches!(merge(&q.data, wb, &HashMap::new()), Ok(Kept::Dropped));
+    wb.web_connections.is_empty() && kept_part(wb).is_some_and(|(_, q)| drops(q))
+}
+
+/// Writes the model's web connections, after the worksheets, whose tables they name as written: in
+/// the connections part the file had, which pass-through wrote as the file held it, or else in a
+/// part of their own. An error when a connection can't be saved as it is.
+pub(crate) fn write(wb: &Workbook, out: &mut Out, wb_rels: &mut Rels) -> Result<(), IoError> {
     check(wb)?;
-    let Some((rel, part)) = kept_part(wb) else {
-        // The model's connections get a part of their own: one read from the file and removed
-        // since must not leave anything that uses it pointing at nothing.
+    let Some((_, kept)) = kept_part(wb) else {
+        // One read from the file and removed since must not leave anything that uses it pointing
+        // at nothing.
         let live: HashSet<u32> = wb.web_connections.iter().filter_map(|c| c.connection_id).collect();
         removed_in_use(wb, wb.web_connections_read.iter().copied(), &live)?;
-        return Ok(None);
+        if !wb.web_connections.is_empty() {
+            let path = out.kept.claim("xl/connections.xml");
+            let data = part(wb, &out.written_tables);
+            out.part(&path, Some(CT_CONNECTIONS), data);
+            wb_rels.add("connections", path.strip_prefix("xl/").unwrap_or(&path));
+        }
+        return Ok(());
     };
-    Ok(Some((rel.id.clone(), merge(&part.data, wb)?)))
+    if let Kept::Merged(data) = merge(&kept.data, wb, &out.written_tables)? {
+        let Some(name) = out.kept.connections.take() else {
+            return Err(IoError::Format("the workbook's data connections part was not written, so its web connections can't be saved".into()));
+        };
+        out.replace(&name, data);
+    }
+    Ok(())
 }
 
 /// Refuses a save when a connection read from the file under one of `read`, and not `live` any
@@ -435,7 +463,7 @@ fn removed_in_use(wb: &Workbook, mut read: impl Iterator<Item = u32>, live: &Has
 }
 
 /// The file's connections part that pass-through keeps, with its relationship.
-fn kept_part(wb: &Workbook) -> Option<(&PreservedRel, &PreservedPart)> {
+pub(crate) fn kept_part(wb: &Workbook) -> Option<(&PreservedRel, &PreservedPart)> {
     let p = wb.preserved.as_deref()?;
     let rel = p.rels.iter().find(|r| !r.external && is_kind(&r.rel_type, "connections"))?;
     // A relationship whose part was not kept is not written either.
@@ -846,8 +874,8 @@ fn scan(text: &str) -> Option<Part> {
 /// The file's connections part with the model's connections in place of the ones read from it.
 /// An error when the model has connections and the part can't take them, as a save must neither
 /// lose them silently nor drop the part's other connections, and when a connection read from the
-/// part was removed while a table or query table still refers to it.
-pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
+/// part was removed while a table or query table still refers to it. `names` is as in [`part`].
+fn merge(data: &[u8], wb: &Workbook, names: &HashMap<u32, String>) -> Result<Kept, IoError> {
     let fail = |why: &str| {
         if wb.web_connections.is_empty() {
             Ok(Kept::Unchanged)
@@ -871,14 +899,14 @@ pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
     }
     let Some((end, end_stop)) = found.end else {
         // A self-closing root holds no connection to keep.
-        return Ok(Kept::Merged(part(wb)));
+        return Ok(Kept::Merged(part(wb, names)));
     };
     // A removed connection's id too: a table or query table may still refer to it.
     let mut reserved: HashSet<u32> = found.blocks.iter().filter_map(|b| b.id).collect();
     reserved.extend(found.nested.iter().copied());
     reserved.extend(refs);
     let Some(ids) = ids(&wb.web_connections, &taken, &reserved) else { return fail("has no connection id left") };
-    let ours = connections(text, &found, wb, &ids)?;
+    let ours = connections(text, &found, wb, &ids, names)?;
     // The prolog is written anew: the text is UTF-8 now, whatever the original declaration says.
     let mut x = String::from(XML_DECL);
     let mut at = found.root;
@@ -933,9 +961,8 @@ fn retarget(tag: &str, table: Option<&str>) -> Option<String> {
 /// with the other attributes its `<connection>` had, and the worksheet table it named while no
 /// table is written under that name and the connection is bound to none, and an error when that would
 /// lose anything else, such as another program's extension.
-fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<String, IoError> {
+fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32], names: &HashMap<u32, String>) -> Result<String, IoError> {
     let mut x = String::new();
-    let names: HashMap<u32, String> = written_table_names(wb).into_iter().collect();
     for (i, (c, &id)) in wb.web_connections.iter().zip(ids).enumerate() {
         let read = found.blocks.iter().find(|b| b.saved.is_some() && b.id == Some(id) && c.connection_id == Some(id));
         let mut carried = Cow::Borrowed(SAVE_DATA);
@@ -946,7 +973,7 @@ fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<S
             // Kept only while no table is written under it, as a reopen would bind it to that one.
             unresolved = named.filter(|name| c.table_id.is_none() && !names.values().any(|w| w.eq_ignore_ascii_case(name)));
             let same = b.saved.as_ref().is_some_and(|s| WebConnection { table_id: None, ..c.clone() } == s.conn);
-            let table = destination(c, &names, unresolved);
+            let table = destination(c, names, unresolved);
             // Table names match ignoring ASCII case, as the reader binds them.
             let same_table = match (table, named) {
                 (Some(t), Some(n)) => t.eq_ignore_ascii_case(n),
@@ -973,7 +1000,7 @@ fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<S
                 )));
             }
         }
-        connection_xml(&mut x, c, id, found.prefixed, &carried, destination(c, &names, unresolved));
+        connection_xml(&mut x, c, id, found.prefixed, &carried, destination(c, names, unresolved));
     }
     Ok(x)
 }

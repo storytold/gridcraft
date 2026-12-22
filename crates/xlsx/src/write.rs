@@ -136,9 +136,6 @@ pub struct Out {
     /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
     pub persons: Vec<String>,
     pub table_id: u32,
-    /// The [`gridcraft_model::Table::id`] and name of each worksheet table written, in order
-    /// ([`crate::sheet_write::written_table_names`]).
-    pub table_names: Vec<(u32, String)>,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
     pub cell_pictures: crate::richdata::PicturesOut,
@@ -150,6 +147,9 @@ pub struct Out {
     pub(crate) names: crate::array_formula::NameCache,
     /// The code of the Python cells written so far, in order: script `i` of the Python part.
     pub python_scripts: Vec<String>,
+    /// The name each worksheet table written so far got, by its [`gridcraft_model::Table::id`]: a
+    /// web connection names its table by it.
+    pub written_tables: HashMap<u32, String>,
 }
 
 impl Out {
@@ -327,7 +327,6 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         ctrl_props: 0,
         persons: vec![],
         table_id: 0,
-        table_names: crate::sheet_write::written_table_names(wb),
         dynamic_arrays: false,
         needs_calc: false,
         cell_pictures: Default::default(),
@@ -335,12 +334,10 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         functions,
         names: Default::default(),
         python_scripts: vec![],
+        written_tables: HashMap::new(),
     };
     crate::document_properties::prepare_write(wb, &mut out)?;
     out.kept.reserve_vml_blocks(wb);
-    // The file's connections part takes the model's web connections; without one, they get their own.
-    out.kept.connections = crate::web_conn::plan(wb)?;
-    let own_connections = out.kept.connections.is_none() && !wb.web_connections.is_empty();
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
     out.default_type("xml", "application/xml");
 
@@ -377,11 +374,8 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         out.part(py::PART, Some(py::CONTENT_TYPE), part.into_bytes());
         wb_rels.add_uri(py::REL, "python.xml");
     }
-    if own_connections {
-        let path = out.kept.claim("xl/connections.xml");
-        out.part(&path, Some(crate::web_conn::CT_CONNECTIONS), crate::web_conn::part(wb));
-        wb_rels.add("connections", path.strip_prefix("xl/").unwrap_or(&path));
-    }
+    // After the sheets: a web connection names its table as its worksheet wrote it.
+    crate::web_conn::write(wb, &mut out, &mut wb_rels)?;
     if wb.styles.iter().any(|(_, st)| st.num_fmt.as_str() == "checkbox") {
         use crate::feature_bags as fpb;
         out.part(fpb::PART, Some(fpb::CONTENT_TYPE), fpb::checkbox_part().into_bytes());
