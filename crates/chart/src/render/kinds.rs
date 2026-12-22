@@ -603,11 +603,11 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     };
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
+                    // Resolve the effective label style once, so inside and outside fit checks use
+                    // the same size, weight and family the label primitive paints.
+                    let style = label.as_ref().map_or_else(|| ctx.format.text_style("data_labels"), |l| ctx.label_style(Some(l)));
+                    let size = style.size.unwrap_or(LABEL_SIZE);
                     let (t, x, y) = if outside {
-                        // Fit at the size, weight and case the label is drawn with; the swatch
-                        // for an enabled legend key shares the same room.
-                        let style = label.as_ref().map_or_else(|| ctx.format.text_style("data_labels"), |l| ctx.label_style(Some(l)));
-                        let size = style.size.unwrap_or(LABEL_SIZE);
                         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
                         let key = label.as_ref().is_some_and(|l| l.legend_key);
                         let (text, x, y) = fit_outside_label(
@@ -628,7 +628,9 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     } else {
                         (t, cx + rr * mid.sin(), cy - rr * mid.cos())
                     };
-                    if outside || (ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE) {
+                    if outside
+                        || (ctx.tw_weight_font(&t, size, style.bold.unwrap_or(false), style.name.as_deref()) <= room.max(r - ri) && room >= size)
+                    {
                         labels.push((x, y, label, t, color, label_fill));
                     }
                 }
