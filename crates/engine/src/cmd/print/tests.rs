@@ -2393,6 +2393,60 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
     for (col, code) in codes.iter().enumerate() {
         let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
         let shown = crate::display::value_text_as(wb, &v, code);
-        assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
+        // A repeat fill prints as wide as its column, where the display text has one space.
+        let printed = if code.contains('*') { format!("({}--", shown.trim_end()) } else { format!("({shown}) Tj") };
+        assert!(contains(&pdf, &printed), "{code} prints as {printed}");
     }
+}
+
+const ACCOUNTING: &str = r#"_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)"#;
+
+/// The printed texts of a PDF page, unescaped.
+fn printed_texts(page: &str) -> Vec<String> {
+    page.lines().filter_map(|l| l.strip_suffix(") Tj")?.split_once('(')).map(|(_, t)| t.replace('\\', "")).collect()
+}
+
+/// A session with `value` in A1 under number format `code`, in a column `width` pixels wide.
+fn formatted_cell(value: f64, code: &str, width: f32) -> Session {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": value})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
+    s
+}
+
+fn printed_cell(s: &mut Session) -> String {
+    printed_texts(&pdf_pages(s).remove(0)).concat()
+}
+
+#[test]
+fn repeat_fill_widens_to_the_printed_column() {
+    // #4918: the fill printed as one space, so the $ stood against the number.
+    let cases = [(12.5, ACCOUNTING, " $", ' ', "12.50 "), (-1234.5, ACCOUNTING, " $", ' ', "(1,234.50)"), (5.0, "0*-", "5", '-', "")];
+    for (value, code, before, filler, after) in cases {
+        for width in [120.0, 200.0] {
+            let mut s = formatted_cell(value, code, width);
+            let size = s.doc().unwrap().wb.styles.get(StyleId::DEFAULT).font.size;
+            let text = printed_cell(&mut s);
+            let fill = text.strip_prefix(before).and_then(|t| t.strip_suffix(after)).unwrap_or_else(|| panic!("{text:?}"));
+            assert!(fill.chars().all(|c| c == filler), "{text:?}");
+            let measure = |t: &str| gridcraft_pdf::text_width(Font::Helvetica, size, t);
+            let room = (width - 2.0 * super::text::PAD_PX) * PX_TO_PT - measure(&text);
+            assert!((-0.01..measure(&filler.to_string())).contains(&room), "{text:?} leaves {room} pt of a {width} px column");
+        }
+    }
+}
+
+#[test]
+fn repeat_fill_leaves_a_number_too_wide_for_its_column_as_hashes() {
+    let text = printed_cell(&mut formatted_cell(1_234_567.5, ACCOUNTING, 40.0));
+    assert!(!text.is_empty() && text.chars().all(|c| c == '#'), "{text:?}");
+}
+
+#[test]
+fn repeat_fill_keeps_rotated_numbers_in_their_row() {
+    // Rotated text runs along the row, so the column's width would push the number out of the cell.
+    let mut s = formatted_cell(12.5, ACCOUNTING, 300.0);
+    s.execute("home.orientation", json!({"range": "A1", "angle": "up"})).unwrap();
+    assert_eq!(printed_cell(&mut s), " $ 12.50 ");
 }
