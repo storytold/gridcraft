@@ -726,14 +726,12 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
         let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
-        let left = if rtl {
-            x + w - pad - f64::from(widest)
-        } else {
-            match align {
-                ShapeTextAlign::Left => x + pad,
-                ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
-                ShapeTextAlign::Right => x + w - pad - f64::from(widest),
-            }
+        // The renderer aligns inside the mirrored anchor, so on a right-to-left sheet the
+        // page-left and page-right alignments swap in sheet coordinates.
+        let left = match (align, rtl) {
+            (ShapeTextAlign::Center, _) => x + (w - f64::from(widest)) / 2.0,
+            (ShapeTextAlign::Left, false) | (ShapeTextAlign::Right, true) => x + pad,
+            (ShapeTextAlign::Right, false) | (ShapeTextAlign::Left, true) => x + w - pad - f64::from(widest),
         };
         let top = match anchor {
             ShapeTextAnchor::Top => y + pad,

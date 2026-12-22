@@ -508,6 +508,10 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
     // The schema needs anchor, norm and up as leaf elements: a partial backdrop, or one whose
     // required child would be dropped by the leaf filter, is invalid.
     for (name, attrs) in [("anchor", ["x", "y", "z"]), ("norm", ["dx", "dy", "dz"]), ("up", ["dx", "dy", "dz"])] {
+        // A backdrop holds exactly one of each: writing a repeat back would be schema-invalid.
+        if backdrop.kids(name).count() != 1 {
+            return None;
+        }
         let child = backdrop.child(name)?;
         if !child.children.is_empty() {
             return None;
@@ -541,6 +545,11 @@ fn emu(v: f32) -> i64 {
     (f64::from(v) * EMU_PER_PT).round().clamp(0.0, 2_147_483_647.0) as i64
 }
 
+/// A signed coordinate (the 3-D `z`), clamped to the 32-bit attribute range.
+fn emu_signed(v: f32) -> i64 {
+    (f64::from(v) * EMU_PER_PT).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i64
+}
+
 fn rotation_xml(r: &Rotation3d) -> String {
     // ST_SphereCoords: each axis in 60000ths of a degree, at least 0 and below 21_600_000 —
     // a negative or full-turn angle is written as its equivalent in-range value.
@@ -558,7 +567,7 @@ fn bevel_xml(tag: &str, b: &Bevel3d) -> String {
 fn sp3d_xml(f: &Sp3d) -> String {
     let mut attrs = String::new();
     if let Some(v) = f.z.filter(|v| v.is_finite()) {
-        let _ = write!(attrs, " z=\"{}\"", emu(v));
+        let _ = write!(attrs, " z=\"{}\"", emu_signed(v));
     }
     // The depth always travels: a 3-D shape renders at the 6 pt default when it holds none, and
     // an absent extrusionH is depth 0 to Excel, so writing the effective value keeps the file

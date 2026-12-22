@@ -290,6 +290,37 @@ fn a_backdrop_with_duplicate_attributes_is_not_written_back() {
     assert!(!xml.contains("<a:backdrop"), "the rejected backdrop is omitted, not written empty: {xml}");
 }
 
+#[test]
+fn a_backdrop_with_a_repeated_child_is_not_written_back() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d {
+            backdrop: Some(
+                "<a:anchor x=\"100\" y=\"200\" z=\"0\"/><a:anchor x=\"1\" y=\"2\" z=\"3\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/>"
+                    .into(),
+            ),
+            ..Scene3d::default()
+        }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(!xml.contains("<a:backdrop"), "a repeated child is rejected: {xml}");
+}
+
+#[test]
+fn a_negative_z_coordinate_survives_a_save_and_reopen() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d { format: Sp3d { z: Some(-10.0), ..Sp3d::default() }, ..Shape3d::default() });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    assert!(drawing_xml(&bytes).contains("z=\"-127000\""), "negative z is written signed");
+    let (back, _) = crate::read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheet(0).unwrap().shapes[0].format.three_d.as_ref().unwrap().format.z, Some(-10.0));
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;
