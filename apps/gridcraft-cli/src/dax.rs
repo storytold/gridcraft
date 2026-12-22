@@ -793,13 +793,14 @@ fn mark_retained_staging(staging: &std::os::fd::OwnedFd) -> bool {
 /// release them. Each directory is scanned through its pinned descriptor and removed through
 /// the descriptor and parent name only when both still identify the validated directory.
 #[cfg(target_os = "linux")]
-fn cleanup_retained_staging(parent: &std::os::fd::OwnedFd) -> usize {
+fn cleanup_retained_staging(parent: &std::os::fd::OwnedFd) -> Result<usize, String> {
     use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat, unlinkat};
     use std::os::fd::AsRawFd;
     let root = format!("/proc/self/fd/{}", parent.as_raw_fd());
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    let mut retained: Vec<(std::os::fd::OwnedFd, String)> = Vec::new();
-    for entry in entries.flatten() {
+    let entries = std::fs::read_dir(root).map_err(|error| format!("can't enumerate retained backups: {error}"))?;
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("can't enumerate retained backups: {error}"))?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if !(name.starts_with(".gridcraft.") && name.ends_with(".staging")) {
             continue;
@@ -811,13 +812,6 @@ fn cleanup_retained_staging(parent: &std::os::fd::OwnedFd) -> usize {
         if statat(&directory, "retained", AtFlags::SYMLINK_NOFOLLOW).is_err() {
             continue;
         }
-        if fstat(&directory).is_err() {
-            continue;
-        }
-        retained.push((directory, name));
-    }
-    let mut removed = 0usize;
-    for (directory, name) in retained {
         let Ok(opened) = fstat(&directory) else { continue };
         let Ok(named) = statat(parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) else { continue };
         if named.st_dev != opened.st_dev || named.st_ino != opened.st_ino || named.st_mode & 0o170000 != 0o040000 {
@@ -830,7 +824,7 @@ fn cleanup_retained_staging(parent: &std::os::fd::OwnedFd) -> usize {
             removed += 1;
         }
     }
-    removed
+    Ok(removed)
 }
 
 #[cfg(target_os = "linux")]
@@ -838,7 +832,7 @@ fn cleanup_retained_directory(path: &str) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
     let parent = open_output_parent(directory).map_err(|error| format!("can't clean retained backups for {path}: {error}"))?;
-    cleanup_retained_staging(&parent);
+    cleanup_retained_staging(&parent).map_err(|error| format!("can't clean retained backups for {path}: {error}"))?;
     Ok(())
 }
 
@@ -1875,7 +1869,7 @@ mod tests {
         };
         assert_eq!(retained_count()?, 6, "saves preserve displaced backups until cleanup is requested");
         let parent = open_output_parent(&root)?;
-        assert_eq!(cleanup_retained_staging(&parent), 6);
+        assert_eq!(cleanup_retained_staging(&parent).expect("cleanup"), 6);
         assert_eq!(retained_count()?, 0);
         assert_eq!(std::fs::read(&path)?, b"v6", "explicit cleanup leaves the published workbook intact");
         std::fs::remove_dir_all(&root)?;

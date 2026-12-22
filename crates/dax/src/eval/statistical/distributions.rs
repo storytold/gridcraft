@@ -135,10 +135,15 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if x < lo || x > hi {
         return Err(domain("BETA.DIST", "X must lie between A and B"));
     }
-    let scale = lo.abs().max(hi.abs()).max(1.0);
-    let normalized_span = hi / scale - lo / scale;
-    let z = (x / scale - lo / scale) / normalized_span;
-    let log_span = normalized_span.ln() + scale.ln();
+    let direct_span = hi - lo;
+    let direct_numerator = x - lo;
+    let (z, log_span) = if direct_span.is_finite() && direct_span > 0.0 && direct_numerator.is_finite() {
+        (direct_numerator / direct_span, direct_span.ln())
+    } else {
+        let scale = lo.abs().max(hi.abs()).max(1.0);
+        let normalized_span = hi / scale - lo / scale;
+        ((x / scale - lo / scale) / normalized_span, normalized_span.ln() + scale.ln())
+    };
     let value = if cumulative {
         reg_inc_beta(z, alpha, beta)
     } else if z <= 0.0 {

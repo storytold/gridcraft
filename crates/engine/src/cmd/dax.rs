@@ -571,14 +571,18 @@ fn format_tokens(text: &str) -> Vec<FormatToken> {
                 (FormatTokenKind::Literal, skipped_end)
             }
             '[' => {
-                let mut bracket_end = end;
-                for (index, next) in chars.by_ref() {
-                    bracket_end = index + next.len_utf8();
-                    if next == ']' {
-                        break;
+                if chars.clone().any(|(_, next)| next == ']') {
+                    let mut bracket_end = end;
+                    for (index, next) in chars.by_ref() {
+                        bracket_end = index + next.len_utf8();
+                        if next == ']' {
+                            break;
+                        }
                     }
+                    (FormatTokenKind::Literal, bracket_end)
+                } else {
+                    (FormatTokenKind::Literal, end)
                 }
-                (FormatTokenKind::Literal, bracket_end)
             }
             '0' | '#' | '?' => (FormatTokenKind::Placeholder, end),
             _ => (FormatTokenKind::Literal, end),
@@ -2907,6 +2911,7 @@ mod tests {
         assert_eq!(adjust_decimals("0.0E+00", -2), "0E+00");
         assert_eq!(adjust_decimals(r#"";"0.00"#, 1), r#"";"0.000"#);
         assert_eq!(adjust_decimals("0.00\\0", 1), "0.000\\0");
+        assert_eq!(adjust_decimals("[0.00;0.00", 1), "[0.000;0.00");
     }
 
     #[test]

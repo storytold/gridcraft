@@ -1044,32 +1044,39 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
-                // Relationship overrides first: a removal modifier must see the effective
-                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
-                for arg in &args[1..] {
-                    if is_relationship_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                let outer_depth = ctx.calculate_depth;
+                ctx.calculate_depth = outer_depth.saturating_add(1);
+                let applied = (|| -> Result<(), EvalError> {
+                    // Relationship overrides first: a removal modifier must see the effective
+                    // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                    for arg in &args[1..] {
+                        if is_relationship_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                    // DAX applies the removal modifiers to the outer context before it intersects the
+                    // other filters, so the answer never depends on the order of the arguments.
+                    for arg in &args[1..] {
+                        if is_removal_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                    for arg in &args[1..] {
+                        if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
+                    Ok(())
+                })();
+                ctx.calculate_depth = outer_depth;
+                applied?;
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
                     vars: ctx.vars.clone(),
                     grouping_scope: ctx.grouping_scope.clone(),
                     hidden_apply: ctx.hidden_apply.clone(),
-                    calculate_depth: ctx.calculate_depth + 1,
+                    calculate_depth: outer_depth + 1,
                 };
                 return self.eval(&args[0], &mut inner);
             }
@@ -1170,32 +1177,39 @@ impl<'a> Evaluator<'a> {
             "FILTER" => self.eval_filter_table(args, ctx),
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
-                // Relationship overrides first: a removal modifier must see the effective
-                // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
-                for arg in &args[1..] {
-                    if is_relationship_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                let outer_depth = ctx.calculate_depth;
+                ctx.calculate_depth = outer_depth.saturating_add(1);
+                let applied = (|| -> Result<(), EvalError> {
+                    // Relationship overrides first: a removal modifier must see the effective
+                    // direction (ALLCROSSFILTERED follows bidirectional/`CROSSFILTER` flow).
+                    for arg in &args[1..] {
+                        if is_relationship_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                    // DAX applies the removal modifiers to the outer context before it intersects the
+                    // other filters, so the answer never depends on the order of the arguments.
+                    for arg in &args[1..] {
+                        if is_removal_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, ctx)?;
+                    for arg in &args[1..] {
+                        if !is_removal_modifier(arg) && !is_relationship_modifier(arg) {
+                            self.apply_filter(arg, &mut filters, ctx)?;
+                        }
                     }
-                }
+                    Ok(())
+                })();
+                ctx.calculate_depth = outer_depth;
+                applied?;
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
                     vars: ctx.vars.clone(),
                     grouping_scope: ctx.grouping_scope.clone(),
                     hidden_apply: ctx.hidden_apply.clone(),
-                    calculate_depth: ctx.calculate_depth + 1,
+                    calculate_depth: outer_depth + 1,
                 };
                 self.eval_table(&args[0], &mut inner)
             }

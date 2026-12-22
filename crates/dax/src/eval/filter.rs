@@ -363,10 +363,10 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
         }
     }
     if !clause.match_by.is_empty() {
-        let mut seen: Vec<(Vec<ScalarKey>, Vec<Scalar>)> = Vec::with_capacity(relation.rows.len());
+        let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
         for (row_index, row) in relation.rows.iter().enumerate() {
             ctx.rows.push(frame_for(ev, relation, row, row_index));
-            let computed = (|| -> Result<(Vec<ScalarKey>, Vec<Scalar>), EvalError> {
+            let computed = (|| -> Result<(Vec<ScalarKey>, Vec<ScalarKey>), EvalError> {
                 let mut partition = Vec::with_capacity(clause.partitions.len());
                 for (table, column) in &clause.partitions {
                     let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
@@ -374,18 +374,16 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
                 }
                 let mut key = Vec::with_capacity(clause.match_by.len());
                 for (table, column) in &clause.match_by {
-                    key.push(ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?);
+                    let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
+                    key.push(folded_key(&ScalarKey::from(&value)));
                 }
                 Ok((partition, key))
             })();
             ctx.rows.pop();
-            let (partition, key) = computed?;
-            if seen.iter().any(|(existing_partition, previous)| {
-                existing_partition == &partition && previous.iter().zip(&key).all(|(left, right)| same_window_member(left, right))
-            }) {
+            let key = computed?;
+            if !seen.insert(key) {
                 return Err(EvalError::new("MATCHBY columns must uniquely identify each row within its partition"));
             }
-            seen.push((partition, key));
         }
         return Ok(());
     }
@@ -1153,8 +1151,14 @@ fn eval_lookup_expression(
 /// Removes one table's coordinates from a frame while preserving unrelated coordinates in a
 /// mixed-table frame. A frame left empty is dropped.
 fn remove_table_coordinates(frame: &RowFrame, table: usize) -> Option<RowFrame> {
-    let keep: Vec<usize> = (0..frame.values.len()).filter(|&index| frame.model_tables.get(index) != Some(&Some(table))).collect();
-    if keep.len() == frame.values.len() {
+    let width = frame.values.len().min(frame.names.len()).min(frame.model_columns.len()).min(frame.model_tables.len());
+    let keep: Vec<usize> = (0..width).filter(|&index| frame.model_tables.get(index) != Some(&Some(table))).collect();
+    if keep.len() == width
+        && width == frame.values.len()
+        && width == frame.names.len()
+        && width == frame.model_columns.len()
+        && width == frame.model_tables.len()
+    {
         return Some(frame.clone());
     }
     if keep.is_empty() {

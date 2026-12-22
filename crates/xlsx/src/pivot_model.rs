@@ -1264,6 +1264,9 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
             .iter()
             .enumerate()
             .position(|(index, cells)| {
+                if report.header_row == Some(index) {
+                    return false;
+                }
                 let labels = field_labels(index, cells);
                 let declared_blank_leaf = labels.first().is_some_and(Option::is_none)
                     && cells.first().is_some_and(|value| matches!(value, Value::Empty))

@@ -361,14 +361,47 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            let scale = numbers.iter().fold(0.0f64, |maximum, number| maximum.max(number.abs()));
-            let mean = if scale == 0.0 {
-                0.0
-            } else {
-                let scaled_sum = numbers.iter().map(|number| number / scale).sum::<f64>();
-                (scaled_sum / count) * scale
+            let fallback = || {
+                let scale = numbers.iter().fold(0.0f64, |maximum, number| maximum.max(number.abs()));
+                let mean = if scale == 0.0 {
+                    0.0
+                } else {
+                    let scaled_sum = numbers.iter().map(|number| number / scale).sum::<f64>();
+                    (scaled_sum / count) * scale
+                };
+                let deviations = numbers.iter().map(|number| number - mean).collect::<Vec<_>>();
+                (mean, deviations)
             };
-            let max_deviation = numbers.iter().fold(0.0f64, |maximum, number| maximum.max((number - mean).abs()));
+            let anchor = numbers[0];
+            let offsets: Option<Vec<f64>> = numbers
+                .iter()
+                .map(|number| {
+                    let offset = number - anchor;
+                    offset.is_finite().then_some(offset)
+                })
+                .collect();
+            let (mean, deviations) = if let Some(offsets) = offsets {
+                let (mut sum, mut compensation) = (0.0f64, 0.0f64);
+                for &offset in &offsets {
+                    let next = sum + offset;
+                    if sum.abs() >= offset.abs() {
+                        compensation += (sum - next) + offset;
+                    } else {
+                        compensation += (offset - next) + sum;
+                    }
+                    sum = next;
+                }
+                let mean_offset = (sum + compensation) / count;
+                let mean = anchor + mean_offset;
+                if mean.is_finite() && mean_offset.is_finite() {
+                    (mean, offsets.iter().map(|offset| offset - mean_offset).collect::<Vec<_>>())
+                } else {
+                    fallback()
+                }
+            } else {
+                fallback()
+            };
+            let max_deviation = deviations.iter().fold(0.0f64, |maximum, deviation| maximum.max(deviation.abs()));
             if !mean.is_finite() || !max_deviation.is_finite() {
                 return Err(EvalError::new(format!("{name} result is not a finite number")));
             }
@@ -376,11 +409,11 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let scaled_squares = if max_deviation == 0.0 {
                 0.0
             } else {
-                numbers
+                deviations
                     .iter()
-                    .map(|number| {
-                        let deviation = (number - mean) / max_deviation;
-                        deviation * deviation
+                    .map(|deviation| {
+                        let scaled = deviation / max_deviation;
+                        scaled * scaled
                     })
                     .sum::<f64>()
             };

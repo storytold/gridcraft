@@ -274,7 +274,7 @@ fn nested_context(filters: FilterContext, ctx: &Context) -> Context {
         vars: ctx.vars.clone(),
         grouping_scope: ctx.grouping_scope.clone(),
         hidden_apply: ctx.hidden_apply.clone(),
-        calculate_depth: ctx.calculate_depth,
+        calculate_depth: ctx.calculate_depth.saturating_add(1),
     }
 }
 
