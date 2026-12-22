@@ -454,12 +454,19 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             }
         });
     });
-    let outside = outside_press(ui, &resp.response);
+    let outside = outside_press(ui, &resp.response) && !pointer_over_child_popup(ui, resp.response.layer_id);
     let pending = pending_outside_dismiss(ui, ui.id().with("object_menu_outside"), outside);
     if close || crate::framework::escape_pressed(ui.ctx()) || pending {
         app.grid.object_menu = None;
         ui.ctx().data_mut(|d| d.remove::<u64>(ui.id().with("object_menu_outside")));
     }
+}
+
+/// A press on a foreground popup layer (an open chart submenu) belongs to the menu tree, not to
+/// the sheet behind it, even though it is outside the parent menu's own rect.
+fn pointer_over_child_popup(ui: &egui::Ui, parent: egui::LayerId) -> bool {
+    let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else { return false };
+    ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != parent && matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip))
 }
 
 /// A press outside `response` (not over it and not merely hovered).
