@@ -482,7 +482,7 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
 
 /// A report cell in a custom style from the file: the style's whole-table format, then the format
 /// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
-/// doesn't set stays plain, as in Excel; the report filters take no whole-table format. The
+/// doesn't set stays plain; the report filters take no whole-table format. The
 /// layout's alignment, indent and number format are kept.
 pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid: Style) -> Style {
     if rk == RowKind::Placeholder {
