@@ -2015,6 +2015,22 @@ fn simplex_infeasible_with_redundant_large_bound() {
         )
         .unwrap();
     assert_eq!(r["status"], "infeasible", "{r}");
+
+    // A binding large bound forces the variables to be large; the contradiction must still show.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1-A2"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1", "B1 <= 0", "C1 >= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
 }
 
 #[test]

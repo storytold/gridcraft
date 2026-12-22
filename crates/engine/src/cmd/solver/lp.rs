@@ -2,8 +2,13 @@ use super::model::Goal;
 use super::problem::Evaluator;
 use super::{CellRef, EPS, LP_WORK};
 
-/// Phase I per-row feasibility tolerance, between pivot `EPS` (`1e-9`) and `PRECISION` (`1e-6`).
+/// Per-row feasibility tolerance, relative to the row's own right side (at least 1), between pivot
+/// `EPS` (`1e-9`) and `PRECISION` (`1e-6`).
 const FEAS_TOL: f64 = 1e-7;
+
+/// Extra allowance relative to the row's terms `Σ|a_j y_j|`: only floating-point error of the dot
+/// product and the pivots, so large variables forced by other rows cannot hide a violation.
+const TERM_TOL: f64 = 1e-12;
 
 // ---------------------------------------------------------------- evaluation
 
@@ -203,7 +208,8 @@ fn build_tableau(normalized: &[(Vec<f64>, Sense, f64)], decision_cols: usize, sl
 }
 
 /// Whether the point `y` over the decision columns is negative or breaks a normalized row. Each
-/// row is checked against its own scale so an unrelated large RHS cannot mask a violation.
+/// row may miss by `FEAS_TOL * max(1, |rhs|) + TERM_TOL * Σ|a_j y_j|`, so neither an unrelated
+/// large RHS nor large variable values can mask a violation.
 fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) -> bool {
     y.iter().any(|&v| v < -FEAS_TOL)
         || normalized.iter().any(|(coeffs, sense, rhs)| {
@@ -214,7 +220,7 @@ fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) -> bool {
                 Sense::Ge => rhs - lhs,
                 Sense::Eq => (lhs - rhs).abs(),
             };
-            viol > FEAS_TOL * 1.0_f64.max(rhs.abs()).max(terms)
+            viol > FEAS_TOL * 1.0_f64.max(rhs.abs()) + TERM_TOL * terms
         })
 }
 
