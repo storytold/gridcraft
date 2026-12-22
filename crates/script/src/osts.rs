@@ -273,6 +273,8 @@ fn has_main(body: &str) -> bool {
     let mut for_paren: Option<usize> = None;
     let mut for_pending = false;
     let mut for_semis = 0usize;
+    let mut for_brace = 0usize;
+    let mut for_bracket = 0usize;
     let mut brace_depth = 0usize;
     let mut bracket_depth = 0usize;
     let mut after_regex = false;
@@ -361,9 +363,11 @@ fn has_main(body: &str) -> bool {
                     word.clear();
                     if for_paren == Some(paren_depth) {
                         for_semis = 0;
+                        for_brace = brace_depth;
+                        for_bracket = bracket_depth;
                     }
                     paren_depth += 1;
-                } else if c == ';' && for_paren.is_some_and(|p| paren_depth == p + 1) && brace_depth == 0 && bracket_depth == 0 {
+                } else if c == ';' && for_paren.is_some_and(|p| paren_depth == p + 1) && brace_depth == for_brace && bracket_depth == for_bracket {
                     for_semis += 1;
                 } else if c == ')' {
                     if for_paren == Some(paren_depth.saturating_sub(1)) {
@@ -443,7 +447,7 @@ fn skip_literal(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, quote: cha
                 match c {
                     '/' if chars.peek() == Some(&'/') => {
                         for n in chars.by_ref() {
-                            if n == '\n' {
+                            if matches!(n, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                                 break;
                             }
                         }
@@ -487,6 +491,7 @@ fn skip_literal(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, quote: cha
                         skip_literal(chars, q);
                         prev = ';';
                     }
+                    _ if c.is_whitespace() => {}
                     _ => prev = c,
                 }
             }
@@ -631,6 +636,7 @@ mod tests {
         assert!(has_main("const obj = {const: 1}; obj.const; for (const s of /\"/.exec('x') || []) {} function main() {}"));
         assert!(has_main("const of = 4; for (let i = 0; i < of / 2; i++) {} function main() {}"));
         assert!(has_main("for (const [x = function() { return 1; }] of []) {} function main() {}"));
+        assert!(has_main("function helper(){const of=4; for(let i=0; i<3; i++){} } function main() {}"));
     }
 
     #[test]
@@ -645,6 +651,8 @@ mod tests {
         assert!(has_main("const marker = `outer ${`\"`}`; function main() {}"));
         assert!(has_main("const marker = `outer ${/* { */ 1}`; function main() {}"));
         assert!(has_main("const marker = `outer ${/\\{/.source}`; function main() {}"));
+        assert!(has_main("const marker = `outer ${ /[/*]/.source}`; function main() {}"));
+        assert!(has_main("const marker = `outer ${// note\r1}`; function main() {}"));
     }
 
     #[test]

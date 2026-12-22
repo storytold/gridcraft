@@ -354,7 +354,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     s.script_recording_end = Some(end);
 
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
-    let dropped = s.journal_dropped.saturating_sub(s.script_recording_dropped).min(start as u64);
+    let dropped = s.journal_dropped.saturating_sub(s.script_recording_dropped);
     let start = start.min(s.journal.len());
     // A recorded `cell.set` replays what its own command stored, not the typed text: each step
     // carries the value its command read back when it ran (like `range.setValues`' capture), so
