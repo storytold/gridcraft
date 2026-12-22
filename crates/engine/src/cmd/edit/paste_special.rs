@@ -669,11 +669,11 @@ fn paste_validations(
     Ok(())
 }
 
-/// A cut, or Move Columns, takes its cells' conditional formats and validation with it, from
-/// sheet `from` to the block at `at` on sheet `to`, replacing the rules there. The moved parts'
-/// formulas are handled as the moved cells' are: kept written for where their cells were (on
-/// another sheet, with their references to it named), so the reference rewrite for the move
-/// shifts those into the block once. `snapshot` is the source sheet before the block moved.
+/// A cut takes its cells' conditional formats, validation and sparklines with it, from sheet
+/// `from` to the block at `at` on sheet `to`, replacing the ones there. Their formulas are
+/// handled as the moved cells' are: kept written for where their cells were (on another sheet,
+/// with their references to it named), so the reference rewrite for the move shifts those into
+/// the block once. `snapshot` is the source sheet before the block moved.
 pub(crate) fn move_cut_rules(
     cx: &mut crate::cmd::Ctx,
     snapshot: &gridcraft_model::Sheet,
@@ -683,6 +683,7 @@ pub(crate) fn move_cut_rules(
 ) -> Result<()> {
     let mut cfs: Vec<gridcraft_model::CondFormat> = crate::cmd::data::moved_rule_parts(&snapshot.cond_formats, src, at);
     let mut dvs: Vec<gridcraft_model::Validation> = crate::cmd::data::moved_rule_parts(&snapshot.validations, src, at);
+    let mut sparklines: Vec<_> = snapshot.sparklines.iter().filter(|sp| src.contains(sp.cell)).cloned().collect();
     if from != to {
         let name = |t: &mut String| {
             if let Ok(e) = gridcraft_formula::parse(t.trim_start_matches('=')) {
@@ -699,8 +700,39 @@ pub(crate) fn move_cut_rules(
         // Every formula, thresholds included: an unnamed reference would read the destination sheet.
         cfs.iter_mut().flat_map(|r| r.rule.formulas_mut()).for_each(name);
         dvs.iter_mut().flat_map(|r| r.formulas_mut()).for_each(name);
+        sparklines.iter_mut().map(|sp| &mut sp.source).for_each(name);
+        // Sparklines grouped on the old sheet stay a group, apart from the groups on the new one.
+        let groups = |sh: &gridcraft_model::Sheet| sh.sparklines.iter().filter_map(|sp| sp.group).map(|g| g.id + 1).max();
+        let free = cx.wb.sheet(to).and_then(groups).unwrap_or(0);
+        sparklines.iter_mut().flat_map(|sp| &mut sp.group).for_each(|g| g.id += free);
     }
+    place_moved_sparklines(cx, (from, to), src, at, sparklines)?;
     place_moved_rules(cx, (from, to), src, at, (cfs, dvs))
+}
+
+/// Takes the sparklines off the cells of `src` on sheet `from` and puts `moved` (the same ones)
+/// on the block at `at` on sheet `to`, in place of the sparklines there. A locked cell keeps its
+/// sparkline.
+fn place_moved_sparklines(
+    cx: &mut crate::cmd::Ctx,
+    (from, to): (usize, usize),
+    src: RangeRef,
+    at: CellRef,
+    mut moved: Vec<gridcraft_model::Sparkline>,
+) -> Result<()> {
+    let block = RangeRef::new(at, at.offset_clamped(i64::from(src.height()) - 1, i64::from(src.width()) - 1));
+    for (sheet, range) in [(from, src), (to, block)] {
+        let held = |sp: &gridcraft_model::Sparkline| range.contains(sp.cell);
+        for sp in cx.wb.sheet(sheet).into_iter().flat_map(|sh| &sh.sparklines).filter(|sp| held(sp)) {
+            cx.require_cell_editable(sheet, sp.cell)?;
+        }
+        cx.sheet_mut(sheet)?.sparklines.retain(|sp| !held(sp));
+    }
+    for sp in &mut moved {
+        sp.cell = CellRef::new(sp.cell.row - src.start.row + at.row, sp.cell.col - src.start.col + at.col);
+    }
+    cx.sheet_mut(to)?.sparklines.extend(moved);
+    Ok(())
 }
 
 /// Takes the rules off the cells of `src` on sheet `from` and puts `parts` (the moved parts of

@@ -5916,6 +5916,69 @@ fn deleting_a_row_removes_its_sparklines() {
     assert_eq!(got, vec![("E2".to_string(), "A2:C2".to_string())]);
 }
 
+/// A sparkline goes with its cell, as a note does: moved with its row or column, cut, dragged or
+/// deleted. The cells a cut lands on lose theirs.
+#[test]
+fn sparklines_go_with_their_cells() {
+    // Each sparkline's cell, source and group. On a sheet that has groups, a group from another
+    // one gets a number of its own.
+    let sparklines = |s: &Session, sheet: usize| {
+        let mut all = s.doc().unwrap().wb.sheet(sheet).unwrap().sparklines.clone();
+        all.sort_by_key(|sp| sp.cell);
+        all.iter().map(|sp| format!("{} {} {}", sp.cell, sp.source, sp.group.unwrap().id)).collect::<Vec<_>>().join(", ")
+    };
+    let cut = |range: &str| ("edit.cut", json!({"range": range}));
+    let on_two = |cell: &str| ("selection.set", json!({"sheet": "Two", "range": cell}));
+    let cases = [
+        (vec![cut("7:7"), ("home.insertCopiedCells", json!({"at": "A3"}))], "E3 B3:D3 0, E7 B7:D7 0, E8 B8:D8 0", "E1 B9:D9 0"),
+        (vec![cut("E:E"), ("home.insertCopiedCells", json!({"at": "B1"}))], "B6 C6:E6 0, B7 C7:E7 0, B8 C8:E8 0", "E1 B9:D9 0"),
+        (vec![cut("E6"), ("edit.paste", json!({"at": "E8"}))], "E7 B7:D7 0, E8 B6:D6 0", "E1 B9:D9 0"),
+        (vec![("range.move", json!({"range": "B6:E6", "to": "B20"}))], "E7 B7:D7 0, E8 B8:D8 0, E20 B20:D20 0", "E1 B9:D9 0"),
+        (vec![cut("B7:E7"), on_two("B1"), ("edit.paste", json!({}))], "E6 B6:D6 0, E8 B8:D8 0", "E1 Two!B1:D1 1"),
+        (vec![cut("E6:E7"), on_two("G1"), ("edit.paste", json!({}))], "E8 B8:D8 0", "E1 B9:D9 0, G1 Sheet1!B6:D6 1, G2 Sheet1!B7:D7 1"),
+        (vec![("home.deleteCells", json!({"range": "E6", "shift": "up"}))], "E6 B7:D7 0, E7 B8:D8 0", "E1 B9:D9 0"),
+    ];
+    for (commands, first, second) in cases {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "B6", "values": [[1, 2, 3], [4, 5, 6], [7, 8, 9]]})).unwrap();
+        for row in 6..=8 {
+            s.execute("insert.sparkline", json!({"range": format!("B{row}:D{row}"), "location": format!("E{row}")})).unwrap();
+        }
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("insert.sparkline", json!({"range": "B9:D9", "location": "E1"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        for sheet in 0..2 {
+            let group = gridcraft_model::SparklineGroup { id: 0, minimum: None, maximum: None, empty: None, display_hidden: Some(true) };
+            wb.sheet_mut(sheet).unwrap().sparklines.iter_mut().for_each(|sp| sp.group = Some(group));
+        }
+        s.execute("selection.set", json!({"sheet": "Sheet1", "range": "A1"})).unwrap();
+        for (command, params) in &commands {
+            s.execute(command, params.clone()).unwrap();
+        }
+        assert_eq!((sparklines(&s, 0).as_str(), sparklines(&s, 1).as_str()), (first, second), "{commands:?}");
+    }
+}
+
+/// The locked cells of a protected sheet keep their sparklines: cutting an empty one away, or
+/// putting another empty cell in its place, changes no contents, and is refused all the same.
+#[test]
+fn a_cut_leaves_the_sparklines_of_locked_cells() {
+    for (from, to, after) in [("E6", "G6", ["E6", "E7"]), ("G1", "E6", ["E6", "E7"]), ("E7", "G6", ["E6", "G6"])] {
+        let mut s = s();
+        for cell in ["E6", "E7"] {
+            s.execute("insert.sparkline", json!({"range": "B6:D6", "location": cell})).unwrap();
+        }
+        for cell in ["E7", "G6"] {
+            s.execute("home.lockCell", json!({"range": cell, "on": false})).unwrap();
+        }
+        s.execute("review.protectSheet", json!({})).unwrap();
+        s.execute("edit.cut", json!({"range": from})).unwrap();
+        assert_eq!(s.execute("edit.paste", json!({"at": to})).is_ok(), after[1] == to, "{from} to {to}");
+        let cells: Vec<_> = s.doc().unwrap().wb.active().unwrap().sparklines.iter().map(|sp| sp.cell.to_string()).collect();
+        assert_eq!(cells, after, "{from} to {to}");
+    }
+}
+
 /// A "move but don't size" object follows its row across a sort but keeps its size.
 #[test]
 fn move_only_objects_follow_but_do_not_resize() {
