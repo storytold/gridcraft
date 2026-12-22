@@ -5430,8 +5430,9 @@ fn one_row_or_column_is_filled_from_the_one_beside_it() {
         let mut s = s();
         s.execute("range.setValues", json!({"range": data, "values": values})).unwrap();
         s.execute(command, json!({"range": range})).unwrap();
-        ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"].map(|c| v(&s, c).as_f64().unwrap_or(0.0) as u32)
+        ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "B3", "C3"].map(|c| v(&s, c))
     };
+    let values = |cells: [u32; 9]| cells.map(|n| if n == 0 { Value::Empty } else { Value::Number(n.into()) });
     for (command, range, filled) in [
         ("edit.fillDown", "A3:C3", [1, 2, 3, 4, 5, 6, 4, 5, 6]),
         ("edit.fillRight", "C1:C3", [1, 2, 2, 4, 5, 5, 7, 8, 8]),
@@ -5439,11 +5440,11 @@ fn one_row_or_column_is_filled_from_the_one_beside_it() {
         ("edit.fillLeft", "A1:A3", [2, 2, 3, 5, 5, 6, 8, 8, 9]),
         ("edit.fillLeft", "B2", [1, 2, 3, 4, 6, 6, 7, 8, 9]),
     ] {
-        assert_eq!(shown("A1", json!([[1, 2, 3], [4, 5, 6], [7, 8, 9]]), command, range), filled, "{command} {range}");
+        assert_eq!(shown("A1", json!([[1, 2, 3], [4, 5, 6], [7, 8, 9]]), command, range), values(filled), "{command} {range}");
     }
     // Whole columns or rows are more than one row or column, also when only one has data: it was
     // replaced with the empty one beside it.
-    let (row, column) = ([0, 0, 0, 1, 2, 3, 0, 0, 0], [0, 1, 0, 0, 2, 0, 0, 3, 0]);
+    let (row, column) = (values([0, 0, 0, 1, 2, 3, 0, 0, 0]), values([0, 1, 0, 0, 2, 0, 0, 3, 0]));
     for range in ["A:C", "A1:XFD1048576"] {
         for command in ["edit.fillDown", "edit.fillUp"] {
             assert_eq!(shown("A2", json!([[1, 2, 3]]), command, range), row, "{command} {range}");
