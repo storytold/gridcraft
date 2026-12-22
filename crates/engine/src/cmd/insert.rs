@@ -276,7 +276,12 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
     };
     let labels_ok =
         f.data_label_options.as_ref().is_none_or(|options| text_ok(&options.text) && options.points.values().all(|point| text_ok(&point.text)));
-    let series_labels_ok = f.series.values().all(|series| series.label_points.values().all(|point| text_ok(&point.text)));
+    let series_labels_ok = f.series.values().all(|series| {
+        series
+            .label_points
+            .values()
+            .all(|point| text_ok(&point.text) && point.number_format.as_ref().is_none_or(|format| !format.is_empty() && format.len() <= 256))
+    });
     if f.text.len() > 16
         || f.text.iter().any(|(role, t)| {
             !matches!(

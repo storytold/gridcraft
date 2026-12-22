@@ -299,7 +299,16 @@ pub(super) fn base_without_point_segments(chart: &Chart, si: usize, pts: &[Optio
 
 /// Redraws the segments that end at a point with the point's line colour. The segment runs from
 /// the previous plotted point, so a gap (or a point outside the plot) keeps the series colour.
-pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, color: Rgba, plot: Option<Bx>) {
+pub(super) fn draw_point_segments(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    si: usize,
+    pts: &[Option<[f32; 2]>],
+    width: f32,
+    color: Rgba,
+    plot: Option<Bx>,
+    dashed: bool,
+) {
     if !points::has_overrides(chart, si) {
         return;
     }
@@ -316,7 +325,12 @@ pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: 
             None => None,
         };
         if let Some((a, b)) = segment {
-            ctx.line(vec![a, b], point.line_color.unwrap_or(color), point.line_width.unwrap_or(width));
+            ctx.out.push(Prim::Line {
+                pts: vec![a, b],
+                color: point.line_color.unwrap_or(color),
+                width: point.line_width.unwrap_or(width),
+                dash: dashed,
+            });
         }
     }
 }

@@ -520,16 +520,14 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     {
                         return remember(ChartElement::Gridlines);
                     }
-                    if *color == [0xBF, 0xBF, 0xBF, 0xFF]
-                        || [
-                            chart.format.x_axis.line.color,
-                            chart.format.y_axis.line.color,
-                            chart.format.x_axis.tick_line.color,
-                            chart.format.y_axis.tick_line.color,
-                        ]
-                        .contains(&Some(*color))
-                    {
-                        return remember(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
+                    let x_axis = [chart.format.x_axis.line.color, chart.format.x_axis.tick_line.color].contains(&Some(*color));
+                    let y_axis = [chart.format.y_axis.line.color, chart.format.y_axis.tick_line.color].contains(&Some(*color));
+                    if *color == [0xBF, 0xBF, 0xBF, 0xFF] || x_axis || y_axis {
+                        return remember(if x_axis {
+                            ChartElement::XAxis
+                        } else if y_axis {
+                            ChartElement::YAxis
+                        } else if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
                             ChartElement::XAxis
                         } else {
                             ChartElement::YAxis
