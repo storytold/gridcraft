@@ -1093,6 +1093,124 @@ fn an_empty_precedent_selection_is_silent_only_when_requested() {
     assert!(s.execute("formulas.selectPrecedents", json!({"cell": "?", "allowEmpty": true})).is_err());
 }
 
+/// A merged, centred, bold heading over A1:D1, picked up with the Format Painter (kept on).
+fn heading_picked_up() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Heading"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A1:D1"})).unwrap();
+    s.execute("home.bold", json!({"range": "A1:D1", "on": true})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:D1"})).unwrap();
+    s.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+    s
+}
+
+/// The merged areas of the active sheet other than the heading's own, in reading order.
+fn painted_merges(s: &Session) -> Vec<String> {
+    let mut merges = s.doc().unwrap().wb.active().unwrap().merges.clone();
+    merges.sort_by_key(|m| m.start);
+    merges.iter().map(RangeRef::a1).filter(|m| m != "A1:D1").collect()
+}
+
+fn centred_and_bold(s: &Session, a1: &str) -> bool {
+    let wb = &s.doc().unwrap().wb;
+    let style = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse(a1).unwrap()));
+    style.font.bold && style.align.h == gridcraft_model::HAlign::Center
+}
+
+#[test]
+fn the_format_painter_carries_merged_areas() {
+    // #2424: the heading's bold and alignment were painted, its merged area was not.
+    let mut s = heading_picked_up();
+    s.execute("cell.set", json!({"cell": "B3", "input": "7"})).unwrap();
+    let steps = s.doc().unwrap().undo.len();
+    s.execute("edit.formatPainter", json!({"apply": "A3"})).unwrap();
+    assert!(centred_and_bold(&s, "A3") && centred_and_bold(&s, "D3"));
+    assert_eq!(painted_merges(&s), ["A3:D3"]);
+    // A format covers cells without emptying them, as Paste Special > Formats does.
+    assert_eq!(values_of(&s, "B3"), Value::number(7.0));
+    assert_eq!(s.doc().unwrap().undo.len(), steps + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!centred_and_bold(&s, "A3"));
+    assert!(painted_merges(&s).is_empty());
+
+    // Repeated over a larger area in step with the formats, down and across.
+    s.execute("edit.formatPainter", json!({"apply": "A5:H6"})).unwrap();
+    assert_eq!(painted_merges(&s), ["A5:D5", "E5:H5", "A6:D6", "E6:H6"]);
+}
+
+fn values_of(s: &Session, a1: &str) -> Value {
+    s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a1).unwrap())
+}
+
+#[test]
+fn the_format_painter_leaves_out_merges_that_would_stick_out_of_the_painted_cells() {
+    let mut s = heading_picked_up();
+    s.execute("edit.formatPainter", json!({"apply": "A3:C3"})).unwrap();
+    assert!(painted_merges(&s).is_empty());
+    assert!(centred_and_bold(&s, "C3") && !centred_and_bold(&s, "D3"));
+    // The second copy has two of its four columns.
+    s.execute("edit.formatPainter", json!({"apply": "A5:F5"})).unwrap();
+    assert_eq!(painted_merges(&s), ["A5:D5"]);
+    // A merge only partly picked up isn't carried (a selection made in the grid takes it whole).
+    s.doc_mut().unwrap().selection = crate::Selection::range(RangeRef::parse("A1:C2").unwrap());
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "A9"})).unwrap();
+    assert_eq!(painted_merges(&s), ["A5:D5"]);
+}
+
+#[test]
+fn painted_merges_replace_the_ones_they_meet() {
+    let mut s = heading_picked_up();
+    for range in ["C3:F3", "H3:I3", "A8:D8"] {
+        s.execute("home.mergeCells", json!({"range": range})).unwrap();
+    }
+    // Blocked by the merge over F3, outside the painted cells.
+    s.execute("cell.set", json!({"cell": "F2", "input": "=SEQUENCE(3)"})).unwrap();
+    assert!(values_of(&s, "F2").is_error());
+    s.execute("edit.formatPainter", json!({"apply": "A3"})).unwrap();
+    assert_eq!(painted_merges(&s), ["A3:D3", "H3:I3", "A8:D8"]);
+    assert_eq!(values_of(&s, "F4"), Value::number(3.0));
+    // Painting from cells without a merge leaves the merges there, as Paste Special > Formats does.
+    s.execute("selection.set", json!({"range": "K1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "A8:D8"})).unwrap();
+    assert_eq!(painted_merges(&s), ["A3:D3", "H3:I3", "A8:D8"]);
+}
+
+#[test]
+fn the_format_painter_merges_nothing_in_a_table_or_on_a_protected_sheet() {
+    let mut s = heading_picked_up();
+    s.execute("range.setValues", json!({"range": "C4", "values": [["Name", "Qty"], ["a", 1], ["b", 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "C4:D6"})).unwrap();
+    // Rows 3 and 7 lie outside the table.
+    s.execute("edit.formatPainter", json!({"apply": "A3:D7"})).unwrap();
+    assert!(centred_and_bold(&s, "D5"));
+    assert_eq!(painted_merges(&s), ["A3:D3", "A7:D7"]);
+
+    // On a protected sheet a merge would hide what its locked cells show.
+    let mut s = heading_picked_up();
+    s.execute("cell.set", json!({"cell": "B3", "input": "kept in sight"})).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "A3"})).unwrap();
+    assert!(centred_and_bold(&s, "A3"));
+    assert!(painted_merges(&s).is_empty());
+}
+
+#[test]
+fn the_format_painter_repeats_overlapping_merges_of_a_damaged_file_once() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let merge = RangeRef::parse("A1:B1").unwrap();
+    wb.sheet_mut(0).unwrap().merges = vec![merge; 3];
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Damaged".into(), crate::Trust::FromFile));
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "D1:G1"})).unwrap();
+    let merges = &s.doc().unwrap().wb.active().unwrap().merges;
+    assert_eq!(merges.iter().filter(|m| **m != merge).map(RangeRef::a1).collect::<Vec<_>>(), ["D1:E1", "F1:G1"]);
+}
+
 #[test]
 fn next_corner_stops_once_on_a_merged_corner_at_its_top_left_cell() {
     // A corner inside a merged cell is that merged cell, whose active cell is its top-left one.

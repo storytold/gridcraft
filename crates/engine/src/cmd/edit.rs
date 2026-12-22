@@ -411,6 +411,9 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             let (h, w) = (src.height(), src.width());
             let dest =
                 if dest.is_single() && !exact { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
+            if !dest.is_full_rows() && !dest.is_full_cols() {
+                paint_merges(cx, src_sheet, src, dest_sheet, dest)?;
+            }
             // Whole rows or columns take a line format, as the ribbon's formatting commands give
             // them, instead of a style on each of their cells (a column alone has a million). The
             // line format comes from the first cell of the source pattern across the line; cells
@@ -487,6 +490,52 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     s.format_painter = Some((d.wb.clone(), d.wb.active_sheet(), d.selection.current(), sticky));
     ok()
+}
+
+/// Repeats the merged areas inside the painter's source `src` over `dest`, in step with the formats.
+/// As in Paste Special > Formats, they replace the merges they meet, a table stays unmerged and the
+/// cells they cover keep their contents. A merge that would stick out of `dest` is left out, and a
+/// protected sheet takes none, since one would hide the locked cells it covers.
+fn paint_merges(cx: &mut super::Ctx<'_>, src_sheet: &gridcraft_model::Sheet, src: RangeRef, dest_sheet: usize, dest: RangeRef) -> Result<()> {
+    let Some(sh) = cx.wb.sheet(dest_sheet).filter(|sh| !sh.is_protected()) else { return Ok(()) };
+    // Only rows whose cells all take the formats, which stop at 2,000,000 cells.
+    let rows = (2_000_000 / dest.width()).min(dest.height());
+    let painted = RangeRef::new(dest.start, CellRef::new(dest.start.row + rows - 1, dest.end.col));
+    // `m` in the copy of the source that starts `r` rows and `c` columns into `dest`.
+    let moved = |m: &RangeRef, r: u32, c: u32| {
+        let to = |x: CellRef| CellRef::new(dest.start.row + r + (x.row - src.start.row), dest.start.col + c + (x.col - src.start.col));
+        RangeRef::new(to(m.start), to(m.end))
+    };
+    // Merges that don't overlap hold at most the cells of one copy. A damaged file can list more, and
+    // the ones past that are dropped, so repeating them stays within the cells painted.
+    let mut left = u64::from(rows.min(src.height())) * u64::from(dest.width().min(src.width()));
+    let mut fits = |m: &RangeRef| left.checked_sub(m.count()).inspect(|n| left = *n).is_some();
+    let merges: Vec<&RangeRef> =
+        src_sheet.merges.iter().filter(|m| src.contains_range(m) && painted.contains_range(&moved(m, 0, 0)) && fits(m)).collect();
+    let tables: Vec<RangeRef> = sh.tables.iter().map(|t| t.range).filter(|t| t.intersects(&painted)).collect();
+    let mut new = Vec::new();
+    for r in (0..rows).step_by(src.height() as usize) {
+        for c in (0..dest.width()).step_by(src.width() as usize) {
+            let tile = merges.iter().map(|m| moved(m, r, c));
+            new.extend(tile.filter(|m| painted.contains_range(m) && !tables.iter().any(|t| t.intersects(m))));
+        }
+    }
+    let covered: std::collections::HashSet<CellRef> = new.iter().flat_map(RangeRef::iter).collect();
+    let mut replaced = Vec::new();
+    let sh = cx.sheet_mut(dest_sheet)?;
+    sh.merges.retain(|m| {
+        let keep = !m.intersection(&painted).is_some_and(|x| x.iter().any(|c| covered.contains(&c)));
+        if !keep {
+            replaced.push(m.end);
+        }
+        keep
+    });
+    sh.merges.extend(new);
+    // A replaced merge may reach past `dest`, where it no longer blocks an array.
+    for c in replaced {
+        cx.touch(dest_sheet, c);
+    }
+    Ok(())
 }
 
 fn begin_edit(s: &mut Session, _: &Json) -> Result<Json> {
