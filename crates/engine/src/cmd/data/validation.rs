@@ -89,8 +89,11 @@ fn subtract_ranges(r: RangeRef, cuts: &[RangeRef]) -> Vec<RangeRef> {
     out
 }
 
+/// The most ranges one fill adds to a rule: painting a cell looks through all of them.
+pub(crate) const MAX_ADDED_RANGES: usize = 10_000;
+
 /// A conditional format or validation: ranges, and formulas written for their top-left cell.
-pub(in super::super) trait Rule: Clone {
+pub(crate) trait Rule: Clone {
     fn parts(&mut self) -> (&mut Vec<RangeRef>, Vec<&mut String>);
 }
 
@@ -127,6 +130,62 @@ pub(in super::super) fn remove_rule_cells<T: Rule>(rules: &mut Vec<T>, cuts: &[R
         }
     }
     rules.retain_mut(|r| !r.parts().0.is_empty());
+}
+
+/// Joins the ranges that share a whole edge or overlap in step: A1:A10 and A11:A15 become A1:A15.
+/// A joined range takes the place of the first of its parts in the list.
+fn join_ranges(ranges: &mut Vec<RangeRef>) {
+    loop {
+        let before = ranges.len();
+        for down in [true, false] {
+            let key = |r: &RangeRef| {
+                if down { (r.start.col, r.end.col, r.start.row, r.end.row) } else { (r.start.row, r.end.row, r.start.col, r.end.col) }
+            };
+            let mut order: Vec<(usize, RangeRef)> = ranges.iter().copied().enumerate().collect();
+            order.sort_by_key(|(_, r)| key(r));
+            let mut joined: Vec<(usize, RangeRef)> = Vec::with_capacity(order.len());
+            for (at, r) in order {
+                let (a, b, from, _) = key(&r);
+                match joined.last_mut() {
+                    Some((first, last)) if matches!(key(last), (c, d, _, to) if (c, d) == (a, b) && from <= to + 1) => {
+                        *last = last.union(&r);
+                        *first = at.min(*first);
+                    }
+                    _ => joined.push((at, r)),
+                }
+            }
+            joined.sort_by_key(|(at, _)| *at);
+            *ranges = joined.into_iter().map(|(_, r)| r).collect();
+        }
+        if ranges.len() == before {
+            return;
+        }
+    }
+}
+
+/// Adds the cells of `areas`, without those in `skip`, to the rule. When its top-left cell
+/// changes, its relative formulas are rewritten for the new one, so every cell keeps checking the
+/// same cells. A formula that can't be written for the new top-left cell (it would point off the
+/// sheet) would stop working for the whole rule, so such a rule stays as it is.
+pub(crate) fn widen_rule<T: Rule>(rule: &mut T, areas: &[RangeRef], skip: &[RangeRef]) {
+    let (ranges, formulas) = rule.parts();
+    let near: Vec<RangeRef> = ranges.iter().filter(|r| areas.iter().any(|a| a.intersects(r))).chain(skip).copied().collect();
+    let added: Vec<RangeRef> = areas.iter().flat_map(|a| subtract_ranges(*a, &near)).take(MAX_ADDED_RANGES).collect();
+    if added.is_empty() {
+        return;
+    }
+    let mut wide = [ranges.as_slice(), &added].concat();
+    join_ranges(&mut wide);
+    let (Some(from), Some(to)) = (RangeRef::top_left(ranges), RangeRef::top_left(&wide)) else { return };
+    let moved: Vec<String> = formulas.iter().map(|f| move_rule_formula(f, from, to)).collect();
+    let errors = |f: &str| f.matches("#REF!").count();
+    if formulas.iter().zip(&moved).any(|(f, m)| errors(m) > errors(f)) {
+        return;
+    }
+    for (f, m) in formulas.into_iter().zip(moved) {
+        *f = m;
+    }
+    *ranges = wide;
 }
 
 /// The parts of `rules` inside `block`, moved to the block at `to`, as a cut takes them with

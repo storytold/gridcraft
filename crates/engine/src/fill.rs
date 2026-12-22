@@ -10,6 +10,7 @@ use gridcraft_numfmt::{FormatKind, NumberFormat};
 
 use crate::Result;
 use crate::cmd::Ctx;
+use crate::cmd::data::{MAX_ADDED_RANGES, widen_rule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillMode {
@@ -331,10 +332,66 @@ pub fn fill_except(
         }
     }
     sh.cell_pictures.extend(pictures);
+    carry_rules(sh, src, target, mode, skip_rows);
     for (c, _) in writes {
         cx.touch(sheet, c);
     }
     Ok(())
+}
+
+/// Conditional formats go with the formats: the cells filled from `src` join the rules of the cells
+/// they repeat.
+fn carry_rules(sh: &mut gridcraft_model::Sheet, src: RangeRef, target: RangeRef, mode: FillMode, skip_rows: &std::collections::BTreeSet<u32>) {
+    if mode == FillMode::ValuesOnly {
+        return;
+    }
+    let hidden = row_bands(skip_rows);
+    for cf in &mut sh.cond_formats {
+        let mut areas = Vec::new();
+        for part in cf.ranges.iter().filter_map(|r| r.intersection(&src)) {
+            areas.extend(repeats(part, src, target).take(MAX_ADDED_RANGES - areas.len()));
+        }
+        widen_rule(cf, &areas, &hidden);
+    }
+}
+
+/// Where a fill from `src` to `target` repeats the block `part` of the source: one area when
+/// `part` runs the source's whole length, otherwise one for each repeat of the source.
+fn repeats(part: RangeRef, src: RangeRef, target: RangeRef) -> impl Iterator<Item = RangeRef> {
+    let vertical = fills_vertically(src, target);
+    // First and last line along the fill: rows when it runs down or up, columns when it runs across.
+    let along = move |r: RangeRef| {
+        let (a, b) = if vertical { (r.start.row, r.end.row) } else { (r.start.col, r.end.col) };
+        (i64::from(a), i64::from(b))
+    };
+    let ((s0, s1), (t0, t1), (p0, p1)) = (along(src), along(target), along(part));
+    let len = s1 - s0 + 1;
+    let (first, last, step) = if t1 > s1 || t0 == s0 { (s1 + 1, t1, len) } else { (t0, s0 - 1, -len) };
+    let whole = (p0, p1) == (s0, s1);
+    let count = if whole { 1 } else { (last - first + len) / len };
+    (1..=count).filter_map(move |n| {
+        let (a, b) = if whole { (first, last) } else { ((p0 + n * step).max(first), (p1 + n * step).min(last)) };
+        let (a, b) = (u32::try_from(a).ok()?, u32::try_from(b).ok()?);
+        (a <= b).then(|| {
+            if vertical {
+                RangeRef::new(CellRef::new(a, part.start.col), CellRef::new(b, part.end.col))
+            } else {
+                RangeRef::new(CellRef::new(part.start.row, a), CellRef::new(part.end.row, b))
+            }
+        })
+    })
+}
+
+/// The rows as whole-row ranges, neighboring rows together.
+fn row_bands(rows: &std::collections::BTreeSet<u32>) -> Vec<RangeRef> {
+    let mut bands: Vec<RangeRef> = Vec::new();
+    for &row in rows {
+        match bands.last_mut() {
+            Some(band) if band.end.row + 1 == row => band.end.row = row,
+            _ => bands.push(RangeRef::new(CellRef::new(row, 0), CellRef::new(row, gridcraft_core::MAX_COLS - 1))),
+        }
+    }
+    bands
 }
 
 #[derive(Clone, Debug)]

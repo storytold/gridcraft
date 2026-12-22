@@ -18,6 +18,7 @@ mod defined_name_scope;
 mod dynamicmetadata;
 mod empty_xlsx_placeholder;
 mod extreme_selection_moves;
+mod fill_carries_rules;
 mod filter_whitespace;
 mod font_scheme_minor;
 mod format_as_table_restyle;
