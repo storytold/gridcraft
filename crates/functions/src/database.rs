@@ -54,9 +54,10 @@ fn begins_with(s: &str) -> String {
     if !s.contains(['*', '?']) {
         return format!("{}*", s.replace('~', "~~"));
     }
-    let tildes = s.bytes().rev().take_while(|&b| b == b'~').count();
-    let s = if tildes % 2 == 1 { s.strip_suffix('~').unwrap_or(s) } else { s };
-    if s.ends_with('*') { s.to_string() } else { format!("{s}*") }
+    // Whether the character after `s` is escaped: an odd number of tildes ends it.
+    let escapes = |s: &str| s.bytes().rev().take_while(|&b| b == b'~').count() % 2 == 1;
+    let s = if escapes(s) { s.strip_suffix('~').unwrap_or(s) } else { s };
+    if s.strip_suffix('*').is_some_and(|before| !escapes(before)) { s.to_string() } else { format!("{s}*") }
 }
 
 /// One criteria cell as a matcher. Plain text becomes a "begins with" pattern.
@@ -458,11 +459,23 @@ mod tests {
     }
 
     /// #1455: plain text without `*` or `?` begins the value as it is, tildes included; in a
-    /// pattern a trailing `~` is dropped instead of escaping the "begins with" star.
+    /// pattern a trailing `~` is dropped instead of escaping the "begins with" star, which is also
+    /// added after a star that is escaped itself.
     #[test]
     fn criteria_with_tildes() {
         let db = arr(["Name", "ab", "a~b", "a~bc", "a*b"].iter().map(|s| vec![tv(s)]).collect());
-        for (criterion, want) in [("a~b", 2.0), ("a~", 2.0), ("=a~b", 1.0), ("<>a~b", 3.0), ("a~**", 1.0), ("a?b", 3.0), ("a?~", 4.0)] {
+        for (criterion, want) in [
+            ("a~b", 2.0),
+            ("a~", 2.0),
+            ("=a~b", 1.0),
+            ("<>a~b", 3.0),
+            ("a~**", 1.0),
+            ("a?b", 3.0),
+            ("a?~", 4.0),
+            ("a~*", 1.0),
+            ("a~*~", 1.0),
+            ("a*", 4.0),
+        ] {
             let crit = arr(vec![vec![tv("Name")], vec![tv(criterion)]]);
             assert_eq!(ev("DCOUNTA", vec![rf(db.clone()), t("Name"), rf(crit)]), nv(want), "{criterion}");
         }
