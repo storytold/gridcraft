@@ -1132,6 +1132,8 @@ pub(crate) fn label_position_to_model(value: &str) -> Option<&'static str> {
         "right" | "r" => "right",
         "top" | "t" => "top",
         "bottom" | "b" => "bottom",
+        "above" => "outEnd",
+        "below" => "inBase",
         _ => return None,
     })
 }
@@ -1587,7 +1589,8 @@ fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &g
             spec.dashed = custom.dashed;
         }
         Some(line) => {
-            if line.child("solidFill").is_none() && line.child("noFill").is_none() {
+            if line.child("solidFill").is_none() {
+                // A native noFill hides the stroke; keep the stored colour behind it.
                 spec.line_color = custom.line_color;
             }
             if line.attr("w").is_none() {
@@ -4235,7 +4238,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         PictureSlot::None,
     ));
     if a.id <= 2 {
-        let role = if x_roles { "x_axis" } else { "y_axis" };
+        let role = if matches!(a.pos, "b" | "t") { "x_axis" } else { "y_axis" };
         s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink, PictureSlot::Text(role.to_string())));
     }
     let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });
