@@ -15,6 +15,9 @@ pub struct KeptOut {
     /// Written name of every kept part claimed so far, package-wide: a part's relationships may
     /// point at a part another owner holds (a sheet's PivotTable points at the workbook's cache).
     names: NameMap,
+    /// Every emitted copy for each normalized source path when several distinct parts share one
+    /// source name.
+    copies: HashMap<String, Vec<String>>,
     /// Written names already emitted, package-wide, with what was emitted under them: a shared part
     /// can be kept by several sheets and must appear once, while two *different* parts can share a
     /// source name (sheets combined from two workbooks) and each needs its own ZIP entry.
@@ -107,12 +110,21 @@ impl KeptOut {
 
     /// Records the written name of a kept part that bypasses [`write_parts_named`] (a kept VML).
     pub(crate) fn record_name(&mut self, original: &str, written: &str) {
-        self.names.entry(normalize(original)).or_insert_with(|| written.to_string());
+        let key = normalize(original);
+        self.names.entry(key.clone()).or_insert_with(|| written.to_string());
+        self.record_copy(&key, written);
     }
 
-    /// Source part name (normalized) → written part name for every kept part emitted so far.
-    pub(crate) fn written_names(&self) -> &HashMap<String, String> {
-        &self.names
+    pub(crate) fn record_copy(&mut self, source: &str, written: &str) {
+        let copies = self.copies.entry(source.to_string()).or_default();
+        if !copies.iter().any(|existing| existing.eq_ignore_ascii_case(written)) {
+            copies.push(written.to_string());
+        }
+    }
+
+    /// Source part name (normalized) → every written copy emitted for it.
+    pub(crate) fn copies(&self) -> &KeptCopies {
+        &self.copies
     }
 }
 
@@ -214,6 +226,7 @@ pub fn finish_style_ids(out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
 
 /// Original part name (normalized) → written part name.
 pub(super) type NameMap = HashMap<String, String>;
+pub(crate) type KeptCopies = HashMap<String, Vec<String>>;
 
 fn rel_target(r: &PreservedRel, names: &NameMap) -> Option<String> {
     if r.external { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
@@ -297,10 +310,12 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], names: NameMap) -> 
     let mut resolved = out.kept.names.clone();
     resolved.extend(names.iter().map(|(k, v)| (k.clone(), v.clone())));
     for p in parts {
-        let Some(new) = resolved.get(&normalize(&p.name)).cloned() else { continue };
+        let key = normalize(&p.name);
+        let Some(new) = resolved.get(&key).cloned() else { continue };
         if !out.kept.write_once(&new, p, &resolved) {
             continue;
         }
+        out.kept.record_copy(&key, &new);
         // The model database is found by extension, as Excel writes it (`Default
         // Extension="data"`). Another `.data` part with a different content type keeps its own
         // `Override`, because only one default per extension exists.

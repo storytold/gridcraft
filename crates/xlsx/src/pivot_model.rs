@@ -132,6 +132,7 @@ impl ModelPivotDataType {
             }
             ModelPivotScalar::Text(s) => format!("<s v=\"{}\"/>", esc_attr(s)),
             ModelPivotScalar::Boolean(b) => format!("<b v=\"{}\"/>", u8::from(*b)),
+            ModelPivotScalar::Unsupported => "<e v=\"#N/A\"/>".to_string(),
         }
     }
 }
@@ -147,6 +148,8 @@ pub enum ModelPivotScalar {
     Text(String),
     /// A boolean.
     Boolean(bool),
+    /// A shared item the reader does not support, kept so source item indexes stay aligned.
+    Unsupported,
 }
 
 impl ModelPivotScalar {
@@ -158,6 +161,7 @@ impl ModelPivotScalar {
             ModelPivotScalar::Text(s) => s.clone(),
             ModelPivotScalar::Boolean(true) => "TRUE".to_string(),
             ModelPivotScalar::Boolean(false) => "FALSE".to_string(),
+            ModelPivotScalar::Unsupported => "#N/A".to_string(),
         }
     }
 }
@@ -648,6 +652,7 @@ fn esc_scalar(v: &ModelPivotScalar) -> String {
         ModelPivotScalar::Number(n) => number_to_text(*n),
         ModelPivotScalar::Text(s) => s.clone(),
         ModelPivotScalar::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+        ModelPivotScalar::Unsupported => "#N/A".to_string(),
     }
 }
 
@@ -934,7 +939,7 @@ fn total_prefix(label: &str) -> Option<&str> {
 /// member per `|`-separated part: matching the whole label as a substring picks `US` for `USA`
 /// instead of the member the header actually shows (CodeRabbit, #3422).
 fn member_index(members: &[ModelPivotScalar], label: Option<&str>) -> u32 {
-    let Some(label) = label.map(str::trim) else {
+    let Some(label) = label else {
         return UNKNOWN_ITEM;
     };
     // A whole label wins even when an earlier member's text equals one of its `|`-separated parts.
@@ -1046,17 +1051,25 @@ fn axis_item_cache(
         // axis field can carry a member name that ends in "Total"; only labels no axis member
         // names are generated subtotals.
         let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label)));
+        let tabular_blank_subtotal = layout == ModelPivotLayout::Tabular
+            && kind.is_none()
+            && subtotals
+            && row
+                .iter()
+                .rposition(|label| label.as_deref().is_some_and(|label| !label.is_empty()))
+                .is_some_and(|last| last + 1 < row.len() && row[last + 1..].iter().all(Option::is_none));
         let subtotal = match kind {
             Some(kind) => kind == ModelPivotRowKind::Subtotal,
             None => {
-                subtotals
-                    && !named
-                    && row.iter().any(|label| {
-                        label.as_deref().is_some_and(|label| {
-                            let label = label.trim().to_ascii_lowercase();
-                            label == "total" || label.ends_with(" total")
-                        })
-                    })
+                tabular_blank_subtotal
+                    || (subtotals
+                        && !named
+                        && row.iter().any(|label| {
+                            label.as_deref().is_some_and(|label| {
+                                let label = label.trim().to_ascii_lowercase();
+                                label == "total" || label.ends_with(" total")
+                            })
+                        }))
             }
         };
         let mut indexes = Vec::with_capacity(field_indices.len());
@@ -1078,7 +1091,7 @@ fn axis_item_cache(
                 indexes.push(index);
                 continue;
             }
-            let label = row.get(field).and_then(Option::as_deref).map(str::trim);
+            let label = row.get(field).and_then(Option::as_deref);
             let blank = label.is_none_or(|label| label.is_empty());
             // A generated subtotal names only the member prefix it summarizes; leading blank fields
             // need a positional placeholder so later fields keep their index, while trailing
@@ -1147,14 +1160,15 @@ fn axis_item_cache(
     Ok(format!("<{tag} count=\"{count}\">{out}</{tag}>"))
 }
 
-/// A report cell's label, trimmed; an empty text cell keeps its empty label so it can resolve a
-/// declared empty-text member, while an empty cell or a missing cell has no label.
+/// A report cell's literal label; an empty text cell keeps its empty label so it can resolve a
+/// declared empty-text member, while an empty cell or a missing cell has no label. Whitespace is
+/// preserved for exact shared-item matching; combined-label callers trim their `|` parts.
 fn report_label(value: Option<&Value>) -> Option<String> {
     let value = value?;
     if matches!(value, Value::Empty) {
         return None;
     }
-    value.to_text().ok().map(|text| text.trim().to_string())
+    value.to_text().ok()
 }
 
 /// Removes the physical column's ` | <measure>` suffix from a column header when several measures
@@ -1517,10 +1531,15 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         let _ = write!(s, "<dataFields count=\"{}\">", spec.values.len());
         for (value_index, value) in spec.values.iter().enumerate() {
             if let Some(idx) = field_index("", &value.measure) {
+                let caption = if value.caption.trim().is_empty() { &value.measure } else { &value.caption };
                 if let Some(format_id) = value_formats.get(value_index).and_then(|id| *id) {
-                    let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\" numFmtId=\"{format_id}\"/>");
+                    let _ = write!(
+                        s,
+                        "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\" numFmtId=\"{format_id}\"/>",
+                        esc_attr(caption)
+                    );
                 } else {
-                    let _ = write!(s, "<dataField fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>");
+                    let _ = write!(s, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(caption));
                 }
             }
         }
@@ -2097,7 +2116,7 @@ fn pivot_parts(wb: &Workbook) -> Vec<&PreservedPart> {
 
 fn is_pivot_part(part: &PreservedPart) -> bool {
     let lower = part.name.to_ascii_lowercase();
-    lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
+    part.content_type.eq_ignore_ascii_case(CT_PIVOT_TABLE) || (lower.starts_with("xl/pivottables/") && lower.ends_with(".xml"))
 }
 
 /// The PivotTable definition part named `name` and the cache it uses, recovered from the part's
@@ -2325,30 +2344,36 @@ fn attach_model_pivot_view(
 /// source → written part-name mapping. Parts the writer intentionally omitted (orphaned pivots,
 /// unusable chart-sheet graph parts) have no written name and are excluded; live content must
 /// survive.
-fn missing_retained_content(
+pub(crate) fn missing_retained_content(
     expected: &std::collections::BTreeSet<String>,
-    written: &std::collections::HashMap<String, String>,
+    written: &std::collections::HashMap<String, Vec<String>>,
     kept: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
     for token in expected {
         if token.starts_with("chartsheet:") {
             // The writer records only chart sheets it kept; an unusable chart sheet is
             // intentionally omitted, while a live one dropped by the reader is still refused.
-            let Some(mapped) = written.get(token) else { continue };
-            if !kept.contains(mapped) {
-                return Some(mapped.clone());
+            let Some(copies) = written.get(token) else { continue };
+            for mapped in copies {
+                if !kept.contains(mapped) {
+                    return Some(mapped.clone());
+                }
             }
         } else if let Some(part) = token.strip_prefix("chart:") {
-            let Some(mapped) = written.get(part) else { continue };
-            let mapped = format!("chart:{}", mapped.to_ascii_lowercase());
-            if !kept.contains(&mapped) {
-                return Some(mapped);
+            let Some(copies) = written.get(part) else { continue };
+            for mapped in copies {
+                let mapped = format!("chart:{}", mapped.to_ascii_lowercase());
+                if !kept.contains(&mapped) {
+                    return Some(mapped);
+                }
             }
         } else {
-            let Some(mapped) = written.get(token) else { continue };
-            let mapped = mapped.to_ascii_lowercase();
-            if !kept.contains(&mapped) {
-                return Some(mapped);
+            let Some(copies) = written.get(token) else { continue };
+            for mapped in copies {
+                let mapped = mapped.to_ascii_lowercase();
+                if !kept.contains(&mapped) {
+                    return Some(mapped);
+                }
             }
         }
     }
@@ -2454,6 +2479,27 @@ fn attach_model_pivot_inner(
         }
     }
     let table_xml = build_table_xml(built, location, report, &value_format_ids)?;
+    let previous_report = existing.as_ref().and_then(|existing| {
+        let table_part = match existing {
+            ExistingPivot::Usable { table_part, .. } | ExistingPivot::Stale { table_part } => table_part,
+        };
+        let range = preserved_part(wb, table_part)
+            .and_then(|part| crate::xml::parse(&part.data).ok())
+            .and_then(|xml| xml.child("location")?.attr("ref").map(str::to_string))
+            .and_then(|reference| RangeRef::parse(&reference.replace('$', "")))?;
+        let old_sheet = wb
+            .sheets
+            .iter()
+            .position(|sheet| {
+                sheet
+                    .preserved
+                    .as_deref()
+                    .is_some_and(|preserved| preserved.rels.iter().any(|rel| !rel.external && rel.target.eq_ignore_ascii_case(table_part)))
+            })
+            .or_else(|| owner_sheet(wb, table_part))
+            .unwrap_or(sheet_index);
+        Some((old_sheet, range))
+    });
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
     let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;
@@ -2470,6 +2516,11 @@ fn attach_model_pivot_inner(
     };
     let staged_rid = ensure_rel(&mut staged, REL_PIVOT_CACHE, &cache_part);
     add_pivot_cache(&mut staged, built.cache_id, &staged_rid)?;
+    if let Some((old_sheet, old_range)) = previous_report
+        && let Some(sheet) = wb.sheet_mut(old_sheet)
+    {
+        sheet.take_cells(old_range);
+    }
     write_report(wb, sheet_index, location, built, report)?;
     wb.preserved = Some(Arc::new(staged));
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
@@ -2585,6 +2636,12 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
             }
         }
     }
+    let number_formats: HashMap<u32, String> = wb_rels
+        .iter()
+        .find(|r| r.kind == "styles" && !r.external)
+        .and_then(|r| pkg.read_xml(&r.target).ok().flatten())
+        .map(|root| crate::styles::read_styles(&root, &[], "Calibri").num_fmts)
+        .unwrap_or_default();
     let (model_tables, relationships, model_declared) = read_model_extension(&mut pkg, &wb_xml, &wb_rels);
     let mut out = Vec::new();
     for sheet in wb_xml.child("sheets").map(|s| s.kids("sheet").collect::<Vec<_>>()).unwrap_or_default() {
@@ -2609,7 +2666,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 continue;
             };
             let Some(cache) = read_cache(&mut pkg, &cache_part, &connections, &mut report)? else { continue };
-            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
+            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &number_formats, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
         }
@@ -2646,9 +2703,6 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
     let mut out = Vec::new();
     for part in pivot_parts(wb) {
         let lower = part.name.to_ascii_lowercase();
-        if !lower.starts_with("xl/pivottables/") || !lower.ends_with(".xml") {
-            continue;
-        }
         let Some(sheet) = owners.get(&lower).cloned() else {
             report.warn(format!("PivotTable {} is not related from a sheet; skipped", part.name));
             continue;
@@ -2679,7 +2733,8 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
         let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &connections, &mut report) else { continue };
-        let Some(info) = read_table(&table_xml, &cache, &[], &[], &mut report) else { continue };
+        let formats: HashMap<u32, String> = part.num_fmts.iter().cloned().collect();
+        let Some(info) = read_table(&table_xml, &cache, &[], &[], &formats, &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
     Ok((out, report))
@@ -2797,11 +2852,13 @@ fn read_cache_xml(x: &El, part: &str, connections: &HashMap<u32, bool>, report: 
                         "n" => {
                             if let Some(v) = item.attr("v").and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()) {
                                 items.push(ModelPivotScalar::Number(v));
+                            } else {
+                                items.push(ModelPivotScalar::Unsupported);
                             }
                         }
                         "b" => items.push(ModelPivotScalar::Boolean(matches!(item.attr("v").unwrap_or("").trim(), "1" | "true"))),
                         "s" | "d" => items.push(ModelPivotScalar::Text(item.attr("v").unwrap_or("").to_string())),
-                        _ => {}
+                        _ => items.push(ModelPivotScalar::Unsupported),
                     }
                 }
             }
@@ -2894,6 +2951,7 @@ fn read_table(
     cache: &CacheRead,
     model_tables: &[ModelPivotTable],
     relationships: &[ModelPivotRelationship],
+    number_formats: &HashMap<u32, String>,
     report: &mut ReadReport,
 ) -> Option<(CellRef, ModelPivotSpec)> {
     let Some(loc) = x.child("location").and_then(|l| l.attr("ref")).and_then(|r| RangeRef::parse(&r.replace('$', ""))) else {
@@ -3089,7 +3147,11 @@ fn read_table(
                 report.warn(format!("model PivotTable \"{}\": implicit measures on columns are not supported", spec.name));
                 continue;
             }
-            spec.values.push(ModelPivotValue { measure: name, caption: cf.caption.clone(), number_format: None });
+            let caption = f.attr("name").filter(|caption| !caption.trim().is_empty()).map(str::to_string).unwrap_or_else(|| cf.caption.clone());
+            let number_format = f
+                .attr_u32("numFmtId")
+                .and_then(|id| number_formats.get(&id).cloned().or_else(|| crate::tables::builtin_format(id).map(str::to_string)));
+            spec.values.push(ModelPivotValue { measure: name, caption, number_format });
         }
     }
     Some((loc.start, spec))

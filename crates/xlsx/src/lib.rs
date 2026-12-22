@@ -321,7 +321,7 @@ pub fn write_xlsx_with(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -
 
 /// [`write_xlsx`] plus the kept-part source → written name mapping, for callers checking that a
 /// rewrite retains content the writer renamed.
-pub(crate) fn write_xlsx_with_kept_names(wb: &Workbook) -> Result<(Vec<u8>, std::collections::HashMap<String, String>), IoError> {
+pub(crate) fn write_xlsx_with_kept_names(wb: &Workbook) -> Result<(Vec<u8>, passthrough::KeptCopies), IoError> {
     let kind = if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook };
     write::write_xlsx_with_kept_names(wb, kind, None, FunctionInfo::default())
 }

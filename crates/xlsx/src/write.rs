@@ -316,7 +316,7 @@ pub(crate) fn write_xlsx_with_kept_names(
     kind: XlsxKind,
     book_name: Option<&str>,
     functions: FunctionInfo,
-) -> Result<(Vec<u8>, HashMap<String, String>), IoError> {
+) -> Result<(Vec<u8>, crate::passthrough::KeptCopies), IoError> {
     // Fail closed: the reader dropped the data model because the part is above the keep limit, so
     // this package can't be written back without losing the model. Refuse before writing anything.
     if let Some(model) = wb.dropped_model.as_ref() {
@@ -501,8 +501,8 @@ pub(crate) fn write_xlsx_with_kept_names(
         zip.add(name, data)?;
     }
     let bytes = zip.finish()?;
-    let names = out.kept.written_names().clone();
-    Ok((bytes, names))
+    let copies = out.kept.copies().clone();
+    Ok((bytes, copies))
 }
 
 struct WorkbookHeader<'a> {

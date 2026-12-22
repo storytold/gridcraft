@@ -700,6 +700,29 @@ fn multi_select_filters_are_read_from_the_field_items() {
 }
 
 #[test]
+fn unsupported_shared_item_keeps_later_source_item_indexes() {
+    let cache = r##"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheSource type="external" connectionId="1"/><cacheFields count="2"><cacheField name="[Sales].[Region].[Region]" caption="Region" hierarchy="0" level="1"><sharedItems count="3"><e v="#N/A"/><s v="East"/><s v="West"/></sharedItems></cacheField><cacheField name="[Measures].[Total Amount]" caption="Total Amount" hierarchy="1" level="32767"/></cacheFields><cacheHierarchies count="2"><cacheHierarchy uniqueName="[Sales].[Region]" caption="Region" attribute="1" dimensionUniqueName="[Sales]" count="3" memberValueDatatype="130"/><cacheHierarchy uniqueName="[Measures].[Total Amount]" caption="Total Amount" measure="1" measureGroup="Sales" count="1" memberValueDatatype="5"/></cacheHierarchies></pivotCacheDefinition>"##;
+    let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="ErrPage" cacheId="1"><location ref="A3"/><pivotFields count="2"><pivotField axis="axisPage" showAll="0"><items count="3"><item x="1"/></items></pivotField><pivotField dataField="1" showAll="0"/></pivotFields><pageFields count="1"><pageField fld="0" item="1" hier="0"/></pageFields><dataFields count="1"><dataField fld="1" subtotal="count" baseField="0" baseItem="0"/></dataFields></pivotTableDefinition>"#;
+    let parts = [
+        ("xl/pivotTables/pivotTable1.xml", table),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", cache),
+        (
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#,
+        ),
+        ("xl/connections.xml", MODEL_CONNECTIONS),
+    ];
+    let bytes = minimal("", &parts, MODEL_CONNECTIONS_REL, "");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1);
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("East".into())], "source item index 1 selects East");
+}
+
+#[test]
 fn hidden_multi_select_page_items_are_excluded_by_both_readers() {
     let mut spec = spec();
     spec.row_fields.clear();
@@ -762,7 +785,137 @@ fn supplied_measure_and_value_number_formats_are_written_and_applied() {
         let (reopened, _) = read_xlsx(&bytes).unwrap();
         let style = reopened.styles.get(reopened.sheet(1).unwrap().style_id(at("B5")));
         assert_eq!(style.num_fmt.as_str(), expected_format, "{label}");
+        let (pivots, _) = read_model_pivots(&bytes).unwrap();
+        assert_eq!(pivots[0].spec.values[0].number_format.as_deref(), Some(expected_format), "{label}: package reader format");
+        let (kept, _) = crate::read_kept_model_pivots(&wb).unwrap();
+        assert_eq!(kept[0].spec.values[0].number_format.as_deref(), Some(expected_format), "{label}: kept reader format");
     }
+}
+
+#[test]
+fn kept_pivot_outside_pivot_tables_directory_is_read() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let preserved = Arc::make_mut(wb.preserved.as_mut().unwrap());
+    preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case("xl/pivotTables/pivotTable1.xml")).expect("pivot table part").name =
+        "xl/custom/p.xml".into();
+    let sheet = Arc::make_mut(&mut wb.sheets[1]);
+    let sheet_preserved = Arc::make_mut(sheet.preserved.as_mut().unwrap());
+    for rel in &mut sheet_preserved.rels {
+        if rel.rel_type.ends_with("/pivotTable") {
+            rel.target = "xl/custom/p.xml".into();
+        }
+    }
+    let (kept, _) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].spec.name, "ModelPivot");
+}
+
+#[test]
+fn distinct_value_captions_round_trip_through_data_fields() {
+    let mut spec = spec();
+    spec.values = vec![
+        ModelPivotValue { measure: "Total Amount".into(), caption: "Current".into(), number_format: None },
+        ModelPivotValue { measure: "Total Amount".into(), caption: "Comparison".into(), number_format: None },
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    let captions: Vec<&str> = pivots[0].spec.values.iter().map(|value| value.caption.as_str()).collect();
+    assert_eq!(captions, vec!["Current", "Comparison"]);
+}
+
+#[test]
+fn cells_only_tabular_prefix_blanks_are_a_subtotal_row() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
+    spec.row_members =
+        vec![vec![ModelPivotScalar::Text("East".into())], vec![ModelPivotScalar::Text("Widget".into()), ModelPivotScalar::Text("Gadget".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.row_subtotals = true;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Category"), Value::text("Amount")],
+        vec![Value::text("East"), Value::Empty, Value::number(30.0)],
+        vec![Value::text("East"), Value::text("Widget"), Value::number(10.0)],
+        vec![Value::text("East"), Value::text("Gadget"), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("<i t=\"default\">"), "the blank-suffix prefix row is a subtotal: {table}");
+}
+
+#[test]
+fn literal_member_whitespace_is_preserved_for_exact_matching() {
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members = vec![vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("East ".into())]];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.layout = ModelPivotLayout::Tabular;
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![
+        vec![Value::text("Region"), Value::text("Amount")],
+        vec![Value::text("East"), Value::number(10.0)],
+        vec![Value::text("East "), Value::number(20.0)],
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report, None).unwrap();
+    let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("row items").split("</rowItems>").next().expect("row items end");
+    assert!(body.contains("<x v=\"1\"/>"), "the trailing-space member uses shared item 1: {body}");
+}
+
+#[test]
+fn reapplying_a_smaller_pivot_clears_obsolete_cells() {
+    let mut wb = workbook();
+    let large = report();
+    write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &large, None).unwrap();
+    wb.sheet_mut(1).unwrap().set_value(at("E3"), Value::text("keep"));
+    let small = vec![vec![Value::text("Region"), Value::text("Hardware")], vec![Value::text("East"), Value::number(10.0)]];
+    let bytes = write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &small, None).unwrap();
+    assert_eq!(wb.sheet(1).unwrap().value(at("A5")), Value::Empty, "the old report row is cleared");
+    assert_eq!(wb.sheet(1).unwrap().value(at("E3")), Value::text("keep"), "cells outside the old report stay");
+    let (reopened, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(reopened.sheet(1).unwrap().value(at("A5")), Value::Empty);
+    assert_eq!(reopened.sheet(1).unwrap().value(at("E3")), Value::text("keep"));
+}
+
+#[test]
+fn missing_retained_content_checks_every_copy_of_a_shared_source_path() {
+    let expected = std::collections::BTreeSet::from(["xl/printersettings/printersettings1.bin".to_string()]);
+    let written = HashMap::from([(
+        "xl/printersettings/printersettings1.bin".to_string(),
+        vec!["xl/printerSettings/printerSettings1.bin".to_string(), "xl/printerSettings/printerSettings2.bin".to_string()],
+    )]);
+    let kept = std::collections::BTreeSet::from(["xl/printersettings/printersettings1.bin".to_string()]);
+    assert_eq!(crate::pivot_model::missing_retained_content(&expected, &written, &kept).as_deref(), Some("xl/printersettings/printersettings2.bin"));
+}
+
+#[test]
+fn writer_reports_every_emitted_copy_of_a_shared_source_path() {
+    let settings = |bytes: &'static [u8]| PreservedPart {
+        name: "xl/printerSettings/printerSettings1.bin".into(),
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+        data: Arc::from(bytes),
+        ..Default::default()
+    };
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "First".into();
+    wb.sheet_mut(0).unwrap().preserved = Some(Arc::new(Preserved { parts: vec![settings(&[1, 2, 3])], ..Default::default() }));
+    let mut second = Sheet::new("Second");
+    second.preserved = Some(Arc::new(Preserved { parts: vec![settings(&[4, 5, 6])], ..Default::default() }));
+    wb.sheets.push(Arc::new(second));
+    let (_, copies) = crate::write_xlsx_with_kept_names(&wb).unwrap();
+    let emitted = copies
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("xl/printerSettings/printerSettings1.bin"))
+        .map(|(_, names)| names)
+        .expect("source path");
+    assert_eq!(emitted.len(), 2, "both emitted copies are reported: {emitted:?}");
 }
 
 #[test]
