@@ -3409,6 +3409,69 @@ fn table_rename_keeps_a_workbook_name_reading_a_same_named_name() {
 }
 
 #[test]
+fn table_rename_lexical_bindings_keep_their_names_and_values() {
+    let mut s = s();
+    // Original worksheet fixture, built through the same commands as a user edit.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [2], [3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "Prices"})).unwrap();
+    let cases = [
+        ("D1", "=LET(Prices,7,Orders,11,prices+Orders)", "=LET(Prices,7,Orders,11,prices+Orders)", 18.0),
+        ("D2", "=LAMBDA(Prices,Orders,Prices+Orders)(7,11)", "=LAMBDA(Prices,Orders,Prices+Orders)(7,11)", 18.0),
+        ("D3", "=LET(Prices,SUM(Prices),Prices+SUM(Prices[Amount]))", "=LET(Prices,SUM(Orders),Prices+SUM(Orders[Amount]))", 10.0),
+        ("D4", "=LET(Seed,1,LET(Prices,3,Prices+Seed)+SUM(Prices))", "=LET(Seed,1,LET(Prices,3,Prices+Seed)+SUM(Orders))", 9.0),
+    ];
+    for (cell, input, _, value) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        assert_eq!(v(&s, cell), Value::Number(value), "{cell} before rename");
+    }
+    s.execute("table.rename", json!({"table": "Prices", "name": "Orders"})).unwrap();
+    for (cell, _, formula, value) in cases {
+        assert_eq!(v(&s, cell), Value::Number(value), "{cell} after rename");
+        assert_eq!(s.execute("cell.get", json!({"cell": cell})).unwrap()["formula"], formula, "{cell}");
+    }
+}
+
+#[test]
+fn table_rename_lexical_bindings_do_not_capture_table_references() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [2], [3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "Prices"})).unwrap();
+    let cases = [
+        ("D1", "=LET(Orders,11,SUM(Prices)+Orders)", "=LET(Orders,11,SUM(Orders[])+Orders)", 16.0),
+        ("D2", "=LAMBDA(orders,SUM(Prices)+orders)(11)", "=LAMBDA(orders,SUM(Orders[])+orders)(11)", 16.0),
+        ("D3", "=LET(Orders,SUM(Prices),Local,SUM(Prices),Orders+Local)", "=LET(Orders,SUM(Orders),Local,SUM(Orders[]),Orders+Local)", 10.0),
+        ("D4", "=SUM(Prices)", "=SUM(Orders)", 5.0),
+        ("D5", "=SUM(Prices[Amount])", "=SUM(Orders[Amount])", 5.0),
+    ];
+    for (cell, input, _, value) in cases {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        assert_eq!(v(&s, cell), Value::Number(value), "{cell} before rename");
+    }
+    let assert_renamed = |s: &mut Session| {
+        for (cell, _, formula, value) in cases {
+            assert_eq!(v(s, cell), Value::Number(value), "{cell} after rename");
+            assert_eq!(s.execute("cell.get", json!({"cell": cell})).unwrap()["formula"], formula, "{cell}");
+        }
+    };
+    s.execute("table.rename", json!({"table": "Prices", "name": "Orders"})).unwrap();
+    assert_renamed(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    for (cell, input, _, value) in cases {
+        assert_eq!(v(&s, cell), Value::Number(value), "{cell} after undo");
+        assert_eq!(s.execute("cell.get", json!({"cell": cell})).unwrap()["formula"], input, "{cell}");
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_renamed(&mut s);
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "table-rename.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_renamed(&mut s);
+    s.execute("table.rename", json!({"table": "Orders", "name": "ORDERS"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "D1"})).unwrap()["formula"], "=LET(Orders,11,SUM(ORDERS[])+Orders)");
+    assert_eq!(v(&s, "D1"), Value::Number(16.0));
+}
+
+#[test]
 fn table_names_are_limited_to_255_characters() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [7]]})).unwrap();

@@ -295,6 +295,8 @@ fn valid_table_name(name: &str) -> bool {
 }
 
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
+    use gridcraft_formula::{Expr, StructRef, same_name};
+
     let (si, ti) = find_table(s, p)?;
     let name = str_param(p, "name").ok_or_else(|| bad("table.rename", "missing `name`"))?.to_string();
     if !valid_table_name(&name) {
@@ -316,15 +318,25 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
         let shadowed_in_book = cx.wb.names.iter().any(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(&old));
         let sheet_of: std::collections::HashMap<String, usize> =
             cx.wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-        let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        let rename = |sheet: Option<usize>, e: Expr| {
             let shadow = sheet.map_or(shadowed_in_book, |i| shadowed.get(i).copied().unwrap_or(false));
-            e.map(&mut |x| match x {
-                gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
-                    st.table = name.clone();
-                    gridcraft_formula::Expr::Struct(st)
+            map_scoped(e, &mut Vec::new(), &mut |x, bound| {
+                let is_bound = |n: &str| bound.iter().any(|b| same_name(b, n));
+                match x {
+                    Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
+                        st.table = name.clone();
+                        Expr::Struct(st)
+                    }
+                    Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) && !is_bound(&n) => {
+                        if is_bound(&name) {
+                            // An explicit data-body reference still reads the table under a local of the new name.
+                            Expr::Struct(StructRef { table: name.clone(), specifiers: Vec::new(), col_start: None, col_end: None })
+                        } else {
+                            Expr::Name(name.clone())
+                        }
+                    }
+                    o => o,
                 }
-                gridcraft_formula::Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
-                o => o,
             })
         };
         cx.wb.rewrite_references(&|host, e| rename(host.sheet, e));
