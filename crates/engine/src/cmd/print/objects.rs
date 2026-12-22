@@ -687,22 +687,25 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
     let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
     let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
-    // The renderer mirrors a right-to-left anchor and then rotates in page coordinates: the
-    // conjugate in sheet coordinates is the opposite spin, and the camera's y/z axes flip.
-    let angle = if rtl { -angle } else { angle };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    // The renderer mirrors a right-to-left anchor into page coordinates, projects and rotates
+    // there, and the page displays the result: bounds follow the same pipeline instead of an
+    // approximate sign flip (the camera's shear does not survive one).
+    let project = |[px, py]: [f64; 2]| -> [f64; 2] {
+        let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+        let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+        let [qx, qy] = match camera {
+            Some(r) => rotate_card([mx as f32, my as f32], [pcx as f32, pcy as f32], (r.x, r.y, r.z)).map(f64::from),
+            None => [mx, my],
+        };
+        let (dx, dy) = (qx - pcx, qy - pcy);
+        let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+        if rtl { [-qx, qy] } else { [qx, qy] }
+    };
     if camera.is_some() || angle != 0.0 {
-        for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let [qx, qy] = match camera {
-                Some(r) => {
-                    let (rx, ry, rz) = if rtl { (r.x, -r.y, -r.z) } else { (r.x, r.y, r.z) };
-                    rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rx, ry, rz)).map(f64::from)
-                }
-                None => [px, py],
-            };
-            let (dx, dy) = (qx - cx, qy - cy);
-            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = project(p);
             x0 = x0.min(qx);
             y0 = y0.min(qy);
             x1 = x1.max(qx);
@@ -750,13 +753,8 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             f64::from(height) + f64::from(outline_half) * 2.0 + f64::from(shadow),
         );
         let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
-        for [px, py] in corners {
-            let [qx, qy] = match camera {
-                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
-                None => [px, py],
-            };
-            let (dx, dy) = (qx - cx, qy - cy);
-            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+        for p in corners {
+            let [qx, qy] = project(p);
             x0 = x0.min(qx);
             y0 = y0.min(qy);
             x1 = x1.max(qx);

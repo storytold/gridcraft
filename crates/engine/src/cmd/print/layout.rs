@@ -199,18 +199,29 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
-        // The renderer mirrors a right-to-left anchor and then rotates in page coordinates: the
-        // conjugate in sheet coordinates is the opposite spin, and the camera's y/z axes flip.
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
-        let angle = if sh.right_to_left { -angle } else { angle };
         let (sn, cs) = angle.sin_cos();
+        let rtl = sh.right_to_left;
+        // The renderer mirrors a right-to-left anchor into page coordinates, projects and rotates
+        // there, and the page displays the result: bounds follow the same pipeline instead of an
+        // approximate sign flip (the camera's shear does not survive one).
+        let project = |[px, py]: [f64; 2]| -> [f64; 2] {
+            let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+            let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+            let [qx, qy] = match rot {
+                Some(r) => super::objects::rotate_card([mx as f32, my as f32], [pcx as f32, pcy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [mx, my],
+            };
+            let (dx, dy) = (qx - pcx, qy - pcy);
+            let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+            if rtl { [-qx, qy] } else { [qx, qy] }
+        };
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
         let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
         // The renderer paints the flat face with the shape rotation alone, even for empty shapes.
-        for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let (dx, dy) = (px - cx, py - cy);
-            let (px, py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [px, py] = project(p);
             x0 = x0.min(px);
             y0 = y0.min(py);
             x1 = x1.max(px);
@@ -222,16 +233,8 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             grow(sh, &mut r, x0, y0, x1, y1);
             continue;
         }
-        for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let [qx, qy] = match rot {
-                Some(r) => {
-                    let (rx, ry, rz) = if sh.right_to_left { (r.x, -r.y, -r.z) } else { (r.x, r.y, r.z) };
-                    super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rx, ry, rz)).map(f64::from)
-                }
-                None => [px, py],
-            };
-            let (dx, dy) = (qx - cx, qy - cy);
-            let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = project(p);
             x0 = x0.min(qx);
             y0 = y0.min(qy);
             x1 = x1.max(qx);
@@ -285,13 +288,8 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let (left, top) = (left - outline_half, top - outline_half);
             let (widest, height) = (f64::from(widest) + outline_half * 2.0 + shadow, f64::from(height) + outline_half * 2.0 + shadow);
             let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
-            for [px, py] in corners {
-                let [qx, qy] = match rot {
-                    Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
-                    None => [px, py],
-                };
-                let (dx, dy) = (qx - cx, qy - cy);
-                let (qx, qy) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+            for p in corners {
+                let [qx, qy] = project(p);
                 x0 = x0.min(qx);
                 y0 = y0.min(qy);
                 x1 = x1.max(qx);
@@ -308,16 +306,17 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             gw = (bx1 + reach).max(x1) - gx;
             gh = (by1 + reach).max(y1) - gy;
         } else if depth > 0.0 && card_kind && !s.text.is_empty() {
+            // Offsets paint in page coordinates and mirror with the sheet: rotate by the
+            // renderer's angle first, then reflect the x component.
             let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
-            let (mut gdx, gdy) = rotate(depth * 0.35, depth);
-            if sh.right_to_left {
-                gdx = -gdx;
-            }
+            let (pgx, pgy) = rotate(depth * 0.35, depth);
+            let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
             // sheet pixels; reserve that worst case only when fitting, and the configured scale
             // otherwise. No bevel paints no rim.
             let rim = if td.format.bevel_top.is_some() { if fit_to_page { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 4.0 / k } } else { 0.0 };
-            let (rdx, rdy) = rotate(-rim, -1.2 * rim);
+            let (prx, pry) = rotate(-rim, -1.2 * rim);
+            let (rdx, rdy) = if rtl { (-prx, pry) } else { (prx, pry) };
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
             let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
             gx = px0;

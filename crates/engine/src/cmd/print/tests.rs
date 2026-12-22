@@ -2483,40 +2483,49 @@ fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
     }
     let page = pdf_pages(&mut s).remove(0);
     assert!(contains(page.as_bytes(), "CARD"), "the WordArt still prints: {page}");
-    assert!(contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "an omitted flag means a card behind the letters: {page}");
+    assert!(contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "the card face paints behind the letters: {page}");
+    assert!(page.contains(" m ") && page.contains(" h f"), "the card polygon itself is painted: {page}");
 }
 
 #[test]
 fn right_to_left_paginates_a_rotated_unwrapped_text_box_above_its_anchor() {
     use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
-    let mut wb = Workbook::new();
-    {
-        let sh = wb.sheet_mut(0).unwrap();
-        sh.right_to_left = true;
-        sh.shapes.push(Shape {
-            id: 1,
-            kind: ShapeKind::WordArt,
-            anchor: Anchor { cell: CellRef::new(10, 1), dx: 36.0, dy: 0.0, width: 40.0, height: 20.0, ..Anchor::default() },
-            fill: Color::Auto,
-            line: Color::Auto,
-            text: "A".repeat(30),
-            format: ShapeFormat {
-                align: Some(ShapeTextAlign::Right),
-                no_wrap: true,
-                tx_box: Some(true),
-                // Three-D is what puts a text box's overflow into the paginated extent.
-                three_d: Some(Shape3d {
-                    format: Sp3d::default(),
-                    scene: Some(Scene3d { camera: Camera3d { rotation: Some(Rotation3d::default()), ..Camera3d::default() }, ..Scene3d::default() }),
-                }),
-                ..ShapeFormat::default()
-            },
-            rotation: 90.0,
-            math: Default::default(),
-        });
-    }
-    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
-    assert!(r.start.row < 8, "the rotated text paints above its anchor row: {r:?}");
+    let start_row = |rotation: f32| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.right_to_left = true;
+            sh.set_value(CellRef::new(10, 1), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::WordArt,
+                anchor: Anchor { cell: CellRef::new(10, 1), dx: 36.0, dy: 0.0, width: 40.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: "A".repeat(30),
+                format: ShapeFormat {
+                    align: Some(ShapeTextAlign::Right),
+                    no_wrap: true,
+                    tx_box: Some(true),
+                    // Three-D is what puts a text box's overflow into the paginated extent.
+                    three_d: Some(Shape3d {
+                        format: Sp3d::default(),
+                        scene: Some(Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d::default()), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap().start.row
+    };
+    // The used cell keeps the unrotated range at its own row; the mirrored 90° text paints above it.
+    assert_eq!(start_row(0.0), 10, "no rotation keeps the anchor's row");
+    assert!(start_row(90.0) < 8, "the mirrored rotation paints above the anchor row: {}", start_row(90.0));
 }
 
 /// A card at zero depth with a rotated camera still has to sit under its front text.
