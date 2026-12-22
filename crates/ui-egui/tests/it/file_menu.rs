@@ -676,6 +676,12 @@ fn step_commands(h: &mut egui_kittest::Harness<'static, SheetApp>) -> Vec<egui::
     out
 }
 
+/// Whether the app let the close go on. The window then closes, except on macOS, where it is kept
+/// open for the platform's own quit, which ends the app (`craft_quit::quit`).
+fn close_goes_on(sent: &[egui::ViewportCommand]) -> bool {
+    sent.contains(&egui::ViewportCommand::CancelClose) == cfg!(target_os = "macos")
+}
+
 fn click_commands(h: &mut egui_kittest::Harness<'static, SheetApp>, label: &str) -> Vec<egui::ViewportCommand> {
     h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
     step_commands(h)
@@ -705,7 +711,8 @@ fn closing_the_window_asks_about_every_unsaved_workbook() {
     let sent = click_commands(&mut h, "Don't Save");
     assert!(sent.contains(&egui::ViewportCommand::Close), "once every workbook is answered the window closes: {sent:?}");
     let sent = request_window_close(&mut h);
-    assert!(!sent.contains(&egui::ViewportCommand::CancelClose), "the close that follows is let through");
+    assert!(close_goes_on(&sent), "the close that follows is let through: {sent:?}");
+    assert!(h.state().dialog.is_none());
 }
 
 #[test]
@@ -717,7 +724,7 @@ fn closing_the_window_can_save_first_and_a_saved_workbook_closes_at_once() {
     h.state_mut().run("file.save", serde_json::json!({"path": &path})).unwrap();
     h.run_steps(2);
     let sent = request_window_close(&mut h);
-    assert!(!sent.contains(&egui::ViewportCommand::CancelClose), "nothing unsaved: the window just closes");
+    assert!(close_goes_on(&sent), "nothing unsaved: the window just closes: {sent:?}");
     assert!(h.state().dialog.is_none());
 
     // A cell still being typed is an unsaved change too.
