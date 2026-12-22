@@ -36,7 +36,7 @@ pub(super) struct PicCache {
     pub(super) chart_prims: usize,
     /// Text primitives of a rasterised chart, drawn over the bitmap so titles, axis labels and
     /// legends survive the text-free rasteriser.
-    fallback_text: std::collections::HashMap<(usize, usize), Vec<gridcraft_chart::Prim>>,
+    fallback_text: std::collections::HashMap<(usize, usize, u32, u32), Vec<gridcraft_chart::Prim>>,
     /// Raster fallbacks for charts whose vectors did not fit, reused by every page they touch.
     fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
     /// Bytes of pixels in `fallbacks`.
@@ -343,10 +343,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 Some((rgba, wpx, hpx)) => pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
                 None => false,
             };
+            let text_key = (si, chi, ix.to_bits(), iy.to_bits());
             if admitted && let Some(text) = fresh_text {
-                pics.fallback_text.entry((si, chi)).or_insert(text);
+                pics.fallback_text.entry(text_key).or_insert(text);
             }
-            if admitted && let Some(text) = pics.fallback_text.get(&(si, chi)) {
+            if admitted && let Some(text) = pics.fallback_text.get(&text_key) {
                 draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k });
             }
         }

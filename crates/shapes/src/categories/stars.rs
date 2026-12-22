@@ -125,7 +125,7 @@ fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
     fold.extend_from_slice(&arc_from(*fold.last().expect("fold arc"), wd32, h_r, 270.0, -180.0, 16)[1..]);
     fold.push([x3, ry2]);
     let mut paths = polygon(outline);
-    paths.push(Path { points: fold, closed: false, hole: false, shade: 1.0 });
+    paths.push(Path { points: fold, closed: false, hole: false, shade: 0.8 });
     paths.push(Path { points: vec![[x2, y2], [x2, ly3]], closed: false, hole: false, shade: 1.0 });
     paths.push(Path { points: vec![[x3, y1], [x3, ry2]], closed: false, hole: false, shade: 1.0 });
     paths

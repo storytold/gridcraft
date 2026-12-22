@@ -344,13 +344,15 @@ fn bevel(w: f32, h: f32) -> Vec<Path> {
     // Native bevel keeps the full outer rectangle and draws an inset face plus four side faces.
     let mut paths = polygon(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
     paths.extend(polygon(vec![[t, t], [w - t, t], [w - t, h - t], [t, h - t]]));
-    for face in [
-        [[0.0, 0.0], [w, 0.0], [w - t, t], [t, t]],
-        [[w, 0.0], [w, h], [w - t, h - t], [w - t, t]],
-        [[w, h], [0.0, h], [t, h - t], [w - t, h - t]],
-        [[0.0, h], [0.0, 0.0], [t, t], [t, h - t]],
+    for (face, shade) in [
+        ([[0.0, 0.0], [w, 0.0], [w - t, t], [t, t]], 0.85),
+        ([[w, 0.0], [w, h], [w - t, h - t], [w - t, t]], 0.7),
+        ([[w, h], [0.0, h], [t, h - t], [w - t, h - t]], 0.55),
+        ([[0.0, h], [0.0, 0.0], [t, t], [t, h - t]], 0.8),
     ] {
-        paths.extend(polygon(face.into()));
+        let mut face = closed(face.into());
+        face.shade = shade;
+        paths.push(face);
     }
     paths
 }
