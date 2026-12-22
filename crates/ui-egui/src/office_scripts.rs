@@ -190,10 +190,10 @@ pub fn toggle_recording(app: &mut SheetApp) {
                     app.office_scripts.dirty = false;
                 }
                 if !loaded {
-                    // The list did not have the recording (a failed refresh): drop the old
-                    // selection, or a later Save would replace that script with the recording.
-                    app.office_scripts.selected = None;
-                    app.office_scripts.selected_modified = None;
+                    // The list did not have the recording (a failed refresh): keep the saved
+                    // identity and revision so a later Save updates that script, not a new one.
+                    app.office_scripts.selected = result.get("id").and_then(Json::as_str).map(str::to_string);
+                    app.office_scripts.selected_modified = result.get("revision").and_then(Json::as_u64);
                     app.office_scripts.name = saved.to_string();
                 }
                 app.office_scripts.status =
