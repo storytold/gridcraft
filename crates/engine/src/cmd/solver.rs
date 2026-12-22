@@ -327,8 +327,10 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let Solve { outcome, not_linear, evo_end } =
         optimise(&mut ev, &model, model.goal, &x0, Bounds { lo: &prob.lo, hi: &prob.hi, integer: &prob.integer }, gap);
     let mut rounded_worse = false;
+    // Rounding matters only for values that are written: with `keep: false` nothing is, so the
+    // method's own solution stands.
     let outcome = match outcome {
-        Outcome::Solved(x, obj, converged) if !not_linear => match verify_displayed_solution(&d.wb, &mut ev, &prob, model.goal, x) {
+        Outcome::Solved(x, obj, converged) if !not_linear && keep => match verify_displayed_solution(&d.wb, &mut ev, &prob, model.goal, x) {
             Some((x, worse)) => {
                 rounded_worse = worse && converged;
                 Outcome::Solved(x, obj, converged)

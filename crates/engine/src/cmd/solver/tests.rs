@@ -2096,6 +2096,25 @@ fn precision_as_displayed_rounding_that_worsens_the_objective_is_not_called_opti
 }
 
 #[test]
+fn precision_as_displayed_keep_false_returns_the_unrounded_optimum() {
+    // Nothing is written with `keep: false`, so rounding to 1 (past the bound) cannot refuse it.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+    let r = s
+        .execute(
+            "data.solver",
+            json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.6"], "method": "simplex", "keep": false}),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert_eq!(r["changed"], false, "{r}");
+    assert!((r["values"]["A1"].as_f64().unwrap() - 0.6).abs() < 1e-9, "{r}");
+    assert_eq!(n(&s, "A1"), 0.0, "{r}");
+}
+
+#[test]
 fn precision_as_displayed_bound_check_is_not_loosened_at_large_magnitudes() {
     // 1e12 + 0.7 rounds to 1e12 + 1 under a `0` format: a bound violation of 0.3.
     let mut s = s();
