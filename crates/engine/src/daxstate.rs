@@ -828,15 +828,16 @@ impl Writes {
                         return Some(self.formula_wait_blocker(change));
                     }
                     // The restored text must still resolve: another group may have deleted the
-                    // table, column or measure it names.
+                    // column or measure it names. Check that before binding, so a bind failure
+                    // does not fall back to the newest unrelated write.
+                    let missing = crate::cmd::dax::formula_missing_references(&candidate, formula);
+                    if !missing.is_empty() {
+                        return Some(self.missing_reference_blocker(change, &missing));
+                    }
                     if let Err(error) = gridcraft_dax::bind_formula(&candidate, formula)
                         && !error.message.starts_with("unknown DAX function")
                     {
                         return Some(self.formula_wait_blocker(change));
-                    }
-                    let missing = crate::cmd::dax::formula_missing_references(&candidate, formula);
-                    if !missing.is_empty() {
-                        return Some(self.missing_reference_blocker(change, &missing));
                     }
                 }
                 blocker
