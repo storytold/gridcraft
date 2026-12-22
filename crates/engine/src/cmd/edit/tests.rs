@@ -956,10 +956,13 @@ fn the_value_in_the_way_of_a_legacy_array_can_be_cut() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(at("C1")), Value::Error(gridcraft_core::CellError::Spill));
 
     // Column C holds the whole array, though its last used cell is C2.
-    for (command, moved) in [("edit.paste", "H2"), ("home.insertCopiedCells", "G2")] {
+    for (command, array, value) in [("edit.paste", "H1:H3", "H2"), ("home.insertCopiedCells", "G1:G3", "G2")] {
         s.execute("edit.cut", json!({"range": "C:C"})).unwrap();
         s.execute(command, json!({"at": "H1"})).unwrap();
-        assert_eq!(values(&mut s, moved), json!([[5.0]]), "{command}");
+        let array = RangeRef::parse(array).unwrap();
+        let moved = s.doc().unwrap().wb.active().unwrap().cell(array.start).and_then(|c| c.formula.as_ref()?.array);
+        assert_eq!(moved, Some(array), "{command}");
+        assert_eq!(values(&mut s, value), json!([[5.0]]), "{command}");
         s.execute("edit.undo", json!({})).unwrap();
     }
     // Moving the formula alone would still carry the array over to cells nobody picked.
