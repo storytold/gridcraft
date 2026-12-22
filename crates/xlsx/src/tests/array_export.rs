@@ -742,11 +742,12 @@ fn table_names_are_unique_across_sheets() {
         ..Default::default()
     });
     wb.sheets.push(Arc::new(second));
+    wb.names_mut().push(DefinedName { name: "A_b3".into(), scope: None, formula: "Second!$A$2".into(), comment: String::new(), hidden: false });
     let bytes = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&bytes).unwrap();
     let mut name = |part: &str| pkg.read_xml(part).unwrap().unwrap().attr("displayName").unwrap().to_string();
-    // Only the name that had to change is renamed, and not to one another table has.
-    assert_eq!(name("xl/tables/table1.xml"), "A_b3");
+    // Only the name that had to change is renamed, and not to one another table or a defined name has.
+    assert_eq!(name("xl/tables/table1.xml"), "A_b4");
     assert_eq!(name("xl/tables/table2.xml"), "A_b");
     assert_eq!(name("xl/tables/table3.xml"), "A_b2");
     let cache = pkg.read_xml("xl/pivotCache/pivotCacheDefinition1.xml").unwrap().unwrap();
