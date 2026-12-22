@@ -224,6 +224,10 @@ pub struct DocState {
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
+    /// Opened from a password-protected file and decrypted: it has no file of its own, and a
+    /// plain Save asks for a new one as Save As does. A host that stores what the web build
+    /// saves (`?host=parent`) would otherwise write the unprotected copy over the protected file.
+    pub decrypted: bool,
     /// Whether the scripts stored in this workbook may run (`automate.runScript`). A workbook
     /// that arrives already carrying scripts (opened from a file) starts untrusted until the
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
@@ -412,6 +416,7 @@ impl DocState {
             unlocked_ranges: vec![],
             content_kind: None,
             read_only_source: None,
+            decrypted: false,
             scripts_trusted,
             trust,
             touched: None,

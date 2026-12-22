@@ -456,6 +456,48 @@ fn hosted_save_and_save_as_keep_the_same_name_and_send_distinct_edits() {
 }
 
 #[test]
+fn hosted_save_of_a_decrypted_workbook_asks_the_host_where_it_goes() {
+    use serde_json::json;
+    const PW: &str = "synthetic-pw-5824";
+
+    let mut book = Session::new();
+    book.new_workbook();
+    book.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    let xlsx = gridcraft_engine::io::save_bytes(&book.active().unwrap().wb, "book.xlsx").unwrap();
+    let encrypted = gridcraft_xlsx::testing::encrypt_workbook(&xlsx, PW);
+
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let saves = files.clone();
+    let copies = files.clone();
+    let mut h = harness(Services {
+        download: Some(Box::new(move |_, _| saves.lock().unwrap().push(false))),
+        host_save_as: Some(Box::new(move |_, _| copies.lock().unwrap().push(true))),
+        ..Default::default()
+    });
+    let open = json!({"name": "Secret.xlsx", "base64": gridcraft_engine::io::base64_encode(&encrypted), "password": PW});
+    h.state_mut().run("file.open", open).unwrap();
+    h.run_steps(3);
+
+    // Ctrl+S, then File > Save and the Save As page's download: neither is an ordinary save the
+    // host would write over the protected file.
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    crate::support::frames(&mut h, 3);
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "44"})).unwrap();
+    choose(&mut h, "Save");
+    assert_eq!(page(&h), Some("saveAs"));
+    click(&mut h, "Download (.xlsx)");
+    assert_eq!(*files.lock().unwrap(), [true, true]);
+
+    // A workbook that was never protected keeps its ordinary Save.
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    crate::support::frames(&mut h, 3);
+    assert_eq!(*files.lock().unwrap(), [true, true, false]);
+}
+
+#[test]
 fn hosted_save_as_keeps_its_intent_after_loss_confirmation() {
     use serde_json::json;
 
