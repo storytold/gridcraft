@@ -95,8 +95,9 @@ pub(crate) fn render_general(sec: &Section, general: &str) -> Out {
     out
 }
 
-/// Renders a date/time. `None` when the serial is outside the supported range.
-pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out> {
+/// Renders a date/time whose calendar fields use `v` and whose elapsed totals use `elapsed`
+/// (the unshifted serial when a calendar-only correction moved `v`).
+pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSystem) -> Option<Out> {
     if !v.is_finite() || !(0.0..max_serial(sys) as f64 + 1.0).contains(&v) {
         return None;
     }
@@ -107,7 +108,9 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
         ms -= 86_400_000;
         day += 1;
     }
-    let total_ms = day.saturating_mul(86_400_000).saturating_add(ms);
+    let elapsed_day = elapsed.floor() as i64;
+    let elapsed_ms = (((elapsed - elapsed.floor()) * 86_400_000.0) / unit as f64).round() as i64 * unit;
+    let elapsed_total_ms = elapsed_day.saturating_mul(86_400_000).saturating_add(elapsed_ms);
     // Under `B2`, Excel shows the 1900 system's fictitious 29 February (serial 60) as `#VALUE!`
     // whenever a clock or calendar part is shown, even for `hh:mm` (`[h]` alone still works).
     if sec.calendar == Calendar::Hijri
@@ -169,9 +172,9 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem) -> Option<Out>
                             text.push('0');
                         }
                     }
-                    DatePart::ElapsedH(n) => push_padded(text, total_ms / 3_600_000, n),
-                    DatePart::ElapsedM(n) => push_padded(text, total_ms / 60_000, n),
-                    DatePart::ElapsedS(n) => push_padded(text, total_ms / 1000, n),
+                    DatePart::ElapsedH(n) => push_padded(text, elapsed_total_ms / 3_600_000, n),
+                    DatePart::ElapsedM(n) => push_padded(text, elapsed_total_ms / 60_000, n),
+                    DatePart::ElapsedS(n) => push_padded(text, elapsed_total_ms / 1000, n),
                     DatePart::AmPm => text.push_str(if hour >= 12 { "PM" } else { "AM" }),
                     DatePart::AP(a, p) => text.push(if hour >= 12 { p } else { a }),
                 }

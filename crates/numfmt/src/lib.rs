@@ -305,29 +305,41 @@ impl NumberFormat {
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
     fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+        self.format_number_parts(n, n, n, sys, full)
+    }
+
+    /// Formats with the section chosen by `select`, calendar fields from `date`, and elapsed
+    /// totals from `elapsed`. A 1900-system calendar correction moves `date` back one serial
+    /// without changing which section `[=2]` or `[>=0]` selects, and mixed formats keep elapsed
+    /// durations measured from the original serial.
+    pub fn format_serial(&self, select: f64, date: f64, elapsed: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+        self.format_number_parts(select, date, elapsed, sys, full)
+    }
+
+    fn format_number_parts(&self, select: f64, date: f64, elapsed: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
-            return (general(n), false);
+            return (general(select), false);
         }
-        let Some((sec, drop_sign)) = self.select(n) else { return (general(n), false) };
-        let minus = n < 0.0 && !drop_sign;
+        let Some((sec, drop_sign)) = self.select(select) else { return (general(select), false) };
+        let minus = select < 0.0 && !drop_sign;
         let out: Option<Out> = match sec.kind {
-            SecKind::Text => Some(render::render_text(sec, &general_text(n, GENERAL_WIDTH).unwrap_or_default())),
+            SecKind::Text => Some(render::render_text(sec, &general_text(select, GENERAL_WIDTH).unwrap_or_default())),
             SecKind::General => {
                 let width = if minus { GENERAL_WIDTH - 1 } else { GENERAL_WIDTH };
-                let text = general_text(n.abs(), width).unwrap_or_else(|| "#".repeat(width.clamp(1, 11)));
+                let text = general_text(select.abs(), width).unwrap_or_else(|| "#".repeat(width.clamp(1, 11)));
                 Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
                 if minus {
                     None
                 } else {
-                    render::render_date(sec, n.abs(), sys)
+                    render::render_date_parts(sec, date.abs(), elapsed.abs(), sys)
                 }
             }
-            SecKind::Number => Some(render::render_number(sec, n.abs())),
+            SecKind::Number => Some(render::render_number(sec, select.abs())),
         };
         let Some(mut out) = out else {
             return (Formatted { text: OVERFLOW.into(), color: sec.color, fill: None, numeric: true }, true);

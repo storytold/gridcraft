@@ -286,6 +286,16 @@ fn dates_and_times() {
 }
 
 #[test]
+fn serial_selection_and_calendar_shift_are_independent() {
+    let conditional = NumberFormat::parse("[>=0]yyyy-mm-dd;0.00");
+    let (out, overflow) = conditional.format_serial(2.0, 1.0, 2.0, DateSystem::D1900, false);
+    assert!(!overflow);
+    assert_eq!(out.text, "1900-01-01");
+    let mixed = NumberFormat::parse("yyyy-mm-dd [h]:mm");
+    assert_eq!(mixed.format_serial(2.0, 1.0, 2.0, DateSystem::D1900, false).0.text, "1900-01-01 48:00");
+}
+
+#[test]
 fn time_formats() {
     assert_eq!(f("yyyy-mm-dd hh:mm:ss", 46302.5), "2026-10-07 12:00:00");
     assert_eq!(f("h:mm AM/PM", 0.75), "6:00 PM");

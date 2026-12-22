@@ -572,23 +572,15 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     if number_format.is_general() {
         return scalar_text(value);
     }
-    // Only a calendar-date section shifts OLE's pre-1900 offset; a time-of-day section must show
-    // the serial's clock unchanged (CodeRabbit, #3412).
-    let conditional = ["[=", "[>", "[<", "[!"].iter().any(|condition| number_format.code().contains(condition));
-    let serial = match value {
-        Scalar::DateTime(serial) => Some(*serial),
-        _ => None,
-    };
-    let calendar = serial.is_some_and(|serial| number_format.selected_has_calendar(serial));
-    let core_value = if let Scalar::DateTime(serial) = value
+    // Only the calendar rendering shifts OLE's pre-1900 offset. The section is still chosen with
+    // the original serial, so `[=2]` keeps selecting the same section, and elapsed totals keep
+    // measuring the original serial (CodeRabbit, #3412).
+    if let Scalar::DateTime(serial) = value
         && *serial < 61.0
-        && calendar
-        && !conditional
+        && number_format.selected_has_calendar(*serial)
     {
-        CoreValue::Number(serial - 1.0)
-    } else {
-        core_value
-    };
+        return number_format.format_serial(*serial, serial - 1.0, *serial, DateSystem::D1900, false).0.text;
+    }
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
