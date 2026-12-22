@@ -1555,6 +1555,9 @@ fn stacking_more_sheets_than_a_function_takes_arguments() {
     t.set("A1", "=VSTACK(S1x:S300x!A1)");
     t.set("B1", "=COLUMNS(HSTACK(S1x:S300x!A1,7))");
     assert_eq!((t.num("A1"), t.num("A256"), t.num("A300"), t.num("B1")), (1.0, 256.0, 300.0, 301.0));
+    // The span is one of the 255 arguments a call may have.
+    t.set("C1", &format!("=COLUMNS(HSTACK(S1x:S300x!A1{}))", ",7".repeat(254)));
+    assert_eq!(t.num("C1"), 554.0);
 }
 
 #[test]

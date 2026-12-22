@@ -385,12 +385,7 @@ impl<'h> Evaluator<'h> {
                 && let Ev::R(areas) = &ev
                 && areas.len() > 1
             {
-                let blocks: Vec<Arg> = areas.iter().map(|area| self.block(area)).collect();
-                // The areas are one argument, however many there are.
-                for blocks in blocks.chunks(255) {
-                    let value = gridcraft_functions::call(spec, blocks, &mut FnCtx { ev: self, criteria: None, lambda: None });
-                    evaluated.push(Arg { value, from_ref: false, blank_value: false });
-                }
+                evaluated.extend(areas.iter().map(|area| self.block(area)));
                 continue;
             }
             if resizes_sum_range(name, args.len()) {
@@ -430,7 +425,12 @@ impl<'h> Evaluator<'h> {
         }
         let database = criteria.is_some();
         let mut ctx = FnCtx { ev: self, criteria, lambda };
-        let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
+        let v = if evaluated.len() > args.len() {
+            // The blocks of one reference are one argument of the stack, however many there are.
+            (spec.imp)(&evaluated, &mut ctx)
+        } else {
+            gridcraft_functions::call(spec, &evaluated, &mut ctx)
+        };
         // A computed criterion that ran out of work counted as not met: the result leaves
         // records out.
         if database && self.exhausted {
