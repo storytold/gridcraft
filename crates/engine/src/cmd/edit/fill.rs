@@ -5,6 +5,9 @@ use super::{CellRef, EngineError, Json, RangeRef, Result, Session, bad, edit, f6
 pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let mut r = target_range(s, p)?;
+    // One row or column alone is filled from the one beside it. The selection decides that: whole
+    // columns with a single row of data have nothing to fill.
+    let (one_row, one_col) = (r.height() == 1, r.width() == 1);
     // Whole columns fill only the rows that have content, whole rows only the columns (nothing on
     // an empty sheet). All the selected ones take part: an empty one is what is filled.
     let (cols, rows) = (r.is_full_cols(), r.is_full_rows());
@@ -21,11 +24,18 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
         return Err(bad("edit.fill", "range too large"));
     }
     // With one row selected, Fill Down copies from the row above (Excel behaviour).
-    if dr == 1 && r.height() == 1 {
+    if dr == 1 && one_row {
         r.start.row = r.start.row.saturating_sub(1);
     }
-    if dc == 1 && r.width() == 1 {
+    if dc == 1 && one_col {
         r.start.col = r.start.col.saturating_sub(1);
+    }
+    // Fill Up copies from the row below, and Fill Left from the column to the right.
+    if dr == -1 && one_row {
+        r.end.row = r.end.row.saturating_add(1).min(gridcraft_core::MAX_ROWS - 1);
+    }
+    if dc == -1 && one_col {
+        r.end.col = r.end.col.saturating_add(1).min(gridcraft_core::MAX_COLS - 1);
     }
     let src = if dr == 1 {
         RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col))
