@@ -2353,6 +2353,30 @@ mod inner {
     }
 
     #[test]
+    fn apply_prunes_tuple_projection_on_filled_columns() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: (1..=1001).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value), Scalar::Integer(1)]).collect(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"GROUPCROSSAPPLY(T[A], T[B], T[C], FILTER(T, TRUE()), "Mark", 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("tuple projection prunes before the row limit");
+        assert_eq!(result.rows.len(), 1001);
+    }
+
+    #[test]
     fn correlated_apply_enforces_the_limit_after_pruning() {
         let mut model = DataModel {
             tables: vec![

@@ -316,6 +316,10 @@ const MAX_APPLY_ROWS: usize = 1_000_000;
 /// row ceiling alone does not stop a wide cell from being copied into every combined row.
 const MAX_APPLY_BYTES: usize = 256 * 1024 * 1024;
 
+/// Ceiling on candidates examined while cross-joining filtered domains, including candidates
+/// rejected by a correlation or tuple projection, so pruning cannot hide unbounded work.
+const MAX_APPLY_WORK: usize = MAX_APPLY_ROWS * 4;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoundaryType {
     Abs,
@@ -1899,6 +1903,7 @@ fn group_domain(
     // The positions of the group tuple that hold a domain value so far; the rest still hold the
     // `Blank` placeholder, which no filter row may be compared against.
     let mut filled = vec![false; groups.len()];
+    let mut examined = 0usize;
     for (domain, positions) in domains.iter().zip(&positions) {
         for position in positions {
             filled[*position] = true;
@@ -1909,6 +1914,10 @@ fn group_domain(
         let mut next_bytes = 0usize;
         for prefix in &rows {
             for values in domain {
+                examined = examined.saturating_add(1);
+                if examined > MAX_APPLY_WORK {
+                    return Err(EvalError::new(format!("{name} result is too large")));
+                }
                 let mut combined = prefix.clone();
                 for (position, value) in positions.iter().zip(values) {
                     combined[*position] = value.clone();
@@ -1934,9 +1943,38 @@ fn group_domain(
 /// Whether a candidate group agrees with every explicit tuple filter already in `filters` that
 /// constrains one of the grouping columns. Independent per-column domains use this to preserve the
 /// correlation an explicit or inherited tuple filter carries without restoring implicit auto-exist.
+type TupleProjectionCache = (Vec<bool>, Vec<usize>, BTreeSet<Vec<ScalarKey>>);
+
 struct GroupTupleProbe {
     pairs: Vec<(usize, usize)>,
     keys: BTreeSet<Vec<ScalarKey>>,
+    projection: std::cell::RefCell<TupleProjectionCache>,
+}
+
+impl GroupTupleProbe {
+    /// Whether some tuple row agrees on every group position filled so far. Unset positions are
+    /// excluded from both sides, so an actual `Blank` value remains distinct from a placeholder.
+    fn respects(&self, group: &[Scalar], filled: &[bool]) -> bool {
+        let mut cache = self.projection.borrow_mut();
+        if cache.0 != filled {
+            let active: Vec<usize> = self
+                .pairs
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, position))| filled.get(*position).copied().unwrap_or(false))
+                .map(|(index, _)| index)
+                .collect();
+            let mut projected = BTreeSet::new();
+            for key in &self.keys {
+                projected.insert(active.iter().map(|&index| key[index].clone()).collect::<Vec<ScalarKey>>());
+            }
+            cache.0 = filled.to_vec();
+            cache.1 = active;
+            cache.2 = projected;
+        }
+        let key: Vec<ScalarKey> = cache.1.iter().map(|&index| folded_key(&ScalarKey::from(&group[self.pairs[index].1]))).collect();
+        cache.2.contains(&key)
+    }
 }
 
 fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec<GroupTupleProbe> {
@@ -1963,22 +2001,14 @@ fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec
                     Some(key)
                 })
                 .collect();
-            probes.push(GroupTupleProbe { pairs, keys });
+            probes.push(GroupTupleProbe { pairs, keys, projection: std::cell::RefCell::new((Vec::new(), Vec::new(), BTreeSet::new())) });
         }
     }
     probes
 }
 
 fn group_respects_tuple_probes(probes: &[GroupTupleProbe], group: &[Scalar], filled: &[bool]) -> bool {
-    probes.iter().all(|probe| {
-        // A tuple filter relates all of its group columns: it can only refuse a candidate once
-        // every one of them holds a domain value.
-        if !probe.pairs.iter().all(|(_, position)| filled[*position]) {
-            return true;
-        }
-        let key: Vec<ScalarKey> = probe.pairs.iter().map(|(_, position)| folded_key(&ScalarKey::from(&group[*position]))).collect();
-        probe.keys.contains(&key)
-    })
+    probes.iter().all(|probe| probe.respects(group, filled))
 }
 
 /// The source tables of the group-by columns, with the positions of their columns in the group
