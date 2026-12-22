@@ -450,7 +450,7 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
 
 /// Ribbon and chat are optional metadata: a damaged or oversized part must not poison the
 /// package's shared inflation budget for later required parts.
-const RIBBON_PART_MAX: u64 = 16 * 1024 * 1024;
+const RIBBON_PART_MAX: u64 = crate::package::MAX_PART;
 /// Chat is workbook content the writer can produce at any size; ribbon is small metadata.
 const CHAT_PART_MAX: u64 = crate::package::MAX_PART;
 
@@ -720,8 +720,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    read_ribbon(&mut cx, &root_rels, &mut wb, &mut kept)?;
+    // Read chat before the ribbon: a damaged ribbon can consume the package budget, but it must
+    // not prevent the workbook's chat from opening.
     read_chat(&mut cx, &root_rels, &mut wb)?;
+    read_ribbon(&mut cx, &root_rels, &mut wb, &mut kept)?;
     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);

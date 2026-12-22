@@ -125,6 +125,11 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
                 q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
                 q.bytes = q.bytes.saturating_add(bytes);
             } else {
+                if let Incoming::Message(msg) = &incoming
+                    && msg.get("method").and_then(Json::as_str).is_some_and(|m| m == "collab/update" || m == "collab/sync1" || m == "collab/sync2")
+                {
+                    overflowed.push((plugin.to_string(), generation));
+                }
                 log::warn!("plugin {plugin}: the push queue holds only close notifications; the new message was dropped");
             }
             // Report updates already evicted before this admission decision.
