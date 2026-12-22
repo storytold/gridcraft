@@ -1888,15 +1888,16 @@ fn group_domain(
         let columns: Vec<(usize, usize)> = positions.iter().map(|&index| groups[index]).collect();
         domains.push(distinct_group_values(ev, *table, &columns, filters)?);
     }
+    // Any empty domain makes the product empty, even when an earlier domain would exceed the
+    // row or byte ceilings.
+    if domains.iter().any(std::vec::Vec::is_empty) {
+        return Ok(Vec::new());
+    }
     // Check every product before reserving it: two large domains would otherwise be allocated
     // (and the process exhausted) before the limit is noticed.
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
     let mut rows_bytes = rows.iter().map(|row| row_bytes(row)).sum::<usize>();
     for (domain, positions) in domains.iter().zip(&positions) {
-        if domain.is_empty() {
-            rows.clear();
-            break;
-        }
         let product = rows.len().saturating_mul(domain.len());
         if product > MAX_APPLY_ROWS {
             return Err(EvalError::new(format!("{name} result is too large")));

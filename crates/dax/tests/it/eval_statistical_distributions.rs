@@ -268,6 +268,7 @@ mod inner {
         close(number("T.DIST.2T(1.5, 3000000)"), 2.0 * number("T.DIST.RT(1.5, 3000000)"));
         let quantile = number("T.INV(0.95, 3000000)");
         assert!((quantile - 1.644_853_626_951_472_7).abs() < 1e-5, "quantile {quantile}");
+        assert!(number("BETA.DIST(0.3, 2, 2e6, TRUE)").is_finite());
     }
 
     #[test]
@@ -567,6 +568,8 @@ mod inner {
             ("BETA.DIST(0.5, 2, -1, TRUE)", "Alpha and Beta must be positive"),
             ("BETA.DIST(1.5, 2, 3, TRUE)", "X must lie between A and B"),
             ("BETA.DIST(0.5, 2, 3, TRUE, 1, 1)", "A must be less than B"),
+            ("BETA.DIST(1e-13, 10000, 1e17, TRUE)", "non-finite"),
+            ("BETA.INV(0.3, 10000, 1e17)", "large-shape beta inverse"),
             ("BETA.INV(0, 2, 3)", "Probability"),
             ("BETA.INV(1.5, 2, 3)", "Probability"),
             ("CHISQ.DIST(-1, 5, TRUE)", "X must be non-negative"),

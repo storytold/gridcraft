@@ -813,6 +813,7 @@ mod inner {
                 table("Wide", vec![column("A"), column("B")], (0..100).map(|id| vec![wide("a", id), wide("b", id)]).collect()),
                 table("Ids", vec![column("Group"), column("Id")], (0..300).map(|id| vec![Scalar::Integer(id), Scalar::Integer(id)]).collect()),
                 table("One", vec![column("Text")], vec![vec![Scalar::String("x".repeat(1 << 20))]]),
+                table("Empty", vec![column("Region")], Vec::new()),
             ],
             relationships: Vec::new(),
             measures: Vec::new(),
@@ -832,6 +833,11 @@ mod inner {
             // Only the row count of an unexpected result: its cells would flood the failure output.
             let error = evaluator(&model).evaluate_table(&bound).map(|table| table.rows.len()).expect_err(source);
             assert!(error.to_string().contains("too large to materialize"), "{source}: {error}");
+        }
+        for source in ["GROUPCROSSAPPLY(Wide[A], Wide[B], Empty[Region])", "GROUPCROSSAPPLYTABLE(Wide[A], Wide[B], Empty[Region])"] {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+            let table = evaluator(&model).evaluate_table(&bound).expect(source);
+            assert!(table.rows.is_empty(), "{source} must return no rows");
         }
     }
 
