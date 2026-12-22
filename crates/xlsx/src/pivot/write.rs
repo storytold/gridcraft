@@ -281,6 +281,16 @@ fn resolve_source(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) -
     None
 }
 
+/// The source of a PivotTable, unless the workbook doesn't have it or it has too many cells.
+fn source(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<(usize, RangeRef, String)> {
+    resolve_source(wb, &pt.source, pivot_sheet, 0).filter(|(_, r, _)| r.count() <= MAX_SOURCE_CELLS)
+}
+
+/// Whether a PivotTable can be written: its cache needs the source.
+pub fn has_source(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> bool {
+    source(wb, pt, pivot_sheet).is_some()
+}
+
 fn range_source_xml(sheet: &str, r: RangeRef) -> String {
     let name: String = sheet.chars().take(31).collect();
     format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
@@ -410,10 +420,7 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
 }
 
 fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cache> {
-    let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
-    if r.count() > MAX_SOURCE_CELLS {
-        return None;
-    }
+    let (si, r, source_xml) = source(wb, pt, pivot_sheet)?;
     let sh = wb.sheet(si)?;
     let mut fields = cache_fields(sh, r);
     let find = find_db_field;

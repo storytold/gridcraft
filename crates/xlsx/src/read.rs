@@ -519,6 +519,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let mut legacy_formulas: Vec<(usize, Vec<gridcraft_core::CellRef>)> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
     pivot_caches.read_connections(&mut cx, &wb_rels);
+    let mut pivot_parts = vec![];
     let sheet_els: Vec<&El> = wb_xml.child("sheets").map(|s| s.kids("sheet").collect()).unwrap_or_default();
     if sheet_els.len() > MAX_SHEETS {
         return Err(IoError::TooLarge(format!("the workbook has more than {MAX_SHEETS} sheets")));
@@ -563,6 +564,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
             Ok(p) => {
                 sheet.pivots = p.tables;
+                pivot_parts.push((wb.sheets.len(), rel.target.clone(), p.table_parts));
                 external_pivots = p.external;
             }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
@@ -632,6 +634,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
     }
     wb.names_mut().extend(defined);
+    // Every table and name that a PivotTable can get its data from has been read.
+    kept.pivots_without_source(&mut cx, &mut wb, pivot_parts);
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
