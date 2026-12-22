@@ -220,11 +220,11 @@ fn punched_tape(w: f32, h: f32) -> Vec<Path> {
     let mut points = vec![[0.0, ry]];
     // Top edge: two upward half-ellipses meeting at the middle.
     push_arc(&mut points, rx, ry, rx, ry, PI, PI);
-    push_arc(&mut points, 3.0 * rx, ry, rx, ry, PI, PI);
+    push_arc(&mut points, 3.0 * rx, ry, rx, ry, PI, -PI);
     line_to(&mut points, w, h - ry);
     // Bottom edge: two downward half-ellipses, returning to the left side.
     push_arc(&mut points, 3.0 * rx, h - ry, rx, ry, 0.0, PI);
-    push_arc(&mut points, rx, h - ry, rx, ry, 0.0, PI);
+    push_arc(&mut points, rx, h - ry, rx, ry, 0.0, -PI);
     closed(points)
 }
 
