@@ -309,7 +309,7 @@ pub(crate) fn sort_changes_filter(wb: &Workbook, sheet: usize, body: RangeRef) -
             sh.cell(CellRef::new(row, col))
                 .and_then(|c| c.formula.as_ref())
                 .and_then(|f| f.expr())
-                .is_some_and(|e| gridcraft_calc::eval::precedents(wb, sheet, e).0.iter().any(|a| a.sheet == sheet && a.range.intersects(&body)))
+                .is_some_and(|e| gridcraft_calc::eval::precedents(wb, sheet, &e).0.iter().any(|a| a.sheet == sheet && a.range.intersects(&body)))
         })
     })
 }

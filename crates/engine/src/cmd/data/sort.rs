@@ -260,7 +260,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         }
         // A sort can change which rows match the filter (see `sort_changes_filter`). The filter
         // reapplies after the commit recalculates formulas, not here, where they are still stale.
-        if super::filter::sort_changes_filter(&cx.wb, sheet, body) {
+        if super::sort_changes_filter(&cx.wb, sheet, body) {
             cx.filter_resorts.push((sheet, body));
         }
         for (c, _) in moved {
