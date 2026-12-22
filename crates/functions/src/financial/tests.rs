@@ -531,7 +531,8 @@ fn yieldmat_zero_30_360_days_is_zero() {
 }
 
 /// Settling on the 31st, a direct 30/360 count to maturity the next day is 1, but both dates are
-/// 2 days after the issue on the 29th, so no days are left and the yield is 0 at any price (#5719).
+/// 2 days after the issue on the 29th, so no days are left and the yield is 0 at any positive
+/// price (#5719).
 #[test]
 fn yieldmat_settling_on_the_31st_has_no_days_left_to_the_1st() {
     for price in [100.0, 95.0] {
