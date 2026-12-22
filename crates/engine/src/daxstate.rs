@@ -2120,4 +2120,37 @@ mod tests {
         writes.revert(&first[0], &mut current, &mut metadata, &mut view);
         assert!(writes.blocked.is_empty(), "a permanent write can never release this change");
     }
+
+    #[test]
+    fn a_reference_free_commit_retries_a_pending_measure_removal() {
+        let base = Some(DataModel { measures: vec![measure("D", "2")], ..DataModel::default() });
+        let mut added = base.clone();
+        added.as_mut().expect("model").measures.push(measure("M", "1"));
+        let mut referenced = added.clone();
+        referenced.as_mut().expect("model").measures[0].formula = "[M]".into();
+        let mut free = referenced.clone();
+        free.as_mut().expect("model").measures[0].formula = "2".into();
+        let mut add = model_changes(&base, added.as_ref());
+        let mut reference = model_changes(&added, referenced.as_ref());
+        let mut rewrite = model_changes(&referenced, free.as_ref());
+
+        let mut writes = Writes::default();
+        writes.record(&mut add);
+        writes.record(&mut reference);
+        let mut current = referenced.clone();
+        let mut metadata = ModelMetadata::default();
+        let mut view = ModelView::default();
+        // Group A's removal waits on group B's live formula that still names M.
+        writes.revert(&add[0], &mut current, &mut metadata, &mut view);
+        assert!(current.as_ref().expect("model").measures.iter().any(|entry| entry.name == "M"), "M waits for the reference");
+
+        // B rewrites the formula without the reference and commits: A's removal must run.
+        writes.record(&mut rewrite);
+        current = free;
+        writes.mark_permanent_with(&[reference.remove(0), rewrite.remove(0)], Some(&mut current), Some(&mut metadata), Some(&mut view));
+        assert!(
+            !current.as_ref().expect("model").measures.iter().any(|entry| entry.name == "M"),
+            "the pending removal runs once the dependent formula no longer names M"
+        );
+    }
 }
