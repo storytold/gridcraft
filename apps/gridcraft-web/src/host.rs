@@ -78,14 +78,6 @@ impl Bridge {
         services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
     }
 
-    /// `?author=`: the host's name for the user signs new notes and comments. It is kept as
-    /// `options.userName` keeps a name (`clean_user_name`); a blank one leaves the user name alone.
-    pub fn set_author(app: &mut SheetApp, author: &str) {
-        if let Some(author) = gridcraft_engine::cmd::file::clean_user_name(author) {
-            app.session.prefs.user_name = author;
-        }
-    }
-
     pub fn post_ready(&self) {
         let _ = self.host.post_ready(env!("CARGO_PKG_VERSION"), false);
     }
