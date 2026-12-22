@@ -89,10 +89,12 @@ fn ellipse(w: f32, h: f32) -> Vec<Path> {
 
 /// Regular `n`-gon inscribed in the box, first vertex at 12 o'clock.
 fn regular_polygon(w: f32, h: f32, sides: usize, offset: f32) -> Vec<[f32; 2]> {
+    // Native regular polygons are inscribed in the smaller box dimension, not stretched to w x h.
+    let r = w.min(h) / 2.0;
     (0..sides)
         .map(|i| {
             let angle = -FRAC_PI_2 + offset + TAU * i as f32 / sides as f32;
-            [w / 2.0 + w / 2.0 * angle.cos(), h / 2.0 + h / 2.0 * angle.sin()]
+            [w / 2.0 + r * angle.cos(), h / 2.0 + r * angle.sin()]
         })
         .collect()
 }

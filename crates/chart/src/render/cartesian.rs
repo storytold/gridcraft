@@ -447,7 +447,10 @@ fn val_pos(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
 /// Value position without clamping to the axis: the area outline is clipped to the plot after
 /// the vertices are connected, so a segment crossing the plot boundary keeps its true slope.
 fn val_pos_raw(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
-    let f = sc.frac_raw(v);
+    // Keep the raw fraction in f64 until it has been bounded; narrowing an extreme value to f32
+    // first would produce infinity and lose the crossing slope before the polygon is clipped.
+    let f64_fraction = sc.frac_raw_f64(v);
+    let f = if f64_fraction.is_finite() { f64_fraction.clamp(-1e6, 1e6) as f32 } else { f32::NAN };
     if g.horizontal { g.plot.x + f * g.plot.w } else { g.plot.bottom() - f * g.plot.h }
 }
 
