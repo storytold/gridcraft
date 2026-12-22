@@ -579,7 +579,10 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         && *serial < 61.0
         && number_format.selected_has_calendar(*serial)
     {
-        return number_format.format_serial(*serial, serial - 1.0, *serial, DateSystem::D1900, false).0.text;
+        // A displayed clock is rounded to the second before the calendar correction; shifting a
+        // serial that rounds up to 61 would otherwise land before its own rounded day.
+        let rounded = (serial * 86_400.0).round() / 86_400.0;
+        return number_format.format_serial(*serial, rounded - 1.0, *serial, DateSystem::D1900, false).0.text;
     }
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }

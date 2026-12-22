@@ -1401,7 +1401,7 @@ fn without_encoding(declaration: &str) -> String {
     let mut cuts = Vec::new();
     let mut at = 0;
     while at + 8 <= bytes.len() {
-        if &lower[at..at + 8] == "encoding" {
+        if bytes.get(at..at + 8) == Some(b"encoding".as_slice()) {
             let boundary = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_' || bytes[at - 1] == b':');
             let mut cursor = at + 8;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
@@ -1436,9 +1436,8 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, Str
     let name = connections_part(p).unwrap_or_else(|| CONNECTIONS_PART.to_string());
     if let Some(part) = p.parts.iter_mut().find(|q| crate::package::normalize(&q.name) == crate::package::normalize(&name)) {
         let decoded = String::from_utf8_lossy(&crate::xml::to_utf8(&part.data)).into_owned();
-        let text = if decoded.starts_with("<?xml")
-            && let Some(end) = decoded.find("?>")
-        {
+        let declaration = decoded.starts_with("<?xml") && decoded.as_bytes().get(5).is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'?');
+        let text = if declaration && let Some(end) = decoded.find("?>") {
             format!("{}{}", without_encoding(&decoded[..end]), &decoded[end..])
         } else {
             decoded

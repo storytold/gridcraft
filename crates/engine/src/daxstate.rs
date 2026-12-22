@@ -438,10 +438,7 @@ impl Writes {
             }
         }
         // Waiters cannot follow a permanent write; retry them, and retire only parked stamps.
-        let mut stamps: HashSet<u64> = retired.iter().map(|change| change.write).collect();
-        for (_, id) in self.layout_children.values().flatten() {
-            stamps.insert(*id);
-        }
+        let stamps: HashSet<u64> = retired.iter().map(|change| change.write).collect();
         let mut done = HashSet::new();
         let mut queue = released;
         queue.extend(retired);
