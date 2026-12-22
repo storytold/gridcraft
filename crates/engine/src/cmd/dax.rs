@@ -583,7 +583,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         // serial that rounds up to 61 would otherwise land before its own rounded day.
         let unit = number_format.selected_date_unit(*serial).unwrap_or(1_000) as f64;
         let step = unit / 86_400_000.0;
-        let rounded = (serial * step).round() / step;
+        let rounded = (serial / step).round() * step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
         return number_format.format_serial(*serial, date, *serial, DateSystem::D1900, false).0.text;
     }

@@ -121,11 +121,13 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
         return None;
     }
     let mut dt = if sec.needs_date { datetime_from_serial_signed(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
-    if sys == DateSystem::D1900 && day == 0 && elapsed != v {
-        dt.year = 1899;
-        dt.month = 12;
-        dt.day = 31;
-        dt.weekday = 0;
+    if sys == DateSystem::D1900 && day < 61 && elapsed != v {
+        if day == 0 {
+            dt.year = 1899;
+            dt.month = 12;
+            dt.day = 31;
+        }
+        dt.weekday = day.rem_euclid(7) as u32;
     }
     let ampm = sec.ampm;
     let hour = ms / 3_600_000;

@@ -902,6 +902,12 @@ impl Writes {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
                     return Some(blocker);
                 }
+                let lower = name.to_ascii_lowercase();
+                for key in [Key::MeasureFormula(lower.clone()), Key::MeasureFormat(lower)] {
+                    if let Some(blocker) = self.parent_blocker(change, &key) {
+                        return Some(blocker);
+                    }
+                }
                 if let Some(blocker) = self.restored_measure_cycle_blocker(change, name, model) {
                     return Some(blocker);
                 }

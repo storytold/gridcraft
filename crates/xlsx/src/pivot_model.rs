@@ -1652,7 +1652,15 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
             rels.push(tag);
         }
     }
-    let mut xml = format!("<ext uri=\"{EXT_DATA_MODEL}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel><x15:modelTables>");
+    let attrs = element
+        .xml
+        .find("<x15:dataModel")
+        .and_then(|at| {
+            let rest = &element.xml[at + "<x15:dataModel".len()..];
+            rest.find('>').map(|end| rest[..end].to_string())
+        })
+        .unwrap_or_default();
+    let mut xml = format!("<ext uri=\"{EXT_DATA_MODEL}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel{attrs}><x15:modelTables>");
     for tag in tables {
         xml.push_str(&tag);
     }
@@ -2434,7 +2442,7 @@ fn read_cache_xml(x: &El, part: &str, connections: &WorkbookConnections, report:
                 _ => ModelPivotDataType::Text,
             };
             // A measure's hierarchy lives in `[Measures]`; the table it belongs to is `measureGroup`.
-            let table = if measure { h.attr("measureGroup").filter(|g| !g.trim().is_empty()).unwrap_or(&table).to_string() } else { table };
+            let table = if measure { h.attr("measureGroup").map(str::to_string).unwrap_or_else(|| table.clone()) } else { table };
             hierarchies.push(Some(HierarchyRead {
                 caption: h.attr("caption").unwrap_or(&column).to_string(),
                 name: column.clone(),
