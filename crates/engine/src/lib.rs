@@ -1032,7 +1032,8 @@ impl Session {
             // is a step of its own.
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
-            if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
+            if let Some((doc, sheet, sheet_name, selection)) =
+                place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id) && !id.starts_with("script."))
                 && let Some(rec) = self.recorder.as_mut()
             {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
