@@ -439,6 +439,9 @@ fn accrint_calc_method_false_with_the_preceding_coupon_before_the_epoch() {
         let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
         crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx)
     };
+    // The 1900 system counts the fictitious 1900-02-29, so the period before 1900-03-01 has 182 days.
+    let feb = vec![d(1900, 1, 1), d(1900, 3, 1), d(1900, 9, 1), n(0.1), n(1000.0), n(2.0), n(1.0), b(false)];
+    close_tol(ev("ACCRINT", feb), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
     // 1903-09-01 to 1904-03-01 is 182 days; the accrual covers the last 60 of them, then a full period.
     close_tol(call4(1.0, false), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
     close_tol(call4(1.0, true), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);

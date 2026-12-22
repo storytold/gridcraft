@@ -1,5 +1,6 @@
 use super::day_count::{basis_arg, coup_daybs, coup_days, coup_daysnc, coupons, date, day_count, freq_arg, shift_months, year_basis, year_frac, ymd};
 use super::{Arg, CellError, Ctx, DateSystem, R, Value, days_in_month, has, num, num_val, opt_bool};
+use gridcraft_core::date::days_in_month_in;
 
 // ---------------------------------------------------------------------------------------------
 // Securities
@@ -76,7 +77,7 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
                     let mut days = d1 as f64 - d0 as f64;
                     let t0 = y0 as i64 * 12 + (m0 as i64 - 1);
                     for t in t0..t0 + step {
-                        days += days_in_month(t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
+                        days += days_in_month_in(sys, t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
                     }
                     days
                 }
