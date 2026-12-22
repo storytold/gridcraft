@@ -2,6 +2,7 @@
 //! `TableStyleLight1…21 / Medium1…28 / Dark1…11` names so files round-trip).
 
 use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_formula::Expr;
 use gridcraft_model::{
     BorderLine, BorderStyle, Borders, Cell, Color, Fill, Formula, PatternType, Sheet, Style, StyleId, Table, TableColumn, TotalsFn, Workbook,
 };
@@ -325,9 +326,10 @@ pub fn gallery() -> Vec<String> {
 
 /// Editing a table's header row renames the column, as in Excel: an empty or repeated header
 /// gets a unique name written back into the cell, and structured references follow the rename.
-pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
+/// Refused when Python code would grow past what a cell holds, as other renames are.
+pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) -> crate::Result<()> {
     if cx.wb.sheets.iter().all(|s| s.tables.is_empty()) {
-        return;
+        return Ok(());
     }
     // (sheet, table name, table range, old column name, new column name)
     let mut renames: Vec<(usize, String, RangeRef, String, String)> = Vec::new();
@@ -392,38 +394,42 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
         }
     }
     if renames.is_empty() {
-        return;
+        return Ok(());
     }
-    // Structured references follow the new names.
-    for i in 0..cx.wb.sheets.len() {
-        let formulas: Vec<(CellRef, std::sync::Arc<Formula>)> =
-            cx.wb.sheets.get(i).map(|s| s.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
-        for (c, f) in formulas {
-            let Some(e) = f.expr() else { continue };
-            let mut hit = false;
-            let ne = e.map(&mut |x| match x {
-                gridcraft_formula::Expr::Struct(mut st) => {
-                    for (si, table, range, old, name) in &renames {
-                        let this = if st.table.is_empty() { i == *si && range.contains(c) } else { st.table.eq_ignore_ascii_case(table) };
-                        if this {
-                            for end in [&mut st.col_start, &mut st.col_end].into_iter().flatten() {
-                                if end.eq_ignore_ascii_case(old) {
-                                    *end = name.clone();
-                                    hit = true;
-                                }
-                            }
+    // Every reference to the columns follows the new names. An unqualified one reads the table
+    // around the cell its formula is written for.
+    let rename = |sheet: Option<usize>, cell: Option<CellRef>, e: Expr| {
+        e.map(&mut |x| match x {
+            Expr::Struct(mut st) => {
+                for (si, table, range, old, name) in &renames {
+                    let this = if st.table.is_empty() {
+                        sheet == Some(*si) && cell.is_some_and(|c| range.contains(c))
+                    } else {
+                        st.table.eq_ignore_ascii_case(table)
+                    };
+                    for end in [&mut st.col_start, &mut st.col_end].into_iter().flatten() {
+                        if this && end.eq_ignore_ascii_case(old) {
+                            *end = name.clone();
                         }
                     }
-                    gridcraft_formula::Expr::Struct(st)
                 }
-                o => o,
-            });
-            if hit && let Some(cell) = cx.wb.sheet_mut(i).and_then(|s| s.cells.get_mut(c)) {
-                cell.formula = Some(std::sync::Arc::new(Formula::from_expr(ne)));
+                Expr::Struct(st)
+            }
+            o => o,
+        })
+    };
+    cx.wb.rewrite_references(&|host, e| rename(host.sheet, host.cell, e));
+    crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| rename(None, None, e))?;
+    // A slicer is on its table's sheet.
+    for (si, table, _, old, name) in &renames {
+        for sl in cx.wb.sheet_mut(*si).into_iter().flat_map(|sh| &mut sh.slicers) {
+            if sl.table.eq_ignore_ascii_case(table) && sl.column.eq_ignore_ascii_case(old) {
+                sl.column = name.clone();
             }
         }
     }
     cx.structural = true;
+    Ok(())
 }
 
 /// Grows a table over an entry made right next to it, as Excel's "Include new rows and columns in
@@ -770,6 +776,115 @@ mod tests {
         let names: Vec<&str> = sh.tables[0].columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["x", "x2", "5"]);
         assert_eq!(sh.value(gridcraft_core::CellRef::new(0, 2)), Value::from("5"));
+    }
+
+    /// Sheet1 with table `Sales` in A1:B3 (columns `a` and `b`).
+    fn sales() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b"], [1, 10], [2, 20]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "Sales"})).unwrap();
+        s
+    }
+
+    fn sheet(s: &Session) -> &gridcraft_model::Sheet {
+        s.doc().unwrap().wb.sheet(0).unwrap()
+    }
+
+    /// Everything that names the column follows a new header, not only cell formulas (#4703).
+    #[test]
+    fn a_renamed_column_is_followed_by_rules_names_charts_and_other_references() {
+        let mut s = sales();
+        // A second table with a column of the same name, whose rule reads its own column.
+        s.execute("range.setValues", json!({"range": "K1", "values": [["a"], [3]]})).unwrap();
+        s.execute("insert.table", json!({"range": "K1:K2", "header": true, "name": "Other"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "Total", "refersTo": "=SUM(Sales[a])"})).unwrap();
+        for (range, formula) in [("D1:D3", "=COUNT(Sales[a])>0"), ("B2:B3", "=[@a]>1"), ("K2", "=[@a]>1")] {
+            let rule = json!({"type": "expression", "formula": formula});
+            s.execute("home.conditionalFormat", json!({"range": range, "rule": rule, "style": {"fill": "#FFC7CE"}})).unwrap();
+        }
+        s.execute("data.validation", json!({"range": "D5", "type": "custom", "formula1": "=COUNTIF(Sales[a],D5)>0"})).unwrap();
+        s.execute("data.validation", json!({"range": "B2:B3", "type": "custom", "formula1": "=[@b]>[@a]"})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        s.execute("insert.sparkline", json!({"range": "A2:A3", "location": "D7"})).unwrap();
+        s.execute("insert.pivotTable", json!({"source": "Sales", "destination": "Sheet1!F3", "rows": ["b"], "values": ["b"]})).unwrap();
+        {
+            // What no command writes in this form.
+            let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.charts[0].source = Some("Sales[[#All],[a]:[b]]".into());
+            sh.charts[0].series[0].values = "=Sales[a]".into();
+            sh.sparklines[0].source = "Sales[a]".into();
+            sh.pivots[0].source = "Sales[[#All],[a]:[b]]".into();
+            let py = Some(std::sync::Arc::new(gridcraft_model::PyCode::new("xl(\"Sales[a]\")")));
+            sh.set_cell(CellRef::new(8, 3), gridcraft_model::Cell { py, ..Default::default() });
+        }
+        let held = |s: &Session| -> Vec<String> {
+            let sh = sheet(s);
+            let rules = sh.cond_formats.iter().flat_map(|cf| cf.rule.formulas()).chain(sh.validations.iter().flat_map(|dv| dv.formulas())).cloned();
+            let charts = sh.charts.iter().flat_map(|ch| ch.source.iter().chain(ch.series.first().map(|se| &se.values))).cloned();
+            let names = s.doc().unwrap().wb.names.iter().map(|n| n.formula.clone());
+            let code = sh.cells.iter().filter_map(|(_, c)| c.py.as_ref()).map(|p| p.code.clone());
+            let sources = sh.sparklines.iter().map(|sp| &sp.source).chain(sh.pivots.iter().map(|pt| &pt.source)).cloned();
+            rules.chain(charts).chain(names).chain(code).chain(sources).collect()
+        };
+        let (before, wb) = (held(&s), s.doc().unwrap().wb.clone());
+        s.execute("cell.set", json!({"cell": "A1", "input": "qty"})).unwrap();
+        let after = held(&s);
+        assert_eq!(after.len(), before.len());
+        let other = sheet(&s).cond_formats.iter().position(|cf| cf.ranges[0].start.col == 10).unwrap();
+        for (i, (old, new)) in before.iter().zip(&after).enumerate() {
+            if i == other {
+                assert_eq!(new, old, "the other table's column keeps its name");
+            } else {
+                assert!(old.contains("[a]") || old.contains("[@a]"), "{old}");
+                assert_eq!(new, &old.replace("[a]", "[qty]").replace("[@a]", "[@qty]"));
+            }
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!((&s.doc().unwrap().wb.sheets, held(&s)), (&wb.sheets, before));
+    }
+
+    /// A legacy array formula over a renamed column stays one, and still calculates.
+    #[test]
+    fn an_array_formula_over_a_renamed_column_stays_an_array_formula() {
+        let mut s = sales();
+        s.execute("selection.set", json!({"range": "D1:D2"})).unwrap();
+        s.execute("cell.set", json!({"cell": "D1", "input": "=Sales[a]*2", "array": true})).unwrap();
+        let formula = |s: &Session| sheet(s).cell(CellRef::new(0, 3)).and_then(|c| c.formula.clone()).unwrap();
+        let before = formula(&s);
+        assert!(before.array.is_some());
+        s.execute("cell.set", json!({"cell": "A1", "input": "qty"})).unwrap();
+        let after = formula(&s);
+        assert_eq!((after.text.as_str(), after.array, after.dynamic), ("Sales[qty]*2", before.array, before.dynamic));
+        s.execute("cell.set", json!({"cell": "A3", "input": "7"})).unwrap();
+        assert_eq!([0, 1].map(|r| sheet(&s).value(CellRef::new(r, 3))), [2.0, 14.0].map(Value::Number));
+    }
+
+    /// A slicer still lists and filters its column after the table and the column get new names.
+    #[test]
+    fn a_slicer_follows_its_renamed_table_and_column() {
+        let mut s = sales();
+        s.execute("insert.slicer", json!({"table": "Sales", "column": "a"})).unwrap();
+        let tiles = |s: &Session| {
+            let wb = &s.doc().unwrap().wb;
+            crate::cmd::slicer::slicer_items(wb, 0, &wb.sheet(0).unwrap().slicers[0]).len()
+        };
+        for (command, params) in [("table.rename", json!({"table": "Sales", "name": "Orders"})), ("cell.set", json!({"cell": "A1", "input": "qty"}))]
+        {
+            let before = s.doc().unwrap().wb.clone();
+            s.execute(command, params).unwrap();
+            assert_eq!(tiles(&s), 2, "after {command}");
+            s.execute("slicer.toggle", json!({"value": "2"})).unwrap();
+            assert!(sheet(&s).is_row_hidden(1) && !sheet(&s).is_row_hidden(2), "after {command}");
+            s.execute("slicer.clear", json!({})).unwrap();
+            for _ in 0..3 {
+                s.execute("edit.undo", json!({})).unwrap();
+            }
+            assert_eq!(s.doc().unwrap().wb.sheets, before.sheets);
+            for _ in 0..3 {
+                s.execute("edit.redo", json!({})).unwrap();
+            }
+        }
     }
 
     #[test]
