@@ -741,7 +741,8 @@ mod tests {
     fn a_row_span_on_the_last_row_still_stands_for_its_blank_rows() {
         // The table ends on a row styled `mso-xlrowspan:3`: it is three rows, its own and two blank.
         let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:3'><td>two</td></tr></table>";
-        let first: Vec<&str> = table_cells(html, 10, 1).iter().map(|r| r.first().map_or("", |c| c.text.as_str())).collect();
+        let rows = table_cells(html, 10, 1);
+        let first: Vec<&str> = rows.iter().map(|r| r.first().map_or("", |c| c.text.as_str())).collect();
         assert_eq!(first, ["one", "two", "", ""]);
         // The same when the last row has no cell at all, and the sheet's height still bounds it.
         let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:2'></tr></table>";
