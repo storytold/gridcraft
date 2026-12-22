@@ -614,18 +614,48 @@ fn same_directory_entry(input: &str, output: &str) -> bool {
 struct FileIdentity {
     dev: u64,
     ino: u64,
+    /// Fingerprint of the source bytes read before staging; `None` when no source content was
+    /// captured (callers that only verify identity).
+    content: Option<u64>,
+}
+
+fn content_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl FileIdentity {
     #[cfg(unix)]
     fn of(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        Self { dev: metadata.dev(), ino: metadata.ino() }
+        Self { dev: metadata.dev(), ino: metadata.ino(), content: None }
     }
 
     #[cfg(not(unix))]
     fn of(_metadata: &std::fs::Metadata) -> Self {
-        Self { dev: 0, ino: 0 }
+        Self { dev: 0, ino: 0, content: None }
+    }
+}
+
+/// Hashes the contents of an already-open file without allocating a full buffer.
+#[cfg(target_os = "linux")]
+fn content_hash_file(file: &mut std::fs::File) -> std::io::Result<u64> {
+    use std::io::Read;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hash);
+        }
+        for byte in &buffer[..read] {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
 }
 
@@ -696,7 +726,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
     }
-    let expected_identity = expected.or_else(|| existing.as_ref().map(|sampled| FileIdentity { dev: sampled.dev, ino: sampled.ino }));
+    let expected_identity = expected.or_else(|| existing.as_ref().map(|sampled| FileIdentity { dev: sampled.dev, ino: sampled.ino, content: None }));
     if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref(), expected_identity) {
         discard();
         return Err(format!("can't write {path}: {error}"));
@@ -783,7 +813,7 @@ fn publish_existing_bound(
     expected_access: Option<&ExistingAccess>,
     file: &std::fs::File,
 ) -> Result<(), PublishRejection> {
-    use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
+    use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, statat};
     use std::os::unix::fs::PermissionsExt;
     // Preflight the policy inside the private 0700 staging directory, then restore owner-only
     // mode before the exchange: known incompatibilities fail without changing the live path and
@@ -819,7 +849,18 @@ fn publish_existing_bound(
             None => true,
         }
     };
-    if identity_same && policy_same {
+    let content_same = if !identity_same {
+        false
+    } else {
+        match expected.content {
+            None => true,
+            Some(wanted) => openat(staging, "out.tmp", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+                .ok()
+                .and_then(|fd| content_hash_file(&mut std::fs::File::from(fd)).ok())
+                .is_some_and(|actual| actual == wanted),
+        }
+    };
+    if identity_same && policy_same && content_same {
         // Apply the sampled policy only after the exchange and its verification: until here the
         // published inode stays mode 0600, so a policy tightened during publication cannot expose
         // the new workbook under the old permissions.
@@ -840,8 +881,13 @@ fn publish_existing_bound(
         }
         return Ok(());
     }
-    let conflict =
-        if identity_same { "the destination's access policy changed during publication" } else { "the destination was replaced during publication" };
+    let conflict = if !identity_same {
+        "the destination was replaced during publication"
+    } else if !policy_same {
+        "the destination's access policy changed during publication"
+    } else {
+        "the destination's contents changed during publication"
+    };
     // Before restoring the displaced entry, confirm the destination is still our staged file. If a
     // concurrent writer already published C, leave C in place and retain the displaced entry for
     // reconciliation instead of exchanging over C.
@@ -1089,13 +1135,14 @@ fn read_file_bounded_identity(path: &str) -> Result<(Vec<u8>, FileIdentity), Str
     if metadata.len() > MAX_INPUT_BYTES {
         return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
     }
-    let identity = FileIdentity::of(&metadata);
+    let mut identity = FileIdentity::of(&metadata);
     let mut bytes = Vec::new();
     let mut limited = (&file).take(MAX_INPUT_BYTES + 1);
     limited.read_to_end(&mut bytes).map_err(|e| format!("can't read {path}: {e}"))?;
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
     }
+    identity.content = Some(content_hash(&bytes));
     Ok((bytes, identity))
 }
 
@@ -1509,7 +1556,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
         let replacement = directory.join("replacement");
         std::fs::write(&replacement, b"new")?;
         std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
@@ -1833,6 +1880,33 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn exchange_existing_publication_refuses_changed_contents_on_the_same_inode() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-content-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("book.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        let parent = open_output_parent(&directory)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: Some(content_hash(b"old")) };
+        let (staging, staging_name) = create_private_staging(&parent)?;
+        let staged = stage_bytes(&staging, b"new")?;
+        std::fs::write(&target, b"concurrent")?;
+
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing), &staged).expect_err("changed contents are refused");
+        assert!(error.message.contains("contents changed"), "{error:?}");
+        assert!(!error.cleanup_staging, "the staged inode is preserved for reconciliation: {error:?}");
+        assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent in-place save is restored");
+        discard_private_temporary(&staging, &parent, &staging_name);
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn exchange_existing_publication_refuses_a_policy_change_on_the_same_inode() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-policy-{}", std::process::id()));
@@ -1844,7 +1918,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
         let (staging, staging_name) = create_private_staging(&parent)?;
         let staged = stage_bytes(&staging, b"new")?;
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400))?;
@@ -1872,7 +1946,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
         let (staging, staging_name) = create_private_staging(&parent)?;
         let staged = stage_bytes(&staging, b"new")?;
         let replacement = directory.join("replacement");
