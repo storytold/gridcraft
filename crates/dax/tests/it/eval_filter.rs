@@ -2362,18 +2362,39 @@ mod inner {
                     ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: (1..=1001).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value), Scalar::Integer(1)]).collect(),
+                rows: (1..=2001).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value), Scalar::Integer(1)]).collect(),
             }],
             relationships: Vec::new(),
             measures: Vec::new(),
         };
         model.parse_formulas().expect("model parses");
-        let evaluator = evaluator(&model);
+        let single_evaluator = evaluator(&model);
         let source = r#"GROUPCROSSAPPLY(T[A], T[B], T[C], FILTER(T, TRUE()), "Mark", 1)"#;
         let expr = parse_expression(source).expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-        let result = evaluator.evaluate_table(&bound).expect("tuple projection prunes before the row limit");
-        assert_eq!(result.rows.len(), 1001);
+        let result = single_evaluator.evaluate_table(&bound).expect("tuple projection prunes before the row limit");
+        assert_eq!(result.rows.len(), 2001);
+
+        let two_columns = model.tables[0].rows.iter().map(|row| row[..2].to_vec()).collect::<Vec<_>>();
+        let mut pair_model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: two_columns,
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        pair_model.parse_formulas().expect("model parses");
+        let pair_evaluator = evaluator(&pair_model);
+        let pair_source = r#"GROUPCROSSAPPLY(T[A], T[B], FILTER(T, TRUE()), "Mark", 1)"#;
+        let pair_expr = parse_expression(pair_source).expect("parses");
+        let pair_bound = Binder::new(&pair_model).bind_expression(&pair_expr).expect("binds");
+        let pair_result = pair_evaluator.evaluate_table(&pair_bound).expect("pair projection prunes before the row limit");
+        assert_eq!(pair_result.rows.len(), 2001);
     }
 
     #[test]
@@ -2383,12 +2404,12 @@ mod inner {
                 ModelTable {
                     name: "A".into(),
                     columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
-                    rows: (1..=1001).map(|value| vec![Scalar::Integer(value)]).collect(),
+                    rows: (1..=2001).map(|value| vec![Scalar::Integer(value)]).collect(),
                 },
                 ModelTable {
                     name: "B".into(),
                     columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
-                    rows: (1..=1001).map(|value| vec![Scalar::Integer(value)]).collect(),
+                    rows: (1..=2001).map(|value| vec![Scalar::Integer(value)]).collect(),
                 },
             ],
             relationships: Vec::new(),
@@ -2396,12 +2417,12 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = evaluator(&model);
-        let pairs = r#"TREATAS(ADDCOLUMNS(SELECTCOLUMNS(GENERATESERIES(1, 1001), "K", [Value]), "J", [K]), A[K], B[K])"#;
+        let pairs = r#"TREATAS(ADDCOLUMNS(SELECTCOLUMNS(GENERATESERIES(1, 2001), "K", [Value]), "J", [K]), A[K], B[K])"#;
         let source = format!(r#"GROUPCROSSAPPLY(A[K], {pairs}, "N", COUNTROWS(B))"#);
         let expr = parse_expression(&source).expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
         let result = evaluator.evaluate_table(&bound).expect("correlated product fits after pruning");
-        assert_eq!(result.rows.len(), 1001);
+        assert_eq!(result.rows.len(), 2001);
     }
 
     #[test]

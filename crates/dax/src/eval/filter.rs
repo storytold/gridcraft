@@ -1658,11 +1658,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let tuple_probes = group_tuple_probes(&base, &split.groups);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &|group, filled| {
-        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group, filled))
-            && group_respects_tuple_probes(&tuple_probes, group, filled)
-    })?;
+    let mut constraints = group_tuple_constraints(&base, &split.groups);
+    constraints.extend(correlation_constraints(&correlations, &split.groups));
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints)?;
 
     let mut columns = group_columns;
     let mut origins: Vec<Option<(usize, usize)>> = split.groups.iter().map(|column| Some(*column)).collect();
@@ -1872,15 +1870,16 @@ fn eval_table_without_rows(
 /// The distinct group tuples of an apply call: when `auto_exist` is set, each source table
 /// contributes its own tuple domain (same-table auto-exist); otherwise each group column is its
 /// own domain. The domains are cross-joined, so group columns may come from different tables.
-/// `keep` prunes the candidates after every domain; it gets the positions filled so far and must
-/// judge only those, since the others are still placeholders.
+/// Explicit tuple filters and filter-table correlations constrain the groups. Candidates are
+/// generated from the indexed projections of those constraints so rejected combinations are not
+/// enumerated, and both ceilings apply to the candidates kept.
 fn group_domain(
     ev: &Evaluator<'_>,
     groups: &[(usize, usize)],
     filters: &FilterContext,
     name: &str,
     auto_exist: bool,
-    keep: &dyn Fn(&[Scalar], &[bool]) -> bool,
+    constraints: &[GroupConstraint],
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let (sources, positions) = if auto_exist {
         group_sources(groups)
@@ -1897,42 +1896,128 @@ fn group_domain(
     if domains.iter().any(std::vec::Vec::is_empty) {
         return Ok(Vec::new());
     }
-    // Check every product before reserving it: two large domains would otherwise be allocated
-    // (and the process exhausted) before the limit is noticed.
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
     // The positions of the group tuple that hold a domain value so far; the rest still hold the
     // `Blank` placeholder, which no filter row may be compared against.
     let mut filled = vec![false; groups.len()];
     let mut examined = 0usize;
     for (domain, positions) in domains.iter().zip(&positions) {
+        let filled_before = filled.clone();
         for position in positions {
             filled[*position] = true;
         }
-        // Correlated filter rows prune candidates, so the raw Cartesian product can be larger than
-        // the result that survives; enforce both ceilings on the candidates kept.
+        // For this step, project every constraint onto the positions filled so far; an unset
+        // position is omitted, so an actual `Blank` stays distinct from a placeholder.
+        let projected: Vec<(Vec<usize>, BTreeSet<Vec<ScalarKey>>)> = constraints
+            .iter()
+            .map(|constraint| {
+                let active: Vec<usize> =
+                    constraint.positions.iter().enumerate().filter(|(_, position)| filled[**position]).map(|(index, _)| index).collect();
+                let mut set = BTreeSet::new();
+                for tuple in &constraint.tuples {
+                    let mut key = Vec::with_capacity(active.len());
+                    for &index in &active {
+                        key.push(tuple[index].clone());
+                    }
+                    set.insert(key);
+                }
+                (active, set)
+            })
+            .collect();
+        let matches_all = |group: &[Scalar]| {
+            constraints.iter().zip(&projected).all(|(constraint, (active, set))| {
+                let key: Vec<ScalarKey> = active.iter().map(|&index| folded_key(&ScalarKey::from(&group[constraint.positions[index]]))).collect();
+                set.contains(&key)
+            })
+        };
+        // Use the most selective constraint covering this domain as the generator, so candidate
+        // extensions come from its indexed projections instead of the full Cartesian product.
+        let generator = constraints
+            .iter()
+            .enumerate()
+            .filter_map(|(constraint_index, constraint)| {
+                let new_indices: Vec<usize> =
+                    constraint.positions.iter().enumerate().filter(|(_, position)| positions.contains(position)).map(|(index, _)| index).collect();
+                (!new_indices.is_empty()).then_some((constraint_index, new_indices))
+            })
+            .min_by_key(|(constraint_index, _)| constraints[*constraint_index].tuples.len());
         let mut next = Vec::new();
         let mut next_bytes = 0usize;
-        for prefix in &rows {
-            for values in domain {
-                examined = examined.saturating_add(1);
-                if examined > MAX_APPLY_WORK {
-                    return Err(EvalError::new(format!("{name} result is too large")));
+        if let Some((constraint_index, new_indices)) = generator {
+            let constraint = &constraints[constraint_index];
+            let prior_indices: Vec<usize> =
+                constraint.positions.iter().enumerate().filter(|(_, position)| filled_before[**position]).map(|(index, _)| index).collect();
+            let mut lookup: BTreeMap<Vec<ScalarKey>, BTreeSet<Vec<ScalarKey>>> = BTreeMap::new();
+            for tuple in &constraint.tuples {
+                let prior_key: Vec<ScalarKey> = prior_indices.iter().map(|&index| tuple[index].clone()).collect();
+                let new_key: Vec<ScalarKey> = new_indices.iter().map(|&index| tuple[index].clone()).collect();
+                lookup.entry(prior_key).or_default().insert(new_key);
+            }
+            let domain_new: Vec<usize> = new_indices
+                .iter()
+                .map(|&index| {
+                    let position = constraint.positions[index];
+                    positions.iter().position(|candidate| *candidate == position)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| EvalError::new(format!("{name} constraint position is outside its domain")))?;
+            let mut domain_index: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
+            for (index, values) in domain.iter().enumerate() {
+                let key: Vec<ScalarKey> = domain_new.iter().map(|&position| folded_key(&ScalarKey::from(&values[position]))).collect();
+                domain_index.entry(key).or_default().push(index);
+            }
+            for prefix in &rows {
+                let prior_key: Vec<ScalarKey> =
+                    prior_indices.iter().map(|&index| folded_key(&ScalarKey::from(&prefix[constraint.positions[index]]))).collect();
+                let Some(new_keys) = lookup.get(&prior_key) else { continue };
+                for new_key in new_keys {
+                    let Some(entries) = domain_index.get(new_key) else { continue };
+                    for &entry in entries {
+                        examined = examined.saturating_add(1);
+                        if examined > MAX_APPLY_WORK {
+                            return Err(EvalError::new(format!("{name} result is too large")));
+                        }
+                        let mut combined = prefix.clone();
+                        for (position, value) in positions.iter().zip(&domain[entry]) {
+                            combined[*position] = value.clone();
+                        }
+                        if !matches_all(&combined) {
+                            continue;
+                        }
+                        if next.len() >= MAX_APPLY_ROWS {
+                            return Err(EvalError::new(format!("{name} result is too large")));
+                        }
+                        next_bytes = next_bytes.saturating_add(row_bytes(&combined));
+                        if next_bytes > MAX_APPLY_BYTES {
+                            return Err(EvalError::new(format!("{name} result is too large to materialize")));
+                        }
+                        next.push(combined);
+                    }
                 }
-                let mut combined = prefix.clone();
-                for (position, value) in positions.iter().zip(values) {
-                    combined[*position] = value.clone();
+            }
+        } else {
+            for prefix in &rows {
+                for values in domain {
+                    examined = examined.saturating_add(1);
+                    if examined > MAX_APPLY_WORK {
+                        return Err(EvalError::new(format!("{name} result is too large")));
+                    }
+                    let mut combined = prefix.clone();
+                    for (position, value) in positions.iter().zip(values) {
+                        combined[*position] = value.clone();
+                    }
+                    if !matches_all(&combined) {
+                        continue;
+                    }
+                    if next.len() >= MAX_APPLY_ROWS {
+                        return Err(EvalError::new(format!("{name} result is too large")));
+                    }
+                    next_bytes = next_bytes.saturating_add(row_bytes(&combined));
+                    if next_bytes > MAX_APPLY_BYTES {
+                        return Err(EvalError::new(format!("{name} result is too large to materialize")));
+                    }
+                    next.push(combined);
                 }
-                if !keep(&combined, &filled) {
-                    continue;
-                }
-                if next.len() >= MAX_APPLY_ROWS {
-                    return Err(EvalError::new(format!("{name} result is too large")));
-                }
-                next_bytes = next_bytes.saturating_add(row_bytes(&combined));
-                if next_bytes > MAX_APPLY_BYTES {
-                    return Err(EvalError::new(format!("{name} result is too large to materialize")));
-                }
-                next.push(combined);
             }
         }
         rows = next;
@@ -1940,45 +2025,15 @@ fn group_domain(
     Ok(rows)
 }
 
-/// Whether a candidate group agrees with every explicit tuple filter already in `filters` that
-/// constrains one of the grouping columns. Independent per-column domains use this to preserve the
-/// correlation an explicit or inherited tuple filter carries without restoring implicit auto-exist.
-type TupleProjectionCache = (Vec<bool>, Vec<usize>, BTreeSet<Vec<ScalarKey>>);
-
-struct GroupTupleProbe {
-    pairs: Vec<(usize, usize)>,
-    keys: BTreeSet<Vec<ScalarKey>>,
-    projection: std::cell::RefCell<TupleProjectionCache>,
+/// An explicit tuple filter or multi-source filter-table correlation projected onto the group
+/// positions it constrains. `tuples` holds folded keys in the same order as `positions`.
+struct GroupConstraint {
+    positions: Vec<usize>,
+    tuples: BTreeSet<Vec<ScalarKey>>,
 }
 
-impl GroupTupleProbe {
-    /// Whether some tuple row agrees on every group position filled so far. Unset positions are
-    /// excluded from both sides, so an actual `Blank` value remains distinct from a placeholder.
-    fn respects(&self, group: &[Scalar], filled: &[bool]) -> bool {
-        let mut cache = self.projection.borrow_mut();
-        if cache.0 != filled {
-            let active: Vec<usize> = self
-                .pairs
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, position))| filled.get(*position).copied().unwrap_or(false))
-                .map(|(index, _)| index)
-                .collect();
-            let mut projected = BTreeSet::new();
-            for key in &self.keys {
-                projected.insert(active.iter().map(|&index| key[index].clone()).collect::<Vec<ScalarKey>>());
-            }
-            cache.0 = filled.to_vec();
-            cache.1 = active;
-            cache.2 = projected;
-        }
-        let key: Vec<ScalarKey> = cache.1.iter().map(|&index| folded_key(&ScalarKey::from(&group[self.pairs[index].1]))).collect();
-        cache.2.contains(&key)
-    }
-}
-
-fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec<GroupTupleProbe> {
-    let mut probes = Vec::new();
+fn group_tuple_constraints(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec<GroupConstraint> {
+    let mut constraints = Vec::new();
     for (table, tuple_groups) in &filters.tuples {
         for tuple in tuple_groups {
             let pairs: Vec<(usize, usize)> = tuple
@@ -1990,7 +2045,8 @@ fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec
             if pairs.is_empty() {
                 continue;
             }
-            let keys: BTreeSet<Vec<ScalarKey>> = tuple
+            let positions = pairs.iter().map(|(_, position)| *position).collect();
+            let tuples: BTreeSet<Vec<ScalarKey>> = tuple
                 .rows
                 .iter()
                 .filter_map(|row| {
@@ -2001,14 +2057,37 @@ fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec
                     Some(key)
                 })
                 .collect();
-            probes.push(GroupTupleProbe { pairs, keys, projection: std::cell::RefCell::new((Vec::new(), Vec::new(), BTreeSet::new())) });
+            constraints.push(GroupConstraint { positions, tuples });
         }
     }
-    probes
+    constraints
 }
 
-fn group_respects_tuple_probes(probes: &[GroupTupleProbe], group: &[Scalar], filled: &[bool]) -> bool {
-    probes.iter().all(|probe| probe.respects(group, filled))
+fn correlation_constraints(correlations: &[FilterCorrelation], groups: &[(usize, usize)]) -> Vec<GroupConstraint> {
+    let mut constraints = Vec::with_capacity(correlations.len());
+    for correlation in correlations {
+        let mut positions = Vec::new();
+        let mut columns = Vec::new();
+        for (column, pair) in correlation.columns.iter().enumerate() {
+            if let Some(position) = groups.iter().position(|group| group == pair) {
+                positions.push(position);
+                columns.push(column);
+            }
+        }
+        let tuples = correlation
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let mut key = Vec::with_capacity(columns.len());
+                for &column in &columns {
+                    key.push(folded_key(&ScalarKey::from(row.get(column)?)));
+                }
+                Some(key)
+            })
+            .collect();
+        constraints.push(GroupConstraint { positions, tuples });
+    }
+    constraints
 }
 
 /// The source tables of the group-by columns, with the positions of their columns in the group
@@ -2086,9 +2165,8 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &|group, filled| {
-        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group, filled))
-    })?;
+    let constraints = correlation_constraints(&correlations, &split.groups);
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints)?;
     let mut rows = Vec::new();
     for group in &groups {
         let mut filters = base.clone();
@@ -2264,23 +2342,10 @@ impl FilterCorrelation {
     /// Whether `row` agrees with the group on every column of the correlation that is also a
     /// group-by column.
     fn row_matches(&self, groups: &[(usize, usize)], group: &[Scalar], row: &[Scalar]) -> bool {
-        self.row_matches_filled(groups, group, &vec![true; group.len()], row)
-    }
-
-    /// `row_matches` over the group positions marked in `filled` only: a position still holding
-    /// the placeholder of a candidate under construction agrees with every row.
-    fn row_matches_filled(&self, groups: &[(usize, usize)], group: &[Scalar], filled: &[bool], row: &[Scalar]) -> bool {
         self.columns.iter().zip(row).all(|((table, column), value)| {
             let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) else { return true };
-            if !filled.get(position).copied().unwrap_or(false) {
-                return true;
-            }
             group.get(position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
         })
-    }
-
-    fn matches_group(&self, groups: &[(usize, usize)], group: &[Scalar], filled: &[bool]) -> bool {
-        self.rows.iter().any(|row| self.row_matches_filled(groups, group, filled, row))
     }
 
     /// Restricts the filters on columns the group does not pin to the values the matching tuples
