@@ -116,8 +116,12 @@ preserve the source, rendered values, workbook identity and undo/redo history.
 
 Repair also checks the names the XLSX cache will write. A numeric header displayed as
 `1.00` can still produce a cache field named `1`. If that name belongs to a calculated
-field, use a distinct source header before retrying. If a later edit creates the same
-conflict, XLSX save refuses to drop the definition from a report with calculated values.
+field, use a distinct source header before retrying. A later edit can create the same
+conflict, so XLSX save refuses to discard the definition even when it is outside Values.
+Retained source values must also resolve to the same replacement column in the cache
+and after reopening. Use a matching text header if a formatted label would omit the
+value or bind it to a different column. If a later edit creates this mismatch for
+a value still resolved in the source, XLSX save reports it.
 
 Two generated regressions cover direct/chained calculated values across undo, save/open
 and refresh, plus collisions and missing dependencies. Both fail before the correction.

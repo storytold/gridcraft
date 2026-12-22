@@ -320,12 +320,10 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(sheet) = wb.sheet(src.sheet)
-            && let Some(field) = gridcraft_xlsx::pivot_calculated_source_cache_conflict(sheet, src.range, &pt.calculated_fields)
+            && let Some(reason) =
+                gridcraft_xlsx::pivot_source_cache_conflict(sheet, src.range, &pt.calculated_fields, &pt.values, |name| src.col(name))
         {
-            return Err(bad(
-                C,
-                format!("calculated field `{field}` conflicts with an XLSX source field name. Rename the source header or calculated field"),
-            ));
+            return Err(bad(C, reason));
         }
         let mut dropped: Vec<String> = vec![];
         let keep = |name: &str, dropped: &mut Vec<String>| {

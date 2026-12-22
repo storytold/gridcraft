@@ -290,9 +290,13 @@ fn range_source_xml(sheet: &str, r: RangeRef) -> String {
 /// The database field named `name`: an exact match first; a name that differs only in its outer
 /// spaces (a pivot read from a file that trimmed its fields) matches when exactly one field does.
 fn find_db_field(fields: &[CField], name: &str) -> Option<usize> {
-    fields.iter().position(|f| f.col.is_some() && same(&f.name, name)).or_else(|| {
-        let mut trimmed = fields.iter().enumerate().filter(|(_, f)| f.col.is_some() && same(f.name.trim(), name.trim()));
-        let i = trimmed.next().map(|(i, _)| i)?;
+    find_source_field(fields.iter().enumerate().filter(|(_, field)| field.col.is_some()).map(|(i, field)| (i, field.name.as_str())), name)
+}
+
+fn find_source_field<'a>(fields: impl Iterator<Item = (usize, &'a str)> + Clone, name: &str) -> Option<usize> {
+    fields.clone().find_map(|(i, field_name)| same(field_name, name).then_some(i)).or_else(|| {
+        let mut trimmed = fields.filter(|(_, field_name)| same(field_name.trim(), name.trim()));
+        let (i, _) = trimmed.next()?;
         trimmed.next().is_none().then_some(i)
     })
 }
@@ -326,20 +330,39 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
     })
 }
 
-/// Finds a calculated field whose name is already claimed by a worksheet source in XLSX.
+/// Reports when exporting a replacement source would lose a calculation or change a value binding.
 ///
 /// The cache uses raw cell values and disambiguates duplicate headers, which can differ from
-/// the displayed names used by the engine. Check the names the writer will actually emit.
-pub fn pivot_calculated_source_cache_conflict<'a>(
+/// the displayed names used by the engine. `source_column` resolves a name in that displayed
+/// layout. Values already absent from it are handled by the repair command's dropped list.
+pub fn pivot_source_cache_conflict(
     sh: &gridcraft_model::Sheet,
     range: RangeRef,
-    calculated_fields: &'a [PivotCalcField],
-) -> Option<&'a str> {
-    if calculated_fields.is_empty() {
+    calculated_fields: &[PivotCalcField],
+    values: &[PivotValue],
+    source_column: impl Fn(&str) -> Option<usize>,
+) -> Option<String> {
+    if calculated_fields.is_empty() && values.is_empty() {
         return None;
     }
-    let names: std::collections::HashSet<_> = source_cache_headers(sh, range).map(|name| name.to_lowercase()).collect();
-    calculated_fields.iter().find(|field| names.contains(&field.name.to_lowercase())).map(|field| field.name.as_str())
+    let headers: Vec<_> = source_cache_headers(sh, range).collect();
+    if !calculated_fields.is_empty() {
+        let names: std::collections::HashSet<_> = headers.iter().map(|name| name.to_lowercase()).collect();
+        if let Some(field) = calculated_fields.iter().find(|field| names.contains(&field.name.to_lowercase())) {
+            return Some(format!(
+                "calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
+                field.name
+            ));
+        }
+    }
+    values.iter().filter(|value| value.origin != PivotValueOrigin::Calculated).find_map(|value| {
+        let expected = source_column(&value.source_col)?;
+        let actual = find_source_field(headers.iter().map(String::as_str).enumerate(), &value.source_col);
+        // XLSX import uses the cache field's name, so verify that name against the display layout too.
+        let round_trip = actual.and_then(|column| headers.get(column)).and_then(|header| source_column(header));
+        (actual != Some(expected) || round_trip != Some(expected))
+            .then(|| format!("source value `{}` cannot keep its XLSX source field binding. Use a matching text header", value.name))
+    })
 }
 
 fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
@@ -762,12 +785,8 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
             values.push((i, v));
         }
     }
-    // A selected calculation may depend on any of the unselected calculations in this cache.
     // Refuse the export when a database field has taken a calculated field's name.
-    if pt.values.iter().any(|value| value.origin == PivotValueOrigin::Calculated)
-        && let Some(field) =
-            pt.calculated_fields.iter().find(|calc| c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name)))
-    {
+    if let Some(field) = pt.calculated_fields.iter().find(|calc| c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name))) {
         return Err(IoError::Format(format!(
             "cannot save PivotTable `{}`: calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
             pt.name, field.name

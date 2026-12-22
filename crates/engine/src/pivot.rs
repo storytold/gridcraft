@@ -13,7 +13,8 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, PivotValueOrigin, Series, Style, StyleId,
+    Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -48,6 +49,16 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 // ---------------------------------------------------------------- source
 
+fn source_header_col(headers: &[String], name: &str) -> Option<usize> {
+    headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
+        let mut found = headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    })
+}
+
 /// The source list: header names, per-column number formats and the records.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -69,13 +80,7 @@ impl Source {
     /// header matches it without its leading and trailing spaces, that one (so `Region` finds
     /// `Region `).
     pub fn col(&self, name: &str) -> Option<usize> {
-        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
-            let mut found = self.headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
-            match (found.next(), found.next()) {
-                (Some((i, _)), None) => Some(i),
-                _ => None,
-            }
-        })
+        source_header_col(&self.headers, name)
     }
     /// Per record: the column's cell is a number whose own format is a date (Excel caches such
     /// a number as `<d>` and sorts it after errors), and no cell of the column holds that number
@@ -220,6 +225,27 @@ pub(crate) fn source_headers(wb: &Workbook, si: usize, r: RangeRef) -> Result<Ve
         headers.push(n);
     }
     Ok(headers)
+}
+
+/// Rejects a save when an ordinary value still resolves in the engine but would bind differently
+/// in XLSX. A stale selection that no longer resolves in the engine keeps its prior behavior.
+pub(crate) fn validate_xlsx_source_values(wb: &Workbook) -> Result<(), String> {
+    for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
+        for pivot in &sheet.pivots {
+            if pivot.values.iter().all(|value| value.origin == PivotValueOrigin::Calculated) {
+                continue;
+            }
+            if let Ok((index, range)) = resolve_source(wb, &pivot.source, pivot_sheet)
+                && let Some(source) = wb.sheet(index)
+                && let Ok(headers) = source_headers(wb, index, range)
+                && let Some(reason) =
+                    gridcraft_xlsx::pivot_source_cache_conflict(source, range, &[], &pivot.values, |name| source_header_col(&headers, name))
+            {
+                return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads the source list.

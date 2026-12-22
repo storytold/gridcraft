@@ -365,6 +365,75 @@ fn repaired_calculated_dependency_cannot_be_shadowed_by_raw_xlsx_header() {
     assert_eq!(value(&s, "H6"), Value::Number(192.0));
 }
 
+/// A displayed header may survive repair while disappearing from the XLSX values area.
+#[test]
+fn xlsx_retained_pivot_source_value_must_bind_to_its_replacement_column() {
+    for duplicate in [false, true] {
+        let mut s = source();
+        s.execute("cell.set", json!({"cell": "C1", "input": "'1.00"})).unwrap();
+        s.execute(
+            "insert.pivotTable",
+            json!({"source": OLD_SOURCE, "destination": "Sheet1!F3", "name": "Repair1", "rows": ["Month"], "values": ["1.00"]}),
+        )
+        .unwrap();
+        s.execute("edit.clearContents", json!({"range": "D1"})).unwrap();
+        s.execute("range.setValues", json!({"range": "I1", "values": [["Month", 1, "Other"], ["2026-01", 19, 100], ["2026-02", 25, 200]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "J1", "code": "0.00"})).unwrap();
+        if duplicate {
+            // The cache can resolve "1.00", but to the other column.
+            s.execute("cell.set", json!({"cell": "K1", "input": "'1.00"})).unwrap();
+        }
+        let replacement = json!({"pivot": "Repair1", "source": "Sheet1!$I$1:$K$3"});
+        rejects_without_edit(&mut s, "pivot.changeSource", replacement.clone(), "cannot keep its XLSX source field binding");
+        assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+        assert_eq!(value(&s, "G6"), Value::Number(40.0));
+
+        s.execute("cell.set", json!({"cell": "K1", "input": "Other"})).unwrap();
+        s.execute("cell.set", json!({"cell": "J1", "input": "'1.00"})).unwrap();
+        let repaired = s.execute("pivot.changeSource", replacement).unwrap();
+        assert_eq!(repaired["dropped"], json!([]));
+        assert_eq!(value(&s, "G6"), Value::Number(44.0));
+        let mut s = reopen(&mut s);
+        let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+        assert_eq!(pt.values.len(), 1);
+        assert_eq!(pt.values[0].source_col, "1.00");
+        s.execute("cell.set", json!({"cell": "J2", "input": "27"})).unwrap();
+        s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+        assert_eq!(value(&s, "G6"), Value::Number(52.0));
+
+        // A later worksheet edit can lose the binding or redirect it to another column.
+        s.execute("cell.set", json!({"cell": "J1", "input": "1"})).unwrap();
+        if duplicate {
+            s.execute("cell.set", json!({"cell": "K1", "input": "'1.00"})).unwrap();
+        }
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "cannot keep its XLSX source field binding");
+
+        // A genuine rename can leave a stale value name rather than an inconsistent binding.
+        s.execute("cell.set", json!({"cell": "J1", "input": "Renamed"})).unwrap();
+        s.execute("cell.set", json!({"cell": "K1", "input": "Other"})).unwrap();
+        s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    }
+}
+
+/// XLSX must preserve definitions even if the Values area uses only source columns.
+#[test]
+fn xlsx_retained_pivot_unselected_calculation_cannot_be_shadowed() {
+    let mut s = source();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "F3");
+    s.execute("pivot.calculatedField", json!({"pivot": "Repair1", "name": "1", "formula": "=Amount*2", "values": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "D1", "code": "0.00"})).unwrap();
+    let definitions = s.doc().unwrap().wb.active().unwrap().pivots[0].calculated_fields.clone();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "calculated field `1` conflicts with an XLSX source field name");
+    s.execute("cell.set", json!({"cell": "D1", "input": "Units"})).unwrap();
+    let mut s = reopen(&mut s);
+    let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(pt.calculated_fields, definitions, "XLSX must preserve the unselected calculation");
+    assert_eq!(pt.values.len(), 1, "the calculation stayed outside the Values area");
+    s.execute("pivot.addField", json!({"pivot": "Repair1", "field": "1", "area": "values"})).unwrap();
+    assert_eq!(value(&s, "H6"), Value::Number(80.0));
+}
+
 /// Reject replacement headers that shadow calculated fields, or break their dependencies.
 #[test]
 fn repair_rejects_calculated_field_collisions_and_invalid_dependencies_atomically() {
