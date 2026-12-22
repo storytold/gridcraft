@@ -1006,6 +1006,7 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa, e);
     }
+    super::pivot::shift_reports(sh, e);
 }
 
 /// Columns inserted inside a table become new table columns (with names no other column has);

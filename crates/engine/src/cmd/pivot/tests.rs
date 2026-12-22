@@ -2434,3 +2434,70 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+/// #5857: a report that is moved whole takes its PivotTable along. Formulas on it keep their
+/// results, and a refresh writes the report where it is.
+#[test]
+fn a_moved_report_takes_its_pivot_table_along() {
+    let book = || {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H3", "rows": ["Region"], "values": ["Sales"], "filters": ["Product"]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$3,\"Region\",\"East\")"})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
+        s
+    };
+    for (steps, anchor, report) in [
+        (vec![("edit.cut", json!({"range": "H1:I7"})), ("edit.paste", json!({"at": "K4"}))], "K6", "K4:L10"),
+        (vec![("range.move", json!({"range": "G1:J9", "to": "G4"}))], "H6", "H4:I10"),
+        (vec![("edit.cut", json!({"range": "H:I"})), ("home.insertCopiedCells", json!({"at": "G1"}))], "G3", "G1:H7"),
+        (vec![("sheet.moveColumns", json!({"cols": "H:I", "before": 11}))], "J3", "J1:K7"),
+        (vec![("home.insertCells", json!({"range": "G1:G9", "shift": "right"}))], "I3", "I1:J7"),
+        (vec![("home.deleteCells", json!({"range": "F1:G9", "shift": "left"}))], "F3", "F1:G7"),
+    ] {
+        let mut s = book();
+        for (command, params) in &steps {
+            s.execute(command, params.clone()).unwrap();
+        }
+        for refresh in [false, true] {
+            if refresh {
+                s.execute("pivot.refresh", json!({})).unwrap();
+            }
+            assert_eq!(val(&s, "A20"), Value::Number(415.0), "{steps:?}, refreshed: {refresh}");
+            assert_eq!((pt(&s).anchor.a1(), pt(&s).last_range.unwrap().a1()), (anchor.into(), report.into()), "{steps:?}, refreshed: {refresh}");
+        }
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.cells.iter().filter(|(_, c)| c.value == Value::text("Row Labels")).count(), 1, "{steps:?}");
+    }
+    // Part of a report leaves the PivotTable where it is.
+    let mut s = book();
+    s.execute("edit.cut", json!({"range": "H1:H7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K1"})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
+}
+
+/// #5857: moved to another sheet, a PivotTable keeps its source and its PivotChart, and gives up
+/// a name that is taken there.
+#[test]
+fn a_report_moved_to_another_sheet_takes_its_pivot_table_along() {
+    let mut s = sales();
+    s.execute("formulas.defineName", json!({"name": "Data", "refersTo": "=Sheet1!$A$1:$E$13", "scope": "Sheet1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    edit_pt(&mut s, |pt| pt.source = "Data".into());
+    s.execute("insert.pivotChart", json!({"pivot": "H1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$1,\"Region\",\"East\")"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": "Two!A1", "rows": ["Region"], "values": ["Units"]})).unwrap();
+    // In a file, each sheet can have a PivotTable of this name.
+    edit_pt(&mut s, |pt| pt.name = "PivotTable1".into());
+
+    s.execute("edit.cut", json!({"range": "H1:I5", "sheet": "Sheet1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D2"})).unwrap();
+    let moved = pt(&s);
+    assert_eq!((moved.name.as_str(), moved.source.as_str()), ("PivotTable2", "Sheet1!$A$1:$E$13"));
+    s.execute("pivot.filter", json!({"pivot": "PivotTable2", "field": "Region", "selected": ["East", "West"]})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "D2:E5");
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().pivots.is_empty());
+    assert_eq!((val(&s, "A20"), text(&s, "H1")), (Value::Number(415.0), String::new()));
+    assert_eq!(plotted(&s), [[Some(415.0), Some(285.0)]]);
+}

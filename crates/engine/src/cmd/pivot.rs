@@ -24,12 +24,14 @@ mod charts;
 mod create;
 mod fields;
 mod layout;
+mod moves;
 mod params;
 
 use charts::{insert_pivot_chart, recommended};
 use create::{insert_pivot, options, show_details, summarize_table};
 use fields::{add_field, calculated_field, fields, list, move_field, remove_field, value_settings};
 use layout::{change_source, collapse, delete, filter, grand_totals, group, layout, refresh, refresh_all, sort};
+pub(crate) use moves::{move_reports_to_sheet, shift_reports};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
