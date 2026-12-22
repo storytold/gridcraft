@@ -412,6 +412,19 @@ fn accrint_calc_method_false_starts_one_period_before_first_interest() {
     close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
 }
 
+/// Settlement on or before the coupon one period before first_interest leaves no accrual from that
+/// coupon, so FALSE accrues from issue and matches TRUE (37.5 here), not 0.
+#[test]
+fn accrint_calc_method_false_settling_before_the_start_matches_true() {
+    let args = |s: i64, m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2022, s, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(10, true)), 37.5, 1e-9);
+    close_tol(ev("ACCRINT", args(10, false)), 37.5, 1e-9);
+    // Settlement exactly on the start (2023-01-01).
+    let on_start = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 1, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", on_start(false)), 50.0, 1e-9);
+    close_tol(ev("ACCRINT", on_start(true)), 50.0, 1e-9);
+}
+
 /// A coupon before the date system's first day has no serial. FALSE must not turn that into #NUM!
 /// when the accrual starts after it, in the 1900 system (issue on the first day) and in the 1904
 /// system (the period before the first coupon is measured on the calendar for basis 1).

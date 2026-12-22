@@ -13,7 +13,8 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let basis = basis_arg(a, 6)?;
     // TRUE accrues from issue. FALSE accrues from the later of issue and the start of the coupon
     // period ending at first_interest, so it keeps the interest before the last coupon (#3955)
-    // but drops any earlier stub.
+    // but drops any earlier stub. When settlement is on or before that start, FALSE accrues from
+    // issue like TRUE.
     let from_issue = opt_bool(a, 7, true)?;
     if issue >= settle || rate <= 0.0 || par <= 0.0 {
         return Err(CellError::Num);
@@ -46,6 +47,8 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         Ok(j)
     };
     let start = if from_issue { issue } else { cd(-1).map_or(issue, |p| issue.max(p)) };
+    // Settlement on or before that start would accrue nothing, so FALSE accrues from issue then.
+    let start = if start >= settle { issue } else { start };
     let mut j = index_of(start)?;
     let mut sum = 0.0;
     let mut guard = 0;
