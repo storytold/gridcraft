@@ -84,7 +84,11 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
 
     let mut filters = date_table_filters(ev, &base, dates);
     if let Some(filter) = args.get(2) {
-        apply_filter_arg(ev, filter, &mut filters, ctx)?;
+        let previous_depth = ctx.calculate_depth;
+        ctx.calculate_depth = previous_depth.saturating_add(1);
+        let applied = apply_filter_arg(ev, filter, &mut filters, ctx);
+        ctx.calculate_depth = previous_depth;
+        applied?;
     }
     // The window only keeps dates that exist in the date column, exactly like DATESMTD/YTD; the
     // keys use the column's own values so an untyped date column still matches its rows.
@@ -141,7 +145,11 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
 
     let mut filters = date_table_filters(ev, &base, dates);
     if let Some(filter) = args.get(2) {
-        apply_filter_arg(ev, filter, &mut filters, ctx)?;
+        let previous_depth = ctx.calculate_depth;
+        ctx.calculate_depth = previous_depth.saturating_add(1);
+        let applied = apply_filter_arg(ev, filter, &mut filters, ctx);
+        ctx.calculate_depth = previous_depth;
+        applied?;
     }
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
         Some(existing) => existing.intersection(&boundary_keys).cloned().collect(),

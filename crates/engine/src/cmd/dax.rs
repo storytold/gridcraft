@@ -549,6 +549,7 @@ struct FormatToken {
 /// Splits a format-code section into active numeric characters and quoted/escaped literals.
 fn format_tokens(text: &str) -> Vec<FormatToken> {
     let mut tokens = Vec::new();
+    let last_close = text.rfind(']');
     let mut chars = text.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
         let end = start + ch.len_utf8();
@@ -571,7 +572,7 @@ fn format_tokens(text: &str) -> Vec<FormatToken> {
                 (FormatTokenKind::Literal, skipped_end)
             }
             '[' => {
-                if chars.clone().any(|(_, next)| next == ']') {
+                if last_close.is_some_and(|close| close > start) {
                     let mut bracket_end = end;
                     for (index, next) in chars.by_ref() {
                         bracket_end = index + next.len_utf8();
