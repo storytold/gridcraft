@@ -335,6 +335,20 @@ fn summarize_columns_expression_only_rolls_up_removefilters_and_keeps_true_exist
 }
 
 #[test]
+fn summarize_columns_multi_table_auto_exist_checks_nonblank_extensions() {
+    let model = DataModel {
+        tables: vec![
+            table("Sales", vec![column("A", "Int64"), column("B", "Int64")], vec![vec![int(1), int(1)], vec![int(2), int(2)]]),
+            table("Other", vec![column("C", "Int64")], vec![vec![int(1)]]),
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    let result = eval_table_with(&model, "SUMMARIZECOLUMNS(Sales[A], Sales[B], Other[C], \"X\", 1)").expect("multi-table summarize");
+    assert_eq!(result.rows.len(), 2, "auto-exist drops combinations absent from Sales: {:?}", result.rows);
+}
+
+#[test]
 fn summarize_columns_grouping_and_missing_items_use_model_collation() {
     let model = DataModel {
         tables: vec![table(

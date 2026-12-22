@@ -234,6 +234,28 @@ fn rownumber_numbers_rows_in_order() {
 }
 
 #[test]
+fn rank_default_blanks_form_their_own_group_between_negatives_and_zero() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "U".into(),
+        columns: vec![
+            ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(-1), Scalar::Integer(0)],
+            vec![Scalar::Integer(0), Scalar::Integer(1)],
+            vec![Scalar::Blank, Scalar::Integer(2)],
+            vec![Scalar::Integer(0), Scalar::Integer(3)],
+        ],
+    });
+    model.parse_formulas().expect("model parses");
+    assert_eq!(eval_on(&model, "SUMX(U, RANK(DENSE, U, ORDERBY(U[Value])))"), Ok(Scalar::Decimal(9.0)));
+    assert_eq!(eval_on(&model, "SUMX(U, RANK(DENSE, U, ORDERBY(U[Value], DESC)))"), Ok(Scalar::Decimal(7.0)));
+    assert_eq!(eval_on(&model, "SUMX(U, RANK(DENSE, U, ORDERBY(U[Value]), LAST))"), Ok(Scalar::Decimal(8.0)));
+}
+
+#[test]
 fn rank_handles_ties_and_dense_mode() {
     // Amounts [10, 30, 20, 40, 20]: SKIP ranks are [1, 4, 2, 5, 2] = 14.
     assert_eq!(scalar("SUMX(Sales, RANK(SKIP, Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(14.0));

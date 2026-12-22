@@ -1310,12 +1310,13 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             }
             let judged: Vec<&Scalar> =
                 parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
-            if judged.is_empty() && auto_exist.is_none() {
+            if auto_exist.is_none() {
                 let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
                 if tables.iter().any(|table| ev.table(*table, &inner.filters).rows.is_empty()) {
                     continue;
                 }
-            } else if !judged.is_empty() && judged.iter().all(|value| value.is_blank()) {
+            }
+            if !judged.is_empty() && judged.iter().all(|value| value.is_blank()) {
                 continue;
             }
             let mut row = Vec::with_capacity(columns.len());

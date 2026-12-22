@@ -130,6 +130,7 @@ fn chi_squared_distribution_and_inverse() {
     close(number("CHISQ.INV.RT(0.05, 10)"), 18.307_038_053_275_15);
     close(number("CHISQ.INV.RT(0.01, 3)"), 11.344_866_730_144_368);
     close(number("CHISQ.INV.RT(1, 10)"), 0.0);
+    close(number("CHISQ.INV.RT(1e-300, 2)"), 1_381.551_055_796_427_4);
 
     // The distribution forms truncate degrees of freedom; the inverse forms round them.
     close(number("CHISQ.DIST(2.5, 10.9, TRUE)"), 0.009_124_279_218_395_273);

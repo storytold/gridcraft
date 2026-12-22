@@ -811,24 +811,27 @@ fn current_row_indexes(
     if matches.is_empty() { Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")) } else { Ok(matches) }
 }
 
+fn default_blank_order(other: &Scalar, blank_left: bool, descending: bool) -> Ordering {
+    let other_is_negative = other.is_numeric() && other.to_number().is_some_and(|number| number < 0.0);
+    // Ascending DEFAULT: negative numbers, then BLANK, then zero and positives (and before
+    // text/logical values, matching the numeric-before-text total order).
+    let ascending = if other_is_negative { Ordering::Greater } else { Ordering::Less };
+    let ordering = if blank_left { ascending } else { ascending.reverse() };
+    if descending { ordering.reverse() } else { ordering }
+}
+
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
     match (left.is_blank(), right.is_blank()) {
         (true, true) => Ordering::Equal,
         (true, false) => match blanks {
             BlanksOrder::First => Ordering::Less,
             BlanksOrder::Last => Ordering::Greater,
-            BlanksOrder::Default => {
-                let ordering = total_order(left, right);
-                if descending { ordering.reverse() } else { ordering }
-            }
+            BlanksOrder::Default => default_blank_order(right, true, descending),
         },
         (false, true) => match blanks {
             BlanksOrder::First => Ordering::Greater,
             BlanksOrder::Last => Ordering::Less,
-            BlanksOrder::Default => {
-                let ordering = total_order(left, right);
-                if descending { ordering.reverse() } else { ordering }
-            }
+            BlanksOrder::Default => default_blank_order(left, false, descending),
         },
         (false, false) => {
             let ordering = collation_order(left, right);

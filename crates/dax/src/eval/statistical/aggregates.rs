@@ -183,6 +183,10 @@ impl StatValue {
     }
 }
 
+fn midpoint(a: f64, b: f64) -> f64 {
+    if a.is_sign_negative() == b.is_sign_negative() { a / 2.0 + b / 2.0 } else { (a + b) / 2.0 }
+}
+
 fn stat_order(left: &StatValue, right: &StatValue) -> Ordering {
     match (left, right) {
         (StatValue::Blank, StatValue::Blank) => Ordering::Equal,
@@ -314,7 +318,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let upper = observations[count / 2];
             match (lower, upper) {
                 (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
-                _ => Ok(Scalar::Decimal((lower.number() + upper.number()) / 2.0)),
+                _ => Ok(Scalar::Decimal(midpoint(lower.number(), upper.number()))),
             }
         }
         Statistic::GeoMean => {
@@ -404,12 +408,12 @@ fn percentile_k(ev: &Evaluator<'_>, args: &[BoundExpr], index: usize, ctx: &mut 
 }
 
 fn percentile_result(observations: &mut [StatValue], k: f64, exclusive: bool, name: &str) -> Result<Scalar, EvalError> {
+    if !(0.0..=1.0).contains(&k) {
+        return Err(EvalError::new(format!("{name} K must be between 0 and 1")));
+    }
     let count = observations.len();
     if count == 0 {
         return Ok(Scalar::Blank);
-    }
-    if !(0.0..=1.0).contains(&k) {
-        return Err(EvalError::new(format!("{name} K must be between 0 and 1")));
     }
     if exclusive {
         let lower = 1.0 / (count as f64 + 1.0);
@@ -477,25 +481,37 @@ impl SortOrder {
         }
     }
 
-    fn better(self, candidate: f64, reference: f64) -> bool {
-        match self {
-            SortOrder::Ascending => candidate < reference,
-            SortOrder::Descending => candidate > reference,
-        }
+    fn better(self, candidate: &Scalar, reference: &Scalar) -> bool {
+        matches!(
+            (self, candidate.compare(reference)),
+            (SortOrder::Ascending, Some(Ordering::Less)) | (SortOrder::Descending, Some(Ordering::Greater))
+        )
     }
 }
 
-fn rank_of(value: f64, values: &[f64], order: SortOrder, dense: bool) -> i64 {
+fn rank_of(value: &Scalar, values: &[Scalar], order: SortOrder, dense: bool) -> i64 {
     if dense {
         // Count distinct better values in an ordered set: the `Vec::contains` scan was quadratic,
         // and `RANKX(..., Dense)` runs once per row in the usual calculated-column pattern.
-        let better: std::collections::BTreeSet<u64> =
-            values.iter().filter(|candidate| order.better(**candidate, value)).map(|candidate| (*candidate + 0.0).to_bits()).collect();
+        let better: BTreeSet<crate::value::ScalarKey> =
+            values.iter().filter(|candidate| order.better(candidate, value)).map(crate::value::distinct_key).collect();
         1 + better.len() as i64
     } else {
-        let count = values.iter().filter(|candidate| order.better(**candidate, value)).count();
+        let count = values.iter().filter(|candidate| order.better(candidate, value)).count();
         1 + count as i64
     }
+}
+
+fn finite_numeric_values(values: &[Scalar], blank_as_zero: bool) -> Vec<Scalar> {
+    values
+        .iter()
+        .filter_map(|value| match value {
+            Scalar::Blank => blank_as_zero.then_some(Scalar::Integer(0)),
+            Scalar::Boolean(_) | Scalar::String(_) => None,
+            _ if value.is_numeric() && value.to_number().is_some_and(f64::is_finite) => Some(value.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn rank_eq(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -514,12 +530,13 @@ fn rank_eq(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let Some(value_number) = value.to_number().filter(|number| number.is_finite()) else {
         return Err(EvalError::new("RANK.EQ value must be numeric"));
     };
+    let value = if value.is_numeric() { value } else { Scalar::Decimal(value_number) };
     let column = column_values(ev, column_expr, ctx, name)?;
-    let numbers = numeric_values(&column);
-    if !numbers.contains(&value_number) {
+    let numbers = finite_numeric_values(&column, false);
+    if !numbers.iter().any(|candidate| candidate.compare(&value) == Some(Ordering::Equal)) {
         return Ok(Scalar::Blank);
     }
-    Ok(Scalar::Integer(rank_of(value_number, &numbers, order, false)))
+    Ok(Scalar::Integer(rank_of(&value, &numbers, order, false)))
 }
 
 fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -584,12 +601,21 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         return Ok(Scalar::Integer(rank as i64));
     }
     // A BLANK value or expression result counts as 0 for numeric ranks.
-    let value = target.to_number().unwrap_or(0.0);
-    if !value.is_finite() {
+    let value = if target.is_blank() {
+        Scalar::Integer(0)
+    } else if target.is_numeric() {
+        if !target.to_number().is_some_and(f64::is_finite) {
+            return Err(EvalError::new("RANKX value must be numeric"));
+        }
+        target.clone()
+    } else {
+        Scalar::Decimal(target.to_number().ok_or_else(|| EvalError::new("RANKX value must be numeric"))?)
+    };
+    if !value.to_number().is_some_and(f64::is_finite) {
         return Err(EvalError::new("RANKX value must be numeric"));
     }
-    let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
-    Ok(Scalar::Integer(rank_of(value, &numbers, order, dense)))
+    let numbers = finite_numeric_values(&values, true);
+    Ok(Scalar::Integer(rank_of(&value, &numbers, order, dense)))
 }
 
 fn dense_ties(value: &Scalar) -> Result<bool, EvalError> {
@@ -633,7 +659,10 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
         order_exprs.push(&args[index]);
         index += 1;
         let direction = if index < args.len() {
-            if let Some(direction) = constant_order(&args[index]) {
+            let candidate = ev.eval(&args[index], ctx);
+            if let Ok(value) = candidate
+                && let Ok(direction) = SortOrder::from_scalar(Some(&value), "SAMPLE")
+            {
                 index += 1;
                 direction
             } else {
@@ -694,25 +723,4 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     }
     let sampled = TableValue::from_rows(table.columns.clone(), rows, table.lineage);
     Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(origins) } else { sampled })
-}
-
-/// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued
-/// order-by expression is never mistaken for the sort direction.
-fn constant_order(expr: &BoundExpr) -> Option<SortOrder> {
-    match expr {
-        BoundExpr::Literal(Literal::Integer(0)) => Some(SortOrder::Descending),
-        BoundExpr::Literal(Literal::Integer(1)) => Some(SortOrder::Ascending),
-        BoundExpr::Literal(Literal::Boolean(false)) => Some(SortOrder::Descending),
-        BoundExpr::Literal(Literal::Boolean(true)) => Some(SortOrder::Ascending),
-        BoundExpr::Literal(Literal::String(text)) | BoundExpr::Keyword(text) => {
-            if text.eq_ignore_ascii_case("ASC") {
-                Some(SortOrder::Ascending)
-            } else if text.eq_ignore_ascii_case("DESC") {
-                Some(SortOrder::Descending)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
 }

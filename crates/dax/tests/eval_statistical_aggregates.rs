@@ -47,6 +47,11 @@ fn model() -> DataModel {
                 ],
             },
             ModelTable {
+                name: "Big".into(),
+                columns: vec![column("Value", "Int64")],
+                rows: vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+            },
+            ModelTable {
                 name: "Ordered".into(),
                 columns: vec![column("Group", "String"), column("Value", "Int64")],
                 rows: vec![
@@ -186,6 +191,7 @@ fn median_and_medianx() {
     assert_eq!(eval("MEDIANX(Sparse, Sparse[Value])").expect("MEDIANX blanks"), Scalar::Decimal(1.0));
     assert_eq!(eval("MEDIAN(Single[Value])").expect("MEDIAN single"), Scalar::Decimal(5.0));
     assert_eq!(eval("MEDIANX(Sales, Sales[Amount] / 2)").expect("MEDIANX expression"), Scalar::Decimal(12.5));
+    assert_eq!(eval("MEDIANX(Sales, 1E308)").expect("MEDIANX extreme finite"), Scalar::Decimal(1e308));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -225,6 +231,8 @@ fn percentile_exclusive() {
 #[test]
 fn percentile_errors() {
     assert!(eval("PERCENTILE.INC(Sales[Amount], -0.1)").is_err());
+    assert!(eval("PERCENTILE.INC(Empty[Value], -0.1)").is_err());
+    assert!(eval("PERCENTILEX.EXC(Empty, Empty[Value], 1.1)").is_err());
     assert!(eval("PERCENTILE.INC(Sales[Amount], 1.1)").is_err());
     // 0.1 < 1/(4+1) and 0.9 > 4/(4+1) are outside the exclusive range.
     assert!(eval("PERCENTILE.EXC(Sales[Amount], 0.1)").is_err());
@@ -313,6 +321,8 @@ fn rank_x() {
     assert_integer(eval("RANKX(Sparse, Sparse[Label], \"b\")").expect("RANKX text descending"), 3);
     assert_integer(eval("RANKX(Sparse, Sparse[Label], BLANK(), 1)").expect("RANKX blank as empty text"), 1);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 0, \"Middle\")").is_err());
+    assert_integer(eval("RANKX(Big, Big[Value], 9007199254740992)").expect("RANKX exact integer"), 2);
+    assert_integer(eval("RANK.EQ(9007199254740992, Big[Value])").expect("RANK.EQ exact integer"), 2);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 2)").is_err());
 }
 
@@ -346,6 +356,11 @@ fn sample() {
     assert_eq!(table.columns.len(), 4);
     assert_eq!(table.row_origins, Some(vec![3, 0]), "SAMPLE keeps the selected source-row origins");
 
+    let pairs = eval_table("SAMPLE(4, Ordered, Ordered[Group], 1-0, Ordered[Value], 0)").expect("SAMPLE expression direction");
+    let groups: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.first().cloned()).collect();
+    let values: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.get(1).cloned()).collect();
+    assert_eq!(groups, vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into()), Scalar::String("B".into())]);
+    assert_eq!(values, vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)]);
     let pairs = eval_table("SAMPLE(4, Ordered, Ordered[Group], 1, Ordered[Value], 0)").expect("SAMPLE per-key directions");
     let groups: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.first().cloned()).collect();
     let values: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.get(1).cloned()).collect();
