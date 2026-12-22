@@ -835,7 +835,7 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
         },
         None => err,
     };
-    let (dir, old) = match fetched.unpack_keep_old(&root) {
+    let (dir, old, token) = match fetched.unpack_keep_old(&root) {
         Ok(v) => v,
         Err(e) => return Err(restore(app, e)),
     };
@@ -845,7 +845,7 @@ fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force
             Ok(info)
         }
         Err(e) => {
-            let restored = plugin::install::restore_old(&dir, old.as_deref());
+            let restored = plugin::install::restore_old(&dir, old.as_deref(), &token);
             Err(match restored {
                 // Only reload the managed predecessor after its files were restored.
                 Ok(()) => restore(app, e),

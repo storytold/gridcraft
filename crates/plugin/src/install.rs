@@ -202,7 +202,7 @@ pub fn zip_manifest(zip_bytes: &[u8]) -> Result<Manifest, String> {
 
 /// Unpacks the plugin in a zip into `root/<id>/`, leaving any replaced installation in a backup
 /// folder. The caller restores the backup if loading the new files fails.
-pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option<PathBuf>, String), String> {
     let (mut zip, manifest, prefix) = open_zip(zip_bytes)?;
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let staging = root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
@@ -281,12 +281,19 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("{}: {e}", target.display()));
     }
-    Ok((target, backup.exists().then_some(backup)))
+    let token = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0),
+        manifest.id
+    );
+    std::fs::write(target.join(".install-owner"), &token).map_err(|e| format!("{}: {e}", target.display()))?;
+    Ok((target, backup.exists().then_some(backup), token))
 }
 
 /// Unpacks into `root/<id>/` and discards the replaced installation immediately.
 pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
-    let (dir, old) = unpack_keep_old(zip_bytes, root)?;
+    let (dir, old, token) = unpack_keep_old(zip_bytes, root)?;
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
     }
@@ -296,10 +303,16 @@ pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
 /// Restores a replaced installation after its replacement failed to load. The install lock is
 /// required: without it another installer may be publishing, and rollback must not touch its
 /// files. Errors are returned so the caller can report a failed restore.
-pub fn restore_old(target: &Path, old: Option<&Path>) -> Result<(), String> {
+pub fn restore_old(target: &Path, old: Option<&Path>, token: &str) -> Result<(), String> {
     let id = target.file_name().and_then(|n| n.to_str()).ok_or("the install has no plugin id")?;
     let root = target.parent().ok_or("the install has no root")?;
     let _lock = crate::install_lock(root, id).map_err(|e| format!("{}: {e}", root.display()))?;
+    if target.exists() {
+        let have = std::fs::read_to_string(target.join(".install-owner")).unwrap_or_default();
+        if have != token {
+            return Err("another installation replaced this plugin; refusing to restore the backup".into());
+        }
+    }
     let aside = root.join(format!(".failed-{id}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&aside);
     if target.exists() {
@@ -364,10 +377,10 @@ impl Fetched {
     }
 
     /// [`Fetched::unpack`] with the replaced installation kept until the caller commits it.
-    pub fn unpack_keep_old(&self, root: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
-        let (dir, old) = unpack_keep_old(&self.bytes, root)?;
+    pub fn unpack_keep_old(&self, root: &Path) -> Result<(PathBuf, Option<PathBuf>, String), String> {
+        let (dir, old, token) = unpack_keep_old(&self.bytes, root)?;
         let _ = std::fs::write(dir.join(SOURCE_FILE), serde_json::to_vec_pretty(&self.source).unwrap_or_default());
-        Ok((dir, old))
+        Ok((dir, old, token))
     }
 }
 
@@ -520,10 +533,10 @@ mod tests {
         let target = root.join("t.backup");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("old.txt"), "old").unwrap();
-        let (dir, old) = unpack_keep_old(&zip_manifest_bytes("t.backup"), &root).unwrap();
+        let (dir, old, token) = unpack_keep_old(&zip_manifest_bytes("t.backup"), &root).unwrap();
         assert!(old.is_some(), "the old files stay until the replacement loads");
         assert!(dir.join("plugin.json").exists());
-        restore_old(&dir, old.as_deref()).unwrap();
+        restore_old(&dir, old.as_deref(), &token).unwrap();
         assert_eq!(std::fs::read_to_string(target.join("old.txt")).unwrap(), "old");
         commit_old(old);
         let _ = std::fs::remove_dir_all(&root);

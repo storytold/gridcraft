@@ -162,11 +162,11 @@ pub fn install_fetched(
     fetch: &mut Fetcher<'_>,
 ) -> Result<Json> {
     check_conflicts(id, &fetched.manifest, force)?;
-    let (dir, old) = fetched.unpack_keep_old(root).map_err(|e| bad(id, e))?;
+    let (dir, old, token) = fetched.unpack_keep_old(root).map_err(|e| bad(id, e))?;
     let mut info = match load_from(s, id, &dir) {
         Ok(info) => info,
         Err(e) => {
-            let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+            let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref(), &token);
             return Err(match restored {
                 Ok(()) => e,
                 Err(restore) => bad(id, format!("{e}; restoring the previous install failed: {restore}")),
@@ -221,9 +221,9 @@ pub fn install_requirements(s: &mut Session, plugin: &str, root: &std::path::Pat
                     return Err(format!("{} {} from github.com/{github} isn't in {}", m.name, got.version, range));
                 }
                 check_conflicts(ID, got, force).map_err(|e| e.to_string())?;
-                let (dir, old) = fetched.unpack_keep_old(root)?;
+                let (dir, old, token) = fetched.unpack_keep_old(root)?;
                 if let Err(e) = load_from(s, ID, &dir) {
-                    let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref());
+                    let restored = gridcraft_plugin::install::restore_old(&dir, old.as_deref(), &token);
                     return Err(match restored {
                         Ok(()) => e.to_string(),
                         Err(restore) => format!("{e}; restoring the previous install failed: {restore}"),

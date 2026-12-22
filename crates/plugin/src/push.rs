@@ -143,6 +143,10 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
                 {
                     q.bytes = q.bytes.saturating_sub(old.bytes);
                 }
+                if q.bytes.saturating_add(bytes) > MAX_QUEUED_BYTES {
+                    log::warn!("plugin {plugin}: the push queue's byte budget is full; the close notification was dropped");
+                    return;
+                }
                 q.items.push_back(Queued { pushed: Pushed { plugin: plugin.to_string(), incoming, generation }, bytes });
                 q.bytes = q.bytes.saturating_add(bytes);
             } else {

@@ -1166,6 +1166,18 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
         // replacement — even while that replacement is idle and hasn't started a connection.
         let current = gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation());
         if current != Some(p.generation) {
+            // A close notification from a superseded connection still ends its local room;
+            // dropping it would retain a room the transport already closed.
+            if let Incoming::Message(msg) = &p.incoming
+                && msg.get("method").and_then(Json::as_str) == Some("collab/leave")
+            {
+                let room = msg.get("params").and_then(|q| q.get("room")).and_then(Json::as_str).unwrap_or_default().to_string();
+                let why =
+                    msg.get("params").and_then(|q| q.get("reason")).and_then(Json::as_str).unwrap_or("the transport closed the room").to_string();
+                if !room.is_empty() {
+                    leave_room(s, &room, Some(&why), false);
+                }
+            }
             return false;
         }
     }
