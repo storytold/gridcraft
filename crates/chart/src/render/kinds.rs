@@ -476,11 +476,20 @@ const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 /// chart and keep the anchored text box within the boundary, measuring at the size and weight
 /// the label is actually drawn with and leaving room for its legend-key swatch. The inside-label
 /// fit rule is unchanged, and a label with no position never reaches here.
-fn fit_outside_label(ctx: &Ctx, text: &str, size: f32, bold: bool, legend_key: bool, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+fn fit_outside_label(
+    ctx: &Ctx,
+    text: &str,
+    size: f32,
+    bold: bool,
+    legend_key: bool,
+    family: Option<&str>,
+    (x, y): (f32, f32),
+    area: Bx,
+) -> (String, f32, f32) {
     let room = if x >= area.cx() { area.right() - x } else { x - area.x };
     let key = if legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
-    let text = ctx.fit_weight(text, size, (2.0 * room - 6.0 - 2.0 * key).max(0.0), bold);
-    let half = ctx.tw_weight(&text, size, bold) / 2.0 + 1.0 + key / 2.0;
+    let text = ctx.fit_weight_font(text, size, (2.0 * room - 6.0 - 2.0 * key).max(0.0), bold, family);
+    let half = ctx.tw_weight_font(&text, size, bold, family) / 2.0 + 1.0 + key / 2.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
     let y = if area.h > 2.0 * size { y.clamp(area.y + size, area.bottom() - size) } else { area.cy() };
     (text, x, y)
@@ -601,8 +610,16 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                         let size = style.size.unwrap_or(LABEL_SIZE);
                         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
                         let key = label.as_ref().is_some_and(|l| l.legend_key);
-                        let (text, x, y) =
-                            fit_outside_label(ctx, &t, size, style.bold.unwrap_or(false), key, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
+                        let (text, x, y) = fit_outside_label(
+                            ctx,
+                            &t,
+                            size,
+                            style.bold.unwrap_or(false),
+                            key,
+                            style.name.as_deref(),
+                            (cx + rr * mid.sin(), cy - rr * mid.cos()),
+                            area,
+                        );
                         // The label primitive renders `label.text`, not the measured copy.
                         if let Some(label) = label.as_mut() {
                             label.text = text.clone();
@@ -732,6 +749,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                             size,
                             style.bold.unwrap_or(false),
                             label.legend_key,
+                            style.name.as_deref(),
                             (cx + rr * mid.sin(), cy - rr * mid.cos()),
                             area,
                         );
