@@ -268,10 +268,18 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
         if tableau.basis.get(i).is_none_or(|basic| *basic < tableau.decision_cols + tableau.slack_cols) {
             continue;
         }
-        let pivot_col = tableau
-            .rows
-            .get(i)
-            .and_then(|row| (0..tableau.decision_cols + tableau.slack_cols).find(|&column| row.get(column).is_some_and(|value| value.abs() > EPS)));
+        // The largest coefficient keeps a leftover artificial value from being amplified into a
+        // far-off point, as a pivot on a tiny coefficient would.
+        let pivot_col = tableau.rows.get(i).and_then(|row| {
+            let mut best: Option<(usize, f64)> = None;
+            for column in 0..tableau.decision_cols + tableau.slack_cols {
+                let size = row.get(column).map_or(0.0, |value| value.abs());
+                if size > EPS && best.is_none_or(|(_, b)| size > b) {
+                    best = Some((column, size));
+                }
+            }
+            best.map(|(column, _)| column)
+        });
         if let Some(column) = pivot_col {
             pivot(&mut tableau.rows, &mut objective, i, column);
             if let Some(basic) = tableau.basis.get_mut(i) {

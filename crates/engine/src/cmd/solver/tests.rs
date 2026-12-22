@@ -2100,9 +2100,10 @@ fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
 
 #[test]
 fn simplex_cleanup_point_checked_before_unbounded_exit() {
-    // Same amplified cleanup point, with an unconstrained variable z whose cost makes Phase II
-    // report a ray: the ray starts from an infeasible point, so the model is infeasible.
-    let small = || (vec![1e-7, 0.0], super::lp::Sense::Ge, 1.5e-7);
+    // Equality rows leave the cleanup only a tiny coefficient to pivot on, which moves x to 1.5,
+    // past x <= 1. With an unconstrained variable z whose cost makes Phase II report a ray, the
+    // ray starts from that infeasible point, so the model is infeasible.
+    let small = || (vec![1e-7, 0.0], super::lp::Sense::Eq, 1.5e-7);
     let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
     let mut budget = 1_000_000;
     let inf = f64::INFINITY;
@@ -2113,5 +2114,16 @@ fn simplex_cleanup_point_checked_before_unbounded_exit() {
     let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0)];
     let mut budget = 1_000_000;
     let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[0.0, 0.0], &[inf, inf], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}
+
+#[test]
+fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
+    // x <= 1 and 1e-7 x + 1e-10 z >= 1.5e-7 are feasible (x = 1, z = 1000) though z never enters
+    // Phase I. The cleanup must not pivot a leftover residual of 5e-8 into x = 1.5.
+    let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Ge, 1.5e-7)];
+    let mut budget = 1_000_000;
+    let inf = f64::INFINITY;
+    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[0.0; 3], &[inf; 3], &mut budget);
     assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
 }
