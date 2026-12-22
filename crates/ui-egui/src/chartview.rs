@@ -263,7 +263,7 @@ fn element_bounds(
                     _ => group,
                 });
             let text_group = text_group.union(panel);
-            prims.iter().fold(text_group, |group, primitive| {
+            prims.iter().enumerate().filter(|(i, _)| drawing.is_legend(*i)).map(|(_, primitive)| primitive).fold(text_group, |group, primitive| {
                 let swatch = match primitive {
                     Prim::Rect { x, y, w, h, .. } if *w <= 24.0 && *h <= 24.0 => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
                     Prim::Circle { cx, cy, r, .. } if *r <= 12.0 => Some(Rect::from_center_size(pos2(*cx, *cy), vec2(*r * 2.0, *r * 2.0))),

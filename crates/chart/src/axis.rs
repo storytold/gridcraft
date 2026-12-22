@@ -44,7 +44,9 @@ impl Scale {
         // the interval count at `u64::MAX` and leave the upper range without ticks.
         let intervals = (span / self.step + 1e-9).floor().max(0.0);
         if !intervals.is_finite() {
-            return vec![self.min];
+            // A finite span with a tiny step can overflow the interval count; sample the range
+            // directly instead of dropping every interior tick.
+            return (0..=50).map(|i| self.min + span * i as f64 / 50.0).collect();
         }
         let stride = (intervals / 50.0).ceil().max(1.0);
         // At most 50 intervals: rounding can otherwise produce a 51st tick that clamps onto max.
