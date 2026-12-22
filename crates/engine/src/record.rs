@@ -23,7 +23,7 @@ pub const RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// recording that replayed Stop Action would stop the run it is a step of, and the debugger runs
 /// on its own, never as a step of a script or macro.
 // Runtime launches and consent cannot be replayed by stored macros or scripts.
-pub const NOT_RECORDED: [&str; 17] = [
+pub const NOT_RECORDED: [&str; 18] = [
     "automate.stopAction",
     "macro.debug",
     "vba.enable",
@@ -38,6 +38,7 @@ pub const NOT_RECORDED: [&str; 17] = [
     "vba.cancel",
     "vba.run",
     "vba.saveModule",
+    "vba.deleteModule",
     "vba.importForm",
     "vba.formEvent",
     "vba.hideForm",

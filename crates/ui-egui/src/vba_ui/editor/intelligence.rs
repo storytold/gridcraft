@@ -582,6 +582,12 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
         "border" => &[("Color", "Variant"), ("ColorIndex", "Variant"), ("LineStyle", "Variant"), ("Weight", "Variant"), ("Parent", "Range")],
         "areas" => &[("Item", "Range"), ("Count", "Long")],
         "worksheetfunction" => &[
+            ("Sum", "Double"),
+            ("Max", "Double"),
+            ("Min", "Double"),
+            ("Average", "Double"),
+            ("Count", "Double"),
+            ("CountA", "Double"),
             ("VLookup", "Variant"),
             ("HLookup", "Variant"),
             ("Match", "Variant"),
@@ -723,6 +729,7 @@ pub(super) fn candidates(modules: &[Module], name: &str, source: &str, caret: us
             "ActiveWorkbook",
             "Workbooks",
             "Application",
+            "WorksheetFunction",
             "Debug",
             "Err",
             "xlWBATWorksheet",
@@ -743,6 +750,14 @@ pub(super) fn candidates(modules: &[Module], name: &str, source: &str, caret: us
             "xlDownThenOver",
             "xlOverThenDown",
             "StrConv",
+            "Weekday",
+            "MonthName",
+            "WeekdayName",
+            "Switch",
+            "Filter",
+            "Partition",
+            "Error",
+            "Error$",
             "vbUpperCase",
             "vbLowerCase",
             "vbProperCase",
@@ -1157,5 +1172,24 @@ fn v57_conditional_format_chains_offer_rule_and_format_members() {
     ] {
         let (_, items) = candidates(&[], "Module1", text, text.chars().count()).unwrap();
         assert!(items.iter().any(|i| i.name == want), "{text} {want}");
+    }
+}
+
+#[test]
+fn v59_easy_intrinsics_and_existing_aggregates_are_suggested() {
+    for (source, expected) in [
+        ("x=Week", vec!["Weekday", "WeekdayName"]),
+        ("x=Mon", vec!["MonthName"]),
+        ("x=Fil", vec!["Filter"]),
+        ("x=Par", vec!["Partition"]),
+        ("x=Swi", vec!["Switch"]),
+        ("x=Err", vec!["Error"]),
+        ("x=WorksheetFunction.Co", vec!["Count", "CountA", "CountIf"]),
+        ("x=WorksheetFunction.Su", vec!["Sum", "SumIf"]),
+    ] {
+        let (_, items) = candidates(&tests::project(), "Module1", source, source.chars().count()).unwrap();
+        for name in expected {
+            assert!(items.iter().any(|item| item.name == name), "{source}: {name}");
+        }
     }
 }

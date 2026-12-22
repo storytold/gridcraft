@@ -951,3 +951,4 @@ mod features_v56;
 mod pivots_v55;
 
 mod advanced_v58;
+mod easy_v59;

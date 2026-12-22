@@ -66,6 +66,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "vba.list", "List VBA Macros", [], None, "{}", has_doc, |s,_|request(s,"macros/list",json!({}))),
         cmd!(query "vba.modules", "VBA Modules", [], None, "{}", has_doc, |s,_|request(s,"macros/modules",json!({}))),
         cmd!("vba.saveModule", "Save VBA Module", [], None, "{name, source, kind?: class|document, sheet?: index|name}", has_doc, save_module),
+        cmd!(
+            "vba.deleteModule",
+            "Delete VBA Module",
+            [],
+            None,
+            "{name}: delete a standard or class module; document modules and UserForms are protected",
+            has_doc,
+            delete_module
+        ),
         cmd!(noundo "vba.start", "Start VBA Macro", [], None, "{name}: cooperative UI execution with modal forms", has_doc, start),
         cmd!(noundo "vba.debug", "Debug VBA Macro", [], None, "{action:start|pause|step|next|out|continue|runTo|setNext|retry|inspect|immediate,name?,breakpoints?:[{module,line,condition?,hitCount?,enabled?}],watches?:[expression],frame?,source?,module?,line?,stopOnEntry?,breakOnError?:none|unhandled|all,previewDepth?:0..4}", has_doc, debug),
         cmd!(query "vba.debugState", "VBA Debug State", [], None, "{}: live paused stack and bounded variable previews", has_doc, |s,_|Ok(vba::debug_state(s))),
@@ -335,6 +344,30 @@ fn save_module(s: &mut Session, p: &Json) -> Result<Json> {
         }
         request(s, "macros/saveModule", json!({"name":name,"source":source,"kind":kind}))
     })
+}
+
+fn delete_module(s: &mut Session, p: &Json) -> Result<Json> {
+    let name =
+        str_param(p, "name").filter(|n| gridcraft_vba_bridge::forms::identifier(n)).ok_or_else(|| bad("vba.deleteModule", "invalid module name"))?;
+    let uid = s.doc()?.uid;
+    if s.vba.busy() || s.vba.forms.iter().any(|((doc, _), form)| *doc == uid && form.visible) {
+        return Err(bad("vba.deleteModule", "Stop VBA execution and close visible forms before deleting modules"));
+    }
+    if crate::cmd::stash::get(&s.doc()?.wb, &format!("vbaform_{}", name.to_ascii_lowercase())).is_some() {
+        return Err(bad("vba.deleteModule", "Deleting UserForm designers is not supported"));
+    }
+    let forms = request(s, "macros/forms", json!({}))?;
+    if ["forms", "unsupported"].iter().any(|key| {
+        forms
+            .get(key)
+            .and_then(Json::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row.get("name").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name))))
+    }) {
+        return Err(bad("vba.deleteModule", "Deleting UserForm designers is not supported"));
+    }
+    let out = s.grouped("Delete VBA module", |s| request(s, "macros/deleteModule", json!({"name":name})))?;
+    reset(s, &json!({}))?;
+    Ok(out)
 }
 
 fn run(s: &mut Session, p: &Json) -> Result<Json> {

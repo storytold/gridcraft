@@ -263,6 +263,7 @@ fn root(ms: &[Module], active: &str, source: &str, caret: usize, name: &str) -> 
     }
     let mut ty = match name.to_ascii_lowercase().as_str() {
         "application" => Type::new("Application"),
+        "worksheetfunction" => Type::new("WorksheetFunction"),
         "thisworkbook" | "activeworkbook" => Type::new("Workbook"),
         "workbooks" => Type::new("Workbooks"),
         "chartobjects" => Type::new("ChartObjects"),

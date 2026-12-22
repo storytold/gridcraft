@@ -113,6 +113,13 @@ pub(super) fn draft_signatures(source: &str) -> Vec<Signature> {
 }
 fn builtin(name: &str) -> Option<Signature> {
     let text = match name.to_ascii_lowercase().as_str() {
+        "weekday" => "Weekday(Date As Variant, Optional FirstDayOfWeek As Long) As Variant",
+        "monthname" => "MonthName(Month As Long, Optional Abbreviate As Boolean) As String",
+        "weekdayname" => "WeekdayName(Weekday As Long, Optional Abbreviate As Boolean, Optional FirstDayOfWeek As Long) As String",
+        "filter" => "Filter(SourceArray As Variant, Match As String, Optional Include As Boolean, Optional Compare As Long) As Variant",
+        "partition" => "Partition(Number As Long, Start As Long, Stop As Long, Interval As Long) As Variant",
+        "error" | "error$" => "Error(Optional ErrorNumber As Long) As String",
+        "switch" => "Switch(ParamArray ExpressionsAndValues() As Variant) As Variant",
         "strconv" => "StrConv(String As Variant, Conversion As Integer, Optional LCID As Long) As Variant",
         "cverr" => "CVErr(Expression As Variant) As Variant",
         "iserror" => "IsError(Expression As Variant) As Boolean",
@@ -644,4 +651,20 @@ fn v57_conditional_format_signatures_bind_named_and_positional_arguments() {
     assert_eq!(parameter(r#"Range("A1").FormatConditions.Add("#).as_deref(), Some("Type"));
     assert_eq!(parameter(r#"Range("A1").FormatConditions.Add Formula1:="#).as_deref(), Some("Formula1"));
     assert_eq!(parameter(r#"Range("A1").FormatConditions(1).ModifyAppliesToRange "#).as_deref(), Some("Range"));
+}
+
+#[test]
+fn v59_intrinsic_signature_help_handles_named_and_variadic_arguments() {
+    for (source, expected) in [
+        ("x=MonthName(Abbreviate:=", "Abbreviate"),
+        ("x=Weekday(d,", "FirstDayOfWeek"),
+        ("x=WeekdayName(1,False,", "FirstDayOfWeek"),
+        ("x=Filter(SourceArray:=a,Match:=", "Match"),
+        ("x=Partition(1,0,99,", "Interval"),
+        ("x=Error(ErrorNumber:=", "ErrorNumber"),
+        ("x=Switch(True,1,False,2,", "ExpressionsAndValues"),
+    ] {
+        let help = help(&[], "Module1", source, source.chars().count()).expect(source);
+        assert_eq!(help.parameter(), Some(expected), "{source}");
+    }
 }

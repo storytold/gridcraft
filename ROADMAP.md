@@ -484,3 +484,11 @@ The behavior described in these scoped notes applies to this branch and supersed
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-05 | trivial | new native saves request mode 0644 before the umask; when an existing file's group can't be kept, the replacement keeps its owner-only temporary mode instead of restoring the old owner and other bits; synthetic regression, no readiness change |
+
+
+## VBA v59 community increment
+
+Implemented the small language additions and CountA/Weekday fixes in the paired
+interpreter. Exposed undoable standard/class module deletion through the command
+registry and MCP, retaining document/form protections. Added original regression
+macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md).

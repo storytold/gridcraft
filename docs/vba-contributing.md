@@ -27,19 +27,19 @@ the repository licenses and the clean-room rules in AGENTS.md where applicable.
 
 ## Current priorities
 
-The implementation includes the supported v58 subset. See
+The implementation includes the supported v58 subset and [the v59 increment](vba-v59.md). See
 [the contract](vba-v58.md) and [the compatibility audit](vba-audit-v58.md) and
 [the subsequent reproducible review](vba-review-v58.md).
 Known follow-up work includes silent aggregation errors and coercions, MsgBox choices,
 InputBox, Application calculation state, broader WorksheetFunction support, VBA UDFs
-in cells and more complete Range operations. The newer review also found Weekday's
-first-day argument, COUNTA text handling and two-dimensional lookup arguments need fixes.
+in cells and more complete Range operations. The v59 increment fixes Weekday first-day handling and COUNTA text counting.
+Two-dimensional lookup arguments still need work.
 
-Community suggestions on the roadmap include a public MCP module deletion command,
-code validation without execution, module import/export and synchronization with an
+The public MCP module deletion command is implemented for standard and ordinary class
+modules. Community suggestions on the roadmap include code validation without execution, module import/export and synchronization with an
 external folder for Git and VS Code, with conflict handling. These are proposed features.
-The current MCP supports creating, reading, updating and running modules through engine
-commands. Desktop and headless behavior need separate validation for interactive APIs.
+The current MCP supports creating, reading, updating, deleting and running modules through
+engine commands, within the documented module and trust restrictions. Desktop and headless behavior need separate validation for interactive APIs.
 
 ## Preparing upstream contributions
 
