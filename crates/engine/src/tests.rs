@@ -3750,8 +3750,8 @@ fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
 #[test]
 #[allow(clippy::disallowed_methods)] // native-only test: timing the two insertions
 fn inserting_at_many_separate_rows_takes_about_as_long_as_at_one() {
-    // Every 10th row of a 12,000-row sheet: the cells move once, not once for each of the 1,200 rows.
-    let values: Vec<serde_json::Value> = (0..12_000).map(|r| json!([r, r, r])).collect();
+    // Every 10th row of a 30,000-row sheet: the cells move once, not once for each of the 3,000 rows.
+    let values: Vec<serde_json::Value> = (0..30_000).map(|r| json!([r, r, r])).collect();
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
     let mut insert = |rows: String| {
@@ -3760,9 +3760,9 @@ fn inserting_at_many_separate_rows_takes_about_as_long_as_at_one() {
         t.elapsed()
     };
     let one = insert("2:2".into());
-    let many = insert((0..1_200).map(|i| format!("{0}:{0}", i * 10 + 3)).collect::<Vec<_>>().join(","));
-    assert_eq!(v(&s, "A13201"), Value::Number(11_999.0));
-    assert!(many < one * 20 + std::time::Duration::from_millis(500), "1,200 rows took {many:?}, one took {one:?}");
+    let many = insert((0..3_000).map(|i| format!("{0}:{0}", i * 10 + 3)).collect::<Vec<_>>().join(","));
+    assert_eq!(v(&s, "A33001"), Value::Number(29_999.0));
+    assert!(many < one * 20 + std::time::Duration::from_millis(500), "3,000 rows took {many:?}, one took {one:?}");
 }
 
 #[test]
