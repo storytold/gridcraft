@@ -75,6 +75,9 @@ real_name = "Ufuk Efe"
 display_name = "Ufuk Efe"
 sync_github_name = true
 
+[people.ashokram-si]
+real_name = "Ashok Ram"
+
 [people.pourie-he]
 sync_github_name = true
 
