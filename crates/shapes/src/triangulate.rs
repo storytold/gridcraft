@@ -274,7 +274,7 @@ fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, us
         if strict {
             // A region outline walks a hole's hinge vertex twice, at one and the same point. Only
             // a vertex strictly inside the ear can block it, so the coincident pair still clips.
-            cross(pa, pb, p) > eps && cross(pb, pc, p) > eps && cross(pc, pa, p) > eps
+            cross(pa, pb, p) > local_eps && cross(pb, pc, p) > local_eps && cross(pc, pa, p) > local_eps
         } else {
             point_in_triangle(p, pa, pb, pc, eps)
         }

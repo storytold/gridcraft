@@ -94,7 +94,7 @@ const RIBBON: [[f32; 2]; 14] = [
 fn left_right_ribbon(w: f32, h: f32) -> Vec<Path> {
     let ss = w.min(h);
     let (hc, vc, r, b) = (w / 2.0, h / 2.0, w, h);
-    let wd32 = w * 3.0 / 32.0;
+    let wd32 = w / 32.0;
     let (a1, a2, a3) = (50000.0f32, 50000.0f32, 16667.0f32);
     let w1 = hc - wd32;
     let a2 = a2.min(100000.0 * w1 / ss.max(f32::EPSILON));
@@ -245,7 +245,7 @@ fn ellipse_ribbon(w: f32, h: f32, flip_y: bool) -> Vec<Path> {
     let q5 = f1 * (x2 - q3);
     let y3 = q5 + dy3;
     let q6 = dy1 + dy3 - y3;
-    let cy3 = q6 - dy1 + dy3;
+    let cy3 = q6 + dy1 + dy3;
     let rh = b - h * a1;
     let y2 = (dy1 * 14.0 / 16.0 + rh) / 2.0;
     let y5 = q5 + rh;

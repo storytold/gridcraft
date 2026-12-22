@@ -407,15 +407,29 @@ fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, h
         })
         .collect();
 
+    // A band whose offset exceeds the curve's local radius folds across itself. Cap the half
+    // thickness by the tightest curvature radius on the sampled centreline.
+    let mut thickness = half_thickness;
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let (u, v) = (1.0 - t, t);
+        let d1 = [2.0 * u * (p1[0] - p0[0]) + 2.0 * v * (p2[0] - p1[0]), 2.0 * u * (p1[1] - p0[1]) + 2.0 * v * (p2[1] - p1[1])];
+        let d2 = [2.0 * (p2[0] - 2.0 * p1[0] + p0[0]), 2.0 * (p2[1] - 2.0 * p1[1] + p0[1])];
+        let speed = (d1[0] * d1[0] + d1[1] * d1[1]).sqrt();
+        let bend = (d1[0] * d2[1] - d1[1] * d2[0]).abs();
+        if speed > f32::EPSILON && bend > f32::EPSILON {
+            thickness = thickness.min(speed * speed * speed / bend * 0.8);
+        }
+    }
     let mut points = Vec::with_capacity(2 * (SEGMENTS + 1) + 3);
     for (point, normal) in centre.iter().zip(&normals) {
-        points.push([point[0] + normal[0] * half_thickness, point[1] + normal[1] * half_thickness]);
+        points.push([point[0] + normal[0] * thickness, point[1] + normal[1] * thickness]);
     }
     points.push([end[0] + end_normal[0] * head_half, end[1] + end_normal[1] * head_half]);
     points.push([end[0] + tangent[0] * head_len, end[1] + tangent[1] * head_len]);
     points.push([end[0] - end_normal[0] * head_half, end[1] - end_normal[1] * head_half]);
     for (point, normal) in centre.iter().zip(&normals).rev() {
-        points.push([point[0] - normal[0] * half_thickness, point[1] - normal[1] * half_thickness]);
+        points.push([point[0] - normal[0] * thickness, point[1] - normal[1] * thickness]);
     }
     polygon(points)
 }

@@ -193,7 +193,9 @@ fn union_outline(polys: &[Vec<[f32; 2]>]) -> Vec<[f32; 2]> {
             boundary.push((p0, p1));
         }
     }
-    let key = |p: [f32; 2]| ((p[0] * 10_000.0).round() as i64, (p[1] * 10_000.0).round() as i64);
+    // Intersections are computed independently on each contour, so round coarsely enough to join
+    // the same crossing despite float32 differences at large sizes.
+    let key = |p: [f32; 2]| ((p[0] * 1_000.0).round() as i64, (p[1] * 1_000.0).round() as i64);
     let mut outgoing: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
     for (i, (a, _)) in boundary.iter().enumerate() {
         outgoing.entry(key(*a)).or_default().push(i);
@@ -353,6 +355,13 @@ mod tests {
         assert_eq!(paths[0].points.len(), 32);
         assert_eq!(paths[1].points.len(), 32);
         assert_eq!(paths[2].points.len(), 4);
+    }
+
+    #[test]
+    fn large_not_equal_keeps_one_joined_outline() {
+        let paths = geometry(ShapePreset::MathNotEqual, 1024.0, 768.0);
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].points.len() > 8);
     }
 
     #[test]

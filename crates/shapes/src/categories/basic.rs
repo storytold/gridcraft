@@ -170,7 +170,7 @@ fn moon(w: f32, h: f32) -> Vec<Path> {
     // Native moon: a half-ellipse centred on the right edge and a shallower inner arc, with
     // tips at (w, 0) and (w, h).
     let mut points = arc_points(w, h / 2.0, w, h / 2.0, -FRAC_PI_2, -PI, 16);
-    let inner = arc_points(w, h / 2.0, w * 0.55, h / 2.0, FRAC_PI_2, PI, 16);
+    let inner = arc_points(w, h / 2.0, w * 0.55, h / 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 16);
     points.extend_from_slice(&inner[1..]);
     let last = points.len() - 1;
     if points[last] == points[0] {
@@ -235,7 +235,7 @@ fn plaque(w: f32, h: f32) -> Vec<Path> {
     let mut points = vec![[0.0, r]];
     points.extend_from_slice(&arc_points(0.0, 0.0, r, r, FRAC_PI_2, 0.0, 8)[1..]);
     points.push([w - r, 0.0]);
-    points.extend_from_slice(&arc_points(w, 0.0, r, r, PI, 1.5 * PI, 8)[1..]);
+    points.extend_from_slice(&arc_points(w, 0.0, r, r, PI, 0.5 * PI, 8)[1..]);
     points.push([w, h - r]);
     points.extend_from_slice(&arc_points(w, h, r, r, 1.5 * PI, PI, 8)[1..]);
     points.push([r, h]);
