@@ -698,11 +698,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.preserved = preserved;
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
-    for (i, found) in groups {
-        if let Some(sheet) = wb.sheet_mut(i) {
-            kept.groups(&mut cx, sheet, found);
-        }
-    }
+    kept.groups(&mut cx, &mut wb, groups);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));

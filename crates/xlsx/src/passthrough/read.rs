@@ -495,27 +495,30 @@ impl KeptReader {
         }
     }
 
-    /// Keeps the groups of the sheet's drawing, each whole or not at all, and says which. Called
+    /// Keeps the groups of each sheet's drawing, each whole or not at all, and says which. Called
     /// after everything else: a save can do without them, but not without the Data Model.
-    pub fn groups(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet, groups: DrawingGroups) {
-        let DrawingGroups { part, decls, found } = groups;
-        let rels = raw_rels(cx, &part).unwrap_or_default();
-        let mut by_id: HashMap<&str, &PreservedRel> = HashMap::new();
-        for r in &rels {
-            by_id.entry(r.id.as_str()).or_insert(r);
-        }
-        let (mut d, mut seen) = (Preserved::default(), HashSet::new());
-        for (n, xml) in found {
-            if self.on && xml.is_some_and(|x| self.group(cx, &mut d, &x, &decls, &by_id, &mut seen).is_ok()) {
-                cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
-            } else {
-                cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
+    pub fn groups(&mut self, cx: &mut Ctx<'_>, wb: &mut Workbook, drawings: Vec<(usize, DrawingGroups)>) {
+        for (sheet, DrawingGroups { part, decls, found }) in drawings {
+            let rels = raw_rels(cx, &part).unwrap_or_default();
+            let mut by_id: HashMap<&str, &PreservedRel> = HashMap::new();
+            for r in &rels {
+                by_id.entry(r.id.as_str()).or_insert(r);
             }
-        }
-        if !d.is_empty() {
-            let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
-            p.drawing = Some(Box::new(d));
-            sheet.preserved = Some(Arc::new(p));
+            let (mut d, mut seen) = (Preserved::default(), HashSet::new());
+            for (n, xml) in found {
+                if self.on && xml.is_some_and(|x| self.group(cx, &mut d, &x, &decls, &by_id, &mut seen).is_ok()) {
+                    cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
+                } else {
+                    cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
+                }
+            }
+            if !d.is_empty()
+                && let Some(sheet) = wb.sheet_mut(sheet)
+            {
+                let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+                p.drawing = Some(Box::new(d));
+                sheet.preserved = Some(Arc::new(p));
+            }
         }
     }
 
