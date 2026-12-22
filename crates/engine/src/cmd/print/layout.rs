@@ -256,15 +256,20 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // measured in the renderer's page points and converted to sheet pixels.
             let size_page = size * k as f32;
             let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k } else { 0.0 };
-            let outline_half = fm.text_outline.map_or(0.0, |(_, w)| f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k);
+            let outline = fm.text_outline.or_else(|| {
+                (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
+            });
+            let outline_half = outline.map_or(0.0, |(_, w)| f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k);
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
             let pad = 2.0;
+            // The renderer mirrors the anchor first and then aligns inside it.
+            let bx = if sh.right_to_left { 2.0 * cx - (x + w) } else { x };
             let left = match align {
-                gridcraft_model::ShapeTextAlign::Left => x + pad,
-                gridcraft_model::ShapeTextAlign::Center => x + (w - f64::from(widest)) / 2.0,
-                gridcraft_model::ShapeTextAlign::Right => x + w - pad - f64::from(widest),
+                gridcraft_model::ShapeTextAlign::Left => bx + pad,
+                gridcraft_model::ShapeTextAlign::Center => bx + (w - f64::from(widest)) / 2.0,
+                gridcraft_model::ShapeTextAlign::Right => bx + w - pad - f64::from(widest),
             };
             let top = match anchor {
                 gridcraft_model::ShapeTextAnchor::Top => y + pad,
@@ -273,13 +278,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             };
             let (left, top) = (left - outline_half, top - outline_half);
             let (widest, height) = (f64::from(widest) + outline_half * 2.0 + shadow, f64::from(height) + outline_half * 2.0 + shadow);
-            let mut corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]].to_vec();
-            if sh.right_to_left {
-                // The renderer paints only the mirrored box, not both.
-                for [px, _] in &mut corners {
-                    *px = 2.0 * cx - *px;
-                }
-            }
+            let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
             for [px, py] in corners {
                 let [qx, qy] = match rot {
                     Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),

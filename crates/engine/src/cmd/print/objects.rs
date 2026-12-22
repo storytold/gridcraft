@@ -205,24 +205,6 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.restore();
     // Charts paint first: their labels are required output, and decorative 3-D copies must not
     // spend the stream budget a chart label needs.
-    pg.save();
-    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
-    for (chi, ch) in sh.charts.iter().enumerate() {
-        let r = anchor_rect(sh, &ch.anchor);
-        if !visible(r, false) {
-            continue;
-        }
-        let (x, y, _, _) = place(r);
-        // As for pictures, each page gets its own copy of the drawing commands.
-        let prims = pics.chart((si, chi), || {
-            let data = gridcraft_chart::resolve(wb, si, ch);
-            gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
-        });
-        if let Some(prims) = prims {
-            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
-        }
-    }
-    pg.restore();
 
     // Only a projected 3-D card may leave the print block; ordinary floating shapes stay inside
     // the body so they cannot paint over repeated title rows or the top margin.
@@ -241,6 +223,27 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 required_text_room(shp, place(r).2, b.scale, b.k)
             })
             .sum::<usize>();
+    // Charts paint after shapes, but their labels are required output: reserve their text
+    // before any decorative depth copies can spend the shared stream budget.
+    for (chi, ch) in sh.charts.iter().enumerate() {
+        let r = anchor_rect(sh, &ch.anchor);
+        if !visible(r, false) {
+            continue;
+        }
+        let prims = pics.chart((si, chi), || {
+            let data = gridcraft_chart::resolve(wb, si, ch);
+            gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
+        });
+        if let Some(prims) = prims {
+            reserve += prims
+                .iter()
+                .filter_map(|p| match p {
+                    gridcraft_chart::Prim::Text { text, .. } => Some(text_room(text)),
+                    _ => None,
+                })
+                .sum::<usize>();
+        }
+    }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         // A camera rotation moves the painted card away from the anchor: cull by the painted
@@ -286,6 +289,24 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         draw_shape(pg, wb, shp, b, (x, y, w, h), &mut reserve);
         pg.restore();
     }
+    pg.save();
+    pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
+    for (chi, ch) in sh.charts.iter().enumerate() {
+        let r = anchor_rect(sh, &ch.anchor);
+        if !visible(r, false) {
+            continue;
+        }
+        let (x, y, _, _) = place(r);
+        // As for pictures, each page gets its own copy of the drawing commands.
+        let prims = pics.chart((si, chi), || {
+            let data = gridcraft_chart::resolve(wb, si, ch);
+            gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
+        });
+        if let Some(prims) = prims {
+            draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+        }
+    }
+    pg.restore();
 }
 
 fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, block: RangeRef) {
@@ -658,8 +679,8 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let widest_page = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let widest = widest_page / k;
         let height = wrapped.len() as f32 * size * 1.2 / k;
-        let size_page = size * k;
-        let shadow = if fm.text_shadow.is_some() { (size_page * 0.06).max(0.5) / k } else { 0.0 };
+        // `size` is already in page points here.
+        let shadow = if fm.text_shadow.is_some() { (size * 0.06).max(0.5) / k } else { 0.0 };
         let outline = fm
             .text_outline
             .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
