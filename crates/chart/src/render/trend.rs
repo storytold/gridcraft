@@ -44,6 +44,11 @@ type ClippedSegment = ((f64, f64), (f64, f64), bool, bool);
 /// Liang–Barsky: the part of segment `a`–`b` inside the unit square, with whether the start and
 /// end were cut.
 fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
+    // Finite endpoints can still overflow their difference; clamp far outside the unit square
+    // before subtracting so the clip parameters stay finite and the crossing is preserved.
+    let clamp = 1e150;
+    let a = (a.0.clamp(-clamp, clamp), a.1.clamp(-clamp, clamp));
+    let b = (b.0.clamp(-clamp, clamp), b.1.clamp(-clamp, clamp));
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     let (mut e0, mut e1): (Option<usize>, Option<usize>) = (None, None);

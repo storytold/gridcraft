@@ -2818,7 +2818,7 @@ fn sanitize_effects(effects: &mut ChartEffects) {
         reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
         reflection.size_x = length(reflection.size_x);
         reflection.size_y = length(reflection.size_y);
-        (reflection != ChartReflection::default()).then_some(reflection)
+        Some(reflection)
     });
 }
 
