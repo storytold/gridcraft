@@ -3716,17 +3716,17 @@ fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
     s.execute("cell.set", json!({"cell": "A9", "input": "=SUM(A2:A4)"})).unwrap();
     s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40})).unwrap();
     s.execute("selection.set", json!({"range": "2:2,4:5"})).unwrap();
-    let steps = s.doc().unwrap().undo.len();
+    let before = s.doc().unwrap().wb.clone();
     s.execute("home.insertRows", json!({})).unwrap();
     let shown = |s: &Session, cells: &[&str]| cells.iter().map(|c| v(s, c).display()).collect::<Vec<_>>().join(",");
     assert_eq!(shown(&s, &["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]), "11,,21,31,,,41,51");
     assert_eq!(formula_at(&s, "A12").as_deref(), Some("SUM(A3:A7)"));
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!([1, 3, 4, 5, 6].map(|r| sh.row_height(r) == 40.0), [false, true, true, true, false], "the new rows take the height of the row above");
-    assert_eq!(s.doc().unwrap().undo.len(), steps + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.doc().unwrap().wb, *before, "one undo step takes all of them back");
 
     // Columns, named in the call.
-    s.execute("edit.undo", json!({})).unwrap();
     s.execute("home.insertColumns", json!({"cols": "B:B,D:D"})).unwrap();
     assert_eq!(shown(&s, &["A1", "B1", "C1", "D1", "E1", "F1", "G1"]), "11,,12,13,,14,15");
 
