@@ -1,6 +1,7 @@
 //! A PivotTable goes along with its report when the report's cells move (#5857).
 
 use gridcraft_formula::adjust::Edit;
+use gridcraft_model::{PivotDataCell, PivotLookup};
 
 use super::create::next_pivot_name;
 use super::{CellRef, Chart, PivotTable, RangeRef, Sheet, Workbook, pv};
@@ -10,21 +11,42 @@ fn report(pt: &PivotTable) -> RangeRef {
     pt.last_range.unwrap_or(RangeRef::cell(pt.anchor))
 }
 
-/// Puts a PivotTable where its report went, which starts in `at` now.
-fn place(pt: &mut PivotTable, at: CellRef) {
-    let from = report(pt).start;
-    let shift = |c: CellRef| c.offset_clamped(i64::from(at.row) - i64::from(from.row), i64::from(at.col) - i64::from(from.col));
-    pt.anchor = shift(pt.anchor);
-    pt.last_range = pt.last_range.map(|r| RangeRef::new(shift(r.start), shift(r.end)));
-}
-
-/// Takes along the PivotTables of a sheet whose reports `e` moves on it.
+/// Takes along the PivotTables of a sheet whose reports `e` moves on it. One that loses its whole
+/// report has no last area until the next refresh.
 pub(crate) fn shift_reports(sh: &mut Sheet, e: &Edit) {
+    let map = |r: RangeRef| crate::cmd::sheet::map_range(r, e);
     for pt in &mut sh.pivots {
-        if let Some(to) = crate::cmd::sheet::map_range(report(pt), e) {
-            place(pt, to.start);
+        let from = report(pt);
+        let to = map(from);
+        pt.last_range = pt.last_range.and(to);
+        let Some(to) = to else { continue };
+        let (rows, cols) = (i64::from(to.start.row) - i64::from(from.start.row), i64::from(to.start.col) - i64::from(from.start.col));
+        pt.anchor = pt.anchor.offset_clamped(rows, cols);
+        if (from.width(), from.height()) != (to.width(), to.height()) {
+            move_value_cells(pt, from, |c| map(RangeRef::cell(c)).map(|r| r.start));
         }
     }
+}
+
+/// GETPIVOTDATA's value cells are stored as offsets from the report's top-left cell, so lines or
+/// cells inserted or deleted inside the report move them as well, from where they were in `old`.
+/// The moved cells go into a new index (the shared one stays with the undo snapshots); a deleted
+/// value cell drops out, so it is #REF! rather than read from whatever took its place.
+pub(crate) fn move_value_cells(pt: &mut PivotTable, old: RangeRef, map: impl Fn(CellRef) -> Option<CellRef>) {
+    let index = pt.data_index.clone();
+    let (Some(new), Some(cells)) = (pt.last_range, index.cells()) else { return };
+    let moved: Vec<PivotDataCell> = cells
+        .iter()
+        .filter_map(|c| {
+            let to = map(CellRef::new(old.start.row.checked_add(c.row)?, old.start.col.checked_add(c.col)?))?;
+            Some(PivotDataCell { row: to.row.checked_sub(new.start.row)?, col: to.col.checked_sub(new.start.col)?, ..c.clone() })
+        })
+        .collect();
+    let lookup = PivotLookup::default();
+    if !moved.is_empty() {
+        lookup.set_cells(moved);
+    }
+    pt.data_index = lookup;
 }
 
 /// Takes along the PivotTables whose whole reports are in `block` of the sheet `from`, now on the
@@ -57,8 +79,9 @@ pub(crate) fn move_reports_to_sheet(wb: &mut Workbook, (from, to): (usize, usize
                 }
             }
         }
-        let start = report(&pt).start;
-        place(&mut pt, CellRef::new(at.row + (start.row - block.start.row), at.col + (start.col - block.start.col)));
+        let moved = |c: CellRef| CellRef::new(at.row + (c.row - block.start.row), at.col + (c.col - block.start.col));
+        pt.anchor = moved(pt.anchor);
+        pt.last_range = pt.last_range.map(|r| RangeRef::new(moved(r.start), moved(r.end)));
         if let Some(sh) = wb.sheet_mut(to) {
             sh.pivots.push(pt);
         }

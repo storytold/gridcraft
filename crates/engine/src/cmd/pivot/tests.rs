@@ -2475,6 +2475,30 @@ fn a_moved_report_takes_its_pivot_table_along() {
     assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
 }
 
+/// #5857: cells inserted or deleted in a report change its area and move its values. What comes up
+/// into the place of deleted ones isn't the report's, so a refresh asks before it overwrites that.
+#[test]
+fn a_report_that_loses_or_gets_cells_has_another_area() {
+    for (command, range, report, total, note) in [
+        ("home.deleteCells", "H2:I3", Some("H2:I5"), Value::Number(TOTAL), "H6"),
+        ("home.insertCells", "H5:I6", Some("H3:I9"), Value::Number(TOTAL), "H10"),
+        ("home.deleteCells", "H3:I7", None, Value::Error(CellError::Ref), "H3"),
+    ] {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H3", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        s.execute("cell.set", json!({"cell": "A20", "input": "=GETPIVOTDATA(\"Sales\",$H$7)"})).unwrap();
+        s.execute("cell.set", json!({"cell": "H8", "input": "Note"})).unwrap();
+        let shift = if command == "home.insertCells" { "down" } else { "up" };
+        s.execute(command, json!({"range": range, "shift": shift})).unwrap();
+        assert_eq!((pt(&s).last_range.map(|r| r.a1()).as_deref(), val(&s, "A20")), (report, total), "{command} {range}");
+        assert_eq!(s.execute("pivot.refresh", json!({})).is_err(), shift == "up", "{command} {range}");
+        assert_eq!(text(&s, note), "Note", "{command} {range}");
+        if shift == "down" {
+            assert_eq!((pt(&s).last_range.unwrap().a1(), text(&s, "H9")), ("H3:I7".into(), String::new()));
+        }
+    }
+}
+
 /// #5857: moved to another sheet, a PivotTable keeps its source and its PivotChart, and gives up
 /// a name that is taken there.
 #[test]
