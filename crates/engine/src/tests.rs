@@ -9153,6 +9153,17 @@ fn a_painted_format_unlocks_no_row_or_column_of_a_protected_sheet() {
         let result = s.execute("edit.formatPainter", json!({"apply": to}));
         assert_eq!(result.is_ok(), painted, "{from} over {to}: {result:?}");
     }
+    // Only column B is locked. Row 4 may be painted over row 2 when B2 is unlocked by itself.
+    for unlocked in [true, false] {
+        let mut s = s();
+        for (range, on) in [(all, false), ("B:B", true), ("B2", !unlocked), ("4:4", false)] {
+            s.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+        }
+        s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+        s.execute("selection.set", json!({"range": "4:4"})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        assert_eq!(s.execute("edit.formatPainter", json!({"apply": "2:2"})).is_ok(), unlocked);
+    }
 }
 
 #[test]

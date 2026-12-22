@@ -665,23 +665,32 @@ fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)
 }
 
 /// Whether an edit unlocked an empty cell, whose lock comes from the format of its row or column.
-/// The lines are compared by the lock they had and have, not every cell where two of them cross.
+/// The lines are counted by the lock they had and have, not every cell where two of them cross.
 fn unlocks_empty_cells(old: (&Workbook, &gridcraft_model::Sheet), new: (&Workbook, &gridcraft_model::Sheet)) -> bool {
     type Lines = std::collections::BTreeMap<u32, gridcraft_model::LineInfo>;
     if old.1.rows == new.1.rows && old.1.cols == new.1.cols {
         return false;
     }
-    // Whether the format of line `n` is locked; `None` when it has no format.
-    let lock = |wb: &Workbook, lines: &Lines, n: &u32| Some(wb.styles.get(lines.get(n)?.style?).protection.locked);
-    let locks = |a: &Lines, b: &Lines, all: u32| -> std::collections::HashSet<_> {
-        let unformatted = (b.len() < all as usize).then_some((None, None));
-        a.keys().chain(b.keys()).map(|n| (lock(old.0, a, n), lock(new.0, b, n))).chain(unformatted).collect()
+    // Whether the format of line `n` was and is locked; `None` when it has no format.
+    type Lock = (Option<bool>, Option<bool>);
+    let locked = |wb: &Workbook, lines: &Lines, n: u32| Some(wb.styles.get(lines.get(&n)?.style?).protection.locked);
+    let row = |n: u32| -> Lock { (locked(old.0, &old.1.rows, n), locked(new.0, &new.1.rows, n)) };
+    let col = |n: u32| -> Lock { (locked(old.0, &old.1.cols, n), locked(new.0, &new.1.cols, n)) };
+    let count = |a: &Lines, b: &Lines, all: u32, lock: &dyn Fn(u32) -> Lock| {
+        let lines: std::collections::BTreeSet<u32> = a.keys().chain(b.keys()).copied().collect();
+        let mut counts = std::collections::HashMap::from([((None, None), u64::from(all).saturating_sub(lines.len() as u64))]);
+        lines.into_iter().for_each(|n| *counts.entry(lock(n)).or_default() += 1);
+        counts
     };
-    let rows = locks(&old.1.rows, &new.1.rows, gridcraft_core::MAX_ROWS);
-    let cols = locks(&old.1.cols, &new.1.cols, gridcraft_core::MAX_COLS);
+    let rows = count(&old.1.rows, &new.1.rows, gridcraft_core::MAX_ROWS, &row);
+    let cols = count(&old.1.cols, &new.1.cols, gridcraft_core::MAX_COLS, &col);
     // A row's format outranks its column's, and a cell with neither has the default one.
     let default = [old.0, new.0].map(|wb| wb.styles.get(gridcraft_model::StyleId::DEFAULT).protection.locked);
-    rows.iter().any(|r| cols.iter().any(|c| r.0.or(c.0).unwrap_or(default[0]) && !r.1.or(c.1).unwrap_or(default[1])))
+    let unlocks = |r: Lock, c: Lock| r.0.or(c.0).unwrap_or(default[0]) && !r.1.or(c.1).unwrap_or(default[1]);
+    let unlocked: u64 = rows.iter().flat_map(|(r, n)| cols.iter().filter(|(c, _)| unlocks(*r, **c)).map(move |(_, m)| n * m)).sum();
+    // Cells with a format of their own don't take the lines', and were compared one by one.
+    let cells = &new.1.cells;
+    unlocked > cells.len() as u64 || unlocked > cells.iter().filter(|(c, _)| unlocks(row(c.row), col(c.col))).count() as u64
 }
 
 /// Refuses an action a protected sheet does not allow, by the tick box for it in Review ▸ Protect
