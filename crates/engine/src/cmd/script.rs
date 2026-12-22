@@ -2057,17 +2057,18 @@ mod tests {
 
     #[test]
     fn a_journal_trim_moves_the_recording_start_with_it() {
-        // Record starts at the end of a full journal; the `script.record` command itself then
-        // evicts the oldest half. The start must move with the eviction, or the recording is
-        // empty (the start sits past the end of the journal).
+        // Record starts at the end of a full journal; the next workbook command evicts the
+        // oldest half. The start must move with the eviction, or the recording is empty (the
+        // start sits past the end of the journal). `script.record` itself is not journaled.
         let mut s = session("record-trim");
         while s.journal.len() < crate::JOURNAL_MAX_ENTRIES {
             s.execute("selection.set", json!({"range": "B2"})).unwrap();
         }
         assert_eq!(s.journal.len(), crate::JOURNAL_MAX_ENTRIES);
-        // The `script.record` entry itself is the one that pushes the journal past its cap.
         s.execute("script.record", json!({"on": true})).unwrap();
-        assert!(s.journal.len() < crate::JOURNAL_MAX_ENTRIES, "the record command trimmed the journal");
+        assert_eq!(s.journal.len(), crate::JOURNAL_MAX_ENTRIES, "script.record is not journaled");
+        s.execute("selection.set", json!({"range": "B3"})).unwrap();
+        assert!(s.journal.len() < crate::JOURNAL_MAX_ENTRIES, "the next command trimmed the journal");
         s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
         s.execute("cell.set", json!({"cell": "A2", "input": 2})).unwrap();
         let stopped = s.execute("script.record", json!({"on": false})).unwrap();

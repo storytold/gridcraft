@@ -273,6 +273,8 @@ fn has_main(body: &str) -> bool {
     let mut for_paren: Option<usize> = None;
     let mut for_pending = false;
     let mut for_semis = 0usize;
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
     let mut after_regex = false;
     let mut word_after_equals = false;
     while let Some(c) = chars.next() {
@@ -344,6 +346,13 @@ fn has_main(body: &str) -> bool {
             c => {
                 after_regex = false;
                 compact.push(c);
+                match c {
+                    '{' => brace_depth += 1,
+                    '}' => brace_depth = brace_depth.saturating_sub(1),
+                    '[' => bracket_depth += 1,
+                    ']' => bracket_depth = bracket_depth.saturating_sub(1),
+                    _ => {}
+                }
                 if c == '(' {
                     if word == "for" || for_pending {
                         for_paren = Some(paren_depth);
@@ -354,7 +363,7 @@ fn has_main(body: &str) -> bool {
                         for_semis = 0;
                     }
                     paren_depth += 1;
-                } else if c == ';' && for_paren.is_some() {
+                } else if c == ';' && for_paren.is_some_and(|p| paren_depth == p + 1) && brace_depth == 0 && bracket_depth == 0 {
                     for_semis += 1;
                 } else if c == ')' {
                     if for_paren == Some(paren_depth.saturating_sub(1)) {
@@ -428,13 +437,57 @@ fn skip_literal(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, quote: cha
         } else if quote == '`' && c == '$' && chars.peek() == Some(&'{') {
             chars.next();
             let mut depth = 1usize;
+            let mut prev = '{';
             while depth > 0 {
-                match chars.next() {
-                    Some('{') => depth += 1,
-                    Some('}') => depth -= 1,
-                    Some(q @ ('"' | '\'' | '`')) => skip_literal(chars, q),
-                    Some(_) => {}
-                    None => return,
+                let Some(c) = chars.next() else { return };
+                match c {
+                    '/' if chars.peek() == Some(&'/') => {
+                        for n in chars.by_ref() {
+                            if n == '\n' {
+                                break;
+                            }
+                        }
+                        prev = ';';
+                    }
+                    '/' if chars.peek() == Some(&'*') => {
+                        chars.next();
+                        let mut p = '\0';
+                        for n in chars.by_ref() {
+                            if p == '*' && n == '/' {
+                                break;
+                            }
+                            p = n;
+                        }
+                        prev = ';';
+                    }
+                    '/' if matches!(prev, '{' | '(' | ',' | '=' | ':' | '[') => {
+                        let mut class = false;
+                        while let Some(n) = chars.next() {
+                            match n {
+                                '\\' => {
+                                    chars.next();
+                                }
+                                '[' => class = true,
+                                ']' => class = false,
+                                '/' if !class => break,
+                                _ => {}
+                            }
+                        }
+                        prev = ';';
+                    }
+                    '{' => {
+                        depth += 1;
+                        prev = c;
+                    }
+                    '}' => {
+                        depth -= 1;
+                        prev = c;
+                    }
+                    q @ ('"' | '\'' | '`') => {
+                        skip_literal(chars, q);
+                        prev = ';';
+                    }
+                    _ => prev = c,
                 }
             }
         } else if c == quote {
@@ -577,6 +630,7 @@ mod tests {
         assert!(has_main("const of = 4; for (let i = of / 2; i < 3; i++) {} function main() {}"));
         assert!(has_main("const obj = {const: 1}; obj.const; for (const s of /\"/.exec('x') || []) {} function main() {}"));
         assert!(has_main("const of = 4; for (let i = 0; i < of / 2; i++) {} function main() {}"));
+        assert!(has_main("for (const [x = function() { return 1; }] of []) {} function main() {}"));
     }
 
     #[test]
@@ -589,6 +643,8 @@ mod tests {
     #[test]
     fn template_interpolations_do_not_hide_main() {
         assert!(has_main("const marker = `outer ${`\"`}`; function main() {}"));
+        assert!(has_main("const marker = `outer ${/* { */ 1}`; function main() {}"));
+        assert!(has_main("const marker = `outer ${/\\{/.source}`; function main() {}"));
     }
 
     #[test]
