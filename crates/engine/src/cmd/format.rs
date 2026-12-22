@@ -370,7 +370,7 @@ fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, base: StyleId) -> Re
         ),
         _ => (sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(n, _)| *n).collect(), (r.start.col..=r.end.col).collect()),
     };
-    if rows.len() * cols.len() > 4_000_000 {
+    if rows.len().saturating_mul(cols.len()) > 4_000_000 {
         return Err(bad("format", "selection too large to format cell by cell"));
     }
     let crossings = rows.iter().flat_map(|row| cols.iter().map(move |col| CellRef::new(*row, *col)));
