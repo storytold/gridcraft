@@ -161,13 +161,16 @@ impl ChartCache {
     /// Drops least recently used entries until the caps hold.
     fn evict(&mut self) {
         loop {
-            let count: usize = self.docs.values().map(|d| d.charts.len()).sum();
+            let count: usize = self.docs.values().map(|d| d.charts.len() + d.data.len()).sum();
             if count <= MAX_ENTRIES && self.bytes <= MAX_BYTES {
                 return;
             }
             let oldest = self.docs.iter().flat_map(|(uid, d)| d.charts.iter().map(move |(k, e)| (e.used, *uid, *k))).min();
             let Some((_, uid, key)) = oldest else { return };
             if let Some(e) = self.docs.get_mut(&uid).and_then(|d| d.charts.remove(&key)) {
+                if let Some(doc) = self.docs.get_mut(&uid) {
+                    doc.data.remove(&key);
+                }
                 self.bytes = self.bytes.saturating_sub(e.bytes);
             }
         }

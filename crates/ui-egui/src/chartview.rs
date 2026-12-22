@@ -505,8 +505,15 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 // shares a colour with the gridlines or an axis. The colour match below serves
                 // only lines no series owns (gridlines, axes, unbracketed decorations).
                 if drawing.owner(index).is_none() {
-                    if *color == [0xD9, 0xD9, 0xD9, 0xFF]
-                        || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
+                    let axis_colors = [
+                        chart.format.x_axis.line.color,
+                        chart.format.y_axis.line.color,
+                        chart.format.x_axis.tick_line.color,
+                        chart.format.y_axis.tick_line.color,
+                    ];
+                    if !axis_colors.contains(&Some(*color))
+                        && (*color == [0xD9, 0xD9, 0xD9, 0xFF]
+                            || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color)))
                     {
                         return remember(ChartElement::Gridlines);
                     }
@@ -689,6 +696,12 @@ impl gridcraft_chart::Measure for EguiMeasure<'_> {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
+    }
+
+    fn text_width_font(&self, text: &str, size: f32, bold: bool, family: Option<&str>) -> f32 {
+        let Some(family) = family else { return self.text_width(text, size, bold) };
+        let id = egui::FontId::new(size * self.z, theme::cell_family(family, bold, false));
+        self.painter.layout_no_wrap(text.to_string(), id, Color32::BLACK).size().x / self.z.max(0.01)
     }
 }
 

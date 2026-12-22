@@ -1122,11 +1122,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_else(|| gridcraft_engine::model::Theme::default().colors);
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("chart_theme_colors"), colors));
     chart_type_controls(app, ui, chart);
-    let names = app
-        .session
-        .active()
-        .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.into_iter().map(|s| s.name).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let names = app.session.active().map(|d| gridcraft_chart::series_names(&d.wb, d.wb.active_sheet(), chart)).unwrap_or_default();
     let mut selected = selected_element(ui.ctx(), id);
     let selection_response = ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
         .selected_text(crate::widgets::tr(ui, selected.label()))
@@ -2841,8 +2837,10 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 } else if let Ok(n) = draft.parse::<f64>()
                     && n.is_finite()
                 {
-                    *value = Some(n);
-                    changed = true;
+                    if *value != Some(n) {
+                        *value = Some(n);
+                        changed = true;
+                    }
                 }
             }
             let (default, min, max, step) = if label == "Marker Size (2–72 pt)" {

@@ -479,7 +479,8 @@ fn pending_outside_dismiss(ui: &egui::Ui, key: egui::Id, outside: bool) -> bool 
         ui.ctx().data_mut(|d| d.insert_temp(key, frame));
     }
     let pending = ui.ctx().data(|d| d.get_temp::<u64>(key)).is_some_and(|pressed| pressed < frame);
-    pending && ui.input(|i| i.pointer.any_released())
+    let released = ui.input(|i| i.pointer.any_released());
+    (pending || outside) && released
 }
 
 /// The warning button beside an active cell holding a number stored as text, as in Excel: its
