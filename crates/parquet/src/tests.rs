@@ -226,3 +226,111 @@ fn repeated_dictionary_values_charge_each_cell_to_the_text_budget() {
     assert!(decode(data.clone(), footer, 18).is_ok());
     assert!(decode(data, footer, 17).unwrap_err().to_string().contains("expanded text"));
 }
+
+fn texts(values: &[&str], properties: WriterProperties) -> Vec<u8> {
+    let schema = Arc::new(parse_message_type("message test { OPTIONAL BYTE_ARRAY value (UTF8); }").unwrap());
+    let mut writer = SerializedFileWriter::new(Vec::new(), schema, Arc::new(properties)).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    // A null leads, so the page has levels before its values.
+    let mut levels = vec![1; values.len() + 1];
+    levels[0] = 0;
+    let data: Vec<ByteArray> = values.iter().map(|v| ByteArray::from(*v)).collect();
+    col.typed::<ByteArrayType>().write_batch(&data, Some(&levels), None).unwrap();
+    col.close().unwrap();
+    group.close().unwrap();
+    writer.into_inner().unwrap()
+}
+
+#[test]
+fn delta_text_reads_in_every_codec_and_page_version() {
+    use parquet::{
+        basic::{Compression as C, Encoding},
+        file::properties::WriterVersion,
+    };
+    // Enough values of varying length and shared prefixes for several blocks of deltas.
+    let owned: Vec<String> = (0..700usize).map(|i| format!("row {}{}", i / 7, "é".repeat(i * 37 % 90))).collect();
+    let values: Vec<&str> = owned.iter().map(String::as_str).collect();
+    for version in [WriterVersion::PARQUET_1_0, WriterVersion::PARQUET_2_0] {
+        for encoding in [Encoding::DELTA_LENGTH_BYTE_ARRAY, Encoding::DELTA_BYTE_ARRAY] {
+            for codec in [
+                C::UNCOMPRESSED,
+                C::SNAPPY,
+                C::GZIP(Default::default()),
+                C::BROTLI(Default::default()),
+                C::LZ4,
+                C::LZ4_RAW,
+                C::ZSTD(Default::default()),
+            ] {
+                let properties = WriterProperties::builder()
+                    .set_writer_version(version)
+                    .set_dictionary_enabled(false)
+                    .set_encoding(encoding)
+                    .set_compression(codec)
+                    .build();
+                let wb = read(&texts(&values, properties)).unwrap_or_else(|e| panic!("{version:?} {encoding} {codec:?}: {e}"));
+                let sheet = wb.sheet(0).unwrap();
+                for (row, text) in (2..).zip(&values) {
+                    assert_eq!(sheet.value(CellRef::new(row, 0)), Value::Text((*text).into()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_expands_past_its_declared_size_is_refused_while_decompressing() {
+    use parquet::basic::Compression as C;
+    use std::io::Write as _;
+    let zeros = vec![0u8; 8 << 20];
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(&zeros).unwrap();
+    let mut brotli = brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22);
+    brotli.write_all(&zeros).unwrap();
+    let mut lz4 = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    lz4.write_all(&zeros).unwrap();
+    for (codec, page) in
+        [(C::GZIP(Default::default()), gzip.finish().unwrap()), (C::BROTLI(Default::default()), brotli.into_inner()), (C::LZ4, lz4.finish().unwrap())]
+    {
+        assert!(payload::decompressed_size(codec, &page, zeros.len()).is_ok(), "{codec:?}");
+        assert!(payload::decompressed_size(codec, &page, 1).unwrap_err().to_string().contains("size it declares"), "{codec:?}");
+    }
+}
+
+#[test]
+fn delta_pages_cannot_claim_more_values_or_text_than_they_hold() {
+    use parquet::basic::Encoding;
+    let properties = |encoding| {
+        WriterProperties::builder()
+            .set_dictionary_enabled(false)
+            .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+            .set_encoding(encoding)
+            .build()
+    };
+    // The list of lengths starts with its block size (128), miniblocks (4) and value count.
+    let header = [0x80, 0x01, 4, 100];
+    let bytes = texts(&["ab"; 100], properties(Encoding::DELTA_LENGTH_BYTE_ARRAY));
+    let at = bytes.windows(4).position(|w| w == header).unwrap();
+    // A longer count takes the bytes of the first length after it: about 2^27 values.
+    let mut counts = bytes;
+    counts[at + 3..at + 7].copy_from_slice(&[0xff, 0xff, 0xff, 0x3f]);
+    assert!(read(&counts).unwrap_err().to_string().contains("more values"));
+
+    // One long value that every later one repeats: a small page, expanded past the budget.
+    let long = "x".repeat(1 << 20);
+    let bomb = texts(&vec![long.as_str(); 600], properties(Encoding::DELTA_BYTE_ARRAY));
+    assert!(bomb.len() < 4 << 20);
+    let bytes = Bytes::from(bomb);
+    let reader = SerializedFileReader::new(bytes.clone()).unwrap();
+    let delta = limits::pages(&bytes, reader.metadata(), limits::footer(&bytes).unwrap()).unwrap();
+    assert!(payload::delta_pages(&reader, &delta).unwrap_err().to_string().contains("decoded-data budget"));
+}
+
+#[test]
+fn export_refuses_column_names_its_own_reader_could_not_open() {
+    let mut s = Sheet::new("Wide");
+    for col in 0..20 {
+        s.set_value(CellRef::new(0, col), Value::Text(format!("{col:02}{}", "n".repeat(MAX_TEXT_BYTES - 2)).into()));
+    }
+    assert!(write(&s).unwrap_err().to_string().contains("column names"));
+}

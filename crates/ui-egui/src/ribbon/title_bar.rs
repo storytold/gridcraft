@@ -141,7 +141,12 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                         ("Export as Parquet…", "parquet"),
                     ] {
                         if ui.button(label).clicked() {
-                            app.open_dialog("saveCopy", json!({"format": fmt}));
+                            if fmt == "parquet" {
+                                // Also downloads in the browser, where the copy dialog can't write.
+                                crate::backstage::export_as(app, fmt, json!({}));
+                            } else {
+                                app.open_dialog("saveCopy", json!({"format": fmt}));
+                            }
                         }
                     }
                 });

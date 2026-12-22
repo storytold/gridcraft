@@ -1,11 +1,11 @@
 //! Allocation preflight for the compact-Thrift envelopes. Apache owns all actual Parquet decoding.
-//! Checks lengths before its metadata vectors/page buffers are allocated; no payload values are read here.
+//! Checks lengths before its metadata vectors/page buffers are allocated; `payload` checks the page contents.
 use crate::{Result, invalid};
 use parquet::file::metadata::ParquetMetaData;
 
 pub(crate) const MAX_DECODED: usize = 512 << 20;
 const MAX_PAGE: usize = 64 << 20;
-const MAX_FOOTER: usize = 16 << 20;
+pub(crate) const MAX_FOOTER: usize = 16 << 20;
 #[derive(Clone, Copy)]
 enum Context {
     Footer,
@@ -13,26 +13,37 @@ enum Context {
     Schema,
     Page,
     Counts,
+    CountsV2,
     Other,
 }
-struct Compact<'a> {
+pub(crate) struct Compact<'a> {
     bytes: &'a [u8],
-    pos: usize,
+    pub(crate) pos: usize,
     uncompressed: Option<usize>,
     compressed: Option<usize>,
+    /// Bytes of a version 2 page's levels, which are never compressed.
+    levels: usize,
+    /// A version 2 page whose values are stored as they are.
+    stored: bool,
+    delta: bool,
 }
 impl<'a> Compact<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0, uncompressed: None, compressed: None }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0, uncompressed: None, compressed: None, levels: 0, stored: false, delta: false }
     }
     fn byte(&mut self) -> Result<u8> {
         let b = self.bytes.get(self.pos).copied().ok_or_else(|| invalid("Truncated Parquet metadata"))?;
         self.pos += 1;
         Ok(b)
     }
+    pub(crate) fn slice(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.pos.checked_add(n).ok_or_else(|| invalid("Invalid Parquet metadata length"))?;
+        let taken = self.bytes.get(self.pos..end).ok_or_else(|| invalid("Invalid Parquet metadata length"))?;
+        self.pos = end;
+        Ok(taken)
+    }
     fn take(&mut self, n: usize) -> Result<()> {
-        self.pos = self.pos.checked_add(n).filter(|end| *end <= self.bytes.len()).ok_or_else(|| invalid("Invalid Parquet metadata length"))?;
-        Ok(())
+        self.slice(n).map(|_| ())
     }
     fn varint(&mut self) -> Result<u64> {
         let mut n = 0u64;
@@ -48,11 +59,11 @@ impl<'a> Compact<'a> {
         }
         Err(invalid("Invalid Parquet metadata integer"))
     }
-    fn integer(&mut self) -> Result<i64> {
+    pub(crate) fn integer(&mut self) -> Result<i64> {
         let n = self.varint()?;
         Ok((n >> 1) as i64 ^ -((n & 1) as i64))
     }
-    fn length(&mut self) -> Result<usize> {
+    pub(crate) fn length(&mut self) -> Result<usize> {
         usize::try_from(self.varint()?).map_err(|_| invalid("Parquet length overflow"))
     }
     fn structure(&mut self, depth: u8, context: Context) -> Result<()> {
@@ -95,16 +106,24 @@ impl<'a> Compact<'a> {
                         self.compressed = Some(size);
                     }
                 }
-                if matches!(context, Context::Counts) {
+                if matches!(context, Context::Counts | Context::CountsV2) {
                     if value < 0 || value > MAX_PAGE as i64 {
                         return Err(invalid("Invalid Parquet page count or level length"));
                     }
                     if id == 1 && value > i64::from(gridcraft_core::MAX_ROWS) {
                         return Err(invalid("Invalid Parquet page value count"));
                     }
+                    match (context, id) {
+                        // DELTA_LENGTH_BYTE_ARRAY and DELTA_BYTE_ARRAY.
+                        (Context::Counts, 2) | (Context::CountsV2, 4) => self.delta |= matches!(value, 6 | 7),
+                        (Context::CountsV2, 5 | 6) => self.levels = self.levels.saturating_add(value as usize),
+                        _ => {}
+                    }
                 }
             } else if matches!(context, Context::Page) && kind == 12 && matches!(id, 5 | 7 | 8) {
-                self.structure(depth + 1, Context::Counts)?;
+                self.structure(depth + 1, if id == 8 { Context::CountsV2 } else { Context::Counts })?;
+            } else if matches!(context, Context::CountsV2) && id == 7 && matches!(kind, 1 | 2) {
+                self.stored = kind == 2;
             } else {
                 self.skip(kind, depth + 1)?;
             }
@@ -196,14 +215,17 @@ pub(crate) fn footer(bytes: &[u8]) -> Result<usize> {
     }
     Ok(start)
 }
-pub(crate) fn pages(bytes: &[u8], metadata: &ParquetMetaData, footer_start: usize) -> Result<()> {
+/// Checks every page's declared and real size, and returns the (row group, column) of the chunks
+/// with delta-encoded text, for [`crate::payload::delta_pages`].
+pub(crate) fn pages(bytes: &[u8], metadata: &ParquetMetaData, footer_start: usize) -> Result<Vec<(usize, usize)>> {
+    let mut delta = Vec::new();
     let mut decoded = 0usize;
     let mut pages = 0usize;
-    for group in metadata.row_groups() {
+    for (group_index, group) in metadata.row_groups().iter().enumerate() {
         if group.num_rows() < 0 || group.num_rows() > metadata.file_metadata().num_rows() {
             return Err(invalid("Invalid Parquet row-group row count"));
         }
-        for column in group.columns() {
+        for (column_index, column) in group.columns().iter().enumerate() {
             if column.file_path().is_some() {
                 return Err(invalid("External Parquet column files are not supported"));
             }
@@ -231,15 +253,21 @@ pub(crate) fn pages(bytes: &[u8], metadata: &ParquetMetaData, footer_start: usiz
                     .checked_add(uncompressed)
                     .filter(|n| *n <= MAX_DECODED)
                     .ok_or_else(|| invalid("Parquet data exceeds the 512 MiB decoded-data budget; select a smaller table first"))?;
-                cursor = cursor
-                    .checked_add(header.pos)
-                    .and_then(|n| n.checked_add(size))
-                    .filter(|n| *n <= end)
-                    .ok_or_else(|| invalid("Parquet page lies outside its column"))?;
+                let body = cursor.checked_add(header.pos).ok_or_else(|| invalid("Parquet page lies outside its column"))?;
+                cursor = body.checked_add(size).filter(|n| *n <= end).ok_or_else(|| invalid("Parquet page lies outside its column"))?;
+                // A page whose values are all null has nothing to decompress.
+                if !header.stored && uncompressed > header.levels {
+                    let values = body.checked_add(header.levels).and_then(|from| bytes.get(from..cursor));
+                    let values = values.ok_or_else(|| invalid("Truncated Parquet page levels"))?;
+                    crate::payload::decompressed_size(column.compression(), values, uncompressed - header.levels)?;
+                }
+                if header.delta && delta.last() != Some(&(group_index, column_index)) {
+                    delta.push((group_index, column_index));
+                }
             }
         }
     }
-    Ok(())
+    Ok(delta)
 }
 
 #[cfg(test)]
