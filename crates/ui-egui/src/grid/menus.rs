@@ -459,7 +459,7 @@ pub(super) fn fill_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool) {
 pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
     let Some((at, kind, id)) = app.grid.object_menu else { return };
     let mut close = false;
-    let menu_id = egui::Id::new("object_context_focus");
+    let menu_id = egui::Id::unique("object_context_focus");
     let first_frame = ui.data_mut(|d| d.get_temp::<bool>(menu_id).unwrap_or(true));
     let mut focused_first = false;
     let resp = egui::Area::new(egui::Id::unique("object_context")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
