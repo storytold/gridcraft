@@ -194,71 +194,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, lines) = line_targets(s, p, false)?;
     let measure = s.text_width.clone();
     edit(s, |cx| {
-        let Some(sh) = cx.wb.sheet(si) else { return Ok(Json::Null) };
-        // Keyed by style and boldness: a table's style can make a cell bold (its header row).
-        let mut measured: std::collections::HashMap<(StyleId, bool), std::collections::HashMap<String, f32>> = Default::default();
-        let mut distinct = 0usize;
-        // Selected columns, then one pass over the populated cells (the store is row-oriented, so a
-        // scan per column would revisit every row for each selected column, empty or not).
-        let cols: std::collections::BTreeSet<u32> = lines.iter().flat_map(|&(a, b)| a..=b.min(a + 16383)).collect();
-        let mut maxes: std::collections::BTreeMap<u32, f32> = Default::default();
-        if let Some(u) = sh.used_range() {
-            // One pass per run of adjacent selected columns, so columns between distant selections
-            // (A and XFD) are never visited.
-            let mut runs: Vec<(u32, u32)> = Vec::new();
-            for &c in &cols {
-                match runs.last_mut() {
-                    Some((_, end)) if *end + 1 == c => *end = c,
-                    _ => runs.push((c, c)),
-                }
-            }
-            // Every run is a pass over all the stored rows: many runs (alternating columns) are one
-            // pass over their whole span instead, the unselected columns skipped.
-            if runs.len() > 4
-                && let (Some(&(first, _)), Some(&(_, last))) = (runs.first(), runs.last())
-            {
-                runs = vec![(first, last)];
-            }
-            for (first, last) in runs {
-                let span = RangeRef::new(CellRef::new(u.start.row, first), CellRef::new(u.end.row, last));
-                for (cell, _) in sh.cells.iter_range(span) {
-                    if !cols.contains(&cell.col) {
-                        continue;
-                    }
-                    if sh.merge_at(cell).is_some_and(|m| !m.is_single()) {
-                        continue;
-                    }
-                    let id = sh.style_id(cell);
-                    let st = cx.wb.styles.get(id);
-                    // The font as the grid draws the cell: in a table, the table style's (a bold
-                    // header row), not only the cell's own.
-                    let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(&cx.wb, si, t, cell).font);
-                    let font = table_font.as_ref().unwrap_or(&st.font);
-                    let text = crate::display::cell_text(&cx.wb, sh, cell);
-                    for line in text.lines() {
-                        let w = match &measure {
-                            Some(m) => {
-                                let known = measured.entry((id, font.bold)).or_default();
-                                match known.get(line) {
-                                    Some(w) => *w,
-                                    None => {
-                                        let w = m(line, font, distinct < EXACT_TEXT_WIDTHS);
-                                        known.insert(line.to_owned(), w);
-                                        distinct += 1;
-                                        w
-                                    }
-                                }
-                            }
-                            None => approx_text_width(line, font.size, font.bold),
-                        };
-                        let w = w + 6.0 + st.align.indent as f32 * 9.0 + sh.filter_button_space(cell);
-                        let max = maxes.entry(cell.col).or_insert(0.0);
-                        *max = max.max(w);
-                    }
-                }
-            }
-        }
-        let widths: Vec<(u32, f32)> = maxes.into_iter().filter(|&(_, m)| m > 0.0).map(|(c, m)| (c, m.clamp(8.0, 1785.0))).collect();
+        let widths = autofit_widths(&cx.wb, si, &lines, measure.as_ref());
         let sh = cx.sheet_mut(si)?;
         for (c, w) in widths {
             let e = sh.cols.entry(c).or_default();
@@ -268,6 +204,96 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(Json::Null)
     })
+}
+
+/// The widths used by both explicit AutoFit and automatic expansion on cell entry.
+fn autofit_widths(wb: &gridcraft_model::Workbook, si: usize, lines: &[(u32, u32)], measure: Option<&crate::TextWidth>) -> Vec<(u32, f32)> {
+    let Some(sh) = wb.sheet(si) else { return Vec::new() };
+    // Keyed by style and boldness: a table's style can make a cell bold (its header row).
+    let mut measured: std::collections::HashMap<(StyleId, bool), std::collections::HashMap<String, f32>> = Default::default();
+    let mut distinct = 0usize;
+    // Selected columns, then one pass over the populated cells (the store is row-oriented, so a
+    // scan per column would revisit every row for each selected column, empty or not).
+    let cols: std::collections::BTreeSet<u32> = lines.iter().flat_map(|&(a, b)| a..=b.min(a + 16383)).collect();
+    let mut maxes: std::collections::BTreeMap<u32, f32> = Default::default();
+    if let Some(u) = sh.used_range() {
+        // One pass per run of adjacent selected columns, so columns between distant selections
+        // (A and XFD) are never visited.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for &c in &cols {
+            match runs.last_mut() {
+                Some((_, end)) if *end + 1 == c => *end = c,
+                _ => runs.push((c, c)),
+            }
+        }
+        // Every run is a pass over all the stored rows: many runs (alternating columns) are one
+        // pass over their whole span instead, the unselected columns skipped.
+        if runs.len() > 4
+            && let (Some(&(first, _)), Some(&(_, last))) = (runs.first(), runs.last())
+        {
+            runs = vec![(first, last)];
+        }
+        for (first, last) in runs {
+            let span = RangeRef::new(CellRef::new(u.start.row, first), CellRef::new(u.end.row, last));
+            for (cell, _) in sh.cells.iter_range(span) {
+                if !cols.contains(&cell.col) {
+                    continue;
+                }
+                if sh.merge_at(cell).is_some_and(|m| !m.is_single()) {
+                    continue;
+                }
+                let id = sh.style_id(cell);
+                let st = wb.styles.get(id);
+                // The font as the grid draws the cell: in a table, the table style's (a bold
+                // header row), not only the cell's own.
+                let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(wb, si, t, cell).font);
+                let font = table_font.as_ref().unwrap_or(&st.font);
+                let text = crate::display::cell_text(wb, sh, cell);
+                for line in text.lines() {
+                    let w = match measure {
+                        Some(m) => {
+                            let known = measured.entry((id, font.bold)).or_default();
+                            match known.get(line) {
+                                Some(w) => *w,
+                                None => {
+                                    let w = m(line, font, distinct < EXACT_TEXT_WIDTHS);
+                                    known.insert(line.to_owned(), w);
+                                    distinct += 1;
+                                    w
+                                }
+                            }
+                        }
+                        None => approx_text_width(line, font.size, font.bold),
+                    };
+                    let w = w + 6.0 + st.align.indent as f32 * 9.0 + sh.filter_button_space(cell);
+                    let max = maxes.entry(cell.col).or_insert(0.0);
+                    *max = max.max(w);
+                }
+            }
+        }
+    }
+    maxes.into_iter().filter(|&(_, m)| m > 0.0).map(|(c, m)| (c, m.clamp(8.0, 1785.0))).collect()
+}
+
+/// Expands the edited column after recalculation, as part of the cell's undoable command.
+pub(crate) fn grow_column_to_fit(wb: &mut gridcraft_model::Workbook, si: usize, col: u32, measure: Option<&crate::TextWidth>) -> bool {
+    let Some(sh) = wb.sheet(si) else { return false };
+    if sh.is_col_hidden(col) || sh.protection.as_ref().is_some_and(|p| !p.format_columns) {
+        return false;
+    }
+    let current = sh.col_width(col);
+    let widths = autofit_widths(wb, si, &[(col, col)], measure);
+    if let Some((_, width)) = widths.first()
+        && width.ceil() > current
+        && let Some(sh) = wb.sheet_mut(si)
+    {
+        let e = sh.cols.entry(col).or_default();
+        e.set_size(Some(width.ceil()));
+        e.custom = false;
+        true
+    } else {
+        false
+    }
 }
 
 pub(super) fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {

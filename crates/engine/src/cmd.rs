@@ -381,6 +381,8 @@ pub struct Ctx<'a> {
     pub sel: &'a mut Selection,
     /// Rows whose automatic height should be recomputed (sheet, row).
     pub fit_rows: Vec<(usize, u32)>,
+    /// Optional Enter AutoFit after formulas have their new displayed values.
+    pub auto_fit: Option<(usize, CellRef, Option<crate::TextWidth>)>,
     /// The command applied sheet protection itself (row/column inserts and deletes the
     /// protection allows), so cells it shifts aren't refused as edits of locked cells.
     pub protection_checked: bool,
@@ -430,6 +432,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         recalc_all: false,
         sel: &mut sel,
         fit_rows: Vec::new(),
+        auto_fit: None,
         protection_checked: false,
         edits: Vec::new(),
         rebuild_deps: false,
@@ -437,7 +440,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         entry: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, auto_fit, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -480,6 +483,20 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         // A command that rewrites a hidden name (a solver model, a custom view) recalculates the
         // formulas reading it as well, whether or not a table grew: see the `name_readers` module.
         name_readers::recalc_after_name_changes(&mut d.calc, &mut wb, &d.wb, seeds);
+    }
+    if let Some((si, at, measure)) = auto_fit
+        && format::grow_column_to_fit(&mut wb, si, at.col, measure.as_ref())
+    {
+        // CELL("width", …) is dynamic. Run the incremental calculation again with the new
+        // width; in manual mode only the edited cell is evaluated, as for the original edit.
+        d.calc.cells_changed(&mut wb, &[(si, at)]);
+        if let Some(sh) = wb.sheet(si)
+            && let Some(used) = sh.used_range()
+        {
+            let span = RangeRef::new(CellRef::new(used.start.row, at.col), CellRef::new(used.end.row, at.col));
+            // Every populated row in the widened column may now wrap differently.
+            fit_rows.extend(sh.cells.iter_range(span).map(|(cell, _)| (si, cell.row)));
+        }
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {

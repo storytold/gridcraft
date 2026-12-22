@@ -40,3 +40,52 @@ fn issue_repro_nasa_sentence() {
     // Excel shows this at ~10 lines in a 12-char column; the character estimate undercounts.
     assert!(h >= 9.0 * 19.0, "NASA sentence in a 12-char column needs ~10 lines, got height {h}");
 }
+
+#[test]
+fn enter_autofit_refits_rows_and_recalculates_width_in_one_undo_step() {
+    use gridcraft_core::{CellRef, Value};
+
+    let mut s = session();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "chars": 8})).unwrap();
+    for cell in ["A2", "A3"] {
+        s.execute("cell.set", json!({"cell": cell, "input": "aaaaaa bbbbbb cccccc dddddd"})).unwrap();
+        s.execute("home.wrapText", json!({"range": cell, "on": true})).unwrap();
+    }
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 74})).unwrap();
+    // The width reader references A2, not the cell being edited; its dependent must also update.
+    s.execute("cell.set", json!({"cell": "B1", "input": "=CELL(\"width\",A2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
+    let snapshot = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        (
+            sh.col_width(0),
+            sh.cols.get(&0).unwrap().custom,
+            sh.row_height(1),
+            sh.row_height(2),
+            sh.value(CellRef::new(0, 1)),
+            sh.value(CellRef::new(0, 2)),
+            sh.value(CellRef::new(0, 0)),
+        )
+    };
+    let before = snapshot(&s);
+    assert!(before.1);
+    let undo_before = s.doc().unwrap().undo.len();
+    s.execute(
+        "cell.set",
+        json!({"cell": "A1", "input": "A very wide entry that expands the edited column well beyond the wrapped text", "autoFit": true}),
+    )
+    .unwrap();
+    let after = snapshot(&s);
+    assert!(after.0 > before.0);
+    assert!(!after.1);
+    assert!(after.2 < before.2, "the other wrapped row must shrink");
+    assert_eq!(after.3, before.3, "the manual row height must be kept");
+    let (Value::Number(old), Value::Number(new)) = (&before.4, &after.4) else { panic!("CELL width must be numeric") };
+    assert!(new > old, "the width reader must see the expanded column");
+    assert_eq!(after.5, Value::Number(new + 1.0));
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(snapshot(&s), before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(snapshot(&s), after);
+}

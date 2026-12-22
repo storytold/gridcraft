@@ -1643,6 +1643,59 @@ fn column_autocomplete_can_be_turned_off() {
     assert_eq!(h.state_mut().run("options.autoComplete", json!({})), Ok(json!({"on": true})), "no parameters: it toggles");
 }
 
+#[test]
+fn autofit_on_enter_is_opt_in_and_only_expands_the_edited_column() {
+    let old: gridcraft_ui_egui::UiState = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+    assert!(!old.autofit_on_enter);
+    let long = "A long entry that needs considerably more column width";
+    let width = |h: &egui_kittest::Harness<'static, SheetApp>, col| h.state().session.active().unwrap().wb.active().unwrap().col_width(col);
+    for enabled in [false, true] {
+        let mut s = blank();
+        s.execute("home.columnWidth", json!({"cols": "A:B", "width": 60})).unwrap();
+        // B also needs widening, so fitting the selection or the next cell would be wrong.
+        s.execute("cell.set", json!({"cell": "B1", "input": long})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+        let mut h = harness(s);
+        assert!(!h.state().ui.autofit_on_enter);
+        if enabled {
+            h.state_mut().run("file.options", json!({})).unwrap();
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "AutoFit column width on Enter").click();
+            h.run_steps(3);
+            assert!(h.state().ui.autofit_on_enter);
+            let saved = serde_json::to_value(&h.state().ui).unwrap();
+            let reloaded: gridcraft_ui_egui::UiState = serde_json::from_value(saved).unwrap();
+            assert!(reloaded.autofit_on_enter);
+            h.state_mut().run("ui.backstage", json!({"page": "close"})).unwrap();
+            h.run_steps(2);
+        }
+        let before = width(&h, 0);
+        let other = width(&h, 1);
+        text(&mut h, long);
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(value(&h, "A1"), Value::from(long));
+        assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(0, 1));
+        assert_eq!(width(&h, 1), other);
+        if enabled {
+            assert!(width(&h, 0) > before);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            assert_eq!(value(&h, "A1"), Value::Empty);
+            assert_eq!(width(&h, 0), before);
+            h.state_mut().run("selection.set", json!({"cell": "A1"})).unwrap();
+            text(&mut h, long);
+            key(&mut h, Key::Escape, Modifiers::NONE);
+            assert_eq!(value(&h, "A1"), Value::Empty);
+            assert_eq!(width(&h, 0), before);
+            text(&mut h, long);
+            key(&mut h, Key::Tab, Modifiers::NONE);
+            assert_eq!(value(&h, "A1"), Value::from(long));
+            assert_eq!(width(&h, 0), before);
+        } else {
+            assert_eq!(width(&h, 0), before);
+        }
+    }
+}
+
 /// An .xlsm carrying a VBA project, saved to bytes.
 fn macro_workbook_bytes() -> Vec<u8> {
     let mut wb = gridcraft_engine::model::Workbook::new();

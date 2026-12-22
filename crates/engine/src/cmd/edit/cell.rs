@@ -144,8 +144,13 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other(m));
     }
     let active_sheet = s.doc()?.wb.active_sheet();
+    let auto_fit = !array && bool_param(p, "autoFit").unwrap_or(false);
+    let measure = s.text_width.clone();
     edit(s, |cx| {
         cx.entry = true;
+        if auto_fit {
+            cx.auto_fit = Some((sheet, at, measure));
+        }
         if array {
             // Legacy Ctrl+Shift+Enter array formula over the selection, when the selection holds
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.

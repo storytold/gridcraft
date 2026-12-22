@@ -100,9 +100,17 @@ impl SheetApp {
     /// showing, that window stays active afterwards; a draft its own workbook refuses
     /// (validation, a bad formula) brings its window back to the front with the draft still open.
     pub fn commit_edit(&mut self, dr: i64, dc: i64, array: bool, fill_selection: bool) -> bool {
+        self.commit_edit_with_autofit(dr, dc, array, fill_selection, false)
+    }
+
+    pub(crate) fn commit_edit_on_enter(&mut self, dr: i64, dc: i64) -> bool {
+        self.commit_edit_with_autofit(dr, dc, false, false, self.ui.autofit_on_enter)
+    }
+
+    fn commit_edit_with_autofit(&mut self, dr: i64, dc: i64, array: bool, fill_selection: bool, autofit: bool) -> bool {
         let Some((doc, window)) = self.editor.as_ref().map(|ed| (ed.doc, ed.window)) else { return true };
         if !self.draft_elsewhere() {
-            return self.commit_edit_here(dr, dc, array, fill_selection);
+            return self.commit_edit_here(dr, dc, array, fill_selection, autofit);
         }
         // Its window, or (when that window closed) its workbook's most recent one.
         let Some(owner) = window.filter(|w| self.session.window(*w).is_some()).or_else(|| self.session.doc_window(doc)) else {
@@ -111,7 +119,7 @@ impl SheetApp {
         };
         let back = self.session.active_window();
         self.session.activate_window(owner);
-        if !self.commit_edit_here(dr, dc, array, fill_selection) {
+        if !self.commit_edit_here(dr, dc, array, fill_selection, autofit) {
             // Refused: its window stays in front with the draft open and the reason shown.
             return false;
         }
@@ -143,7 +151,7 @@ impl SheetApp {
         self.commit_text_box_edit()
     }
 
-    fn commit_edit_here(&mut self, dr: i64, dc: i64, array: bool, fill_selection: bool) -> bool {
+    fn commit_edit_here(&mut self, dr: i64, dc: i64, array: bool, fill_selection: bool, autofit: bool) -> bool {
         // Python code goes in through `python.set`, whichever way the edit is committed (the
         // formula bar's Enter button, a click on the sheet).
         if self.editor.as_ref().is_some_and(|e| e.python) {
@@ -226,7 +234,11 @@ impl SheetApp {
         } else if fill_selection {
             self.session.run("range.fill", json!({"input": text}))
         } else {
-            self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": text, "array": array}))
+            let mut params = json!({"cell": ed.cell.a1(), "input": text, "array": array});
+            if autofit {
+                params["autoFit"] = json!(true);
+            }
+            self.session.run("cell.set", params)
         };
         match r {
             Ok(_) => {
