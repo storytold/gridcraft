@@ -7245,6 +7245,9 @@ fn a_decrypted_workbook_never_overwrites_its_encrypted_original() {
     s.execute("file.save", json!({})).unwrap();
     assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the encrypted original is untouched");
+    assert!(s.doc().unwrap().save_elsewhere);
+    s.execute("file.save", json!({"path": dir.join("Open.xlsx")})).unwrap();
+    assert!(!s.doc().unwrap().save_elsewhere, "it has a file of its own now");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
