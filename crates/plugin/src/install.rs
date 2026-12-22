@@ -287,13 +287,19 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0),
         manifest.id
     );
-    std::fs::write(target.join(".install-owner"), &token).map_err(|e| format!("{}: {e}", target.display()))?;
+    if let Err(e) = std::fs::write(target.join(".install-owner"), &token) {
+        let _ = std::fs::remove_dir_all(&target);
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        return Err(format!("{}: {e}", target.display()));
+    }
     Ok((target, backup.exists().then_some(backup), token))
 }
 
 /// Unpacks into `root/<id>/` and discards the replaced installation immediately.
 pub fn unpack(zip_bytes: &[u8], root: &Path) -> Result<PathBuf, String> {
-    let (dir, old, token) = unpack_keep_old(zip_bytes, root)?;
+    let (dir, old, _token) = unpack_keep_old(zip_bytes, root)?;
     if let Some(old) = old {
         let _ = std::fs::remove_dir_all(old);
     }

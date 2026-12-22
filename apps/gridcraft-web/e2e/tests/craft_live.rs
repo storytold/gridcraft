@@ -297,7 +297,7 @@ fn gridcraft_edits_live_in_nextcloud_through_craft_live() {
             .await;
 
         // Bob presses Save: craft-live asks an editor for the file and PutFile writes it.
-        bob.live.save_now();
+        bob.live.save_now(&mut bob.s);
         until(&mut [&mut ada, &mut bob], "the save", |t| t[1].shell.iter().any(|m| m["type"] == "craft-live:saved")).await;
         assert!(bob.shell.iter().any(|m| m["type"] == "craft-live:saved" && m["success"] == true), "{:?}", bob.shell);
         let f = env.fake.file(env.file);
@@ -350,7 +350,7 @@ fn an_ods_file_saves_as_a_copy() {
         until(&mut [&mut ada], "Ada's document", |t| t[0].ready()).await;
         ada.set("A1", "from GridCraft");
         until(&mut [&mut ada], "modified", |t| t[0].live.modified() == Some(true)).await;
-        ada.live.save_now();
+        ada.live.save_now(&mut ada.s);
         until(&mut [&mut ada], "a copy", |t| t[0].notices.iter().any(|n| n.contains(".xlsx"))).await;
         let st = env.fake.st();
         assert!(st.files.get(&env.file).unwrap().bytes.is_empty(), "the .ods itself is untouched");

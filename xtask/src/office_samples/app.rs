@@ -146,6 +146,9 @@ impl Process {
             }
             if started.elapsed() > START_TIMEOUT {
                 let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = self.child.wait();
+                let _ = self.child.wait();
                 return Err(format!("no control channel on {addr} after {} s; see {}", START_TIMEOUT.as_secs(), self.log.display()));
             }
             std::thread::sleep(Duration::from_millis(250));

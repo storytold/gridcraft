@@ -35,7 +35,10 @@ pub fn is_v14(bytes: &[u8]) -> bool {
                     Some(p) => format!("xmlns:{}", p.as_ref()),
                     None => "xmlns".to_string(),
                 };
-                return e.attributes().flatten().any(|a| a.key.as_ref() == want && a.value.trim() == NS_CUSTOM_UI14);
+                return e
+                    .attributes()
+                    .flatten()
+                    .any(|a| a.key.as_ref() == want && a.unescape_value().map(|v| v.trim().to_string()).unwrap_or_default() == NS_CUSTOM_UI14);
             }
             quick_xml::events::Event::Eof => return false,
             _ => {}

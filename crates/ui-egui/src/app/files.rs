@@ -37,12 +37,15 @@ impl SheetApp {
             self.ui.recent.insert(0, path.to_string());
             self.ui.recent.truncate(20);
         }
-        if let Some((pending, label)) = self.pending_doc_label.take()
+        if let Some((pending, label)) = self.pending_doc_label.as_ref()
             && path.is_some_and(|p| p == pending.as_str())
-            && let Some(d) = self.session.active()
         {
-            let uid = d.uid;
-            self.doc_labels.insert(uid, label);
+            let label = label.clone();
+            self.pending_doc_label = None;
+            if let Some(d) = self.session.active() {
+                let uid = d.uid;
+                self.doc_labels.insert(uid, label);
+            }
         }
         self.show_open_warnings(r);
     }

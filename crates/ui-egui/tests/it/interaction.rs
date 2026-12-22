@@ -2265,7 +2265,7 @@ fn add_in_functions_are_suggested_while_typing_with_their_hint() {
     // Insert Function and agents see them too, in their own category.
     let list = gridcraft_engine::cmd::formulas::function_list();
     let price = list.iter().find(|f| f["name"] == "ACME.PRICE").expect("listed");
-    assert_eq!((price["category"].as_str(), price["plugin"].as_str()), (Some("Add-ins"), Some("t.ui-fx")));
+    assert_eq!((price["category"].as_str(), price["plugin"].as_str()), (Some("AddIn"), Some("t.ui-fx")));
     assert_eq!(list.iter().find(|f| f["name"] == "ACME.RATE").unwrap()["signature"], "ACME.RATE(…)");
     let mut h = harness(blank());
     h.run_steps(2);
