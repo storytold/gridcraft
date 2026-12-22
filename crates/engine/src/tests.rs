@@ -2495,11 +2495,21 @@ fn clearing_whole_rows_and_columns_clears_their_format() {
         s.execute(command, json!({"range": "2:3"})).unwrap();
         s.execute(command, json!({"range": "E:E"})).unwrap();
         assert_eq!(formats(&s), [vec![1, 3], vec![3, 5]], "{command}");
-        // Clearing what was typed into the open column of a protected sheet doesn't close it.
+        // On a protected sheet they all keep it, also with the permission to format cells: the open
+        // column stays open, and the locked row that crosses it stays locked.
         s.execute("home.lockCell", json!({"range": "G:G", "on": false})).unwrap();
-        s.execute("review.protectSheet", json!({})).unwrap();
-        let _ = s.execute(command, json!({"range": "G:G"}));
-        s.execute("cell.set", json!({"cell": "G9", "input": "typed"})).unwrap();
+        s.execute("home.lockCell", json!({"range": "6:6", "on": true})).unwrap();
+        let before = formats(&s);
+        for (allowed, open) in [(false, "G9"), (true, "G10")] {
+            s.execute("review.protectSheet", json!({"formatCells": allowed})).unwrap();
+            for range in ["G:G", "6:6", "A1:XFD1048576"] {
+                let _ = s.execute(command, json!({"range": range}));
+            }
+            assert_eq!(formats(&s), before, "{command}, formatting allowed: {allowed}");
+            s.execute("cell.set", json!({"cell": open, "input": "typed"})).unwrap();
+            assert!(s.execute("cell.set", json!({"cell": "G6", "input": "typed"})).is_err(), "{command}, formatting allowed: {allowed}");
+            s.execute("review.unprotectSheet", json!({})).unwrap();
+        }
     }
 }
 
