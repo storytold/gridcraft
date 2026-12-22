@@ -1977,7 +1977,7 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
 }
 
 #[test]
-fn opening_an_empty_xlsx_shows_no_info_bar_notice() {
+fn show_open_warnings_drops_the_empty_file_notice_and_clears_a_stale_one() {
     let mut app = crate::common::app(blank());
     app.notice = Some(gridcraft_ui_egui::Notice { text: "left over".into(), kind: gridcraft_ui_egui::NoticeKind::Info, action: None });
     app.show_open_warnings(&json!({"warnings": [gridcraft_engine::io::EMPTY_PLACEHOLDER_NOTICE]}));
