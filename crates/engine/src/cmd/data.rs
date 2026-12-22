@@ -11,8 +11,8 @@ use gridcraft_model::{
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cell_param_on, cmd, edit, has_doc, ok, parse_lines, split_sheet,
-    str_param, target_range, target_ranges, target_sheet,
+    CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cell_param_on, cmd, edit, has_doc, ok, parse_lines, str_param,
+    target_range, target_ranges, target_sheet,
 };
 use crate::outline;
 use crate::selection::current_region;
@@ -212,13 +212,7 @@ fn data_range(s: &Session, p: &Json) -> Result<RangeRef> {
 fn data_target(s: &Session, p: &Json, cmd: &str) -> Result<(usize, RangeRef)> {
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
-    if let Some(t) = str_param(p, "range")
-        && let (Some(name), _) = split_sheet(t)
-        && d.wb.sheet_index(&name) != Some(sheet)
-    {
-        return Err(bad(cmd, format!("`{t}` names a sheet other than `sheet`")));
-    }
-    if sheet != d.wb.active_sheet() && p.get("range").is_none() {
+    if sheet != d.wb.active_sheet() && p.get("range").is_none_or(Json::is_null) {
         return Err(bad(cmd, "missing `range`: the selection is on the active sheet"));
     }
     Ok((sheet, data_range(s, p)?))
