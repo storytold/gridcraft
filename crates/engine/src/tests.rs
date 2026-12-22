@@ -1310,6 +1310,17 @@ fn entering_nothing_into_an_absent_cell_of_a_formatted_column_is_a_noop() {
 }
 
 #[test]
+fn retyping_next_to_a_table_that_cannot_grow_is_a_noop() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2"})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:B2"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "B2", "input": "2"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
+}
+
+#[test]
 fn redo_selects_the_redone_cell() {
     // #1855: type into A1..A3, click A1, undo, redo: the selection follows the edit to A3.
     let mut s = s();

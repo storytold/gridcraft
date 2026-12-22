@@ -135,6 +135,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    // A step a macro, script or button runs counts as a write even when it keeps the value.
+    let direct = s.depth() <= 1;
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -146,7 +148,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Re-entering what a plain value cell already holds changes nothing: keep the workbook, its
     // clean state and the undo/redo history as they are (like `shape.setText` with the same text).
     // A macro's dry run logs every write, also one that keeps the value, so it takes the edit path.
-    if !array && d.touched.is_none() {
+    if direct && !array && d.touched.is_none() {
         let mut probe = (*d.wb).clone();
         let cell = input_to_cell(&input, sheet, at, &mut probe)?;
         let sh = d.wb.sheet(sheet);
@@ -158,7 +160,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             (None, None) => true,
             _ => false,
         };
-        // Retyping a value right next to a table or AutoFilter takes it in, so that needs the edit.
+        // Retyping a value right next to a table or filter range takes it in, so that needs the edit.
         let takes_in = cell.as_ref().is_some_and(|c| !c.value.is_empty()) && sh.is_some_and(|sh| crate::tables::entry_may_grow(sh, at));
         if same && !takes_in {
             let v = d.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
