@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::value::{Scalar, ScalarKey};
+use crate::value::{Scalar, ScalarKey, relationship_key_of_value};
 
 use super::model_data::{ModelColumnData, ModelData, ModelRelationship, ModelTableData, RelationshipMultiplicity};
 use super::vertipaq::{
@@ -1423,11 +1423,14 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
     let mut lookup: BTreeMap<ScalarKey, usize> = BTreeMap::new();
     for (row, value) in to.values.iter().enumerate() {
         if !matches!(value, Scalar::Blank) {
-            lookup.entry(ScalarKey::from(value)).or_insert(row);
+            lookup.entry(relationship_key_of_value(value)).or_insert(row);
         }
     }
     let maximum_id = from.ids.iter().copied().max().unwrap_or(2);
     let records = usize::try_from(maximum_id).unwrap_or(0).saturating_add(1).max(3);
+    if records > super::MAX_FILE_CONTENT / std::mem::size_of::<i64>() {
+        return Err(ModelFileError::TooLarge);
+    }
     let mut index = vec![-1i64; records];
     let mut seen = BTreeSet::new();
     for (row, id) in from.ids.iter().enumerate() {
@@ -1438,7 +1441,7 @@ fn build_relationship_index(from: &ColumnWrite, to: &ColumnWrite, idf_name: Stri
         if matches!(value, Scalar::Blank) {
             continue;
         }
-        if let Some(primary_row) = lookup.get(&ScalarKey::from(value))
+        if let Some(primary_row) = lookup.get(&relationship_key_of_value(value))
             && let Some(slot) = index.get_mut(*id as usize)
         {
             *slot = i64::try_from(*primary_row).map_err(|_| ModelFileError::TooLarge)?;
@@ -1468,9 +1471,14 @@ fn rewrite_table_metadata(xml: &str, table: &TableWrite) -> Result<String> {
             let storage = columns.children.get(index).and_then(|child| attr(child, "name")).unwrap_or("").to_string();
             let Some(write) = table.columns.iter().find(|column| column.storage == storage) else { continue };
             if write.unchanged || !write.has_payload {
-                // A column without a stored data file (calculated or empty) keeps its original
-                // metadata; only its row count may have changed, and writing values would
-                // invalidate the expression that produces it.
+                // A column without a stored data file (calculated or empty) keeps its payload and
+                // expression metadata unchanged; only the row count tracks the table size.
+                if !write.has_payload {
+                    let object = columns.children.get_mut(index).ok_or_else(|| ModelFileError::Corrupt("column slot".into()))?;
+                    if let Some(stats) = member_mut(object, "ColumnStats") {
+                        set_prop(stats, "RowCount", table.rows)?;
+                    }
+                }
                 continue;
             }
             let object = columns.children.get_mut(index).ok_or_else(|| ModelFileError::Corrupt("column slot".into()))?;
@@ -1927,6 +1935,87 @@ mod tests {
             data_type: "String".into(),
             values: values.iter().map(|value| Scalar::String((*value).into())).collect(),
         }
+    }
+
+    fn numeric_column() -> ColumnMeta {
+        ColumnMeta {
+            storage: "Key".into(),
+            db_type: 4,
+            xm_type: 1,
+            stats: ColumnStats::default(),
+            encoding: ColumnEncoding::HashNumeric { dictionary: "column.dict".into(), real: false, element_bytes: 8 },
+            idf: Some("column.idf".into()),
+            hidx: None,
+            segments: vec![SegmentInfo { records: 1, min: 2, width: 2 }],
+            hierarchy: None,
+            row_number: false,
+        }
+    }
+
+    fn value_column() -> ColumnMeta {
+        ColumnMeta {
+            storage: "Key".into(),
+            db_type: 4,
+            xm_type: 1,
+            stats: ColumnStats::default(),
+            encoding: ColumnEncoding::Value { base_id: 0, magnitude: 1.0 },
+            idf: Some("column.idf".into()),
+            hidx: None,
+            segments: vec![SegmentInfo { records: 2, min: 2, width: 32 }],
+            hierarchy: None,
+            row_number: false,
+        }
+    }
+
+    #[test]
+    fn relationship_index_normalizes_numeric_key_variants() {
+        let layout = empty_layout();
+        let column = numeric_column();
+        let foreign_model = ModelColumnData { name: "Key".into(), data_type: "Double".into(), values: vec![Scalar::Decimal(1.0)] };
+        let primary_model = ModelColumnData { name: "Key".into(), data_type: "Double".into(), values: vec![Scalar::Integer(1)] };
+        let foreign = build_column_write(&layout, &column, &foreign_model, 1, false, None).expect("foreign write");
+        let primary = build_column_write(&layout, &column, &primary_model, 1, false, None).expect("primary write");
+        let relationship = build_relationship_index(&foreign, &primary, "R$index".into()).expect("relationship index");
+        assert_eq!(relationship.index[3], 0, "Decimal(1.0) matches the primary Integer(1) row");
+    }
+
+    #[test]
+    fn relationship_index_rejects_a_huge_dense_id_range_before_allocation() {
+        let layout = empty_layout();
+        let column = value_column();
+        let model =
+            ModelColumnData { name: "Key".into(), data_type: "Double".into(), values: vec![Scalar::Integer(0), Scalar::Integer(1_000_000_000)] };
+        let wide = build_column_write(&layout, &column, &model, 2, false, None).expect("wide write");
+        assert_eq!(wide.ids, vec![3, 1_000_000_003]);
+        assert!(matches!(build_relationship_index(&wide, &wide, "R$index".into()), Err(ModelFileError::TooLarge)));
+    }
+
+    #[test]
+    fn rewrite_updates_row_count_for_a_column_without_payload() -> Result<()> {
+        let xml = r#"<Table name="Sales"><Collections><Collection><Name>Columns</Name><XMObject class="XMRawColumn" name="Blank"><Members><Member><Name>ColumnStats</Name><XMObject><Properties><RowCount>3</RowCount></Properties></XMObject></Member></Members></XMObject></Collection></Collections></Table>"#;
+        let column = ColumnMeta {
+            storage: "Blank".into(),
+            db_type: 0,
+            xm_type: 0,
+            stats: ColumnStats { row_count: 3, ..ColumnStats::default() },
+            encoding: ColumnEncoding::None,
+            idf: None,
+            hidx: None,
+            segments: Vec::new(),
+            hierarchy: None,
+            row_number: false,
+        };
+        let model = ModelColumnData { name: "Blank".into(), data_type: "Empty".into(), values: vec![Scalar::Blank; 2] };
+        let write = build_column_write(&empty_layout(), &column, &model, 2, false, None)?;
+        let table = TableWrite { id: "T".into(), name: "Sales".into(), unchanged: false, rows: 2, columns: vec![write] };
+        let rewritten = rewrite_table_metadata(xml, &table)?;
+        let root = parse_xml(&rewritten)?;
+        let object = collection(&root, "Columns")
+            .and_then(|columns| columns.children.iter().find(|child| child.local_name() == "XMObject"))
+            .ok_or_else(|| ModelFileError::Corrupt("column".into()))?;
+        let stats = member(object, "ColumnStats").ok_or_else(|| ModelFileError::Corrupt("stats".into()))?;
+        assert_eq!(prop(stats, "RowCount"), Some("2"));
+        Ok(())
     }
 
     #[test]

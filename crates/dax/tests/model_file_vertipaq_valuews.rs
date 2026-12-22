@@ -76,19 +76,18 @@ fn with_numeric(value: &Scalar, number: f64) -> Scalar {
     }
 }
 
-/// Compares two models column by column and asserts that only the edited column's values moved;
-/// table shape, every other column, the relationships and the measures must be untouched.
-fn assert_only_column_changed(before: &ModelData, after: &ModelData, table_name: &str, column_name: &str) {
+/// Compares two models column by column, including the edited column's full value vector;
+/// table shape, every column, the relationships and the measures must match exactly.
+fn assert_models_equal(before: &ModelData, after: &ModelData) {
     assert_eq!(before.tables.len(), after.tables.len());
     for (old_table, new_table) in before.tables.iter().zip(&after.tables) {
         assert_eq!(old_table.name, new_table.name);
         assert_eq!(old_table.visible, new_table.visible);
+        assert_eq!(old_table.columns.len(), new_table.columns.len(), "column count for {}", old_table.name);
         for (old_column, new_column) in old_table.columns.iter().zip(&new_table.columns) {
             assert_eq!(old_column.name, new_column.name);
             assert_eq!(old_column.data_type, new_column.data_type);
-            if old_table.name != table_name || old_column.name != column_name {
-                assert_eq!(old_column.values, new_column.values, "untouched column {}[{}] changed", old_table.name, old_column.name);
-            }
+            assert_eq!(old_column.values, new_column.values, "column {}[{}] differs after readback", old_table.name, old_column.name);
         }
     }
     assert_eq!(before.relationships, after.relationships);
@@ -114,7 +113,7 @@ fn changing_a_value_to_another_existing_value_round_trips() {
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(column(&back, &table_name, &column_name).values[rows[1]], source);
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_models_equal(&model, &back);
 
     // The hierarchy itself did not change ids, so Excel's hash index must still be valid byte for
     // byte: this is the strictest form of the "no unnecessary churn" requirement.
@@ -143,7 +142,7 @@ fn growing_a_value_encoded_column_rebuilds_the_coupled_structures() {
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(numeric(&column(&back, &table_name, &column_name).values[row]), Some(candidate));
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_models_equal(&model, &back);
     let again = write_model(&written, &back).expect("second write");
     assert_eq!(again, written, "re-writing the same model must be byte-identical");
 
@@ -198,7 +197,7 @@ fn lowering_the_minimum_rebases_every_data_id() {
     let written = write_model(&base, &model).expect("write");
     let back = read_model(&written).expect("read back");
     assert_eq!(numeric(&column(&back, &table_name, &column_name).values[row]), Some(candidate));
-    assert_only_column_changed(&model, &back, &table_name, &column_name);
+    assert_models_equal(&model, &back);
     assert_eq!(write_model(&written, &back).expect("second write"), written);
 }
 
@@ -222,7 +221,7 @@ fn blank_and_non_blank_transitions_round_trip() {
     let rewritten = write_model(&written, &restored).expect("write restored");
     let after = read_model(&rewritten).expect("read restored");
     assert_eq!(column(&after, &table_name, &column_name).values[row], removed);
-    assert_only_column_changed(&restored, &after, &table_name, &column_name);
+    assert_models_equal(&restored, &after);
 }
 
 #[test]

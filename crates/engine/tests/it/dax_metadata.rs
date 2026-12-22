@@ -77,6 +77,7 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     assert!(names.contains(&"Count of Region".to_string()), "text columns count rows: {names:?}");
     assert!(names.contains(&"Count of Date".to_string()), "date columns count rows: {names:?}");
     assert!(!names.contains(&"Sum of Secret".to_string()), "a hidden column has no implicit measure");
+    assert!(!names.contains(&"Count of Secret".to_string()), "a hidden text column has no implicit count either");
     assert_eq!(status["view"]["show_implicit_measures"], json!(true));
 
     let value = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("evaluate implicit");
@@ -98,10 +99,13 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "String"})).expect("to text");
     s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": null})).expect("reset summary");
     assert!(implicit_names(&current(&mut s)).contains(&"Count of Amount".to_string()));
+    let value = s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).expect("evaluate count after type change");
+    assert_eq!(value["value"].as_f64(), Some(3.0));
 
     s.execute("dataModel.setShowImplicitMeasures", json!({"show": false})).expect("hide implicit");
     assert_eq!(current(&mut s)["implicit_measures"], json!([]), "hiding the implicit measures empties the list");
     assert!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).is_err(), "hidden implicit measures do not resolve");
+    assert!(s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).is_err(), "the new count name is hidden too");
 }
 
 #[test]

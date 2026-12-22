@@ -2,6 +2,8 @@
 //!
 //! Implemented in this module so the container reader/writer and the tests share one codec.
 
+use std::collections::BTreeMap;
+
 use super::model_data::ModelColumnData;
 use super::{ModelFileError, Result};
 
@@ -557,24 +559,49 @@ pub fn decode_string_dictionary(data: &[u8], hash_information: bool) -> Result<V
     let handle_bytes = handle_count.checked_mul(8).ok_or(ModelFileError::TooLarge)?;
     let handles = take(&mut position, handle_bytes)?;
     // Record handles are in id order; the page's character buffer is not necessarily laid out
-    // in id order (Excel sorts pages for RLE), so the offset must be honoured.
-    let mut strings = Vec::with_capacity(handle_count);
-    for index in 0..handle_count {
+    // in id order (Excel sorts pages for RLE), so the offset must be honoured. Resolve every
+    // handle's string length and check the accumulated decoded-size budget before copying any
+    // string, so repeated or overlapping handles cannot amplify a small dictionary.
+    let mut lengths: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut decoded_bytes = 0usize;
+    let handle_at = |index: usize| -> Result<(usize, usize), ModelFileError> {
         let slot = index.checked_mul(8).ok_or(ModelFileError::TooLarge)?;
         let offset = u32::from_le_bytes(handles[slot..slot + 4].try_into().map_err(|_| ModelFileError::Corrupt("handle".into()))?) as usize;
         let page = u32::from_le_bytes(handles[slot + 4..slot + 8].try_into().map_err(|_| ModelFileError::Corrupt("handle".into()))?) as usize;
-        let buffer = page_buffers.get(page).ok_or_else(|| ModelFileError::Corrupt("string handle points outside the pages".into()))?;
-        // Excel stores the handle as a UTF-16 code-unit offset for uncompressed pages (the
-        // specification calls it a byte offset; the observed files are character based).
         let byte_offset = offset.checked_mul(2).ok_or(ModelFileError::TooLarge)?;
-        let rest = buffer.get(byte_offset..).ok_or_else(|| ModelFileError::Corrupt("string handle is outside its page".into()))?;
-        // Stop at the NUL instead of copying the rest of the page for every string: a page can
-        // hold millions of them, and the copy would be quadratic in the page size.
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).take_while(|unit| *unit != 0).collect();
-        let terminated = units.len().checked_mul(2).and_then(|bytes| rest.get(bytes..bytes + 2)).is_some();
-        if !terminated {
-            return Err(ModelFileError::Corrupt("unterminated dictionary string".into()));
+        Ok((page, byte_offset))
+    };
+    for index in 0..handle_count {
+        let (page, byte_offset) = handle_at(index)?;
+        let unit_count = if let Some(&unit_count) = lengths.get(&(page, byte_offset)) {
+            unit_count
+        } else {
+            let buffer = page_buffers.get(page).ok_or_else(|| ModelFileError::Corrupt("string handle points outside the pages".into()))?;
+            let rest = buffer.get(byte_offset..).ok_or_else(|| ModelFileError::Corrupt("string handle is outside its page".into()))?;
+            let unit_count = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| *pair == [0, 0])
+                .ok_or_else(|| ModelFileError::Corrupt("unterminated dictionary string".into()))?;
+            lengths.insert((page, byte_offset), unit_count);
+            unit_count
+        };
+        let bytes = unit_count.checked_mul(2).ok_or(ModelFileError::TooLarge)?;
+        decoded_bytes = decoded_bytes.checked_add(bytes).ok_or(ModelFileError::TooLarge)?;
+        if decoded_bytes > super::MAX_FILE_CONTENT {
+            return Err(ModelFileError::TooLarge);
         }
+    }
+    let mut strings = Vec::with_capacity(handle_count);
+    for index in 0..handle_count {
+        let (page, byte_offset) = handle_at(index)?;
+        let buffer = page_buffers.get(page).ok_or_else(|| ModelFileError::Corrupt("string handle points outside the pages".into()))?;
+        let unit_count = *lengths.get(&(page, byte_offset)).ok_or_else(|| ModelFileError::Corrupt("handle length".into()))?;
+        let bytes = buffer
+            .get(byte_offset..byte_offset.checked_add(unit_count.checked_mul(2).ok_or(ModelFileError::TooLarge)?).ok_or(ModelFileError::TooLarge)?)
+            .ok_or_else(|| ModelFileError::Corrupt("string handle is outside its page".into()))?;
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         strings.push(String::from_utf16(&units).map_err(|_| ModelFileError::Corrupt("invalid UTF-16 dictionary string".into()))?);
     }
     Ok(strings)
@@ -913,6 +940,45 @@ mod tests {
         let bytes = encode_string_dictionary(&strings, true, true)?;
         assert_eq!(decode_string_dictionary(&bytes, true)?, strings);
         Ok(())
+    }
+
+    #[test]
+    fn repeated_string_handles_cannot_amplify_decoded_size() {
+        let units = 1_048_576usize;
+        let handles = 130usize;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2i32.to_le_bytes());
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&64u32.to_le_bytes());
+        bytes.extend_from_slice(&6u32.to_le_bytes());
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        bytes.extend_from_slice(&(handles as u64).to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&(units as u64).to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&(handles as u64).to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        let allocation = units * 2 + 2;
+        bytes.extend_from_slice(&(allocation as u64).to_le_bytes());
+        for _ in 0..units {
+            bytes.extend_from_slice(&u16::from(b'a').to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0xABCD_ABCDu32.to_le_bytes());
+        bytes.extend_from_slice(&(handles as u64).to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        for _ in 0..handles {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        assert!(matches!(decode_string_dictionary(&bytes, true), Err(ModelFileError::TooLarge)));
     }
 
     #[test]
