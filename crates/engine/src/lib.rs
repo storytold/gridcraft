@@ -707,6 +707,7 @@ impl Session {
     /// Closes a workbook and its windows; the most recently active remaining window comes forward.
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
+            self.begin_dax_edit();
             let d = self.docs.remove(i);
             // A closed document ends its undo groups: nothing is left to put back. The exception is
             // a `grouped` call's own group (and the groups opened inside it, from `keep_on_close`
@@ -725,7 +726,7 @@ impl Session {
             }
             self.groups.retain(|g| g.doc != d.uid || running.is_some_and(|first| g.id >= first));
             if !retired.is_empty() {
-                self.dax_writes.mark_permanent(&retired);
+                self.dax_writes.mark_permanent_with(&retired, Some(&mut self.dax_model), Some(&mut self.dax_metadata), Some(&mut self.dax_view));
             }
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
@@ -1296,7 +1297,7 @@ impl Session {
         self.dax_writes.record(&mut changes);
         let Some(position) = position else {
             // No group can take these edits back: an older write must not wait for them.
-            self.dax_writes.mark_permanent(&changes);
+            self.dax_writes.mark_permanent_with(&changes, Some(&mut self.dax_model), Some(&mut self.dax_metadata), Some(&mut self.dax_view));
             return;
         };
         self.groups[position].dax.extend(changes);
@@ -1412,6 +1413,7 @@ impl Session {
             // The outermost group committed: no rollback can take its data-model writes back, so
             // retire their inverse payloads and release entries that can never run (CodeRabbit,
             // #3412).
+            self.begin_dax_edit();
             self.dax_writes.mark_permanent_with(&g.dax, Some(&mut self.dax_model), Some(&mut self.dax_metadata), Some(&mut self.dax_view));
         }
         // The document closed while the group was open: its edits (and its data-model changes)

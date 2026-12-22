@@ -431,6 +431,9 @@ impl Writes {
                 released.extend(waiting);
             }
             self.blocked.remove(&change.previous);
+            if let Some(waiting) = self.deferred.remove(&change.previous) {
+                released.extend(waiting);
+            }
         }
         // Waiters cannot follow a permanent write; retire them instead of dropping the entries.
         let mut done = HashSet::new();
