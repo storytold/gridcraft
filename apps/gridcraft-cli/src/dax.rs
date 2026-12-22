@@ -806,7 +806,7 @@ fn prune_retained_staging(parent: &std::os::fd::OwnedFd, keep: usize) {
         let modified = std::fs::metadata(entry.path()).and_then(|metadata| metadata.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         retained.push((modified, name));
     }
-    retained.sort_by(|left, right| right.0.cmp(&left.0));
+    retained.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     for (_, name) in retained.into_iter().skip(keep) {
         let Ok(directory) = openat(parent, name.as_str(), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
         else {
