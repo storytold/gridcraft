@@ -1303,6 +1303,24 @@ mod tests {
     }
 
     #[test]
+    fn goal_seek_says_when_the_target_was_not_reached() {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+        app.run("cell.set", json!({"cell": "B1", "input": "=A1^2+1"})).unwrap();
+        // B1 is never below 1.
+        let mut d = Dialog::custom("goalSeek", "Goal Seek", json!({"set": "B1", "to": "-5", "changing": "A1"}));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| analysis::goal_seek(&mut app, ui, &mut d, &mut true, &mut true));
+        out.textures_delta.clear();
+        assert_eq!(app.toast, None);
+        let closest = app.run("cell.get", json!({"cell": "A1"})).unwrap()["value"].to_string();
+        let text = format!("Goal Seek did not reach the target. The closest value it found: {closest}");
+        assert_eq!(app.message, Some(("Goal Seek".into(), text)));
+    }
+
+    #[test]
     fn remove_duplicates_prefills_the_selection_and_submits_the_edited_range() {
         let mut session = gridcraft_engine::Session::default();
         session.new_workbook();

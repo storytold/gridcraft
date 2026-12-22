@@ -673,6 +673,7 @@ mod tests {
         for template in [
             "Circular References: {cell}",
             "Goal Seeking found a solution: {value}",
+            "Goal Seek did not reach the target. The closest value it found: {value}",
             "Width: {chars} ({pixels} pixels)",
             "Height: {points} ({pixels} pixels)",
             "Picture: {alt}",
