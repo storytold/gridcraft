@@ -148,6 +148,9 @@ thread_local! {
     static RENAMED_IN_BATCH: std::cell::RefCell<Vec<(u64, (u64, String), String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Settings saved in the current batch: published only when every action succeeds.
     static SETTINGS_IN_BATCH: std::cell::RefCell<Option<HashMap<String, Json>>> = const { std::cell::RefCell::new(None) };
+    /// Worksheet renames resolved by the engine in this batch, including proxies whose path
+    /// has no worksheet name (`getActiveWorksheet`).
+    static RENAMES_IN_SYNC: std::cell::RefCell<Vec<(String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Whether a token can be registered without evicting another workbook's alias.
@@ -304,7 +307,11 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     match failure {
         // A failed sync is an answer the task pane reads (the promise rejects), not a command error.
         Some(error) => Ok(json!({"error": error})),
-        None => Ok(json!({"results": results})),
+        None => {
+            let renames: Vec<Json> =
+                RENAMES_IN_SYNC.with(|b| b.borrow().iter().map(|(old, new, active)| json!({"old": old, "new": new, "active": active})).collect());
+            if renames.is_empty() { Ok(json!({"results": results})) } else { Ok(json!({"results": results, "renames": renames})) }
+        }
     }
 }
 
@@ -314,6 +321,7 @@ pub(crate) fn run_actions(s: &mut Session, addin: &str, perm: Permission, action
     ADDED_IN_BATCH.with(|b| b.borrow_mut().clear());
     RENAMED_IN_BATCH.with(|b| b.borrow_mut().clear());
     SETTINGS_IN_BATCH.with(|b| *b.borrow_mut() = None);
+    RENAMES_IN_SYNC.with(|b| b.borrow_mut().clear());
     let mut results = Vec::with_capacity(actions.len());
     for (i, a) in actions.iter().enumerate() {
         match run_action(s, addin, perm, a) {
@@ -371,7 +379,12 @@ fn run_action(s: &mut Session, addin: &str, perm: Permission, a: &Action) -> R<J
             // names, and no part of the workbook is consulted or touched.
             need_write(perm)?;
             let obj = resolve(s, path)?;
-            set(s, &obj, prop, value).map(|_| Json::Null)
+            let active = serde_json::to_value(path)
+                .ok()
+                .and_then(|p| p.as_array().and_then(|a| a.last()).cloned())
+                .and_then(|s| s.get("m").and_then(Json::as_str).map(|m| m == "getActiveWorksheet"))
+                .unwrap_or(false);
+            set(s, &obj, prop, value, active).map(|_| Json::Null)
         }
         Action::Call { path, method, args } => {
             match (path_root(path), method.as_str()) {
@@ -981,7 +994,7 @@ fn run(s: &mut Session, id: &str, params: Json) -> R<Json> {
     s.execute(id, params).map_err(engine)
 }
 
-fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
+fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json, active: bool) -> R<()> {
     match (obj, prop) {
         (Obj::Range(i, r), "values" | "formulas" | "formulasLocal" | "valuesAsJson") => {
             check_size(*r)?;
@@ -1041,6 +1054,9 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
             run(s, "sheet.rename", json!({"sheet": i, "name": name}))?;
             let committed = sheet_names(s).get(*i).cloned().unwrap_or_else(|| name.to_string());
             renamed(s, &old, &committed);
+            if old != committed {
+                RENAMES_IN_SYNC.with(|b| b.borrow_mut().push((old, committed, active)));
+            }
         }
         (Obj::Name(i), "formula" | "refersTo") => {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;

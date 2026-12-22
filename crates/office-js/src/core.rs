@@ -190,6 +190,10 @@ pub struct Ctx {
     sets: Vec<(usize, Path, String, u64, Json)>,
     /// The pre-normalization path of each queued set, keyed by queue index.
     set_raw: HashMap<usize, Path>,
+    /// The current active worksheet name learned from an engine-resolved rename.
+    active_worksheet: Option<String>,
+    /// Rename epoch captured when a collection's `items` were loaded.
+    collection_epochs: HashMap<String, u64>,
     /// Worksheet cache moves made in the current batch, for rollback.
     sheet_moves: HashMap<u64, SheetMove>,
     /// Per-property write generation counter, retained across syncs so an older load
@@ -259,6 +263,9 @@ impl Ctx {
                 }
                 None => {}
             }
+        }
+        if own.iter().any(|p| p == "items") {
+            self.collection_epochs.insert(key(path), self.rename_epoch());
         }
         if !own.is_empty() || nested.is_empty() {
             self.loads.push((self.queue.len(), self.pending_path(path)));
@@ -681,11 +688,21 @@ impl Ctx {
     /// `getItem("Sales")` after a new table took that name must not follow the old table's rename,
     /// while a proxy obtained before the rename still must.
     pub fn freeze_get_item(&self, path: &[Json], name: Json) -> Path {
+        self.freeze_get_item_at(path, name, self.next_rename_id)
+    }
+
+    /// A lookup bound to a specific rename epoch (a collection load's epoch).
+    pub fn freeze_get_item_at(&self, path: &[Json], name: Json, epoch: u64) -> Path {
         let mut step = method("getItem", vec![name]);
         if let Some(obj) = step.as_object_mut() {
-            obj.insert("epoch".into(), json!(self.next_rename_id));
+            obj.insert("epoch".into(), json!(epoch));
         }
         child(path, step)
+    }
+
+    /// The rename epoch captured when this collection loaded its items.
+    pub fn collection_epoch(&self, path: &[Json]) -> u64 {
+        self.collection_epochs.get(&key(path)).copied().unwrap_or(self.next_rename_id)
     }
 
     /// The id a proxy created now should use as its rename boundary.
@@ -731,6 +748,12 @@ impl Ctx {
         let mut p = path.to_vec();
         let renamed = !self.rename_history.is_empty() || !self.rename_log.is_empty();
         for i in 0..p.len() {
+            if p[i].get("m").and_then(Json::as_str) == Some("getActiveWorksheet")
+                && let Some(name) = self.active_worksheet.clone()
+            {
+                p[i] = method("getItem", vec![json!(name)]);
+                continue;
+            }
             if worksheets
                 && i > 0
                 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets")
@@ -869,6 +892,20 @@ impl Ctx {
             Answer::Results(r) => {
                 for id in &sheet_ids {
                     self.sheet_moves.remove(id);
+                }
+                if let Some(list) = reply.get("renames").and_then(Json::as_array) {
+                    for pair in list {
+                        if let (Some(old), Some(new)) = (pair.get("old").and_then(Json::as_str), pair.get("new").and_then(Json::as_str)) {
+                            if pair.get("active").and_then(Json::as_bool) == Some(true) {
+                                self.active_worksheet = Some(new.to_string());
+                            }
+                            if !self.sheet_renames.iter().any(|(f, t, _)| f.eq_ignore_ascii_case(old) && t.eq_ignore_ascii_case(new)) {
+                                let id = self.next_rename_id;
+                                self.next_rename_id = self.next_rename_id.wrapping_add(1);
+                                self.sheet_renames.push((old.to_string(), new.to_string(), id));
+                            }
+                        }
+                    }
                 }
                 r
             }
@@ -1626,4 +1663,30 @@ fn a_rejected_worksheet_rename_restores_its_cache() {
     assert!(c.get(&archived, "values").is_none(), "nothing stays under the rejected name");
     let renamed = child(&sheets, method("getItem", vec![json!("Archive")]));
     assert!(c.get(&renamed, "values").is_none(), "nothing stays under the rejected name");
+}
+
+#[test]
+fn an_engine_resolved_rename_reaches_unnamed_worksheet_proxies() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let active = child(&sheets, method("getActiveWorksheet", vec![]));
+    let plain = child(&sheets, method("getItem", vec![json!("Sheet1")]));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [], "renames": [{"old": "Sheet1", "new": "Archive", "active": true}]})).unwrap();
+    assert_eq!(c.with_current_names(&active), child(&sheets, method("getItem", vec![json!("Archive")])));
+    assert_eq!(c.with_current_names(&plain), child(&sheets, method("getItem", vec![json!("Archive")])));
+}
+
+#[test]
+fn collection_items_keep_the_load_epoch_for_later_renames() {
+    let mut c = Ctx::new();
+    let tables = vec![prop("workbook"), prop("tables")];
+    c.load(&tables, &["items".into()]);
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"items": [{"name": "Sales"}]}]})).unwrap();
+    let epoch = c.collection_epoch(&tables);
+    let member = c.freeze_get_item_at(&tables, json!("Sales"), epoch);
+    let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+    c.set(&sales, "name", json!("Revenue"));
+    assert_eq!(c.with_current_names(&member), child(&tables, method("getItem", vec![json!("Revenue")])));
 }

@@ -431,9 +431,11 @@ impl WorksheetCollection {
         let path = self.p.ctx.borrow().with_current_names(&self.p.path);
         let items = self.p.ctx.borrow().get(&path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
         let out = Array::new();
+        let epoch = self.p.ctx.borrow().collection_epoch(&self.p.path);
         for item in items.as_array().into_iter().flatten() {
             if let Some(name) = item.get("name").and_then(Json::as_str) {
-                out.push(&JsValue::from(self.get_item(name.to_string())));
+                let path = self.p.ctx.borrow().freeze_get_item_at(&self.p.path, json!(name), epoch);
+                out.push(&JsValue::from(Worksheet { p: P { ctx: self.p.ctx.clone(), path } }));
             }
         }
         Ok(out)
@@ -609,9 +611,11 @@ impl TableCollection {
         let path = self.p.ctx.borrow().with_current_names(&self.p.path);
         let items = self.p.ctx.borrow().get(&path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
         let out = Array::new();
+        let epoch = self.p.ctx.borrow().collection_epoch(&self.p.path);
         for item in items.as_array().into_iter().flatten() {
             if let Some(name) = item.get("name").and_then(Json::as_str) {
-                out.push(&JsValue::from(self.get_item(JsValue::from_str(name))));
+                let path = self.p.ctx.borrow().freeze_get_item_at(&self.p.path, json!(name), epoch);
+                out.push(&JsValue::from(Table { p: P { ctx: self.p.ctx.clone(), path } }));
             }
         }
         Ok(out)
