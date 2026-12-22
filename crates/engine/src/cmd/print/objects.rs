@@ -57,6 +57,24 @@ impl PicCache {
         slot.as_ref().map(Cow::Borrowed)
     }
 
+    /// Prepares the chart's primitives without charging the page budget: the reservation pass
+    /// reads their label text, and the drawing pass charges the chart exactly once.
+    pub(super) fn chart_prepare(
+        &mut self,
+        key: (usize, usize),
+        render: impl FnOnce() -> Vec<gridcraft_chart::Prim>,
+    ) -> Option<&[gridcraft_chart::Prim]> {
+        if self.rejected_charts.contains(&key) {
+            return None;
+        }
+        self.charts.entry(key).or_insert_with(|| {
+            let prims = render();
+            let cost = super::chart_cost(&prims);
+            (prims, cost)
+        });
+        Some(&self.charts.get(&key)?.0)
+    }
+
     /// The chart's primitives for one more page, or `None` once they no longer fit
     /// [`MAX_CHART_PRIMS`](super::MAX_CHART_PRIMS). `render` runs at most once per chart; a chart
     /// that doesn't fit is dropped at once and remembered, so its vectors are never retained.
@@ -230,7 +248,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         if !visible(r, false) {
             continue;
         }
-        let prims = pics.chart((si, chi), || {
+        let prims = pics.chart_prepare((si, chi), || {
             let data = gridcraft_chart::resolve(wb, si, ch);
             gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
         });
