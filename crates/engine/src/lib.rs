@@ -129,9 +129,10 @@ struct OpenGroup {
     /// after the same document UID is reattached and records independent steps; only steps before
     /// this mark belong to the group.
     recorded_end: Option<(u64, u64)>,
-    /// Recorder generations owned by the group: the buffer active when it began and any recording
-    /// restarted while it was open. A newer generation created before the group is not owned.
-    owned_recordings: Vec<u64>,
+    /// Recorder bounds owned by the group: `(generation, first sequence)` for the buffer active
+    /// when it began, any recording restarted while it was open, and any pre-existing buffer that
+    /// received a step while the group was open.
+    owned_recordings: Vec<(u64, u64)>,
     /// Identifies one close of a document UID, so consuming a retained group from that attachment
     /// does not remove retained groups from a later attachment with the same UID.
     close_instance: Option<u64>,
@@ -922,7 +923,6 @@ impl Session {
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
-                && let Some(rec) = self.recorder.as_mut()
                 && let Some(recorded) = recorded.as_ref()
             {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
@@ -931,14 +931,20 @@ impl Session {
                     Ok(r) if recorded.is_object() => record::with_toggle_state(id, recorded.clone(), r),
                     _ => recorded.clone(),
                 };
-                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                // A script or macro run is kept with the steps it ran, so editing or deleting the
-                // script or macro before the recording stops does not change what was recorded.
-                if let Some(ran) = self.script_ran.take()
-                    && kept
-                    && matches!(id, "automate.runScript" | "macro.run")
-                {
-                    rec.attach_ran(ran);
+                // If the action resumes a pre-existing recorder buffer, remember the first
+                // sequence owned by the group so rollback cuts only its group steps.
+                let recorder_mark = self.recorder.as_ref().map(record::Recorder::mark);
+                self.note_group_recording(recorder_mark);
+                if let Some(rec) = self.recorder.as_mut() {
+                    let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
+                    // A script or macro run is kept with the steps it ran, so editing or deleting the
+                    // script or macro before the recording stops does not change what was recorded.
+                    if let Some(ran) = self.script_ran.take()
+                        && kept
+                        && matches!(id, "automate.runScript" | "macro.run")
+                    {
+                        rec.attach_ran(ran);
+                    }
                 }
             }
             if self.journal_paused == 0 {
@@ -1074,6 +1080,17 @@ impl Session {
             .then(|| (self.dax_model.clone(), self.dax_metadata.clone(), self.dax_view.clone())))
     }
 
+    /// Registers the current recorder generation and sequence with every open group the first
+    /// time a step enters that buffer, so rollback cuts only steps recorded during the group.
+    fn note_group_recording(&mut self, mark: Option<(u64, u64)>) {
+        let Some((generation, seq)) = mark else { return };
+        for group in self.groups.iter_mut() {
+            if !group.owned_recordings.iter().any(|(owned, _)| *owned == generation) {
+                group.owned_recordings.push((generation, seq));
+            }
+        }
+    }
+
     /// Marks a group on the active document as owning its first Data Model change, keeping the
     /// state from just before that change as its rollback point.
     fn note_dax_group_change(&mut self, active_doc: Option<u64>, snapshot: &Option<DaxSnapshot>) {
@@ -1106,7 +1123,7 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             recorded_end: None,
-            owned_recordings: self.recorder.as_ref().map(|recorder| recorder.mark().0).into_iter().collect(),
+            owned_recordings: self.recorder.as_ref().map(record::Recorder::mark).into_iter().collect(),
             close_instance: None,
             closed: false,
         };
@@ -1292,11 +1309,11 @@ impl Session {
                 // when the current buffer matches either mark; without a matching close mark for
                 // this buffer, cut through its end because only reverted Data Model steps are cut.
                 let current_generation = rec.mark().0;
-                let matches_start = g.recorded.is_some_and(|(start_generation, _)| start_generation == current_generation);
-                let restarted_inside = g.owned_recordings.contains(&current_generation);
-                if matches_start || restarted_inside {
+                if let Some((generation, start_seq)) =
+                    g.owned_recordings.iter().rev().find(|(generation, _)| *generation == current_generation).copied()
+                {
                     let end = g.recorded_end.filter(|(end_generation, _)| *end_generation == current_generation);
-                    rec.cut_back(g.recorded.unwrap_or((0, 0)), end, g.doc, true);
+                    rec.cut_back((generation, start_seq), end, g.doc, true);
                 }
             }
         }
@@ -1332,8 +1349,8 @@ impl Session {
         let generation = self.recorder.as_ref().map(|recorder| recorder.mark().0);
         if let Some(generation) = generation {
             for group in self.groups.iter_mut() {
-                if !group.owned_recordings.contains(&generation) {
-                    group.owned_recordings.push(generation);
+                if !group.owned_recordings.iter().any(|(owned, _)| *owned == generation) {
+                    group.owned_recordings.push((generation, 0));
                 }
             }
         }

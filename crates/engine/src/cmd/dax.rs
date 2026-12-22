@@ -622,12 +622,11 @@ fn increase_decimal(head: &mut String) {
             head.insert(at, '0');
         }
         None => {
-            let at = format_tokens(head)
-                .iter()
-                .rev()
-                .find(|token| token.kind == FormatTokenKind::Placeholder)
-                .map(|token| token.end)
-                .unwrap_or(head.len());
+            let tokens = format_tokens(head);
+            let exponent =
+                tokens.iter().position(|token| token.kind == FormatTokenKind::Literal && token.ch.eq_ignore_ascii_case(&'E')).unwrap_or(tokens.len());
+            let at =
+                tokens[..exponent].iter().rev().find(|token| token.kind == FormatTokenKind::Placeholder).map(|token| token.end).unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
     }
@@ -649,7 +648,11 @@ fn decrease_decimal(head: &mut String) {
 /// the format (currency sign, thousands separator, percent sign) unchanged.
 fn adjust_decimals(format: &str, delta: i32) -> String {
     let code = preset_code(format).unwrap_or(format).to_string();
-    let first_end = code.find(';').unwrap_or(code.len());
+    let first_end = format_tokens(&code)
+        .into_iter()
+        .find(|token| token.kind == FormatTokenKind::Literal && token.ch == ';')
+        .map(|token| token.start)
+        .unwrap_or(code.len());
     let (head, tail) = code.split_at(first_end);
     let mut head = head.to_string();
     for _ in 0..delta.unsigned_abs().min(10) {
@@ -1280,6 +1283,30 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     }))
 }
 
+/// Compares a Currency amount's exact integer units (`1/10000`) with a Decimal value scaled by
+/// 10,000, avoiding the `f64` rounding that makes adjacent large Currency values compare equal.
+fn currency_decimal_cmp(currency: i64, decimal: f64) -> Ordering {
+    if decimal == f64::INFINITY {
+        return Ordering::Less;
+    }
+    if decimal == f64::NEG_INFINITY {
+        return Ordering::Greater;
+    }
+    let scaled = decimal * 10_000.0;
+    let anchor = if scaled >= 1.0e30 {
+        return Ordering::Less;
+    } else if scaled <= -1.0e30 {
+        return Ordering::Greater;
+    } else {
+        scaled.floor() as i128
+    };
+    let current = i128::from(currency);
+    match current.cmp(&anchor) {
+        Ordering::Equal if scaled > scaled.floor() => Ordering::Less,
+        ordering => ordering,
+    }
+}
+
 /// Numeric-aware comparison for view sort values; nonnumeric values and blanks keep the key order.
 fn view_sort_cmp(left: &Scalar, right: &Scalar) -> Ordering {
     if left.is_numeric() && right.is_numeric() {
@@ -1287,6 +1314,15 @@ fn view_sort_cmp(left: &Scalar, right: &Scalar) -> Ordering {
         let right_nan = right.to_number().is_some_and(f64::is_nan);
         if left_nan || right_nan {
             return left_nan.cmp(&right_nan);
+        }
+        match (left, right) {
+            (Scalar::Currency(currency), Scalar::Decimal(decimal) | Scalar::DateTime(decimal)) => {
+                return currency_decimal_cmp(*currency, *decimal);
+            }
+            (Scalar::Decimal(decimal) | Scalar::DateTime(decimal), Scalar::Currency(currency)) => {
+                return currency_decimal_cmp(*currency, *decimal).reverse();
+            }
+            _ => {}
         }
         if let Some(ordering) = left.compare(right) {
             return ordering;
@@ -2437,6 +2473,31 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_cuts_only_steps_entered_after_resuming_a_buffer() {
+        let (path, dir) = write_model("closed-doc-resumed-buffer-bound", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        s.execute("dataModel.addMeasure", json!({"name": "Earlier", "formula": "1", "table": "Sales"})).expect("pre-group model edit");
+        let recorder_b = s.recorder.take().expect("recorder B");
+        s.start_recording();
+        let token = s.group_begin("Action").expect("group with recorder A");
+        s.recorder = Some(recorder_b);
+        s.execute("dataModel.addMeasure", json!({"name": "Action", "formula": "2", "table": "Sales"})).expect("group edit in resumed B");
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recorder B");
+        let names: Vec<&str> = recording.steps.iter().filter_map(|step| step.params.get("name").and_then(Json::as_str)).collect();
+        assert_eq!(names, vec!["Earlier"], "only the group's step is removed from the resumed buffer: {names:?}");
+        assert!(
+            s.dax_model.as_ref().is_some_and(|model| model.measure_index("Earlier").is_some() && model.measure_index("Action").is_none()),
+            "the model retains Earlier and removes Action"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_does_not_trim_an_unowned_newer_recorder() {
         let (path, dir) = write_model("closed-doc-unowned-recorder", SALES_MODEL);
         let mut s = Session::new();
@@ -2744,6 +2805,9 @@ mod tests {
         assert_eq!(adjust_decimals("0.00 \"v0\"", 1), "0.000 \"v0\"");
         assert_eq!(adjust_decimals("0.00 \"v0\"", -2), "0 \"v0\"");
         assert_eq!(adjust_decimals("0.00E+00", 1), "0.000E+00");
+        assert_eq!(adjust_decimals("0E+00", 1), "0.0E+00");
+        assert_eq!(adjust_decimals("0.0E+00", -2), "0E+00");
+        assert_eq!(adjust_decimals(r#"";"0.00"#, 1), r#"";"0.000"#);
         assert_eq!(adjust_decimals("0.00\\0", 1), "0.000\\0");
     }
 
@@ -2809,6 +2873,20 @@ mod tests {
     }
 
     #[test]
+    fn mixed_currency_and_decimal_view_sort_uses_exact_currency_order() {
+        let a = Scalar::Currency(9_007_199_254_740_992);
+        let b = Scalar::Currency(9_007_199_254_740_993);
+        let d = Scalar::Decimal(900_719_925_474.099_2);
+        assert_eq!(view_sort_cmp(&a, &b), std::cmp::Ordering::Less);
+        assert_eq!(view_sort_cmp(&a, &d), std::cmp::Ordering::Equal);
+        assert_eq!(view_sort_cmp(&b, &d), std::cmp::Ordering::Greater);
+        let mut values = vec![b, d, a];
+        values.sort_by(view_sort_cmp);
+        assert_eq!(view_sort_cmp(&values[0], &values[1]), std::cmp::Ordering::Equal);
+        assert!(matches!(values[2], Scalar::Currency(9_007_199_254_740_993)), "{values:?}");
+    }
+
+    #[test]
     fn data_view_sort_places_nan_after_numeric_values() {
         let mut s = Session::new();
         s.execute(
@@ -2844,6 +2922,18 @@ mod tests {
         assert!(s.execute("dataModel.markDateTable", json!({"table":"Bad","column":"Date"})).is_err());
         assert!(s.execute("dataModel.markDateTable", json!({"table":"One","column":"Date"})).is_err());
         assert!(s.execute("dataModel.markDateTable", json!({"table":"Good","column":"Date"})).is_ok());
+    }
+
+    #[test]
+    fn recording_refuses_file_new_workbook_switch() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("automate.recordActions", json!({})).expect("start recording");
+        s.execute("cell.set", json!({"cell":"A1","input":"A"})).expect("edit A");
+        s.execute("file.new", json!({})).expect("new workbook B");
+        s.execute("cell.set", json!({"cell":"A2","input":"B"})).expect("edit B");
+        let error = s.execute("automate.recordActions", json!({"stop":true,"name":"CrossNew"})).expect_err("file.new switch refused");
+        assert!(error.to_string().contains("switches workbooks"), "{error}");
     }
 
     #[test]

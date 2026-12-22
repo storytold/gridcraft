@@ -93,7 +93,8 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
 }
 
 fn is_workbook_switch(id: &str) -> bool {
-    id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
+    id.starts_with("window.")
+        || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow" | "file.new" | "file.open" | "file.close")
 }
 
 pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {
