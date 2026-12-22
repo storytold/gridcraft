@@ -14,8 +14,8 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let basis = basis_arg(a, 6)?;
     // TRUE accrues from issue. FALSE accrues from the later of issue and the start of the coupon
     // period ending at first_interest, so it keeps the interest before the last coupon (#3955)
-    // but drops any earlier stub. When settlement is on or before that start, FALSE accrues from
-    // issue like TRUE.
+    // but drops any earlier stub. When settlement is before that start, FALSE returns the accrual
+    // from settlement to that start with a minus sign (#4075); settlement on it accrues 0.
     let from_issue = opt_bool(a, 7, true)?;
     if issue >= settle || rate <= 0.0 || par <= 0.0 {
         return Err(CellError::Num);
@@ -48,50 +48,54 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         Ok(j)
     };
     let start = if from_issue { issue } else { cd(-1).map_or(issue, |p| issue.max(p)) };
-    // Settlement on or before that start would accrue nothing, so FALSE accrues from issue then.
-    let start = if start >= settle { issue } else { start };
-    let mut j = index_of(start)?;
-    let mut sum = 0.0;
-    let mut guard = 0;
-    loop {
-        let p1 = cd(j + 1)?;
-        let p0 = if pre_epoch(j) { f64::NEG_INFINITY } else { cd(j)? };
-        if p0 >= settle {
-            break;
-        }
-        let from = p0.max(start);
-        let to = p1.min(settle);
-        if to > from {
-            let nl = match basis {
-                // Days in the period; a period starting before the epoch is measured on the calendar.
-                1 if p0.is_finite() => p1 - p0,
-                1 => {
-                    let at = |k: i64| {
-                        let t = anchor.0 as i64 * 12 + (anchor.1 as i64 - 1) + k * step;
-                        (t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32)
-                    };
-                    let (y1, m1) = at(j + 1);
-                    let d1 = if eom { days_in_month(y1, m1) } else { anchor.2.min(days_in_month(y1, m1)) };
-                    let (y0, m0) = at(j);
-                    let d0 = if eom { days_in_month(y0, m0) } else { anchor.2.min(days_in_month(y0, m0)) };
-                    let mut days = d1 as f64 - d0 as f64;
-                    let t0 = y0 as i64 * 12 + (m0 as i64 - 1);
-                    for t in t0..t0 + step {
-                        days += days_in_month_in(sys, t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
+    // Coupon periods accrued between two dates, each as a fraction of its period.
+    let accrued = |lo: f64, hi: f64| -> R<f64> {
+        let mut j = index_of(lo)?;
+        let mut sum = 0.0;
+        let mut guard = 0;
+        loop {
+            let p0 = if pre_epoch(j) { f64::NEG_INFINITY } else { cd(j)? };
+            if p0 >= hi {
+                break;
+            }
+            let p1 = cd(j + 1)?;
+            let from = p0.max(lo);
+            let to = p1.min(hi);
+            if to > from {
+                let nl = match basis {
+                    // Days in the period; a period starting before the epoch is measured on the calendar.
+                    1 if p0.is_finite() => p1 - p0,
+                    1 => {
+                        let at = |k: i64| {
+                            let t = anchor.0 as i64 * 12 + (anchor.1 as i64 - 1) + k * step;
+                            (t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32)
+                        };
+                        let (y1, m1) = at(j + 1);
+                        let d1 = if eom { days_in_month(y1, m1) } else { anchor.2.min(days_in_month(y1, m1)) };
+                        let (y0, m0) = at(j);
+                        let d0 = if eom { days_in_month(y0, m0) } else { anchor.2.min(days_in_month(y0, m0)) };
+                        let mut days = d1 as f64 - d0 as f64;
+                        let t0 = y0 as i64 * 12 + (m0 as i64 - 1);
+                        for t in t0..t0 + step {
+                            days += days_in_month_in(sys, t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
+                        }
+                        days
                     }
-                    days
-                }
-                3 => 365.0 / freq,
-                _ => 360.0 / freq,
-            };
-            sum += day_count(sys, from, to, basis)? / nl;
+                    3 => 365.0 / freq,
+                    _ => 360.0 / freq,
+                };
+                sum += day_count(sys, from, to, basis)? / nl;
+            }
+            j += 1;
+            guard += 1;
+            if guard > 100_000 {
+                return Err(CellError::Num);
+            }
         }
-        j += 1;
-        guard += 1;
-        if guard > 100_000 {
-            return Err(CellError::Num);
-        }
-    }
+        Ok(sum)
+    };
+    // Settlement before that start (FALSE only) takes the accrual from settlement to the start back.
+    let sum = if start > settle { -accrued(settle, start)? } else { accrued(start, settle)? };
     num_val(par * rate / freq * sum)
 }
 

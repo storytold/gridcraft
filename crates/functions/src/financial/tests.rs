@@ -412,17 +412,34 @@ fn accrint_calc_method_false_starts_one_period_before_first_interest() {
     close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
 }
 
-/// Settlement on or before the coupon one period before first_interest leaves no accrual from that
-/// coupon, so FALSE accrues from issue and matches TRUE (37.5 here), not 0.
+/// Settlement before the coupon one period before first_interest: FALSE returns the accrual from
+/// settlement to that coupon with a minus sign, as Excel does (#4075), where TRUE accrues from
+/// issue; settlement on that coupon gives 0. (The test name predates this rule: FALSE no longer
+/// matches TRUE here.)
 #[test]
 fn accrint_calc_method_false_settling_before_the_start_matches_true() {
     let args = |s: i64, m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2022, s, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    // Start 2023-01-01, settlement 2022-10-01: three months back.
+    close_tol(ev("ACCRINT", args(10, false)), -12.5, 1e-9);
     close_tol(ev("ACCRINT", args(10, true)), 37.5, 1e-9);
-    close_tol(ev("ACCRINT", args(10, false)), 37.5, 1e-9);
     // Settlement exactly on the start (2023-01-01).
     let on_start = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 1, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
-    close_tol(ev("ACCRINT", on_start(false)), 50.0, 1e-9);
+    close_tol(ev("ACCRINT", on_start(false)), 0.0, 1e-9);
     close_tol(ev("ACCRINT", on_start(true)), 50.0, 1e-9);
+    // The #4075 report: issue far before first_interest, settlement 11 months before the start.
+    let far = |m: bool| vec![d(2021, 1, 1), d(2024, 7, 1), d(2023, 2, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", far(false)), -45.833333333333336, 1e-9);
+    close_tol(ev("ACCRINT", far(true)), 104.16666666666667, 1e-9);
+}
+
+/// The next coupon is only needed while accruing: settlement before the last representable coupon
+/// date is not an error because the following coupon falls after 9999-12-31.
+#[test]
+fn accrint_does_not_look_past_the_last_coupon_needed() {
+    for m in [true, false] {
+        let args = vec![d(9999, 1, 1), d(9999, 6, 1), d(9999, 3, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+        close_tol(ev("ACCRINT", args), 1000.0 * 0.05 / 2.0 * (60.0 / 180.0), 1e-9);
+    }
 }
 
 /// A coupon before the date system's first day has no serial. FALSE must not turn that into #NUM!
