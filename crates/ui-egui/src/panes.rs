@@ -26,7 +26,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let title = match pane.as_str() {
                 "comments" => "Comments",
-                "queries" => app.ui.language.tr("Queries & Connections"),
+                "queries" => app.ui.language.tr("Saved queries"),
                 "watch" => "Watch Window",
                 "selection" => "Selection",
                 "formatChart" => "Format Chart Area",

@@ -1,4 +1,4 @@
-//! Queries & Connections task pane. Saved queries live in the workbook (see
+//! Saved queries task pane. Saved queries live in the workbook (see
 //! `engine::cmd::extra::data::connections`); this pane only lists them and
 //! runs the same `data.getData` / `data.removeQuery` commands as automation.
 //! A Refresh click is the user's confirmation of the saved source path.
@@ -157,7 +157,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     None => refresh_remote(app, query),
                 }
             }
-            if ui.button(lang.tr("Transform Data")).clicked() {
+            if ui.button(lang.tr("Edit import steps")).clicked() {
                 app.edit_data_query(query);
             }
             if ui.button(lang.tr("Remove")).clicked() {

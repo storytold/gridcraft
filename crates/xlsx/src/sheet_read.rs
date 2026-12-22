@@ -378,12 +378,15 @@ fn apply_craft_sheet_part(
                         format_cells: !e.flag("formatCells", true),
                         format_columns: !e.flag("formatColumns", true),
                         format_rows: !e.flag("formatRows", true),
+                        insert_hyperlinks: !e.flag("insertHyperlinks", true),
                         insert_columns: !e.flag("insertColumns", true),
                         insert_rows: !e.flag("insertRows", true),
                         delete_columns: !e.flag("deleteColumns", true),
                         delete_rows: !e.flag("deleteRows", true),
                         sort: !e.flag("sort", true),
                         autofilter: !e.flag("autoFilter", true),
+                        edit_objects: !e.flag("objects", false),
+                        edit_scenarios: !e.flag("scenarios", false),
                     });
                 }
             }

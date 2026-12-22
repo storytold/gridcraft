@@ -4,10 +4,25 @@ use gridcraft_ui_egui::control::{Outcome, handle};
 use serde_json::json;
 
 #[test]
+fn importing_on_a_host_with_only_an_open_picker_cannot_replace_the_current_workbook() {
+    use std::{cell::Cell, rc::Rc};
+    let mut h = crate::support::blank_harness(6);
+    let app = h.state_mut();
+    let opened = Rc::new(Cell::new(false));
+    let flag = opened.clone();
+    app.services.open_async = Some(Box::new(move || flag.set(true)));
+    app.open_dialog("open", json!({"getData":true,"sourceKind":"workbook"}));
+    assert!(!opened.get());
+    assert!(app.message.is_some());
+    app.open_dialog("open", json!({}));
+    assert!(opened.get());
+}
+
+#[test]
 fn synced_picker_imports_the_selected_sheet_and_leaves_the_original_in_place() {
     let mut h = crate::support::blank_harness(6);
     let app = h.state_mut();
-    app.run("cell.set", json!({"cell":"A1","input":"Keep"})).unwrap();
+    app.begin_edit(Some("Keep".into()), false);
     let mut source = gridcraft_engine::Session::new();
     source.new_workbook();
     source.execute("cell.set", json!({"cell":"A1","input":"Other"})).unwrap();
@@ -20,6 +35,7 @@ fn synced_picker_imports_the_selected_sheet_and_leaves_the_original_in_place() {
     let selected = path.clone();
     app.services.pick_synced_file = Some(Box::new(move || Some(selected.display().to_string())));
     app.open_dialog("syncedLibrary", json!({}));
+    assert_eq!(app.session.active().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::text("Keep"));
     h.run_steps(4);
     let ctx = h.ctx.clone();
     let d = h.state().dialog.as_ref().unwrap();
@@ -55,7 +71,7 @@ fn importing_saves_a_query_that_the_queries_pane_can_refresh() {
     assert!(matches!(result, Outcome::Done(v) if v["ok"] == true));
     let listed = h.state_mut().run("data.queries", json!({})).unwrap();
     assert_eq!(listed["queries"].as_array().map(Vec::len), Some(1), "{listed}");
-    // Queries & Connections opens the task pane and lists the saved query.
+    // Open the pane and list the saved query.
     h.state_mut().run_or_alert("data.queriesConnections", json!({}));
     assert_eq!(h.state().grid.pane.as_deref(), Some("queries"));
     h.run_steps(2);
@@ -64,7 +80,7 @@ fn importing_saves_a_query_that_the_queries_pane_can_refresh() {
     h.run_steps(2);
     let refreshed = matches!(&h.state().message, Some((_, text)) if text.contains("Refreshed 1 query"));
     assert!(refreshed, "{:?}", h.state().message);
-    // Transform Data reopens the Navigator on the saved query.
+    // Editing reopens the saved query with its original source.
     let query = listed["queries"][0].clone();
     h.state_mut().edit_data_query(&query);
     let d = h.state().dialog.as_ref().unwrap();

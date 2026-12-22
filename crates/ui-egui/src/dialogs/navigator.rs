@@ -8,7 +8,7 @@ impl Dialog {
     pub(crate) fn data_source(path: String, choices: Vec<Json>, query: String, parquet: bool) -> Self {
         Self::form(
             "workbookSource",
-            "Navigator",
+            "Choose a source",
             "data.getData",
             vec![],
             json!({
@@ -21,7 +21,7 @@ impl Dialog {
     pub(crate) fn edit_query(query: &Json) -> Self {
         let mut d = Self::form(
             "workbookSource",
-            "Transform Data",
+            "Edit import steps",
             "data.getData",
             vec![],
             json!({
@@ -239,8 +239,8 @@ fn destination(ui: &mut Ui, d: &mut Dialog, lang: Language) {
     }
     let mut destinations = vec![
         ("new", lang.tr("New worksheet")),
-        ("pivot", lang.tr("PivotTable")),
-        ("model", lang.tr("Data Model")),
+        ("pivot", lang.tr("Pivot report")),
+        ("model", lang.tr("Report sources")),
         ("existing", lang.tr("Existing cell")),
         ("connection", lang.tr("Connection only")),
     ];

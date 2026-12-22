@@ -271,8 +271,13 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
-            "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
-            "ui.printSubmit" => self.submit_print(p.clone()),
+            "ui.printSettings" => printing::settings(&mut self.printing, &mut self.print_pages, p, self.services.printers.as_ref()),
+            "ui.printSubmit" => {
+                // The Print view's page range applies unless the call names its own.
+                let mut params = p.clone();
+                self.print_pages.apply(&mut params);
+                self.submit_print(params)
+            }
             "ui.ribbonTab" => {
                 self.ui.ribbon_tab = p.get("tab").and_then(Json::as_str).unwrap_or("Home").to_string();
                 Ok(Json::Null)
@@ -485,7 +490,9 @@ impl SheetApp {
 
     /// The caller has confirmed access to this exact saved source.
     pub fn edit_data_query(&mut self, query: &Json) {
-        self.replace_dialog(|_| Some(dialogs::Dialog::edit_query(query)));
+        if self.commit_edit(0, 0, false, false) {
+            self.replace_dialog(|_| Some(dialogs::Dialog::edit_query(query)));
+        }
     }
 
     fn import_file(&mut self, path: String) {
@@ -558,26 +565,54 @@ impl SheetApp {
             return;
         }
         match name {
-            "syncedLibrary" => {
-                if let Some(path) = self.services.pick_synced_file.as_ref().and_then(|pick| pick()) {
+            "syncedLibrary" | "open" if name == "syncedLibrary" || params["getData"] == true || params["sourceKind"].is_string() => {
+                // The browser's asynchronous picker opens a document. An import must
+                // never route the selected file there and replace the current workbook.
+                if !self.commit_edit(0, 0, false, false) {
+                    return;
+                }
+                let path = if name == "syncedLibrary" {
+                    self.services.pick_synced_file.as_ref().and_then(|pick| pick())
+                } else if let (Some(kind), Some(pick)) = (params["sourceKind"].as_str(), &self.services.pick_source) {
+                    pick(kind)
+                } else if let Some(pick) = &self.services.pick_open {
+                    pick()
+                } else {
+                    return self.alert(self.ui.language.tr("Use the desktop app to import this file into the current workbook.").into());
+                };
+                if let Some(path) = path {
                     self.import_file(path);
                 }
             }
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
-                } else if let (Some(kind), Some(pick)) = (params.get("sourceKind").and_then(Json::as_str), &self.services.pick_source) {
-                    if let Some(path) = pick(kind) {
-                        self.import_file(path);
-                    }
                 } else if let Some(pick) = &self.services.pick_open
                     && let Some(path) = pick()
                 {
-                    if params.get("getData").and_then(Json::as_bool) == Some(true) {
-                        self.import_file(path);
-                    } else {
-                        self.open_path(&path);
+                    self.open_path(&path);
+                }
+            }
+            // Data › Get Data: pick a text file and import it into a new sheet of the open workbook
+            // (`file.open` would replace the workbook). Without a native picker, fall back to Open.
+            "getData" => {
+                if self.services.pick_text.is_some() {
+                    if !self.commit_edit(0, 0, false, false) {
+                        return;
                     }
+                    if let Some(path) = self.services.pick_text.as_ref().and_then(|pick| pick()) {
+                        // Keep the caller's import options (delimiter, sheet) and add the picked file.
+                        let mut import = params;
+                        match import.as_object_mut() {
+                            Some(o) => {
+                                o.insert("path".into(), json!(path));
+                            }
+                            None => import = json!({"path": path}),
+                        }
+                        self.run_or_alert("data.getData", import);
+                    }
+                } else {
+                    self.open_dialog("open", json!({}));
                 }
             }
             "saveAs" => {

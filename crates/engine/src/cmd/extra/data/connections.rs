@@ -28,7 +28,7 @@ pub(in crate::cmd) fn definitions(wb: &Workbook) -> Result<Vec<Json>> {
     Ok(saved)
 }
 
-/// A remote source reference (a SharePoint item, say): stable identifiers
+/// A remote source reference: stable identifiers
 /// only, never a download URL or credential. The host supplies fresh file
 /// bytes on every load; the workbook stores where they came from.
 fn remote_ref(p: &Json) -> Result<Option<Json>> {
@@ -260,7 +260,7 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
         check_area(sh, area, previous)?;
     }
     let new_sheet = index == wb.sheets.len();
-    // Pivots on the complete output of a PivotTable query follow it as it resizes.
+    // Pivots on the complete output of a pivot report query follow it as it resizes.
     // A user who selects a smaller range keeps that explicit selection.
     let linked = prior.map_or(p["pivotTable"] == true, |i| saved[i]["pivotTable"] == true);
     if linked {

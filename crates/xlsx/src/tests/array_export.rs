@@ -691,6 +691,70 @@ fn long_flat_chains_are_scalar_formulas() {
     assert_eq!(cell(&sheet, "B1").child("f").unwrap().text, refs);
 }
 
+/// Each name mention and each call of a non-built-in function finds its definition through an
+/// index built once per pass, not by scanning the name list (#4438): the list is scanned once,
+/// however many mentions there are.
+#[test]
+fn legacy_name_lookup_does_not_scale_with_the_name_list() {
+    use crate::array_formula::{Export, NameCache, export};
+    // Without the function library every name counts as built in and a call looks up nothing:
+    // here no function is, so each call is checked against the defined names.
+    let functions = crate::FunctionInfo { is_builtin: |_| false, is_scalar_arg: |_, _| true };
+    // `chains` chains of eight names, one formula per chain reading its last link, as in the
+    // report; `calls` LAMBDA names, one formula per name calling it and an unknown function.
+    let pass = |chains: u32, calls: u32| {
+        let mut wb = Workbook::new();
+        let mut define = |name: String, formula: String| {
+            wb.names_mut().push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
+        };
+        for chain in 0..chains {
+            for link in 0..8 {
+                let formula = if link == 0 { "Sheet1!$B$1".to_string() } else { format!("Chain_{chain}_Link_{}", link - 1) };
+                define(format!("Chain_{chain}_Link_{link}"), formula);
+            }
+        }
+        for i in 0..calls {
+            define(format!("Fn_{i}"), "LAMBDA(x,x+1)".to_string());
+        }
+        let texts = (0..chains).map(|c| format!("Chain_{c}_Link_7")).chain((0..calls).map(|i| format!("Fn_{i}(1)+Nope_{i}(2)")));
+        let mut shared = NameCache::default();
+        for (row, text) in texts.enumerate() {
+            let out = export(&wb, 0, CellRef::new(row as u32 + 1, 0), &Formula::new(&text), functions, &mut shared);
+            // A LAMBDA call is not analysed: its formula keeps its dynamic-array metadata.
+            assert_eq!(matches!(out, Export::Dynamic), text.contains("Fn_"), "{text}");
+        }
+        shared
+    };
+    for (chains, calls) in [(125, 125), (4000, 4000)] {
+        let shared = pass(chains, calls);
+        assert_eq!(shared.index_builds, 1, "{chains} chains, {calls} calls");
+        // Each chain: its last link, then the link each definition reads (eight lookups). Each
+        // call formula: the LAMBDA name, then the unknown function (two lookups).
+        assert_eq!(shared.lookups, (chains * 8 + calls * 2) as usize, "every lookup goes through the index");
+    }
+}
+
+/// The index finds the name [`Workbook::name`] finds: the first in workbook order matching
+/// without ASCII case, in the formula's sheet scope, then workbook scope.
+#[test]
+fn name_lookup_matches_workbook_name() {
+    let mut wb = Workbook::new();
+    wb.sheets.push(Arc::new(Sheet::new("Results")));
+    for (name, scope, text) in [
+        ("Total", None, "2"),
+        // A later duplicate is never found, as the scan never found it.
+        ("TOTAL", None, "Sheet1!$A$1:$A$3"),
+        ("Rate", None, "Sheet1!$A$1:$A$3"),
+        ("Rate", Some(1), "2"),
+        ("Local", None, "Sheet1!$A$1:$A$3"),
+        ("Local", Some(0), "2"),
+    ] {
+        wb.names_mut().push(DefinedName { name: name.into(), scope, formula: text.into(), comment: String::new(), hidden: false });
+    }
+    check_formula_metadata(wb.clone(), 0, &[("total", false), ("TOTAL*2", false), ("rate", true), ("LOCAL", false)]);
+    check_formula_metadata(wb, 1, &[("RATE", false), ("local", true)]);
+}
+
 #[test]
 fn spilled_text_is_written_as_a_cached_string_not_a_shared_string() {
     let mut wb = Workbook::new();

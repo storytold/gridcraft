@@ -11,7 +11,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         control_keytip(app, ui, &gd_menu, "data.getData");
     }
     if gd.clicked() {
-        app.run_or_alert("data.getData", json!({}));
+        act(app, "data.getData", json!({}));
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
         let lang = app.ui.language;
@@ -21,21 +21,21 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
                 app,
                 ui,
                 &[
-                    ("From Excel Workbook…", "dialog:open", item("workbook")),
-                    ("From Text/CSV…", "dialog:open", item("csv")),
+                    ("From Workbook…", "dialog:open", item("workbook")),
+                    ("Preview delimited text…", "dialog:open", item("csv")),
                     ("From XML…", "dialog:open", item("xml")),
                     ("From JSON…", "dialog:open", item("json")),
                     ("From Parquet…", "dialog:open", item("parquet")),
                 ],
             );
         });
-        let mut items = Vec::new();
+        let mut items = vec![("From Text/CSV…", "data.getData", json!({}))];
         if app.services.pick_synced_file.is_some() {
             items.push(("From Synced Library…", "dialog:syncedLibrary", json!({})));
         }
         items.push(("From Clipboard…", "dialog:fromClipboard", json!({})));
         items.push(("-", "", json!({})));
-        items.push(("Queries & Connections", "data.queriesConnections", json!({})));
+        items.push(("Saved queries", "data.queriesConnections", json!({})));
         items.push(("Pivot Report with Measures…", "dialog:modelReport", json!({})));
         menu_items(app, ui, &items);
     });
@@ -56,7 +56,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     if refresh.clicked() {
         app.run_or_alert("data.refreshAll", json!({}));
     }
-    let queries = big_button(ui, Icon::Table, "Queries &\nConnections", "Queries & Connections", false);
+    let queries = big_button(ui, Icon::Table, "Saved\nqueries", "Saved queries", false);
     control_keytip(app, ui, &queries, "data.queriesConnections");
     if queries.clicked() {
         app.run_or_alert("data.queriesConnections", json!({}));

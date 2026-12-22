@@ -293,7 +293,7 @@ fn replace_values(s: &mut Session, target: &str, read: &Workbook, source: &Sourc
     Ok(result)
 }
 
-/// Field choice for a PivotTable built from an imported range: the first
+/// Field choice for a pivot report built from an imported range: the first
 /// column in Rows, numeric columns in Values (falling back to a count of
 /// the first column when nothing is numeric).
 fn pivot_fields(wb: &Workbook, source: &Source) -> Json {
@@ -392,8 +392,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         (bytes, format!("import.{format_ext}"))
     } else {
         let Some(path) = path else {
-            s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({"getData":true})));
-            return ok();
+            return from_csv(s, p);
         };
         if !advanced && matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
             return from_csv(s, p);
@@ -538,7 +537,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = str_param(p, "path") {
         crate::io::read_file(path)?
     } else {
-        s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
+        s.ui_requests.push(crate::UiRequest::Dialog("getData".into(), p.clone()));
         return ok();
     };
     let at = paste_target(s, p)?;
@@ -1151,7 +1150,7 @@ mod tests {
             src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty"], ["East", qty]]})).unwrap();
             crate::io::base64_encode(&gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap())
         };
-        let remote = json!({"site": "contoso.sharepoint.com", "drive": "b!abc", "item": "01ITEM", "label": "sales.xlsx"});
+        let remote = json!({"site": "files.example.invalid", "drive": "b!abc", "item": "01ITEM", "label": "sales.xlsx"});
         let mut dest = s();
         dest.execute("data.getData", json!({"bytes": make(3), "format": "xlsx", "remote": remote, "queryName": "Sales", "sourceRange": "A1:B2"}))
             .unwrap();
@@ -1159,7 +1158,7 @@ mod tests {
         assert_eq!(listed["queries"][0]["remote"]["item"], json!("01ITEM"));
         assert!(listed["queries"][0].get("path").is_none_or(serde_json::Value::is_null));
         // A different item is refused; fresh bytes for the same item refresh.
-        let other = json!({"site": "contoso.sharepoint.com", "drive": "b!abc", "item": "02OTHER"});
+        let other = json!({"site": "files.example.invalid", "drive": "b!abc", "item": "02OTHER"});
         assert!(dest.execute("data.getData", json!({"bytes": make(9), "format": "xlsx", "remote": other, "refreshQuery": "Sales"})).is_err());
         dest.execute("data.getData", json!({"bytes": make(9), "format": "xlsx", "remote": remote, "refreshQuery": "Sales"})).unwrap();
         let sheet = dest.doc().unwrap().wb.sheet_index("Sales").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();

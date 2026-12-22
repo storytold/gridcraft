@@ -28,7 +28,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
         || app.macros.question.is_some()
 }
 
-/// Ctrl+Alt+F5 refreshes saved queries and pivot reports, as in Excel.
+/// Ctrl+Alt+F5 refreshes saved queries and pivot reports.
 fn refresh_all_key(cmd: bool, alt: bool, shift: bool) -> bool {
     cmd && alt && !shift
 }

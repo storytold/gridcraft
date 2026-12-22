@@ -239,11 +239,11 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             from_table_range
         ),
-        cmd!(query "data.queries", "Workbook Queries", ["Data", "Queries & Connections"], None, "{} → saved local queries and destination ranges", has_doc, data::connections::list),
+        cmd!(query "data.queries", "Workbook Queries", ["Data", "Saved queries"], None, "{} → saved local queries and destination ranges", has_doc, data::connections::list),
         cmd!(
             "data.removeQuery",
             "Remove Query",
-            ["Data", "Queries & Connections"],
+            ["Data", "Saved queries"],
             None,
             "{name} → forget the connection and keep its data",
             has_doc,

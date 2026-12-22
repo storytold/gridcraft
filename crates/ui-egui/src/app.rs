@@ -43,6 +43,7 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            print_pages: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,

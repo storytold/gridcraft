@@ -99,7 +99,7 @@ type Row = Vec<Cell>;
 
 fn check_size(rows: usize, cols: usize) -> Result<()> {
     if rows == 0 || cols == 0 || rows > MAX_ROWS as usize || cols > MAX_COLS as usize || rows.saturating_mul(cols) > MAX_CELLS {
-        return Err(invalid("Transform Data needs a nonempty table of up to 500,000 cells."));
+        return Err(invalid("Edit import steps needs a nonempty table of up to 500,000 cells."));
     }
     Ok(())
 }
@@ -115,10 +115,10 @@ fn read_rows(wb: &Workbook, sheet: usize, range: RangeRef) -> Result<Vec<Row>> {
             let pos = CellRef::new(r, col);
             let value = sh.value(pos);
             if matches!(value, Value::Array(_)) {
-                return Err(invalid("Transform Data requires scalar cell values."));
+                return Err(invalid("Edit import steps requires scalar cell values."));
             }
             if let Value::Text(s) = &value {
-                text_left = text_left.checked_sub(s.len()).ok_or_else(|| invalid("Transform Data exceeds 32 MiB of text."))?;
+                text_left = text_left.checked_sub(s.len()).ok_or_else(|| invalid("Edit import steps exceeds 32 MiB of text."))?;
             }
             row.push(Cell::styled(value, sh.style_id(pos)));
         }

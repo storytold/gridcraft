@@ -43,11 +43,11 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             model_report::run
         ),
-        cmd!(query "data.modelList", "Data Model Tables", ["Data", "Data Model"], None, "{} → registered model tables {name, source}", has_doc, model_report::model_list),
+        cmd!(query "data.modelList", "Report source tables", ["Data", "Report sources"], None, "{} → registered model tables {name, source}", has_doc, model_report::model_list),
         cmd!(
             "data.modelAdd",
             "Add Model Table",
-            ["Data", "Data Model"],
+            ["Data", "Report sources"],
             None,
             "{name, source: range or table} → registered model table",
             has_doc,
@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(
             "data.modelRemove",
             "Remove Model Table",
-            ["Data", "Data Model"],
+            ["Data", "Report sources"],
             None,
             "{name} → forget the model table",
             has_doc,
@@ -115,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Field",
             [],
             None,
-            "{pivot?, field, area: rows|columns|values|filters, func?: sum|count|average|max|min|product|countNumbers|distinctCount|stdDev|stdDevP|var|varP, name?, position?: index, replace?}",
+            "{pivot?, field, area: rows|columns|values|filters, func?: sum|count|average|max|min|product|countNumbers|distinctCount|stdDev|stdDevP|var|varP, name?, position?: index, valuesPosition?: final Σ Values slot in rows, replace?}",
             has_doc,
             add_field
         ),
@@ -133,7 +133,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Field",
             [],
             None,
-            "{pivot?, field (\"Σ Values\" moves the value fields between rows and columns; in columns it stays after the last field), from: rows|columns|values|filters, to: rows|columns|values|filters, position?: index, replace?}",
+            "{pivot?, field (\"Σ Values\" moves the value fields between rows and columns; in columns it stays after the last field), from: rows|columns|values|filters, to: rows|columns|values|filters, position?: index, valuesPosition?: final Σ Values slot in rows, replace?}",
             has_doc,
             move_field
         ),
