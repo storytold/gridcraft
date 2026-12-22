@@ -262,7 +262,7 @@ fn widened_fill(text: String, fill: (char, usize), width: f32, measure: impl Fn(
     if two > width {
         return filled(usize::from(measure(&filled(1)) <= width));
     }
-    filled(2 + fill_repeats(width - two, three - two))
+    filled((2 + fill_repeats(width - two, three - two)).min(MAX_FILL_REPEATS))
 }
 
 /// `text` with `count` characters `ch` at byte `pos`.
