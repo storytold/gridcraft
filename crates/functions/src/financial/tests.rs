@@ -655,6 +655,45 @@ fn odd_periods_on_actual_day_bases_follow_excel() {
     close_tol(ev("ODDLYIELD", ly), 0.04, 1e-9);
 }
 
+/// The first coupon must be one of the coupon dates counted back from maturity (#4057).
+#[test]
+fn odd_first_coupon_must_be_on_the_maturity_schedule() {
+    let args = |first: &Arg, mat: &Arg, x: f64, freq: f64, basis: f64| {
+        vec![d(2023, 1, 15), mat.clone(), d(2022, 1, 1), first.clone(), n(0.05), n(x), n(100.0), n(freq), n(basis)]
+    };
+    let on = |first: Arg, mat: Arg, freq: f64, basis: f64| {
+        let p = number(ev("ODDFPRICE", args(&first, &mat, 0.04, freq, basis)));
+        close_tol(ev("ODDFYIELD", args(&first, &mat, p, freq, basis)), 0.04, 1e-9);
+    };
+    let off = |first: Arg, mat: Arg, freq: f64, basis: f64| {
+        is_err(ev("ODDFPRICE", args(&first, &mat, 0.04, freq, basis)), CellError::Num);
+        is_err(ev("ODDFYIELD", args(&first, &mat, 100.0, freq, basis)), CellError::Num);
+    };
+    for basis in [0.0, 1.0, 2.0, 3.0, 4.0] {
+        for freq in [1.0, 2.0, 4.0] {
+            on(d(2023, 7, 1), d(2025, 7, 1), freq, basis);
+            off(d(2023, 7, 1), d(2025, 11, 30), freq, basis);
+            // One day and one month beside the schedule.
+            off(d(2023, 7, 2), d(2025, 7, 1), freq, basis);
+            off(d(2023, 6, 1), d(2025, 7, 1), freq, basis);
+        }
+        // Half a year apart is on a semiannual schedule and off an annual one.
+        on(d(2023, 7, 1), d(2026, 1, 1), 2.0, basis);
+        off(d(2023, 7, 1), d(2026, 1, 1), 1.0, basis);
+        // A schedule from the end of a month, or from a day February lacks, meets February's last day.
+        on(d(2023, 2, 28), d(2025, 8, 31), 2.0, basis);
+        on(d(2023, 2, 28), d(2025, 8, 30), 2.0, basis);
+        on(d(2024, 2, 29), d(2026, 8, 31), 2.0, basis);
+        off(d(2024, 2, 28), d(2026, 8, 31), 2.0, basis);
+    }
+    // On the schedule the results are those of the odd-first-period formula, as before.
+    let reported = |mat: Arg, x: f64| vec![d(2023, 3, 15), mat, d(2022, 1, 1), d(2023, 7, 1), n(0.05), n(x), n(100.0), n(2.0), n(1.0)];
+    close_tol(ev("ODDFPRICE", reported(d(2025, 7, 1), 0.04)), 102.11047568809803, 1e-12);
+    close_tol(ev("ODDFYIELD", reported(d(2025, 7, 1), 100.0)), 0.04962757678471496, 1e-9);
+    is_err(ev("ODDFPRICE", reported(d(2025, 11, 30), 0.04)), CellError::Num);
+    is_err(ev("ODDFYIELD", reported(d(2025, 11, 30), 100.0)), CellError::Num);
+}
+
 #[test]
 fn odd_last_rejects_a_last_interest_before_the_first_maturity_anniversary_of_1900() {
     // #4074: Excel returns #NUM! when the maturity-anchored coupon date on or before
@@ -688,16 +727,17 @@ fn odd_last_keeps_its_1904_results() {
 
 #[test]
 fn odd_periods_survive_hostile_input() {
-    // Quarterly quasi-periods across the whole date range, huge rates and yields: a value or
+    // Quarterly quasi-periods across the whole date range (the first coupon is six quarters
+    // before maturity, on its schedule), huge rates and yields: a value or
     // an error, never a panic or a hang.
-    let wide = |x: f64, y: f64| vec![n(2_957_000.0), n(2_958_465.0), n(400.0), n(2_957_900.0), n(x), n(y), n(1e300), n(4.0), n(1.0)];
+    let wide = |x: f64, y: f64| vec![n(2_957_000.0), n(2_958_465.0), n(400.0), n(2_957_916.0), n(x), n(y), n(1e300), n(4.0), n(1.0)];
     for (x, y) in [(0.05, 0.05), (1e300, 1e300), (0.0, 1e-300)] {
         let _ = ev("ODDFPRICE", wide(x, y));
         let _ = ev("ODDFYIELD", wide(x, y));
     }
     // The long walk itself works: settled early in an odd first period of ~32,000 quarters,
     // a small yield round-trips.
-    let long = |y: f64| vec![n(500.0), n(2_958_465.0), n(400.0), n(2_957_900.0), n(0.05), n(y), n(100.0), n(4.0), n(1.0)];
+    let long = |y: f64| vec![n(500.0), n(2_958_465.0), n(400.0), n(2_957_916.0), n(0.05), n(y), n(100.0), n(4.0), n(1.0)];
     let p = number(ev("ODDFPRICE", long(0.0001)));
     close_tol(ev("ODDFYIELD", long(p)), 0.0001, 1e-9);
     let last = |x: f64, y: f64| vec![n(2_958_000.0), n(2_958_465.0), n(400.0), n(x), n(y), n(1e300), n(4.0), n(1.0)];
