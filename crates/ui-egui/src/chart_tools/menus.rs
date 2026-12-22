@@ -22,7 +22,14 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bo
                 let mut p = json!({"chart":id});
                 p[key] = value;
                 app.run_or_alert("chart.set", p);
-                let selected = if on { crate::chartview::ChartElement::ChartArea } else { element };
+                let current = crate::chartview::selected_element(ui.ctx(), id);
+                let selected = if on && current == element {
+                    crate::chartview::ChartElement::ChartArea
+                } else if on {
+                    current
+                } else {
+                    element
+                };
                 crate::chartview::select_element(ui.ctx(), id, selected);
                 close = true;
                 ui.close();
