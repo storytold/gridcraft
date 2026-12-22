@@ -386,6 +386,18 @@ fn an_omitted_bevel_dimension_uses_the_six_point_default() {
     assert_eq!(bevel.height, 6.0);
 }
 
+#[test]
+fn a_nonfinite_camera_rotation_imports_as_zero() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr/></xdr:nvSpPr>
+<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:scene3d><a:camera prst="orthographicFront"><a:rot lat="1e99" lon="60000" rev="0"/></a:camera><a:lightRig rig="flood" dir="t"/></a:scene3d><a:sp3d/></xdr:spPr>
+<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>label</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let shape = read_drawing(drawing);
+    let rot = shape.format.three_d.as_ref().unwrap().scene.as_ref().unwrap().camera.rotation.as_ref().unwrap();
+    assert!(rot.x.is_finite() && rot.x == 0.0, "a nonfinite lat falls back to zero: {}", rot.x);
+    assert_eq!(rot.y, 1.0);
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;

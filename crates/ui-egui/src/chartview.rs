@@ -254,8 +254,8 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     // The extruder works in the outline's units (screen pixels here), so model-point bevel
     // dimensions scale with the zoom like the outline and depth do.
     let bevel = |b: &gridcraft_engine::model::Bevel3d| craft_drawingml::chart3d::Bevel {
-        width: f64::from(b.width) * f64::from(z),
-        height: f64::from(b.height) * f64::from(z),
+        width: f64::from(b.width) * (96.0 / 72.0) * f64::from(z),
+        height: f64::from(b.height) * (96.0 / 72.0) * f64::from(z),
         preset: b.preset.xml().to_string(),
     };
     let shape = craft_drawingml::chart3d::Shape3D {
@@ -610,6 +610,25 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
+/// Whether the camera turns the shape, and the rectangle culling must test (anchor plus
+/// extrusion reach).
+fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> (bool, Rect) {
+    let rotated = sp
+        .format
+        .three_d
+        .as_ref()
+        .and_then(|td| td.scene.as_ref())
+        .and_then(|s| s.camera.rotation.as_ref())
+        .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
+    let cull = if sp.format.three_d.is_some() && depth.is_finite() && depth > 0.0 {
+        egui::Rect::from_min_max(r.min, egui::pos2(r.max.x + (depth * 0.35) as f32, r.max.y + depth as f32))
+    } else {
+        r
+    };
+    (rotated, cull)
+}
+
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
     let mut painted = Vec::new();
     if objects_hidden(wb) {
@@ -640,16 +659,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     let doc = app.session.active().map_or(0, |d| d.uid);
     for sp in &sh.shapes {
         let r = anchor_rect(geo, sh, &sp.anchor);
-        // A rotated camera projects the card and letters outside the anchor, so the anchor alone
-        // cannot cull it: a shape just outside the band can still paint into it.
-        let rotated_3d = sp
-            .format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-        if !rotated_3d && !r.intersects(p.clip_rect()) {
+        // A rotated camera projects the card and letters outside the anchor; an unrotated
+        // card's extrusion also reaches down and right past it.
+        let (rotated_3d, cull) = shape_cull_rect(sp, r, geo.z);
+        if !rotated_3d && !cull.intersects(p.clip_rect()) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);

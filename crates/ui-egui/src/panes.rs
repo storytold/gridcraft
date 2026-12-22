@@ -19,17 +19,18 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     }
     let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
     let t = Tokens::get(ui.ctx());
+    let lang = crate::i18n::current(ui.ctx());
     // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
     let max = (ui.available_width() / 2.0).max(300.0);
     let panel = egui::Panel::right("task_pane").default_size(300.0).max_size(max).resizable(true);
     panel.frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let title = match pane.as_str() {
-                "comments" => "Comments",
-                "watch" => "Watch Window",
-                "selection" => "Selection",
-                "formatChart" if app.selected_object.is_some_and(|o| o.kind == ObjKind::Shape) => "Format Shape",
-                "formatChart" => "Format Chart Area",
+                "comments" => lang.tr("Comments"),
+                "watch" => lang.tr("Watch Window"),
+                "selection" => lang.tr("Selection"),
+                "formatChart" if app.selected_object.is_some_and(|o| o.kind == ObjKind::Shape) => lang.tr("Format Shape"),
+                "formatChart" => lang.tr("Format Chart Area"),
                 _ => "",
             };
             ui.label(egui::RichText::new(title).font(theme::ui_bold(15.0)));
@@ -199,6 +200,7 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
 /// Draws the chart format pane: a selected WordArt/text shape's 3-D format, else title, type,
 /// legend, elements/axis titles, series colors, palettes/layouts and size.
 fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
+    let lang = crate::i18n::current(ui.ctx());
     if let Some(shape) = app
         .selected_object
         .filter(|o| o.kind == ObjKind::Shape)
@@ -209,7 +211,7 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
             return;
         }
         // Another shape kind: say so instead of falling through to the chart's prompt.
-        ui.label(egui::RichText::new("3-D and text formatting isn't available for this shape type.").italics());
+        ui.label(egui::RichText::new(lang.tr("3-D and text formatting isn't available for this shape type.")).italics());
         return;
     }
     let Some(id) = app.selected_chart() else {
@@ -457,7 +459,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         let mut f_changed = bevel_controls(ui, lang, lang.tr("Top"), &mut format.bevel_top);
         f_changed |= bevel_controls(ui, lang, lang.tr("Bottom"), &mut format.bevel_bottom);
         ui.horizontal(|ui| {
-            ui.label(lang.tr("Material"));
+            let material_label = ui.label(lang.tr("Material"));
             egui::ComboBox::from_id_salt(("wordart_3d_material", id))
                 .selected_text(format.material.as_deref().unwrap_or(lang.tr("Automatic")))
                 .show_ui(ui, |ui| {
@@ -471,7 +473,9 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
                             f_changed = true;
                         }
                     }
-                });
+                })
+                .response
+                .labelled_by(material_label.id);
         });
         if f_changed {
             td.format = format;
@@ -480,26 +484,35 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         let mut scene = td.scene.clone().unwrap_or_default();
         let mut s_changed = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Lighting");
-            egui::ComboBox::from_id_salt(("wordart_3d_rig", id)).selected_text(scene.light.rig.clone()).show_ui(ui, |ui| {
-                for rig in LIGHT_RIGS_3D {
-                    if ui.selectable_label(scene.light.rig == *rig, *rig).clicked() {
-                        scene.light.rig = (*rig).to_string();
-                        s_changed = true;
+            let lighting_label = ui.label(lang.tr("Lighting"));
+            egui::ComboBox::from_id_salt(("wordart_3d_rig", id))
+                .selected_text(scene.light.rig.clone())
+                .show_ui(ui, |ui| {
+                    for rig in LIGHT_RIGS_3D {
+                        if ui.selectable_label(scene.light.rig == *rig, *rig).clicked() {
+                            scene.light.rig = (*rig).to_string();
+                            s_changed = true;
+                        }
                     }
-                }
-            });
-            egui::ComboBox::from_id_salt(("wordart_3d_direction", id)).selected_text(scene.light.direction.clone()).show_ui(ui, |ui| {
-                for direction in LIGHT_DIRECTIONS_3D {
-                    if ui.selectable_label(scene.light.direction == *direction, *direction).clicked() {
-                        scene.light.direction = (*direction).to_string();
-                        s_changed = true;
+                })
+                .response
+                .labelled_by(lighting_label.id);
+            let direction_label = ui.label(lang.tr("Lighting direction"));
+            egui::ComboBox::from_id_salt(("wordart_3d_direction", id))
+                .selected_text(scene.light.direction.clone())
+                .show_ui(ui, |ui| {
+                    for direction in LIGHT_DIRECTIONS_3D {
+                        if ui.selectable_label(scene.light.direction == *direction, *direction).clicked() {
+                            scene.light.direction = (*direction).to_string();
+                            s_changed = true;
+                        }
                     }
-                }
-            });
+                })
+                .response
+                .labelled_by(direction_label.id);
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Camera");
+            let camera_label = ui.label(lang.tr("Camera"));
             let preset = egui::ComboBox::from_id_salt(("wordart_3d_camera", id)).selected_text(scene.camera.preset.clone()).show_ui(ui, |ui| {
                 for preset in CAMERA_PRESETS_3D {
                     if ui.selectable_label(scene.camera.preset == *preset, *preset).clicked() {
@@ -510,7 +523,9 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
             });
             // The extruder previews the camera's rotation only; the preset itself is saved for
             // Excel, which applies it when the file opens there.
-            preset.response.on_hover_text("Saved for Excel. GridCraft previews the camera's rotation, not the preset.");
+            let preset_response =
+                preset.response.on_hover_text(lang.tr("Saved for Excel. GridCraft previews the camera's rotation, not the preset."));
+            preset_response.labelled_by(camera_label.id);
             let mut rotation = scene.camera.rotation.unwrap_or_default();
             let mut r_changed = false;
             // clamp_existing_to_range(false): a stored rotation outside ±90° (an import) shows
@@ -611,27 +626,32 @@ fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, slot: &
                 b.height = h;
                 changed = true;
             }
-            egui::ComboBox::from_id_salt(("bevel_preset", label)).selected_text(b.preset.xml()).show_ui(ui, |ui| {
-                for preset in [
-                    BevelPreset::Circle,
-                    BevelPreset::RelaxedInset,
-                    BevelPreset::Cross,
-                    BevelPreset::CoolSlant,
-                    BevelPreset::Angle,
-                    BevelPreset::SoftRound,
-                    BevelPreset::Convex,
-                    BevelPreset::Slope,
-                    BevelPreset::Divot,
-                    BevelPreset::Riblet,
-                    BevelPreset::HardEdge,
-                    BevelPreset::ArtDeco,
-                ] {
-                    if ui.selectable_label(b.preset == preset, preset.xml()).clicked() {
-                        b.preset = preset;
-                        changed = true;
+            let preset_label = ui.label(format!("{} {}", lang.tr("Bevel preset"), label));
+            egui::ComboBox::from_id_salt(("bevel_preset", label))
+                .selected_text(b.preset.xml())
+                .show_ui(ui, |ui| {
+                    for preset in [
+                        BevelPreset::Circle,
+                        BevelPreset::RelaxedInset,
+                        BevelPreset::Cross,
+                        BevelPreset::CoolSlant,
+                        BevelPreset::Angle,
+                        BevelPreset::SoftRound,
+                        BevelPreset::Convex,
+                        BevelPreset::Slope,
+                        BevelPreset::Divot,
+                        BevelPreset::Riblet,
+                        BevelPreset::HardEdge,
+                        BevelPreset::ArtDeco,
+                    ] {
+                        if ui.selectable_label(b.preset == preset, preset.xml()).clicked() {
+                            b.preset = preset;
+                            changed = true;
+                        }
                     }
-                }
-            });
+                })
+                .response
+                .labelled_by(preset_label.id);
         }
     });
     changed

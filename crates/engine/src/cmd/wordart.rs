@@ -132,8 +132,9 @@ fn text_param(command: &str, p: &Json) -> Result<Option<String>> {
 
 /// Applies a preset, then explicit overrides, to a shape's format and fill.
 fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Json) -> Result<()> {
-    // Only a call that changes the outline ends the generated outline's provenance.
-    let touches_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null()) || p.get("outlineWidth").is_some_and(|v| !v.is_null());
+    // Only a numeric outlineWidth override that `f64_param` accepts changes the outline.
+    let width_override = f64_param(p, "outlineWidth");
+    let touches_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null()) || width_override.is_some();
     if touches_outline {
         shape.format.generated_outline = false;
     }
@@ -154,11 +155,11 @@ fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Jso
         Some(Json::Bool(false)) => f.text_outline = None,
         Some(v) => {
             let c = super::format::color_param(Some(v)).ok_or_else(|| bad(command, "`outline` must be a hex colour or false"))?;
-            let w = f64_param(p, "outlineWidth").map_or(f.text_outline.map_or(1.5, |o| o.1), |w| w.clamp(0.25, 20.0) as f32);
+            let w = width_override.map_or(f.text_outline.map_or(1.5, |o| o.1), |w| w.clamp(0.25, 20.0) as f32);
             f.text_outline = Some((c, w));
         }
     }
-    if let (Some(w), Some((c, _))) = (f64_param(p, "outlineWidth"), f.text_outline) {
+    if let (Some(w), Some((c, _))) = (width_override, f.text_outline) {
         f.text_outline = Some((c, w.clamp(0.25, 20.0) as f32));
     }
     match p.get("shadow") {

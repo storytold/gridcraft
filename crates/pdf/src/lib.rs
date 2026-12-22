@@ -1013,8 +1013,14 @@ impl Page {
         self.op("/Artifact BMC");
         self.op("1 Tr");
         self.text_transformed(at, size, font, color, text, direction);
-        self.op("0 Tr");
-        self.op("EMC");
+        // The closing operators must fit with the body: an unmatched /Artifact BMC would
+        // otherwise survive silently, so record a size-limit error instead.
+        if self.content.len().saturating_add("0 Tr\nEMC\n".len()) > MAX_PAGE_CONTENT {
+            self.error.get_or_insert_with(|| Error("PDF page text exceeds the size limit".into()));
+        } else {
+            self.op("0 Tr");
+            self.op("EMC");
+        }
     }
 
     /// Logical text with no paint (`3 Tr`): extraction sees one real run while nothing is drawn.

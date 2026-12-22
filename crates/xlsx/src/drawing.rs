@@ -431,7 +431,7 @@ fn read_shape_3d(sp: &El) -> Option<Shape3d> {
 }
 
 fn read_rotation(e: &El) -> Rotation3d {
-    let deg = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f32>().ok()).map_or(0.0, |v| v / 60_000.0);
+    let deg = |name: &str| e.attr(name).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map_or(0.0, |v| v / 60_000.0);
     Rotation3d { x: deg("lat"), y: deg("lon"), z: deg("rev") }
 }
 
@@ -1025,7 +1025,8 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     } else if line_c.is_some() || sh.kind == ShapeKind::Arrow || sh.format.stroke_width_pt().is_some() {
         // Omitting `w` means zero (a device hairline) per MS-OI29500 20.1.2.2.24(e), so the
         // default outline writes 9525 (0.75 pt) as before; the reader maps it back to `None`.
-        let width = sh.format.line_width_pt.map_or(9525.0, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
+        let default_emu = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 19050.0 } else { 9525.0 };
+        let width = sh.format.line_width_pt.map_or(default_emu, |w| (w.clamp(0.0, 1584.0) * 12700.0).round());
         let _ = write!(s, "<a:ln w=\"{width:.0}\">");
         match line_c {
             Some(c) => {

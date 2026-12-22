@@ -284,13 +284,18 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         let (x, y, w, h) = place(r);
-        let projected_card = shp
-            .format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+        // Only WordArt and text boxes paint a projected card; other kinds keep the body clip.
+        let card = shp.format.three_d.is_some()
+            && (rgb_of(shp.fill, wb).is_some() || !shp.format.text_box_frame(shp.kind))
+            && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+        let projected_card = card
+            && shp
+                .format
+                .three_d
+                .as_ref()
+                .and_then(|td| td.scene.as_ref())
+                .and_then(|s| s.camera.rotation.as_ref())
+                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
         pg.save();
         if projected_card {
             // A projected card may overhang horizontally, but never above or below the body band.
@@ -414,7 +419,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
             let [x0, y0] = turn([x, y]);
             let [x1, y1] = turn([x + w, y + h]);
-            pg.stroke_line(x0, y0, x1, y1, line_width.unwrap_or(b.k).max(0.3), c);
+            pg.stroke_line(x0, y0, x1, y1, line_width.unwrap_or(2.0 * b.k).max(0.3), c);
             if shp.kind == ShapeKind::Arrow {
                 let ang = h.atan2(w);
                 let al = 8.0 * b.k;
@@ -751,6 +756,30 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     if camera.is_some() || angle != 0.0 {
         for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let [qx, qy] = project(p);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
+        }
+    }
+    // The renderer paints the flat face under the shape rotation alone whenever a projected
+    // zero-depth card does not replace it.
+    let card = shp.format.three_d.is_some()
+        && (!matches!(shp.fill, gridcraft_model::Color::Auto) || !shp.format.text_box_frame(shp.kind))
+        && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+    let depth0 = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0);
+    let beveled = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some());
+    let replaces_flat = card && camera.is_some() && depth0 <= 0.0 && !beveled;
+    if !replaces_flat && angle != 0.0 {
+        let turn = |[px, py]: [f64; 2]| -> [f64; 2] {
+            let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+            let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+            let (dx, dy) = (mx - pcx, my - pcy);
+            let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+            if rtl { [-qx, qy] } else { [qx, qy] }
+        };
+        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = turn(p);
             x0 = x0.min(qx);
             y0 = y0.min(qy);
             x1 = x1.max(qx);

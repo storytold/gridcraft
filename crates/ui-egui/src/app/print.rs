@@ -4,7 +4,12 @@ impl SheetApp {
     /// The shared page budget cut the document short: say so, whatever the destination.
     fn truncated_notice(&mut self, result: &Json, what: &str) {
         if result.get("truncated").and_then(Json::as_bool) == Some(true) {
-            self.message = Some(("GridCraft".into(), format!("The {what} was cut short by the page limit; later pages were left out.")));
+            let notice = format!("The {what} was cut short by the page limit; later pages were left out.");
+            // Keep a warning the engine queued for the same action (e.g. a missing Arabic font).
+            self.message = Some(match self.message.take() {
+                Some((title, earlier)) => (title, format!("{earlier} {notice}")),
+                None => ("GridCraft".into(), notice),
+            });
         }
     }
 
