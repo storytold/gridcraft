@@ -211,10 +211,10 @@ fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
     {
         // The preset's four interior fold strokes, mirrored with the down variant.
         for segment in [
-            [[0.25, 0.125], [0.25, 0.833]],
-            [[0.75, 0.125], [0.75, 0.833]],
-            [[0.28125, 0.166], [0.28125, 0.833]],
-            [[0.71875, 0.166], [0.71875, 0.833]],
+            [[0.28125, 1.0 / 12.0], [0.28125, 1.0]],
+            [[0.71875, 1.0 / 6.0], [0.71875, 5.0 / 6.0]],
+            [[0.25, 1.0 / 6.0], [0.25, 5.0 / 6.0]],
+            [[0.75, 5.0 / 6.0], [0.75, 1.0]],
         ] {
             paths.push(Path { points: normalised(&segment, w, h, flip_y), closed: false, hole: false, shade: 1.0 });
         }
