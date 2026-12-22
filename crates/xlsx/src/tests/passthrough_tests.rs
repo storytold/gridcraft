@@ -2664,6 +2664,8 @@ fn a_macro_signature_that_cannot_be_kept_is_reported_and_leaves_the_rest() {
         for expected in warnings {
             assert!(rep.warnings.iter().any(|w| w.contains(expected)), "{expected}: {:?}", rep.warnings);
         }
+        // In a warning about macros the app takes this word to mean that the macros are gone.
+        assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert_eq!(u.parts["xl/vbaProject.bin"], MACRO_PROJECT);

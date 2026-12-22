@@ -438,11 +438,11 @@ impl KeptReader {
             if r.external || !is_kind(r, VBA_SIGNATURES) {
                 others += 1;
             } else if let Err(why) = self.keep(cx, &mut signed, std::slice::from_ref(r), &mut seen) {
-                cx.warn(format!("a digital signature of the macros (VBA project) was dropped: {why}"));
+                cx.warn(format!("a digital signature of the macros (VBA project) is lost on save: {why}"));
             }
         }
         if others > 0 {
-            cx.warn(format!("{others} relationship(s) of the macros (VBA project) other than digital signatures were dropped"));
+            cx.warn(format!("{others} relationship(s) of the macros (VBA project) other than digital signatures are lost on save"));
         }
         if !signed.rels.is_empty() {
             let mut p = wb.preserved.as_deref().cloned().unwrap_or_default();
