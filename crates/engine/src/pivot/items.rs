@@ -238,6 +238,10 @@ impl Acc {
             _ => self.count += 1,
         }
     }
+    /// Whether every value seen was blank (text and errors are values).
+    pub(super) fn is_blank(&self) -> bool {
+        self.count == 0
+    }
     pub(super) fn result(&self, f: PivotFunc) -> Value {
         let n = self.nums as f64;
         match f {
