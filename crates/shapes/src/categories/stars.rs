@@ -272,7 +272,14 @@ fn ellipse_ribbon(w: f32, h: f32, flip_y: bool) -> Vec<Path> {
             p[1] = h - p[1];
         }
     }
-    polygon(pts)
+    let mut paths = polygon(pts);
+    // The native ellipse-ribbon guide set includes the four interior fold strokes.
+    for segment in
+        [[[0.25, 0.166], [0.25, 0.833]], [[0.28125, 0.166], [0.28125, 0.833]], [[0.71875, 0.166], [0.71875, 0.833]], [[0.75, 0.166], [0.75, 0.833]]]
+    {
+        paths.push(Path { points: normalised(&segment, w, h, flip_y), closed: false, hole: false, shade: 1.0 });
+    }
+    paths
 }
 
 /// Append quadratic Bézier `from -> control -> to`, excluding the start point.
