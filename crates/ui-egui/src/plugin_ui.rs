@@ -172,7 +172,7 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
             && app.message.as_ref().is_some_and(|(_, shown)| shown == m)
         {
             app.message = None;
-            app.status_message = Some((m.to_string(), crate::now_ms()));
+            app.status_message = Some((m.to_string(), crate::monotonic_ms()));
         }
         match plugin::dialog::Dialog::parse(d) {
             Ok(dialog) => app.plugin_dialog = Some(DialogState::new(plugin, dialog, app.session.active().map(|d| d.uid))),
@@ -520,7 +520,7 @@ pub fn poll_events(app: &mut SheetApp, ctx: &egui::Context) {
     for o in plugin::events::take_outcomes() {
         let name = plugin::get(&o.plugin).map(|p| p.manifest.name.clone()).unwrap_or_else(|| o.plugin.clone());
         match o.kind {
-            plugin::events::OutcomeKind::Message => app.status_message = Some((o.text, crate::now_ms())),
+            plugin::events::OutcomeKind::Message => app.status_message = Some((o.text, crate::monotonic_ms())),
             plugin::events::OutcomeKind::Error => {
                 app.notice = Some(crate::Notice { text: format!("{name}: {}", o.text), kind: crate::NoticeKind::Warning, action: None });
             }

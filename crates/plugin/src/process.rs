@@ -215,6 +215,12 @@ mod native {
                                 // which is blocked by that macro. It needs no workbook state, so
                                 // answer it from here; a plain notification still goes on.
                                 if busy.load(Ordering::SeqCst) && method == Some("host/log") && msg.get("id").is_some() {
+                                    if meter.hit(start.elapsed().as_secs()) {
+                                        log::warn!("plugin {rid}: more than {} messages a second: stopped", push::FLOOD_RATE);
+                                        flooded = true;
+                                        push::flood(&rid, generation);
+                                        continue;
+                                    }
                                     let text = msg.get("params").and_then(|p| p.get("text")).and_then(Json::as_str).unwrap_or("");
                                     log::info!("plugin {rid}: {}", text.chars().take(4000).collect::<String>());
                                     let answer =

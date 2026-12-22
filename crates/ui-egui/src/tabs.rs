@@ -443,7 +443,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 crate::collab_ui::status(app, ui);
                 // A plugin's answer to a document event, for 10 seconds.
                 if let Some((message, at)) = &app.status_message {
-                    if crate::now_ms() - at < 10_000.0 {
+                    if crate::monotonic_ms() - at < 10_000.0 {
                         ui.add_space(12.0);
                         text(ui, egui::RichText::new(message).font(theme::ui_font(12.5)).color(t.text_dim));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

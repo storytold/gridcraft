@@ -797,6 +797,12 @@ impl Plugin {
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         *lock(&self.starting_cancel) = Some(cancel.clone());
+        // Recheck after publishing: a disable between the first check and here must cancel
+        // this start instead of leaving it uncancellable.
+        if !self.enabled() {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(format!("plugin {} is turned off", self.manifest.id));
+        }
         let _starting = StartingCancel { plugin: self, cancel: cancel.clone() };
         let mut conn = match Connection::start(&self.manifest, &self.dir, generation, cancel.clone()) {
             Ok(conn) => conn,
@@ -1510,6 +1516,7 @@ pub fn set_enabled(id: &str, on: bool) -> Result<bool, String> {
         plugin.enabled.store(false, std::sync::atomic::Ordering::Relaxed);
         plugin.stop();
         lock(&plugin.cache).clear();
+        plugin.invalidated.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     log::info!("plugin {id} turned {}", if on { "on" } else { "off" });
     // Registers or unregisters its functions, and blocks or unblocks the plugins that need it.

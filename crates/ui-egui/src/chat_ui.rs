@@ -225,7 +225,7 @@ fn export(app: &mut SheetApp, ui: &Ui, format: &str) {
     match app.run("chat.export", json!({"format": format, "utcOffsetMinutes": app.chat.utc_offset_min})) {
         Ok(r) => {
             ui.ctx().copy_text(r.get("text").and_then(|t| t.as_str()).unwrap_or_default().to_string());
-            app.status_message = Some(("The chat was copied to the clipboard".into(), crate::now_ms()));
+            app.status_message = Some(("The chat was copied to the clipboard".into(), crate::monotonic_ms()));
         }
         Err(e) => app.message = Some(("GridCraft".into(), e)),
     }
@@ -274,23 +274,15 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
         }
-        // Trim only closing parentheses that don't have a matching opener inside the link.
-        while end > start && text.get(start..end).is_some_and(|s| s.ends_with(')')) {
-            let depth: i32 = text
-                .get(start..end)
-                .unwrap_or("")
-                .chars()
-                .map(|c| match c {
-                    '(' => 1,
-                    ')' => -1,
-                    _ => 0,
-                })
-                .sum();
-            if depth >= 0 {
-                break;
-            }
-            end -= 1;
+        // Trim only trailing closing parentheses that don't have a matching opener inside the
+        // link, counting the trailing run once instead of rescanning the whole URL per character.
+        let mut run = end;
+        while run > start && text.get(..run).is_some_and(|s| s.ends_with(')')) {
+            run -= 1;
         }
+        let opens = text.get(start..run).map(|s| s.matches('(').count()).unwrap_or(0);
+        let closers = text.get(run..end).map(|s| s.matches(')').count()).unwrap_or(0);
+        end = run + opens.min(closers);
         if end > start + 8 {
             out.push((start, end));
         }
@@ -461,7 +453,7 @@ pub fn submit(app: &mut SheetApp) {
             app.chat_composer.editing = None;
             stop_typing(app);
         }
-        Err(e) => app.status_message = Some((e, crate::now_ms())),
+        Err(e) => app.status_message = Some((e, crate::monotonic_ms())),
     }
 }
 

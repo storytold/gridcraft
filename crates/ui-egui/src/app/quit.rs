@@ -23,7 +23,8 @@ impl SheetApp {
             return CloseDecision::Hold;
         }
         if self.session.documents().iter().any(|d| crate::developer_ui::workbook_has_drafts(self, d.uid)) {
-            self.status_message = Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), super::now_ms()));
+            self.status_message =
+                Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), crate::monotonic_ms()));
             return CloseDecision::Hold;
         }
         // The macro step editor asks about its own unsaved steps and debug run first; once it has
@@ -219,7 +220,8 @@ impl SheetApp {
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
         if self.session.documents().iter().any(|d| crate::developer_ui::workbook_has_drafts(self, d.uid)) {
-            self.status_message = Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), super::now_ms()));
+            self.status_message =
+                Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), crate::monotonic_ms()));
             return;
         }
         while let Some(window) = self.parked_window_with_draft() {

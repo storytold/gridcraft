@@ -332,7 +332,7 @@ pub fn reveal(app: &mut SheetApp, p: &Person) {
         })
     };
     let Some((sheet, ranges)) = target.filter(|(_, r)| !r.is_empty()) else {
-        app.status_message = Some((format!("{} hasn't selected anything yet", p.name), crate::now_ms()));
+        app.status_message = Some((format!("{} hasn't selected anything yet", p.name), crate::monotonic_ms()));
         return;
     };
     if app.session.active().is_some_and(|d| d.wb.active_sheet.get() != sheet) {
@@ -474,7 +474,7 @@ fn session_popover(app: &mut SheetApp, ui: &mut Ui, state: ShareState) {
         && ui.button(app.ui.language.tr("Copy invitation")).on_hover_text("Copy the invitation link the add-in made, to send to others").clicked()
     {
         ui.ctx().copy_text(link);
-        app.status_message = Some(("Invitation copied".into(), crate::now_ms()));
+        app.status_message = Some(("Invitation copied".into(), crate::monotonic_ms()));
     }
     if host.is_some() {
         // The hosting page owns the session: closing the document is how one leaves it.
