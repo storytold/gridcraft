@@ -297,6 +297,8 @@ fn serial_selection_and_calendar_shift_are_independent() {
     assert_eq!(plain.format_serial(0.0, -1.0, 0.0, DateSystem::D1900, false).0.text, "1899-12-30");
     let day_one = NumberFormat::parse("yyyy-mm-dd hh:mm");
     assert_eq!(day_one.format_serial(1.5, 0.5, 1.5, DateSystem::D1900, false).0.text, "1899-12-31 12:00");
+    let mixed = NumberFormat::parse("yyyy-mm-dd [h]:mm:ss");
+    assert_eq!(mixed.format_serial(0.9999942129629629, 0.0, 0.0, DateSystem::D1900, false).0.text, "1899-12-31 0:00:00");
 }
 
 #[test]

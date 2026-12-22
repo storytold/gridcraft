@@ -97,7 +97,7 @@ pub(crate) fn render_general(sec: &Section, general: &str) -> Out {
 
 /// Renders a date/time whose calendar fields use `v` and whose elapsed totals use `elapsed`
 /// (the unshifted serial when a calendar-only correction moved `v`).
-pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSystem) -> Option<Out> {
+pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSystem, corrected: bool) -> Option<Out> {
     if !v.is_finite() || !(-2.0..max_serial(sys) as f64 + 1.0).contains(&v) {
         return None;
     }
@@ -121,7 +121,7 @@ pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSy
         return None;
     }
     let mut dt = if sec.needs_date { datetime_from_serial_signed(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
-    if sys == DateSystem::D1900 && day < 61 && elapsed != v {
+    if sys == DateSystem::D1900 && day < 61 && corrected {
         if day == 0 {
             dt.year = 1899;
             dt.month = 12;
