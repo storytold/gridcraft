@@ -9625,6 +9625,44 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
     }
 }
 
+/// #5869: a slicer and Advanced Filter hide and show rows like the filter buttons, and so need the
+/// same permission.
+#[test]
+fn slicers_and_advanced_filter_need_the_permission_to_filter() {
+    let book = |allowed: bool| {
+        let mut s = s();
+        for (command, params) in [
+            ("range.setValues", json!({"range": "A1", "values": [["Region", "Sales"], ["East", 1], ["West", 2]]})),
+            ("range.setValues", json!({"range": "D1", "values": [["Region"], ["West"]]})),
+            ("insert.table", json!({"range": "A1:B3"})),
+            ("insert.slicer", json!({"column": "Region"})),
+            ("slicer.toggle", json!({"value": "East"})),
+            ("review.protectSheet", json!({"autofilter": allowed})),
+        ] {
+            s.execute(command, params).unwrap();
+        }
+        s
+    };
+    let hidden = |s: &Session| -> Vec<u32> {
+        s.doc().unwrap().wb.active().unwrap().rows.iter().filter(|(_, line)| line.hidden).map(|(row, _)| *row).collect()
+    };
+    for (command, params, after) in [
+        ("slicer.toggle", json!({"value": "West"}), vec![1]),
+        ("slicer.selectAll", json!({}), vec![]),
+        ("slicer.clear", json!({}), vec![]),
+        ("slicer.delete", json!({}), vec![]),
+        ("data.advancedFilter", json!({"range": "A1:B3", "criteria": "D1:D2"}), vec![1]),
+    ] {
+        let mut s = book(false);
+        let error = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(error.starts_with("Filtering isn't allowed on this protected sheet"), "{command}: {error}");
+        assert_eq!(hidden(&s), [2], "{command}");
+        let mut s = book(true);
+        s.execute(command, params).unwrap();
+        assert_eq!(hidden(&s), after, "{command}");
+    }
+}
+
 #[test]
 fn an_edit_range_limited_to_windows_users_stays_locked() {
     use gridcraft_model::EditRange;

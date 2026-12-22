@@ -140,10 +140,10 @@ pub(super) fn interact(
         app.selected_object = Some(ObjRef::new(ObjKind::Slicer, id));
         match act {
             crate::chartview::SlicerAction::Toggle(value) => {
-                let _ = app.run("slicer.toggle", json!({"slicer": id, "value": value, "multi": mods.command || mods.ctrl}));
+                app.run_or_alert("slicer.toggle", json!({"slicer": id, "value": value, "multi": mods.command || mods.ctrl}));
             }
             crate::chartview::SlicerAction::Clear => {
-                let _ = app.run("slicer.clear", json!({"slicer": id}));
+                app.run_or_alert("slicer.clear", json!({"slicer": id}));
             }
         }
         return;
