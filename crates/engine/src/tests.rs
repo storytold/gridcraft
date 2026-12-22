@@ -1830,6 +1830,8 @@ fn a_range_that_is_not_text_does_not_stand_for_the_selection() {
         ("home.columnWidth", json!({"cols": true, "width": 160})),
         ("data.group", json!({"rows": 4})),
         ("data.group", json!({"cols": "B to C"})),
+        ("data.group", json!({"rows": "3:4", "cols": 2})),
+        ("data.group", json!({"sheet": "Two", "rows": null})),
         ("edit.clearContents", json!({"range": ["A4:B4"]})),
         ("edit.clearContents", json!({"cell": 4})),
         ("analysis.addTotal", json!({"range": 4})),
