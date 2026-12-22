@@ -131,7 +131,8 @@ pub struct RenderedPdf {
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
 const MISSING_HEBREW_FONT: &str = "Some Hebrew text could not be drawn in this PDF because no Noto Sans Hebrew face was found for it.";
-const MISSING_ARABIC_AND_HEBREW_FONTS: &str = "Some Arabic and Hebrew text could not be drawn in this PDF because no Noto Sans Arabic or Noto Sans Hebrew face was found for it.";
+const MISSING_ARABIC_AND_HEBREW_FONTS: &str =
+    "Some Arabic and Hebrew text could not be drawn in this PDF because no Noto Sans Arabic or Noto Sans Hebrew face was found for it.";
 
 /// The one message for a PDF that lost Arabic, Hebrew or both, so neither warning hides the other.
 fn missing_font_message(arabic: bool, hebrew: bool) -> Option<&'static str> {

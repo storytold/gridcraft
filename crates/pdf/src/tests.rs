@@ -1024,7 +1024,9 @@ fn arabic_is_shaped_and_preserved_or_falls_back_without_a_font() {
 
 #[test]
 fn hebrew_and_the_shekel_sign_are_drawn_from_the_hebrew_face() {
-    if arabic::layout(Font::Helvetica, "שלום", TextDirection::Auto).is_err() && arabic::HEBREW_FONTS.is_empty() {
+    // Without a Hebrew face the font-present branch cannot run here; a CRAFT_FONTS_REQUIRED build must have one, so it fails instead of skipping.
+    if arabic::shaping(Font::Helvetica, "שלום") == arabic::Shaping::NoFont(arabic::Script::Hebrew) {
+        assert!(std::env::var_os("CRAFT_FONTS_REQUIRED").is_none(), "a CRAFT_FONTS_REQUIRED build has no Hebrew face to draw from");
         let mut doc = PdfDoc::new();
         doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], "שלום ₪120");
         assert!(doc.missing_hebrew_font() && !doc.missing_arabic_font(), "without a Hebrew face the export says which face is missing");
