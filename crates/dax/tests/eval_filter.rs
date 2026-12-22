@@ -431,6 +431,26 @@ fn lookup_by_a_related_column_and_with_totals() {
 }
 
 #[test]
+fn lookup_replaces_filters_on_the_searched_column() {
+    assert_eq!(
+        eval("CALCULATE(LOOKUP(Sales[Amount], Sales[OrderKey], 2), Sales[OrderKey] = 1)"),
+        Ok(Scalar::Integer(200)),
+        "the searched column's filter is replaced by the search coordinate"
+    );
+}
+
+#[test]
+fn lookup_rejects_distinct_related_cells_with_equal_values() {
+    let mut model = model();
+    model.tables[0].rows[1][1] = Scalar::String("Widget".into());
+    let evaluator = evaluator(&model);
+    let expr = parse_expression("LOOKUP(Products[Name], Sales[Region], \"East\")").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let error = evaluator.evaluate(&bound).expect_err("distinct cells with equal values are ambiguous");
+    assert!(error.to_string().contains("more than one related row"), "{error}");
+}
+
+#[test]
 fn lookup_rejects_ambiguous_related_cells_and_surviving_filters() {
     // The two East sales identify different products, so the related cell is ambiguous.
     let error = eval("LOOKUP(Products[Name], Sales[Region], \"East\")").expect_err("ambiguous related cell");

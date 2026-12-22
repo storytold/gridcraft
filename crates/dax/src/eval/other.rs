@@ -322,12 +322,12 @@ fn wildcard_match(pattern: &[char], text: &[char]) -> bool {
     let (mut pattern_index, mut text_index) = (0usize, 0usize);
     let mut star: Option<(usize, usize)> = None;
     while text_index < text.len() {
-        if pattern_index < pattern.len() && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index]) {
-            pattern_index += 1;
-            text_index += 1;
-        } else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+        if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
             star = Some((pattern_index, text_index));
             pattern_index += 1;
+        } else if pattern_index < pattern.len() && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index]) {
+            pattern_index += 1;
+            text_index += 1;
         } else if let Some((star_pattern, star_text)) = star {
             pattern_index = star_pattern + 1;
             text_index = star_text + 1;

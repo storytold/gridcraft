@@ -200,6 +200,7 @@ fn keyword_match_is_case_insensitive_and_wildcard_aware() {
     assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"Mountain Bike\")"), Scalar::Boolean(true));
     assert_eq!(scalar("KEYWORDMATCH(\"BIKE\", \"mountain BIKE\")"), Scalar::Boolean(true));
     assert_eq!(scalar("KEYWORDMATCH(\"mountain*\", \"Mountain Bike\")"), Scalar::Boolean(true));
+    assert_eq!(scalar("KEYWORDMATCH(\"bike\", \"**bike\")"), Scalar::Boolean(true));
     assert_eq!(scalar("KEYWORDMATCH(\"b?ke\", \"Mountain Bike\")"), Scalar::Boolean(true));
     assert_eq!(scalar("KEYWORDMATCH(\"car\", \"Mountain Bike\")"), Scalar::Boolean(false));
     assert_eq!(scalar("KEYWORDMATCH(\"\", \"Mountain Bike\")"), Scalar::Boolean(false));

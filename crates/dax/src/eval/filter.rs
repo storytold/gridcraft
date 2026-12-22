@@ -804,8 +804,13 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     }
 
     // The search happens in the surviving filter context: a row another filter excludes cannot
-    // supply the value. LOOKUPWITHTOTALS deliberately starts from the unfiltered table.
-    let surviving = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    // supply the value. Filters on the searched columns themselves are replaced by the search
+    // coordinates, so they must be removed before selecting rows (including tuple constraints).
+    // LOOKUPWITHTOTALS deliberately starts from the unfiltered table.
+    let mut surviving = if totals { FilterContext::default() } else { ctx.filters.clone() };
+    for (_, column, _) in &pairs {
+        surviving.remove_column(search_table, *column)?;
+    }
     let source = ev.table(search_table, &surviving);
     let matches: Vec<usize> = source
         .rows
@@ -864,7 +869,7 @@ fn related_lookup(
     filters: &FilterContext,
 ) -> Result<Scalar, EvalError> {
     let model = ev.model();
-    let mut found: Option<Scalar> = None;
+    let mut found: Option<(usize, Scalar)> = None;
     let mut saw_relationship = false;
     for relationship in &model.relationships {
         if relationship.inactive {
@@ -889,19 +894,20 @@ fn related_lookup(
         let related = ev.table(other, filters);
         for row in rows {
             let Some(key) = row.get(key_index) else { continue };
-            for candidate in &related.rows {
+            for (candidate_index, candidate) in related.rows.iter().enumerate() {
                 if !candidate.get(other_key).is_some_and(|value| value.strict_eq(key)) {
                     continue;
                 }
                 let value = candidate.get(target_column).cloned().ok_or_else(|| EvalError::new("lookup result column is out of range"))?;
-                // Several search rows may identify the same target cell; only distinct target
-                // cells make the coordinate ambiguous.
+                // Several search rows may identify the same target cell; distinct target cells
+                // are ambiguous even when they hold equal values.
+                let target_row = related.model_index(candidate_index).unwrap_or(candidate_index);
                 match &found {
-                    Some(previous) if !previous.strict_eq(&value) => {
+                    Some((previous_row, _)) if *previous_row != target_row => {
                         return Err(EvalError::new("LOOKUP result column matches more than one related row"));
                     }
                     Some(_) => {}
-                    None => found = Some(value),
+                    None => found = Some((target_row, value)),
                 }
             }
         }
@@ -909,7 +915,7 @@ fn related_lookup(
     if !saw_relationship {
         return Err(EvalError::new("LOOKUP result column needs an active relationship to the search table"));
     }
-    found.ok_or_else(|| EvalError::new("LOOKUP result column did not match a related row"))
+    found.map(|(_, value)| value).ok_or_else(|| EvalError::new("LOOKUP result column did not match a related row"))
 }
 
 fn values_equal(left: &Scalar, right: &Scalar) -> bool {
