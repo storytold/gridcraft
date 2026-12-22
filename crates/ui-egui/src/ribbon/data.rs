@@ -2,8 +2,8 @@ use super::controls::{act, control_keytip, keytip, menu_items, popup_command, se
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
-    // The button opens a spreadsheet or data file; its menu can also import the text on the clipboard.
-    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, "Get Data", "Import a spreadsheet or data file");
+    // The button opens a text or CSV file; its menu can also import the text on the clipboard.
+    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, "Get Data\n(Text/CSV)", "Import a text or CSV file");
     // Alt, A, P, N opens the menu with its item letters, G for a file and C for the clipboard,
     // which the button's own badge would repeat.
     let keyed = keytip_table::opens_menu(app.keytips.prefix().unwrap_or_default(), "data.getData");
@@ -15,20 +15,22 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
         let lang = app.ui.language;
-        ui.menu_button(lang.tr("From File"), |ui| {
-            let item = |kind: &str| json!({"getData":true,"sourceKind":kind});
-            menu_items(
-                app,
-                ui,
-                &[
-                    ("From Workbook…", "dialog:open", item("workbook")),
-                    ("Preview delimited text…", "dialog:open", item("csv")),
-                    ("From XML…", "dialog:open", item("xml")),
-                    ("From JSON…", "dialog:open", item("json")),
-                    ("From Parquet…", "dialog:open", item("parquet")),
-                ],
-            );
-        });
+        if app.services.pick_source.is_some() {
+            ui.menu_button(lang.tr("From File"), |ui| {
+                let item = |kind: &str| json!({"getData":true,"sourceKind":kind});
+                menu_items(
+                    app,
+                    ui,
+                    &[
+                        ("From Workbook…", "dialog:open", item("workbook")),
+                        ("Preview delimited text…", "dialog:open", item("csv")),
+                        ("From XML…", "dialog:open", item("xml")),
+                        ("From JSON…", "dialog:open", item("json")),
+                        ("From Parquet…", "dialog:open", item("parquet")),
+                    ],
+                );
+            });
+        }
         let mut items = vec![("From Text/CSV…", "data.getData", json!({}))];
         if app.services.pick_synced_file.is_some() {
             items.push(("From Synced Library…", "dialog:syncedLibrary", json!({})));
@@ -40,11 +42,13 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         menu_items(app, ui, &items);
     });
     ui.vertical(|ui| {
-        if small_button(ui, Icon::Table, "From Workbook", "Import a worksheet or table", false).clicked() {
-            app.open_dialog("open", json!({"getData":true,"sourceKind":"workbook"}));
-        }
-        if small_button(ui, Icon::TextColumns, "From Text/CSV", "Import delimited text", false).clicked() {
-            app.open_dialog("open", json!({"getData":true,"sourceKind":"csv"}));
+        if app.services.pick_source.is_some() {
+            if small_button(ui, Icon::Table, "From Workbook", "Import a worksheet or table", false).clicked() {
+                app.open_dialog("open", json!({"getData":true,"sourceKind":"workbook"}));
+            }
+            if small_button(ui, Icon::TextColumns, "From Text/CSV", "Import delimited text", false).clicked() {
+                app.open_dialog("open", json!({"getData":true,"sourceKind":"csv"}));
+            }
         }
         if small_button(ui, Icon::PivotTable, "Model Report", "Pivot Report with Measures", false).clicked() {
             app.open_dialog("modelReport", json!({}));

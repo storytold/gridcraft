@@ -9,7 +9,8 @@ use serde_json::{Value as Json, json};
 
 #[derive(Default)]
 pub struct State {
-    /// Cached `data.queries` result; `None` means (re)read on the next frame.
+    // A pane can stay open across workbook switches, imports and undo.
+    workbook: Option<(u64, u64)>,
     queries: Option<Json>,
 }
 
@@ -23,6 +24,9 @@ pub(crate) fn open(app: &mut SheetApp, refresh: bool) {
 
 /// Refresh every saved query, then every pivot report, and report the outcome.
 fn refresh_all(app: &mut SheetApp) {
+    if !app.commit_edit(0, 0, false, false) {
+        return;
+    }
     let Some(queries) = app.run("data.queries", json!({})).ok().and_then(|r| r.get("queries").cloned()) else {
         app.alert("Could not read this workbook's saved queries.".into());
         return;
@@ -114,7 +118,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         ui.label(lang.tr("Refreshes saved queries and pivot reports."));
     });
     ui.add_space(6.0);
-    if app.query_pane.queries.is_none() {
+    let workbook = app.session.active().map(|doc| (doc.uid, doc.revision));
+    if app.query_pane.queries.is_none() || app.query_pane.workbook != workbook {
+        app.query_pane.workbook = workbook;
         app.query_pane.queries = app.run("data.queries", json!({})).ok();
     }
     let Some(saved) = app.query_pane.queries.as_ref().and_then(|r| r.get("queries").cloned()) else {
@@ -123,7 +129,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     };
     let Some(queries) = saved.as_array() else { return };
     if queries.is_empty() {
-        ui.label(lang.tr("No saved queries yet. Use Get Data to import a file and keep it for refresh."));
+        ui.label(lang.tr("No saved queries yet. Import a file and keep it for refresh."));
         return;
     }
     for query in queries {
@@ -157,7 +163,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     None => refresh_remote(app, query),
                 }
             }
-            if ui.button(lang.tr("Edit import steps")).clicked() {
+            if path.is_some() && ui.button(lang.tr("Edit import steps")).clicked() {
                 app.edit_data_query(query);
             }
             if ui.button(lang.tr("Remove")).clicked() {

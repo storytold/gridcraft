@@ -90,6 +90,24 @@ fn importing_saves_a_query_that_the_queries_pane_can_refresh() {
 }
 
 #[test]
+fn open_query_pane_follows_import_and_undo() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = crate::support::blank_harness(6);
+    h.state_mut().run_or_alert("data.queriesConnections", json!({}));
+    h.run_steps(3);
+    let name = "Quarterly stock";
+    let bytes = gridcraft_engine::io::base64_encode(b"Part,Qty\nPen,3\n");
+    let remote = json!({"site":"example.invalid","drive":"stock","item":"quarter"});
+    h.state_mut().run("data.getData", json!({"queryName":name,"connectionOnly":true,"format":"csv","remote":remote,"bytes":bytes})).unwrap();
+    h.run_steps(3);
+    h.get_by_label(name);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label(name).is_none());
+    assert_eq!(h.state().grid.pane.as_deref(), Some("queries"));
+}
+
+#[test]
 fn workbook_transform_survives_reopen_and_keyboard_refresh() {
     use egui::{Event, Key, Modifiers};
     let dir = std::env::temp_dir().join(format!("gridcraft-reopen-{}", std::process::id()));

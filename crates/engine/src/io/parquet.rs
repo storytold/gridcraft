@@ -1,8 +1,6 @@
-
 use super::{open_bytes, save_bytes};
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::Sheet;
-use gridcraft_model::Workbook;
+use gridcraft_model::{Sheet, Workbook};
 use std::sync::Arc;
 
 #[test]
