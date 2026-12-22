@@ -886,8 +886,21 @@ fn builtin_num_fmt_code(id: u32) -> Option<&'static str> {
     })
 }
 
+/// Custom value formats this pivot definition refers to, with ids in the custom range. The part's
+/// `num_fmts` maps these ids to codes; the styles writer renumbers them into `styles.xml`.
+fn custom_formats(spec: &ModelPivotSpec) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for value in &spec.values {
+        let Some(code) = value.number_format.as_deref().filter(|code| !code.trim().is_empty()) else { continue };
+        if builtin_num_fmt(code).is_none() && !out.iter().any(|(_, existing)| existing == code) {
+            out.push((164 + out.len() as u32, code.to_string()));
+        }
+    }
+    out
+}
+
 /// The `<dataFields>` element, including each value's own caption and format.
-fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
+fn data_fields_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
     if spec.values.is_empty() {
         return String::new();
     }
@@ -895,7 +908,12 @@ fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> O
     for value in &spec.values {
         if let Some(idx) = field_index("", &value.measure) {
             let caption = if value.caption.trim().is_empty() { value.measure.clone() } else { value.caption.clone() };
-            let format = value.number_format.as_deref().and_then(builtin_num_fmt).map(|id| format!(" numFmtId=\"{id}\"")).unwrap_or_default();
+            let format = value
+                .number_format
+                .as_deref()
+                .and_then(|code| builtin_num_fmt(code).or_else(|| custom.iter().find(|(_, existing)| existing == code).map(|(id, _)| *id)))
+                .map(|id| format!(" numFmtId=\"{id}\""))
+                .unwrap_or_default();
             let _ =
                 write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"{format}/>", esc_attr(&caption));
         }
@@ -904,7 +922,7 @@ fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> O
     out
 }
 
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
+fn build_table_xml(spec: &ModelPivotSpec, custom: &[(u32, String)], anchor: CellRef, rows: usize, cols: usize) -> String {
     let (hierarchies, fields, field_pos) = plan_fields(spec);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
     let last_col = u32::try_from(cols.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -1108,7 +1126,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         s.push_str("</pageFields>");
     }
 
-    s.push_str(&data_fields_xml(spec, &field_index));
+    s.push_str(&data_fields_xml(spec, custom, &field_index));
 
     let _ = write!(s, "<pivotHierarchies count=\"{}\">", hierarchies.len());
     for h in &hierarchies {
@@ -2014,7 +2032,8 @@ fn stage_model_pivot(
     let (connection_id, connections_name) =
         ensure_connections(preserved(wb), built.connection_id).map_err(|why| IoError::Format(format!("data model connection: {why}")))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
-    let table_xml = build_table_xml(built, location, if cols == 0 { 1 } else { rows }, cols.max(1));
+    let custom = custom_formats(built);
+    let table_xml = build_table_xml(built, &custom, location, if cols == 0 { 1 } else { rows }, cols.max(1));
     const MAX_PRESERVED_PART: u64 = 64 * 1024 * 1024;
     if cache_xml.len() as u64 > MAX_PRESERVED_PART || table_xml.len() as u64 > MAX_PRESERVED_PART {
         return Err(IoError::TooLarge("a generated PivotTable part is larger than 64 MB".into()));
@@ -2038,6 +2057,7 @@ fn stage_model_pivot(
         Some(part) => {
             part.content_type = CT_PIVOT_TABLE.to_string();
             part.data = Arc::from(table_xml.into_bytes());
+            part.num_fmts = custom.clone();
             // The part's own relationship ids are kept: its bytes never name them.
             match part.rels.iter_mut().find(|r| !r.external && r.rel_type == cache_rel.rel_type) {
                 Some(rel) => rel.target = cache_part.clone(),
@@ -2049,6 +2069,7 @@ fn stage_model_pivot(
             content_type: CT_PIVOT_TABLE.to_string(),
             data: Arc::from(table_xml.into_bytes()),
             rels: vec![cache_rel],
+            num_fmts: custom,
             ..Default::default()
         }),
     }
@@ -2129,6 +2150,16 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
         Some(rel) => pkg.read_xml(&rel.target)?.map(|x| connections_of(&x)).unwrap_or_default(),
         None => WorkbookConnections::default(),
     };
+    let custom_fmts: Vec<(u32, String)> = match wb_rels.iter().find(|r| r.kind == "styles" && !r.external) {
+        Some(rel) => match pkg.read_xml(&rel.target)? {
+            Some(styles) => styles
+                .child("numFmts")
+                .map(|formats| formats.kids("numFmt").filter_map(|f| Some((f.attr_u32("numFmtId")?, f.attr("formatCode")?.to_string()))).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
     let mut out = Vec::new();
     for sheet in wb_xml.child("sheets").map(|s| s.kids("sheet").collect::<Vec<_>>()).unwrap_or_default() {
         let name = sheet.attr("name").unwrap_or("").to_string();
@@ -2152,7 +2183,7 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
                 continue;
             };
             let Some(cache) = read_cache(&mut pkg, &cache_part, &connections, &mut report)? else { continue };
-            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) {
+            if let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &custom_fmts, &mut report) {
                 out.push(ModelPivotPartInfo { sheet: name.clone(), location: info.0, spec: info.1 });
             }
         }
@@ -2219,7 +2250,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
         };
         let cache_xml = crate::xml::parse(&cache_bytes.data)?;
         let Some(cache) = read_cache_xml(&cache_xml, &cache_part, &connections, &mut report) else { continue };
-        let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &mut report) else { continue };
+        let Some(info) = read_table(&table_xml, &cache, &model_tables, &relationships, &part.num_fmts, &mut report) else { continue };
         out.push(ModelPivotPartInfo { sheet, location: info.0, spec: info.1 });
     }
     if !out.is_empty() && !model_declared {
@@ -2477,6 +2508,7 @@ fn read_table(
     cache: &CacheRead,
     model_tables: &[ModelPivotTable],
     relationships: &[ModelPivotRelationship],
+    fmts: &[(u32, String)],
     report: &mut ReadReport,
 ) -> Option<(CellRef, ModelPivotSpec)> {
     let Some(loc) = x.child("location").and_then(|l| l.attr("ref")).and_then(|r| RangeRef::parse(&r.replace('$', ""))) else {
@@ -2723,7 +2755,9 @@ fn read_table(
             // The data field's own `name` is its caption; two values over one measure keep their
             // separate captions this way (CodeRabbit, #3412).
             let caption = f.attr("name").filter(|caption| !caption.trim().is_empty()).map(str::to_string).unwrap_or_else(|| cf.caption.clone());
-            let number_format = f.attr_u32("numFmtId").and_then(builtin_num_fmt_code).map(str::to_string);
+            let number_format = f.attr_u32("numFmtId").and_then(|id| {
+                builtin_num_fmt_code(id).map(str::to_string).or_else(|| fmts.iter().find(|(known, _)| *known == id).map(|(_, code)| code.clone()))
+            });
             spec.values.push(ModelPivotValue { measure: name, caption, number_format });
         }
     }

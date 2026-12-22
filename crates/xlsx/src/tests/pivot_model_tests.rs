@@ -828,6 +828,20 @@ fn each_value_field_keeps_its_own_caption() {
 }
 
 #[test]
+fn custom_value_formats_round_trip() {
+    let mut spec = spec();
+    spec.values[0].number_format = Some("yyyy-mm-dd".into());
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&bytes);
+    let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("numFmtId=\"164\""), "the value names its custom format: {table}");
+    let styles = text(&parts, "xl/styles.xml");
+    assert!(styles.contains("formatCode=\"yyyy-mm-dd\""), "styles registers the custom code: {styles}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.values[0].number_format.as_deref(), Some("yyyy-mm-dd"));
+}
+
+#[test]
 fn a_worksheet_pivot_with_the_same_name_is_a_conflict() {
     let mut wb = workbook();
     wb.sheet_mut(1).expect("Pivot sheet").pivots.push(PivotTable { name: "ModelPivot".into(), ..PivotTable::default() });
