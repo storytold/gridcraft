@@ -1224,6 +1224,28 @@ fn an_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_stays_i
 }
 
 #[test]
+fn a_dynamic_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_stays_in_sync() {
+    // Toaster on #3417, second round: the settling freeze asks whether an
+    // anchor spill change loops back to the anchor itself through
+    // dirty_closure, but dirty_closure seeds every dynamic formula
+    // (INDIRECT, OFFSET, volatile) whether or not it depends on the change.
+    // A downstream array that is itself dynamic is therefore in the closure
+    // of its own dependents, so at the round limit it can freeze on the
+    // previous round child even though nothing about it is circular.
+    // Same settling anchor as the test above; A1 additionally reads Z1
+    // through INDIRECT, which makes A1 dynamic without changing what it
+    // reads from the anchor spill.
+    let mut t = T::new();
+    t.set("Z1", "0");
+    t.set("A1", "=SEQUENCE(2)+C2+INDIRECT(\"Z1\")");
+    t.set("E1", "=A2+1000");
+    t.set("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)");
+    assert_eq!(t.num("C2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A2"), 18.0, "A2 is C2 + 2 against the published spill, not the previous one");
+    assert_eq!(t.num("E1"), 1018.0, "E1 reads the array published spill child");
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each

@@ -720,6 +720,40 @@ impl Calc {
         seen.into_iter().collect()
     }
 
+    /// Whether `target` is one of `seeds` or reads one of them, directly or
+    /// through other formulas: reachability over dependency edges alone.
+    /// Unlike `dirty_closure` this does not seed the dynamic formulas. They
+    /// belong in every dirty set, because their references are only known
+    /// while evaluating, but seeding them here would put every dynamic
+    /// anchor in the closure of its own dependents, and the settling freeze
+    /// in `run` would mistake a downstream dynamic anchor for a self-reader.
+    /// A dynamic formula the walk reaches through a real edge is still
+    /// traversed, like any other formula.
+    fn reachable_from(&self, seeds: &[Key], target: Key) -> bool {
+        let mut seen: HashSet<Key> = HashSet::default();
+        let mut queue: VecDeque<Key> = VecDeque::new();
+        let mut taken = Taken::default();
+        let mut deps = Vec::new();
+        for k in seeds {
+            if seen.insert(*k) {
+                queue.push_back(*k);
+            }
+        }
+        while let Some(k) = queue.pop_front() {
+            if k == target {
+                return true;
+            }
+            deps.clear();
+            self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
+            for d in deps.drain(..) {
+                if seen.insert(d) {
+                    queue.push_back(d);
+                }
+            }
+        }
+        false
+    }
+
     /// Evaluates the dirty set and writes results (and spills) back.
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
@@ -841,8 +875,10 @@ impl Calc {
                 // runs again against the final published spill, as a scalar
                 // dependent does, instead of displaying the previous round's input.
                 // Only cycle members can sustain these rounds, so they still end.
+                // The reachability follows dependency edges alone, without the
+                // dynamic seeding dirty_closure applies for scheduling.
                 for (anchor, dependents) in &anchor_dependents {
-                    if self.dirty_closure(wb, dependents, &[]).contains(anchor) {
+                    if self.reachable_from(dependents, *anchor) {
                         frozen.insert(*anchor);
                     }
                 }
