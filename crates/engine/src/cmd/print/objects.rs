@@ -327,7 +327,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
         } else {
             // The vector allowance is full. Preserve the chart as a bounded raster rather than
-            // omitting it; `image_rgba_chart` still respects the worksheet-picture reserve.
+            // omitting it; a complete-chart fallback is not decoration, so it uses the document
+            // image room directly instead of the optional-effect reserve.
             let (ix, iy, iw, ih) = place(r);
             let mut fresh_text = None;
             let admitted = match pics.chart_fallback((si, chi), || {
@@ -340,7 +341,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
                 (gridcraft_chart::rasterize(&prims, wpx, hpx, [255, 255, 255, 255]), wpx, hpx)
             }) {
-                Some((rgba, wpx, hpx)) => pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
+                Some((rgba, wpx, hpx)) => pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
                 None => false,
             };
             if admitted && let Some(text) = fresh_text {

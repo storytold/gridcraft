@@ -351,7 +351,16 @@ fn axis_scales(
             });
             configured_scale(scale.min, scale.max, false, &options)
         } else if !axis && all100 && (primary_options.minimum.is_some() || primary_options.maximum.is_some()) {
-            configured_scale(scale.min, scale.max, false, primary_options)
+            // Keep the unconfigured 0%/100% bound exactly as the fixed percentage scale; only
+            // replace the bound the user actually configured.
+            let mut tuned = scale;
+            if let Some(min) = primary_options.minimum.filter(|v| v.is_finite()) {
+                tuned.min = min;
+            }
+            if let Some(max) = primary_options.maximum.filter(|v| v.is_finite()) {
+                tuned.max = max;
+            }
+            tuned
         } else {
             scale
         };
