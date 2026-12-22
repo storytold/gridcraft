@@ -2463,7 +2463,7 @@ mod tests {
         assert_eq!(sanitized.scale_y, Some(25.0));
         assert_eq!(sanitized.align.as_deref(), Some("ctr"));
         assert_eq!(sanitized.mirror, None);
-        assert!(ChartTile::default().sanitized().is_none(), "an empty tile is not a tile");
+        assert!(ChartTile::default().sanitized().is_some(), "an attribute-less tile still selects tiled mode");
         let fill = ChartPictureFill { tile: Some(sanitized.clone()), ..picture(b"png") };
         let back: ChartPictureFill = serde_json::from_str(&serde_json::to_string(&fill).expect("serialize")).expect("deserialize");
         assert_eq!(back.tile, Some(sanitized));
