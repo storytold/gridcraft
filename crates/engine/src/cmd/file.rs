@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Options",
             ["File"],
             None,
-            "{} → {calculation: {mode, iterative, maxIterations, maxChange, precisionAsDisplayed}} for the active workbook (the interface opens File › Options; change settings with their own commands, e.g. formulas.calculationOptions, view.theme, app.language.set)",
+            "{} → {calculation: {mode, iterative, maxIterations, maxChange, precisionAsDisplayed, recalculateBeforeSave}} for the active workbook (the interface opens File › Options; change settings with their own commands, e.g. formulas.calculationOptions, view.theme, app.language.set)",
             always,
             options
         ),
@@ -142,6 +142,38 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     )
 }
 
+/// Recalculate before saving: in manual mode, while the setting is on, a save writes the workbook
+/// recalculated as `formulas.calculateNow` would recalculate it, so the file holds current
+/// results. This gives that workbook, with its calculation state, or `None` when the save writes
+/// the workbook as it is: the setting is off, the workbook calculates automatically, nothing
+/// changes, or a macro debug run holds the workbook (the recalculation would become part of the
+/// run's undo step). Nothing is installed here; [`install_recalculated`] does that once the
+/// write succeeded, so a failed save leaves the workbook as it was.
+fn recalculated_for_save(s: &Session) -> Result<Option<(gridcraft_model::Workbook, gridcraft_calc::Calc)>> {
+    let d = s.doc()?;
+    if !d.wb.calc.recalculates_on_save() || s.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid)) {
+        return Ok(None);
+    }
+    let mut wb = (*d.wb).clone();
+    let mut calc = d.calc.clone();
+    calc.recalc_all(&mut wb);
+    // A slider or spin button follows its linked cell's new result, as after an edit, so the file
+    // doesn't hold the old control value next to the new cell.
+    super::controls::sync_linked_values(&mut wb);
+    Ok((wb != *d.wb).then_some((wb, calc)))
+}
+
+/// Makes the workbook [`recalculated_for_save`] gave the document's own, after the save wrote it.
+/// It is part of the save, not an undo step of its own. The revision moves, because what is kept
+/// for one (the print preview) describes the old results.
+fn install_recalculated(d: &mut DocState, recalculated: Option<(gridcraft_model::Workbook, gridcraft_calc::Calc)>) {
+    if let Some((wb, calc)) = recalculated {
+        d.wb = std::sync::Arc::new(wb);
+        d.calc = calc;
+        d.revision += 1;
+    }
+}
+
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
 fn same_file(a: &str, b: &str) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -166,11 +198,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    let recalculated = recalculated_for_save(s)?;
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
-    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
-    let wb = rebased.as_ref().unwrap_or(&d.wb);
+    let current = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb);
+    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(current, &f));
+    let wb = rebased.as_ref().unwrap_or(current);
     let bytes = match kind {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
@@ -180,6 +214,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     // since a Distinct Count added after an earlier save is still unreported.
     let distinct = distinct_count_fields(wb);
     let distinct_notice = kind == Some(crate::io::FileKind::Xlsx) && distinct.iter().any(|f| !d.distinct_disclosed.contains(f));
+    install_recalculated(d, recalculated);
     if kind == Some(crate::io::FileKind::Xlsx) {
         d.distinct_disclosed = distinct;
     }
@@ -236,11 +271,15 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
+    let recalculated = recalculated_for_save(s)?;
     let d = s.doc()?;
+    let current = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb);
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = crate::io::save_bytes(&d.wb, &name)?;
-    if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
+    let bytes = crate::io::save_bytes(current, &name)?;
+    let distinct_notice = fmt == "xlsx" && !distinct_count_fields(current).is_empty();
+    install_recalculated(s.doc_mut()?, recalculated);
+    if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
@@ -269,8 +308,9 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
+    let recalculated = recalculated_for_save(s)?;
     let d = s.doc()?;
-    let wb = (*d.wb).clone();
+    let wb = recalculated.as_ref().map_or(&*d.wb, |(wb, _)| wb).clone();
     if p.get("sheet").is_some() {
         wb.set_active_sheet(target_sheet(s, p)?);
     }
@@ -281,6 +321,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
         crate::io::save_bytes(&wb, &target)?
     };
     crate::io::write_file(&target, &bytes)?;
+    install_recalculated(s.doc_mut()?, recalculated);
     Ok(json!({"path": target, "bytes": bytes.len()}))
 }
 
@@ -316,7 +357,7 @@ fn options(s: &mut Session, _: &Json) -> Result<Json> {
             gridcraft_model::CalcMode::AutomaticExceptTables => "automaticExceptTables",
             gridcraft_model::CalcMode::Manual => "manual",
         };
-        json!({"mode": mode, "iterative": c.iterative, "maxIterations": c.max_iterations, "maxChange": c.max_change, "precisionAsDisplayed": c.precision_as_displayed})
+        json!({"mode": mode, "iterative": c.iterative, "maxIterations": c.max_iterations, "maxChange": c.max_change, "precisionAsDisplayed": c.precision_as_displayed, "recalculateBeforeSave": c.recalculate_before_save})
     });
     Ok(json!({"calculation": calculation}))
 }
