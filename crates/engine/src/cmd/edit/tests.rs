@@ -1405,6 +1405,104 @@ fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
     assert_eq!(get(&mut s, "D4")["comment"]["text"], "KEEP NOTE");
 }
 
+/// Whole columns and rows bring their own format and their width or height, however they are
+/// pasted, and take them along when they move (#5786).
+#[test]
+fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
+    for rows in [false, true] {
+        let (copied, other, at) = if rows { ("2:2", "5:5", "A5") } else { ("B:B", "E:E", "E1") };
+        let resize = |lines: &str, size: u32| {
+            if rows {
+                ("home.rowHeight", json!({"rows": lines, "height": size}))
+            } else {
+                ("home.columnWidth", json!({"cols": lines, "width": size}))
+            }
+        };
+        // The copied line is empty, 90 pixels, bold and bordered; the other 50 pixels and italic.
+        let lines = [
+            resize(copied, 90),
+            ("home.cellStyle", json!({"range": copied, "name": "Total"})),
+            resize(other, 50),
+            ("home.italic", json!({"range": other})),
+        ];
+        let copy = ("edit.copy", json!({"range": copied}));
+        let cut = ("edit.cut", json!({"range": copied}));
+        let paste = |what: &str| ("edit.pasteSpecial", json!({"what": what, "at": at}));
+        let skip_blanks = ("edit.pasteSpecial", json!({"skipBlanks": true, "at": at}));
+        let insert = ("home.insertCopiedCells", json!({"at": at}));
+        let protect = ("review.protectSheet", json!({}));
+        // Pixels, bold, bordered, italic.
+        let (source, own) = ((Some(90.0), true, true, false), (Some(50.0), false, false, true));
+        for (steps, line, expected) in [
+            (vec![copy.clone(), paste("all")], 4, source),
+            (vec![copy.clone(), paste("allExceptBorders")], 4, (Some(90.0), true, false, false)),
+            (vec![copy.clone(), paste("formats")], 4, (Some(50.0), true, true, false)),
+            (vec![copy.clone(), paste("values")], 4, own),
+            (vec![copy.clone(), skip_blanks], 4, own),
+            (vec![protect, copy.clone(), paste("all")], 4, own),
+            (vec![copy.clone(), insert.clone()], 4, source),
+            (vec![copy, insert.clone()], 5, own),
+            (vec![cut.clone(), paste("all")], 4, source),
+            (vec![cut.clone(), paste("all")], 1, (Some(90.0), false, false, false)),
+            (vec![cut, insert], 3, source),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (command, params) in lines.iter().chain(&steps) {
+                s.execute(command, params.clone())?;
+            }
+            let wb = &s.doc()?.wb;
+            let sh = wb.active().ok_or(EngineError::NoDocument)?;
+            let info = if rows { &sh.rows } else { &sh.cols }.get(&line).copied().unwrap_or_default();
+            let style = wb.styles.get(info.style.unwrap_or_default());
+            let bordered = style.borders.top.style != gridcraft_model::BorderStyle::None;
+            assert_eq!((info.size, style.font.bold, bordered, style.font.italic), expected, "line {line} after {steps:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Two workbooks number their formats differently and can have different standard widths. Selecting
+/// all cells copies the columns and the rows whole (#5786).
+#[test]
+fn all_cells_pasted_into_another_workbook_look_the_same() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.defaultWidth", json!({"width": 100}))?;
+    s.execute("home.bold", json!({"range": "B:B"}))?;
+    s.execute("home.hideColumns", json!({"cols": "C:C"}))?;
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40}))?;
+    s.execute("edit.copy", json!({"range": "A:XFD"}))?;
+    s.new_workbook();
+    s.execute("home.italic", json!({"range": "H1"}))?;
+    s.execute("edit.paste", json!({"at": "A1"}))?;
+    let wb = &s.doc()?.wb;
+    let sh = wb.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!([0, 1, 2].map(|c| sh.col_width(c)), [100.0, 100.0, 0.0]);
+    assert_eq!(sh.row_height(2), 40.0);
+    let font = &wb.styles.get(sh.style_id(CellRef::new(8, 1))).font;
+    assert!(font.bold && !font.italic);
+    Ok(())
+}
+
+/// Cut rows that a filter hides show where they land, because that filter doesn't reach them there
+/// and couldn't show them again. A row hidden by hand stays hidden (#5786).
+#[test]
+fn rows_a_filter_hides_show_where_they_are_moved() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["Ann"], ["Bob"], ["Cy"]]}))?;
+    s.execute("data.filter", json!({"range": "A1:A4"}))?;
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Ann", "Cy"]}))?;
+    s.execute("home.hideRows", json!({"rows": "6:6"}))?;
+    s.execute("edit.cut", json!({"range": "2:6"}))?;
+    s.execute("edit.paste", json!({"at": "A12"}))?;
+    let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+    let hidden: Vec<u32> = sh.rows.iter().filter(|(row, info)| info.hidden && **row >= 11).map(|(row, _)| *row).collect();
+    assert_eq!((sh.value(CellRef::new(12, 0)), hidden), (Value::text("Bob"), vec![15]));
+    Ok(())
+}
+
 #[test]
 fn paste_special_notes_respect_sheet_protection() {
     // #5392: pastes that add or replace a note are refused on a protected destination sheet.
