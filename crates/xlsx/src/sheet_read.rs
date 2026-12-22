@@ -385,6 +385,8 @@ fn apply_craft_sheet_part(
                         delete_rows: !e.flag("deleteRows", true),
                         sort: !e.flag("sort", true),
                         autofilter: !e.flag("autoFilter", true),
+                        edit_objects: !e.flag("objects", false),
+                        edit_scenarios: !e.flag("scenarios", false),
                     });
                 }
             }
