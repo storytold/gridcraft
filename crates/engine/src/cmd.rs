@@ -688,9 +688,9 @@ fn unlocks_empty_cells(old: (&Workbook, &gridcraft_model::Sheet), new: (&Workboo
     let default = [old.0, new.0].map(|wb| wb.styles.get(gridcraft_model::StyleId::DEFAULT).protection.locked);
     let unlocks = |r: Lock, c: Lock| r.0.or(c.0).unwrap_or(default[0]) && !r.1.or(c.1).unwrap_or(default[1]);
     let unlocked: u64 = rows.iter().flat_map(|(r, n)| cols.iter().filter(|(c, _)| unlocks(*r, **c)).map(move |(_, m)| n * m)).sum();
-    // Cells with a format of their own don't take the lines', and were compared one by one.
-    let cells = &new.1.cells;
-    unlocked > cells.len() as u64 || unlocked > cells.iter().filter(|(c, _)| unlocks(row(c.row), col(c.col))).count() as u64
+    // Cells that have or had a format of their own were compared one by one.
+    let had = old.1.cells.iter().filter(|(c, _)| new.1.cells.get(*c).is_none());
+    unlocked > 0 && unlocked > new.1.cells.iter().chain(had).filter(|(c, _)| unlocks(row(c.row), col(c.col))).count() as u64
 }
 
 /// Refuses an action a protected sheet does not allow, by the tick box for it in Review ▸ Protect
