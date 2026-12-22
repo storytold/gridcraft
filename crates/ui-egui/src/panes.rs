@@ -1351,7 +1351,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                         if numeric {
                             ui.separator();
-                            changed |= chart_display_units(ui, axis, egui::Id::unique(("axis_display_units_custom", x)));
+                            changed |= chart_display_units(ui, axis, ui.id().with(("axis_display_units_custom", x)));
                         }
                     });
                     chart_section(ui, "Tick Marks", |ui| {

@@ -134,12 +134,12 @@ fn rounded_rect(w: f32, h: f32, radius: f32) -> Vec<Path> {
 fn heart(w: f32, h: f32) -> Vec<Path> {
     let s = |x: f32, y: f32| [x / 100.0 * w, y / 100.0 * h];
     let segments = [
-        (s(50.0, 90.0), s(20.0, 65.0), s(0.0, 45.0), s(0.0, 28.0)),
+        (s(50.0, 100.0), s(20.0, 72.0), s(0.0, 45.0), s(0.0, 28.0)),
         (s(0.0, 28.0), s(0.0, 10.0), s(15.0, 0.0), s(30.0, 0.0)),
         (s(30.0, 0.0), s(40.0, 0.0), s(47.0, 5.0), s(50.0, 12.0)),
         (s(50.0, 12.0), s(53.0, 5.0), s(60.0, 0.0), s(70.0, 0.0)),
         (s(70.0, 0.0), s(85.0, 0.0), s(100.0, 10.0), s(100.0, 28.0)),
-        (s(100.0, 28.0), s(100.0, 45.0), s(80.0, 65.0), s(50.0, 90.0)),
+        (s(100.0, 28.0), s(100.0, 45.0), s(80.0, 72.0), s(50.0, 100.0)),
     ];
     let mut points = cubic_chain(&segments, 12);
     points.pop(); // the last point repeats the first
@@ -252,7 +252,8 @@ fn corner(w: f32, h: f32) -> Vec<Path> {
 
 fn diag_stripe(w: f32, h: f32) -> Vec<Path> {
     let t = 0.3 * w.min(h);
-    polygon(vec![[0.0, h], [w, 0.0], [w, t], [t, h]])
+    // Native diagonal stripe runs from top-left to bottom-right on the lower-left side.
+    polygon(vec![[0.0, 0.0], [w, h], [w - t, h], [0.0, t]])
 }
 
 fn plus(w: f32, h: f32, thickness: f32) -> Vec<Path> {
@@ -405,9 +406,9 @@ fn no_smoking(w: f32, h: f32) -> Vec<Path> {
 
 fn folded_corner(w: f32, h: f32) -> Vec<Path> {
     let d = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    let mut fold = closed(vec![[w - d, 0.0], [w, d], [w - d, d]]);
+    let mut fold = closed(vec![[w - d, h], [w, h - d], [w - d, h - d]]);
     fold.shade = 0.8;
-    vec![closed(vec![[0.0, 0.0], [w - d, 0.0], [w, d], [w, h], [0.0, h]]), fold]
+    vec![closed(vec![[0.0, 0.0], [w, 0.0], [w, h - d], [w - d, h], [0.0, h]]), fold]
 }
 
 /// Normalised brace "{" points: strokes from the top-right end to the bottom-right end, with the
