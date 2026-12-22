@@ -156,6 +156,10 @@ fn padded_picture_pads(trace: &InkTrace, image: &Anchor) -> Option<[f32; 4]> {
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
+        // Match the writer's 1/1000 cm quantization before measuring the extents.
+        let units_per_px = 1000.0 / px_per_cm;
+        let x = (x * units_per_px).round() / units_per_px;
+        let y = (y * units_per_px).round() / units_per_px;
         min_x = min_x.min(x);
         max_x = max_x.max(x);
         min_y = min_y.min(y);

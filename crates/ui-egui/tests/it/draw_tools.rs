@@ -97,6 +97,7 @@ fn deleting_a_pen_from_its_dropdown_does_not_break_the_gallery_loop() {
     // Put a default pen back in hand, so neither custom pen's tile carries the "(selected)" suffix.
     session.execute("draw.pen", serde_json::json!({"on": true, "pen": 0})).unwrap();
     let pen = session.draw_pens.get(6).expect("a custom pen").clone();
+    let other_id = session.draw_pens.get(7).expect("the other custom pen").id;
     let custom_options = format!("Pen {} {} options", pen.color, pen.width);
     let mut h = draw_tab_with(session);
     // Both custom pens carry the same brush-setting options label; take the first one, so a pen
@@ -109,5 +110,7 @@ fn deleting_a_pen_from_its_dropdown_does_not_break_the_gallery_loop() {
     h.get_by_label("Delete Tool").click();
     h.run_steps(6);
     assert_eq!(h.state().session.draw_pens.len(), 7, "one custom pen was deleted");
-    assert!(h.query_by_label("Delete Tool").is_none(), "the gallery still renders after the delete");
+    assert!(!h.state().session.draw_pens.iter().any(|p| p.id == pen.id), "the clicked custom pen is gone");
+    assert!(h.state().session.draw_pens.iter().any(|p| p.id == other_id), "the other custom pen survives");
+    assert_eq!(h.query_all_by_label(&custom_options).count(), 1, "the surviving custom pen's chevron is still rendered");
 }
