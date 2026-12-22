@@ -1336,6 +1336,10 @@ fn a_file_with_two_tables_of_one_name_binds_its_connection_to_neither() {
 
 /// Adds a Data Model PivotTable to `wb` on a sheet of its own, asking for connection id `id`.
 fn attach_model(wb: &mut Workbook, id: u32) {
+    try_attach_model(wb, id).unwrap();
+}
+
+fn try_attach_model(wb: &mut Workbook, id: u32) -> Result<(), crate::IoError> {
     use crate::{ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotLayout, ModelPivotMeasure, ModelPivotScalar};
     use crate::{ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot};
     let column = |name: &str, data_type| ModelPivotColumn { name: name.into(), caption: name.into(), data_type };
@@ -1367,7 +1371,7 @@ fn attach_model(wb: &mut Workbook, id: u32) {
     if wb.sheet_index("Pivot").is_none() {
         wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Pivot")));
     }
-    attach_model_pivot(wb, "Pivot", CellRef::parse("A3").unwrap(), &spec, &report, None).unwrap();
+    attach_model_pivot(wb, "Pivot", CellRef::parse("A3").unwrap(), &spec, &report, None).map(|_| ())
 }
 
 /// The id of the one model connection in a saved file. The file's connections must be in one part,
@@ -1521,4 +1525,138 @@ fn removing_a_web_connection_a_model_pivot_cache_names_fails_the_save() {
     assert!(write_xlsx(&wb).is_ok());
     wb.web_connections.remove(0);
     assert!(write_xlsx(&wb).is_err(), "the PivotTable would be left on no connection");
+}
+
+/// A file whose connections part, declared as one, holds `part`.
+fn file_with_part(part: Vec<u8>) -> Vec<u8> {
+    let mut parts = unzip(&file_with(""));
+    let types = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+    let declared = format!("<Override PartName=\"/{PART}\" ContentType=\"{CT}\"/></Types>");
+    parts.insert("[Content_Types].xml".into(), types.replace("</Types>", &declared).into_bytes());
+    parts.insert(PART.into(), part);
+    rezip(&parts)
+}
+
+/// `text` as UTF-16 with a byte order mark.
+fn utf16(text: &str) -> Vec<u8> {
+    [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect()
+}
+
+#[test]
+fn the_model_connection_joins_a_connections_part_however_it_is_written() {
+    // A root named by prefix, with a self-closing child or itself self-closing, and a UTF-16 part.
+    let prefixed = format!(r#"<?xml version="1.0"?><x:connections xmlns:x="{NS_MAIN}"><x:connection id="1" name="Sales" type="1"/></x:connections>"#);
+    let empty = format!(r#"<x:connections xmlns:x="{NS_MAIN}" />"#);
+    let plain = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><connections xmlns="{NS_MAIN}"><connection id="1" name="Försäljning" type="1"/></connections>"#
+    );
+    let cases = [(prefixed.into_bytes(), Some("Sales"), 2), (empty.into_bytes(), None, 1), (utf16(&plain), Some("Försäljning"), 2)];
+    for (part, name, id) in cases {
+        let (mut wb, _) = read_xlsx(&file_with_part(part)).unwrap();
+        attach_model(&mut wb, 1);
+        let bytes = write_xlsx(&wb).unwrap();
+        assert_eq!(model_id(&bytes), id);
+        let text = connections_text(&bytes).unwrap();
+        assert!(!text.contains("UTF-16"), "{text}");
+        // The model connection is in the SpreadsheetML namespace whatever the root's prefix.
+        assert_eq!(text.contains(&format!(r#"<connection xmlns="{NS_MAIN}" id="{id}""#)), text.contains("<x:connections"), "{text}");
+        let names: Vec<String> = saved(&bytes).iter().filter_map(|c| c.attr("name").map(str::to_string)).collect();
+        let want: Vec<&str> = name.into_iter().chain(["ThisWorkbookDataModel"]).collect();
+        assert_eq!(names, want);
+        assert_eq!(crate::read_model_pivots(&bytes).unwrap().0.len(), 1);
+    }
+}
+
+#[test]
+fn the_model_connection_does_not_take_an_id_held_in_compatibility_content() {
+    let content = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><connection id="1" name="Old" type="1"/></mc:Fallback></mc:AlternateContent>"#;
+    let part = format!(r#"<connections xmlns="{NS_MAIN}">{content}</connections>"#);
+    let (mut wb, _) = read_xlsx(&file_with_part(part.into_bytes())).unwrap();
+    attach_model(&mut wb, 1);
+    let bytes = write_xlsx(&wb).unwrap();
+    assert_eq!(model_id(&bytes), 2);
+    assert!(connections_text(&bytes).unwrap().contains(content));
+}
+
+#[test]
+fn web_connections_are_read_from_the_part_a_save_keeps() {
+    // The first relationship names a part the package lacks, so pass-through keeps the second's.
+    // Reading the first would open no web connection, and a save would drop the kept ones as removed.
+    let mut parts = unzip(&file_with(&feed()));
+    let name = "xl/_rels/workbook.xml.rels";
+    let text = String::from_utf8(parts[name].clone()).unwrap();
+    let at = text.find("<Relationship ").unwrap();
+    let missing =
+        r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="gone.xml"/>"#;
+    parts.insert(name.into(), format!("{}{missing}{}", &text[..at], &text[at..]).into_bytes());
+    let (wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    assert_eq!(file_ids(&write_xlsx(&wb).unwrap()), [1]);
+    // Pass-through ignores the case of the relationship's type.
+    let other_case = text.replace("relationships/connections\"", "relationships/Connections\"");
+    assert_ne!(other_case, text);
+    parts.insert(name.into(), other_case.into_bytes());
+    let (wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    assert_eq!(file_ids(&write_xlsx(&wb).unwrap()), [1]);
+}
+
+#[test]
+fn a_connections_part_that_cannot_be_unpacked_is_reported() {
+    let mut file = file_with(&feed());
+    // A wrong checksum in the package's directory, 30 bytes before the part's name there.
+    let at = file.windows(PART.len()).rposition(|w| w == PART.as_bytes()).expect("the package has the part");
+    file[at - 30] ^= 1;
+    let (wb, report) = read_xlsx(&file).unwrap();
+    assert!(wb.web_connections.is_empty());
+    let about: Vec<&String> = report.warnings.iter().filter(|w| w.contains("any web connections in it were not read")).collect();
+    assert_eq!(about.len(), 1, "{:?}", report.warnings);
+}
+
+#[test]
+fn a_connections_part_that_cannot_take_the_model_connection_refuses_it() {
+    let damaged = format!(r#"<connections xmlns="{NS_MAIN}"><connection id="1" name="A" type="1"></connections>"#);
+    // Two byte order marks, which the reader skips but doesn't count.
+    let marked = format!("\u{feff}\u{feff}<connections xmlns=\"{NS_MAIN}\"><connection id=\"1\" name=\"A\" type=\"1\"/></connections>");
+    for part in [damaged.as_str(), "<other><connection/></other>", marked.as_str()] {
+        let (mut wb, _) = read_xlsx(&file_with_part(part.into())).unwrap();
+        let before = wb.preserved.clone();
+        let error = try_attach_model(&mut wb, 1).expect_err("the part can't hold the connection");
+        assert!(error.to_string().contains("connections.xml"), "{error}");
+        assert_eq!(wb.preserved, before);
+    }
+}
+
+#[test]
+fn a_connection_with_only_the_data_models_name_is_not_taken_for_it() {
+    let other = r#"<connection id="1" name="ThisWorkbookDataModel" type="4"><webPr url="https://example.com/x"/></connection>"#;
+    let part = format!(r#"<connections xmlns="{NS_MAIN}">{other}</connections>"#);
+    let (mut wb, _) = read_xlsx(&file_with_part(part.into_bytes())).unwrap();
+    attach_model(&mut wb, 1);
+    let bytes = write_xlsx(&wb).unwrap();
+    assert!(connections_text(&bytes).unwrap().contains(other));
+    assert_eq!(file_ids(&bytes), [1, 2]);
+    let cache = String::from_utf8(unzip(&bytes).remove("xl/pivotCache/pivotCacheDefinition1.xml").unwrap()).unwrap();
+    assert!(cache.contains(r#"connectionId="2""#), "{cache}");
+}
+
+#[test]
+fn a_text_source_that_asks_for_its_file_is_not_saved_as_one_that_does_not() {
+    // The native format does not hold the prompt, so an XLSX saved from it leaves the standard source out.
+    let csv = |prompt: &str| {
+        let source = format!(
+            r#"<textPr{prompt} codePage="65001" sourceFile="https://example.com/a.csv" tab="0" comma="1"><textFields count="1"><textField/></textFields></textPr>"#
+        );
+        format!(r#"<connection id="1" name="Rates" type="6" refreshedVersion="6" saveData="1">{source}{}</connection>"#, ext(r#"format="csv""#))
+    };
+    for (prompt, standard) in [("", false), (r#" prompt="1""#, false), (r#" prompt="0""#, true)] {
+        let written = csv(prompt);
+        let (wb, _) = read_xlsx(&file_with(&written)).unwrap();
+        assert_eq!(wb.web_connections.len(), 1, "{prompt}");
+        assert!(connections_text(&write_xlsx(&wb).unwrap()).unwrap().contains(&written), "an unchanged one is kept as it is");
+        let native: Workbook = serde_json::from_str(&serde_json::to_string(&wb).unwrap()).unwrap();
+        let bytes = write_xlsx(&native).unwrap();
+        assert_eq!(saved(&bytes)[0].child("textPr").is_some(), standard, "{prompt}");
+        assert_eq!(read_xlsx(&bytes).unwrap().0.web_connections[0].url, "https://example.com/a.csv");
+    }
 }

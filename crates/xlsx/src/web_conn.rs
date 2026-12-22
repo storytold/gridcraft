@@ -15,7 +15,8 @@
 //! that was in GridCraft's own form only stays so through every save and edit
 //! ([`WebConnection::extension_only`]), so a save never lets other programs refresh it, and a
 //! standard one stays standard unless an edit takes its address past Excel's limits, when it is
-//! written in GridCraft's own form only.
+//! written in GridCraft's own form only. So is a text source that asks for its file (`prompt`) when
+//! it comes back from the native format, which does not hold that.
 //!
 //! Only a `<connection>` in the SpreadsheetML namespace with that extension in the GridCraft
 //! namespace, every attribute its form needs and a complete address is read into the model. Every
@@ -66,6 +67,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gridcraft_model::{MAX_WEB_CONNECTIONS, Preserved, PreservedPart, PreservedRel, WebConnection, WebFormat, Workbook};
 use quick_xml::events::attributes::Attribute;
@@ -141,8 +143,10 @@ fn saved(c: &El) -> Option<Saved> {
         connection_id: c.attr_u32("id"),
         extension_only: false,
     };
-    // It keeps the form the file gave it, whatever an edit makes of it.
-    conn.extension_only = own_form;
+    // It keeps the form the file gave it, whatever an edit makes of it. A text source that asks for
+    // its file (`prompt` is on by default) is never written anew as a standard one, which would not
+    // ask: the native format does not hold what the file said.
+    conn.extension_only = own_form || c.child("textPr").is_some_and(|t| t.flag("prompt", true));
     // What a save would refuse is not read, so the reader and the writer agree.
     if conn.problem().is_some() {
         return None;
@@ -166,9 +170,21 @@ fn table_id(wb: &Workbook, name: &str) -> Result<u32, &'static str> {
 /// after the sheets, whose tables it looks up, and after pass-through, which says whether the
 /// part is kept.
 pub(crate) fn read(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) {
-    let Some(r) = wb_rels.iter().find(|r| r.kind == "connections" && !r.external) else { return };
-    // A missing or damaged part was reported when the pivot caches read it.
-    let Ok(Some(bytes)) = cx.pkg.read(&r.target) else { return };
+    // The part pass-through keeps is read from the bytes it holds: a save compares the model with
+    // those, and would take a connection that was not read for a removed one.
+    let bytes = match kept_part(wb) {
+        Some((_, q)) => q.data.clone(),
+        None => {
+            let Some(r) = wb_rels.iter().find(|r| r.kind == "connections" && !r.external) else { return };
+            match cx.pkg.read(&r.target) {
+                Ok(Some(bytes)) => Arc::from(bytes),
+                Ok(None) => return,
+                // The pivot caches read it first and said why: a failed read uses up what the
+                // package may still unpack, so the error here can be another.
+                Err(_) => return cx.warn("the workbook's data connections part could not be read, so any web connections in it were not read"),
+            }
+        }
+    };
     let decoded = xml::to_utf8(&bytes);
     let Some(mut part) = std::str::from_utf8(&decoded).ok().and_then(scan) else { return };
     // Pass-through dropped the part (and said so): a save writes each connection anew, and leaves
@@ -508,8 +524,8 @@ pub(crate) fn kept_part_in(p: &Preserved) -> Option<(&PreservedRel, &PreservedPa
     })
 }
 
-/// One `<connection>` child of the root, as byte offsets, with its id and, when it is one the
-/// model reads, what it holds.
+/// One `<connection>` child of the root that the model reads, as byte offsets, with its id and what
+/// it holds; `saved` is `None` when it turned out to be left unread after all.
 struct Block {
     start: usize,
     stop: usize,
@@ -532,6 +548,10 @@ struct Part {
     /// The root's start tag.
     root: usize,
     blocks: Vec<Block>,
+    /// The other `<connection>` children, which are kept as they are, and the ids of those that have
+    /// one: a file may hold millions, so no more than that is kept of each.
+    others: usize,
+    other_ids: Vec<u32>,
     /// The root's end tag, start to end; `None` for a self-closing root.
     end: Option<(usize, usize)>,
     /// The root's name has a prefix (`<x:connections>`).
@@ -683,7 +703,7 @@ fn classify(o: &mut Open, parent: Option<Level>, level: Level, e: &BytesStart<'_
     }
 }
 
-fn attr(e: &BytesStart<'_>, key: &str) -> Option<String> {
+pub(crate) fn attr(e: &BytesStart<'_>, key: &str) -> Option<String> {
     e.attributes().with_checks(false).flatten().find(|a| a.key.as_ref() == key).map(|a| value(&a))
 }
 
@@ -749,6 +769,9 @@ impl Namespaces {
         for prefix in prefixes {
             if let Some(uris) = self.0.get_mut(prefix) {
                 uris.pop();
+                if uris.is_empty() {
+                    self.0.remove(prefix);
+                }
             }
         }
     }
@@ -766,13 +789,16 @@ fn close(part: &mut Part, text: &str, open: Open, stop: usize) {
     } else {
         None
     };
-    let extras = open.extras || found.as_ref().is_some_and(|s| s.stray_timing);
-    if found.is_some() {
-        part.read += 1;
-    } else {
+    let Some(found) = found else {
         part.unreadable += usize::from(owned);
-    }
-    let block = Block { start: open.start, stop, id: open.id, saved: found, extras, carried: open.carried, save_data: open.save_data, gc: open.gc };
+        part.others += 1;
+        part.other_ids.extend(open.id);
+        return;
+    };
+    part.read += 1;
+    let extras = open.extras || found.stray_timing;
+    let block =
+        Block { start: open.start, stop, id: open.id, saved: Some(found), extras, carried: open.carried, save_data: open.save_data, gc: open.gc };
     part.blocks.push(block);
 }
 
@@ -781,7 +807,10 @@ fn close(part: &mut Part, text: &str, open: Open, stop: usize) {
 /// have to write it anew under another id, losing them.
 fn settle(part: &mut Part) {
     let mut count: HashMap<u32, usize> = HashMap::new();
-    for id in part.blocks.iter().filter_map(|b| b.id) {
+    if part.blocks.is_empty() {
+        return;
+    }
+    for id in part.blocks.iter().filter_map(|b| b.id).chain(part.other_ids.iter().copied()) {
         *count.entry(id).or_default() += 1;
     }
     for b in &mut part.blocks {
@@ -809,8 +838,24 @@ fn cap(part: &mut Part) {
 /// GridCraft element names in another namespace is not read. `None` when the XML is damaged or
 /// the root is something else.
 fn scan(text: &str) -> Option<Part> {
+    // The reader skips a second byte order mark without counting it, so its offsets would be off.
+    if text.starts_with('\u{feff}') {
+        return None;
+    }
     let mut reader = Reader::from_str(text);
-    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0, other: false, nested: vec![] };
+    let mut part = Part {
+        root: 0,
+        blocks: vec![],
+        others: 0,
+        other_ids: vec![],
+        end: None,
+        prefixed: false,
+        read: 0,
+        excess: 0,
+        unreadable: 0,
+        other: false,
+        nested: vec![],
+    };
     let mut namespaces = Namespaces::default();
     // The prefixes each open element declares, and its level.
     let mut stack: Vec<(Vec<String>, Level)> = vec![];
@@ -960,7 +1005,8 @@ fn merge(data: &[u8], wb: &Workbook, names: &HashMap<u32, String>) -> Result<Kep
     if none && wb.web_connections_read.is_empty() {
         return Ok(Kept::Unchanged);
     }
-    let taken: HashSet<u32> = found.blocks.iter().filter(|b| b.saved.is_none()).filter_map(|b| b.id).collect();
+    let unread = found.blocks.iter().filter(|b| b.saved.is_none()).filter_map(|b| b.id);
+    let taken: HashSet<u32> = unread.chain(found.other_ids.iter().copied()).collect();
     let refs = table_refs(wb);
     let live: HashSet<u32> = taken.iter().copied().chain(wb.web_connections.iter().filter_map(|c| c.connection_id)).collect();
     // The ones read before the Data Model's writer made this part, which never held them, included.
@@ -969,7 +1015,7 @@ fn merge(data: &[u8], wb: &Workbook, names: &HashMap<u32, String>) -> Result<Kep
     if none {
         return Ok(Kept::Unchanged);
     }
-    if wb.web_connections.is_empty() && !found.other && found.blocks.iter().all(|b| b.saved.is_some()) {
+    if wb.web_connections.is_empty() && !found.other && found.others == 0 && found.blocks.iter().all(|b| b.saved.is_some()) {
         return Ok(Kept::Dropped);
     }
     let Some((end, end_stop)) = found.end else {
@@ -978,7 +1024,7 @@ fn merge(data: &[u8], wb: &Workbook, names: &HashMap<u32, String>) -> Result<Kep
     };
     // A removed connection's id too: a table or query table may still refer to it.
     let mut reserved: HashSet<u32> = found.blocks.iter().filter_map(|b| b.id).collect();
-    reserved.extend(found.nested.iter().copied());
+    reserved.extend(found.nested.iter().chain(&found.other_ids).copied());
     reserved.extend(refs);
     let Some(ids) = ids(&wb.web_connections, &taken, &reserved) else { return fail("has no connection id left") };
     let ours = connections(text, &found, wb, &ids, names)?;
@@ -1078,4 +1124,31 @@ fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32], names: &Has
         connection_xml(&mut x, c, id, found.prefixed, &carried, destination(c, names, unresolved));
     }
     Ok(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BytesStart, NS_MAIN, Namespaces, scan};
+
+    #[test]
+    fn a_connection_that_is_not_read_keeps_only_its_id() {
+        // A small file can hold millions of these.
+        let text =
+            format!(r#"<connections xmlns="{NS_MAIN}">{}<connection id="7" name="Sales" type="1"/></connections>"#, "<connection/>".repeat(1000));
+        let part = scan(&text).unwrap();
+        assert!(part.blocks.is_empty());
+        assert_eq!((part.others, part.other_ids), (1001, vec![7]));
+    }
+
+    #[test]
+    fn a_namespace_prefix_is_let_go_with_its_last_declaration() {
+        let element = |xml: &'static str| BytesStart::from_content(xml, 1);
+        let mut namespaces = Namespaces::default();
+        let outer = namespaces.open(&element(r#"x xmlns:a="urn:1""#));
+        let inner = namespaces.open(&element(r#"x xmlns:a="urn:2" xmlns:b="urn:3""#));
+        namespaces.close(&inner);
+        assert_eq!((namespaces.get("a"), namespaces.0.len()), (Some("urn:1"), 1));
+        namespaces.close(&outer);
+        assert!(namespaces.0.is_empty());
+    }
 }

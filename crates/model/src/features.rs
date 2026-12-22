@@ -130,8 +130,9 @@ pub struct WebConnection {
     /// tables refer to. A save keeps it while no other connection holds it; `None` for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<u32>,
-    /// Read from a file in GridCraft's own form only, with no standard web query or text source: a
-    /// save keeps it so through every edit, as the file did not let other programs refresh it.
+    /// Read from a file in GridCraft's own form only, with no standard web query or text source, or
+    /// as a text source that asks for its file: written anew, by any save, it is in GridCraft's own
+    /// form, as the file did not let other programs refresh it, or not without asking.
     /// `false` for a new connection, whose form a save chooses. Always written in the native format;
     /// a native file without it reads as `true`, as nothing there let other programs refresh it.
     #[serde(default = "own_form_only")]
