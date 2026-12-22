@@ -221,9 +221,16 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
     let text = src.get(start..byte_pos(src, chars, j)).unwrap_or("");
     let value: f64 =
         text.replace(locale.decimal_separator(), ".").parse().map_err(|_| LexError { msg: format!("bad number `{text}`"), pos: start })?;
-    if !value.is_finite() {
+    // Saved formula text holds numbers below 1E+308 in size, and no non-zero one below 1E-309.
+    if !value.is_finite() || value >= 1e308 {
         return Err(LexError { msg: format!("number too large `{text}`"), pos: start });
     }
+    let non_zero = text.chars().take_while(|c| !matches!(c, 'e' | 'E')).any(|c| matches!(c, '1'..='9'));
+    if non_zero && value < 1e-309 {
+        return Err(LexError { msg: format!("number too small `{text}`"), pos: start });
+    }
+    // Anything left below the smallest normal number reads as 0.
+    let value = if value < f64::MIN_POSITIVE { 0.0 } else { value };
     emit(src, chars, out, Tok::Number(value), start, j);
     Ok(j)
 }

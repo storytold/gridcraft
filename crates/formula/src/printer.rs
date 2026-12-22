@@ -205,9 +205,16 @@ fn write_struct_ref(s: &StructRef, at_shorthand: bool) -> String {
 }
 
 pub(crate) fn number(n: f64) -> String {
+    // A number computed rather than typed can be outside what formula text holds.
+    if !n.is_finite() || n.abs() >= 1e308 {
+        return "#NUM!".to_string();
+    }
+    if n.abs() < f64::MIN_POSITIVE {
+        return "0".to_string();
+    }
     let text = number_to_text(n);
-    // 15 significant digits can round past f64::MAX, which no longer parses.
-    if text.parse::<f64>().is_ok_and(f64::is_finite) {
+    // 15 significant digits can round up to 1E+308, or down below the smallest normal number.
+    if text.parse::<f64>().is_ok_and(|v| v.abs() < 1e308 && v.abs() >= f64::MIN_POSITIVE) {
         return text;
     }
     let exact = format!("{:E}", n);
