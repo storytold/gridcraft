@@ -802,6 +802,7 @@ fn valid_trace(trace: &InkTrace) -> bool {
         && !trace.text.is_empty()
         && trace.text.len() <= MAX_INK_TRACE_BYTES
         && valid_trace_points(&trace.text)
+        && trace.fallback_pads.is_none_or(|pads| pads.iter().all(|v| v.is_finite() && (0.0..=1e7).contains(v)))
 }
 
 /// Joins the base64 chunks of one texture row, stopping as soon as they could carry more than
@@ -968,12 +969,57 @@ fn fresh_shape_key(used: &mut std::collections::HashSet<String>, reserved: impl 
     }
 }
 
+fn recovered_style(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> InkStyle {
+    let mut style = InkStyle { key: Some(key.to_string()), ..trace.style.clone() };
+    if let Some(extras) = extras {
+        if let Some(id) = &extras.texture {
+            style.texture = Some(id.clone());
+        }
+        if let Some(scale) = extras.scale {
+            style.texture_scale = scale;
+        }
+        if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
+            style.tool = tool;
+        }
+        if let Some(order) = extras.order {
+            style.order = order;
+        }
+        if let Some(pressure) = &extras.pressure {
+            style.pressure = pressure.clone();
+        }
+    }
+    style
+}
+
+fn recovered_shape_pads(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, sheet: &Sheet) -> Option<[f32; 4]> {
+    let shape = Shape {
+        id: 0,
+        kind: ShapeKind::Ink,
+        anchor,
+        fill: trace.fill,
+        line: trace.line,
+        text: trace.text.clone(),
+        format: Default::default(),
+        rotation: trace.rotation,
+        math: Default::default(),
+        ink: Some(recovered_style(trace, extras, key)),
+    };
+    crate::drawing::fallback_pads(&shape, sheet)
+}
+
 /// The output record charge for one fallback picture, or zero when its key is already deferred.
-fn recovered_output_cost(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, already_deferred: bool) -> usize {
+fn recovered_output_cost(
+    trace: &InkTrace,
+    extras: Option<&InkExtras>,
+    key: &str,
+    anchor: Anchor,
+    fallback_pads: Option<[f32; 4]>,
+    already_deferred: bool,
+) -> usize {
     if already_deferred {
         return 0;
     }
-    recovered_record_bytes(trace, extras, key, anchor)
+    recovered_record_bytes(trace, extras, key, anchor, fallback_pads)
 }
 
 /// Charges one distinct deferred key's output record, refusing a total past the reader's budget.
@@ -1027,34 +1073,15 @@ impl DeferredContext<'_> {
     }
 }
 
-fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> usize {
-    let mut style = trace.style.clone();
-    if let Some(extras) = extras {
-        if let Some(id) = &extras.texture {
-            style.texture = Some(id.clone());
-        }
-        if let Some(scale) = extras.scale {
-            style.texture_scale = scale;
-        }
-        if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
-            style.tool = tool;
-        }
-        if let Some(order) = extras.order {
-            style.order = order;
-        }
-        if let Some(pressure) = &extras.pressure {
-            style.pressure = pressure.clone();
-        }
-    }
-    style.key = Some(key.to_string());
+fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, fallback_pads: Option<[f32; 4]>) -> usize {
     let trace = InkTrace {
         anchor,
         fill: trace.fill,
         line: trace.line,
         rotation: trace.rotation,
         text: trace.text.clone(),
-        style,
-        fallback_pads: trace.fallback_pads,
+        style: recovered_style(trace, extras, key),
+        fallback_pads,
     };
     let mut bytes = trace_record_bytes(&trace);
     let ink = &trace.style;
@@ -1200,14 +1227,16 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             let already_deferred = deferred_keys.contains(&key);
-            let output_cost = recovered_output_cost(trace, extras, &key, final_anchor, already_deferred);
+            let recovered_pads = recovered_shape_pads(trace, extras, &key, final_anchor, sheet);
+            let output_cost = recovered_output_cost(trace, extras, &key, final_anchor, recovered_pads, already_deferred);
             let too_many_bytes = recovered.saturating_add(cost) > limit || already_deferred;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
             let too_many_output =
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             // Recovered extras (a texture id in particular) can make the final trace JSON larger
             // than the row the reader accepted. Refuse it before promotion so the save stays valid.
-            let too_long_trace = !already_deferred && trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor)) > MAX_INK_TRACE_BYTES;
+            let too_long_trace =
+                !already_deferred && trace_record_bytes(&recovered_trace(trace, extras, &key, final_anchor, recovered_pads)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let collides = live_keys.contains(&key) || promoted_keys.contains(&key);
@@ -1387,26 +1416,8 @@ fn recovery_warning(outcome: &mut RecoveryOutcome, flag: &mut bool, condition: b
 }
 
 /// The final trace representation after recovered extras are applied to it.
-fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor) -> InkTrace {
-    let mut style = InkStyle { key: Some(key.to_string()), ..trace.style.clone() };
-    if let Some(extras) = extras {
-        if let Some(id) = &extras.texture {
-            style.texture = Some(id.clone());
-        }
-        if let Some(scale) = extras.scale {
-            style.texture_scale = scale;
-        }
-        if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
-            style.tool = tool;
-        }
-        if let Some(order) = extras.order {
-            style.order = order;
-        }
-        if let Some(pressure) = &extras.pressure {
-            style.pressure = pressure.clone();
-        }
-    }
-    InkTrace { anchor, style, ..trace.clone() }
+fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str, anchor: Anchor, fallback_pads: Option<[f32; 4]>) -> InkTrace {
+    InkTrace { anchor, style: recovered_style(trace, extras, key), fallback_pads, ..trace.clone() }
 }
 
 /// Removes the raster padding a padded fallback picture added around the stroke origin.
