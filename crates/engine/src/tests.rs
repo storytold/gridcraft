@@ -2495,8 +2495,9 @@ fn clearing_whole_rows_and_columns_clears_their_format() {
         s.execute(command, json!({"range": "2:3"})).unwrap();
         s.execute(command, json!({"range": "E:E"})).unwrap();
         assert_eq!(formats(&s), [vec![1, 3], vec![3, 5]], "{command}");
-        // On a protected sheet they all keep it, also with the permission to format cells: the open
-        // column stays open, and the locked row that crosses it stays locked.
+        // On a protected sheet the open column stays open, and the locked row that crosses it stays
+        // locked. The rest of the format goes with the permission to format cells.
+        s.execute("home.bold", json!({"range": "G:G", "on": true})).unwrap();
         s.execute("home.lockCell", json!({"range": "G:G", "on": false})).unwrap();
         s.execute("home.lockCell", json!({"range": "6:6", "on": true})).unwrap();
         let before = formats(&s);
@@ -2506,6 +2507,9 @@ fn clearing_whole_rows_and_columns_clears_their_format() {
                 let _ = s.execute(command, json!({"range": range}));
             }
             assert_eq!(formats(&s), before, "{command}, formatting allowed: {allowed}");
+            let wb = &s.doc().unwrap().wb;
+            let bold = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("G20").unwrap())).font.bold;
+            assert_eq!(bold, !allowed, "{command}, formatting allowed: {allowed}");
             s.execute("cell.set", json!({"cell": open, "input": "typed"})).unwrap();
             assert!(s.execute("cell.set", json!({"cell": "G6", "input": "typed"})).is_err(), "{command}, formatting allowed: {allowed}");
             s.execute("review.unprotectSheet", json!({})).unwrap();

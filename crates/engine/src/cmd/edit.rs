@@ -1,7 +1,7 @@
 //! Cell entry, selection, undo/redo, clipboard, clear, fill, find & replace.
 
 use gridcraft_core::{CellRef, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, Formula, StyleId};
+use gridcraft_model::{Cell, Formula, LineInfo, Style, StyleId};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -371,21 +371,6 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             if matches!(what, "all" | "hyperlinks") {
                 sh.hyperlinks.retain(|c, _| !cleared(*c));
             }
-            // An empty cell shows the format of its row or column. On a protected sheet it stays, as it
-            // also says which empty cells are locked: an unlocked column would be locked afterwards,
-            // and a locked row would open where it crosses one.
-            if matches!(what, "all" | "formats") && !sh.is_protected() {
-                let unformatted = |line: &mut gridcraft_model::LineInfo| {
-                    line.style = None;
-                    *line == gridcraft_model::LineInfo::default()
-                };
-                if whole.is_full_cols() {
-                    sh.cols.retain(|n, line| !(whole.start.col..=whole.end.col).contains(n) || !unformatted(line));
-                }
-                if whole.is_full_rows() {
-                    sh.rows.retain(|n, line| !(whole.start.row..=whole.end.row).contains(n) || skip.contains(n) || !unformatted(line));
-                }
-            }
             if let Some(r) = used
                 && matches!(what, "all" | "formats")
             {
@@ -408,9 +393,41 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     cx.changed.extend(blocked);
                 }
             }
+            if matches!(what, "all" | "formats") {
+                clear_line_formats(cx, sheet, whole, &skip)?;
+            }
         }
         Ok(Json::Null)
     })
+}
+
+/// Clears the format of the whole columns and rows in `range`, which their empty cells show, except
+/// for the rows `skip`. On a protected sheet it also says which of those cells are locked. That part
+/// stays, and without the permission to format cells so does the rest.
+fn clear_line_formats(cx: &mut super::Ctx<'_>, sheet: usize, range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Result<()> {
+    let sh = cx.sheet_mut(sheet)?;
+    let mut plain = std::collections::BTreeMap::new();
+    if let Some(protection) = &sh.protection {
+        if !protection.format_cells {
+            return Ok(());
+        }
+        let styles: std::collections::BTreeSet<StyleId> = sh.rows.values().chain(sh.cols.values()).filter_map(|line| line.style).collect();
+        for id in styles {
+            plain.insert(id, cx.wb.styles.derive(id, |st| *st = Style { protection: st.protection, ..Style::default() }));
+        }
+    }
+    let sh = cx.sheet_mut(sheet)?;
+    let unformatted = |line: &mut LineInfo| {
+        line.style = line.style.and_then(|id| plain.get(&id).copied());
+        *line == LineInfo::default()
+    };
+    if range.is_full_cols() {
+        sh.cols.retain(|n, line| !(range.start.col..=range.end.col).contains(n) || !unformatted(line));
+    }
+    if range.is_full_rows() {
+        sh.rows.retain(|n, line| !(range.start.row..=range.end.row).contains(n) || skip.contains(n) || !unformatted(line));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- format painter
