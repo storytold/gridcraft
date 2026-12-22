@@ -2469,6 +2469,40 @@ fn clearing_a_filtered_selection_leaves_the_rows_the_filter_hides() {
     assert_eq!(v(&s, "A5"), Value::Empty);
 }
 
+#[test]
+fn clearing_whole_rows_and_columns_clears_their_format() {
+    let all = "A1:XFD1048576";
+    let formats = |s: &Session| {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        [&sh.rows, &sh.cols].map(|lines| lines.iter().filter(|(_, line)| line.style.is_some()).map(|(n, _)| *n).collect::<Vec<_>>())
+    };
+    for command in ["edit.clearFormats", "edit.clearAll"] {
+        for (formatted, cleared) in [("B:B", "B:B"), ("2:2", "2:2"), (all, all), ("2:2", all), ("B:B", "A:C")] {
+            let mut s = s();
+            s.execute("home.bold", json!({"range": formatted, "on": true})).unwrap();
+            s.execute("home.columnWidth", json!({"cols": "B:B", "width": 160})).unwrap();
+            s.execute(command, json!({"range": cleared})).unwrap();
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            assert!(formats(&s).iter().all(Vec::is_empty), "{command}: {formatted}, {cleared}");
+            assert_eq!((sh.rows.len(), sh.cols.len(), sh.col_width(1)), (0, 1, 160.0), "{command}: {formatted}, {cleared}");
+        }
+        // The other lines keep theirs, and so do the rows an applied filter hides.
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Head"], ["x"], ["y"], ["z"]]})).unwrap();
+        s.execute("home.bold", json!({"range": "2:4", "on": true})).unwrap();
+        s.execute("home.bold", json!({"range": "D:F", "on": true})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "values": ["y", "z"]})).unwrap();
+        s.execute(command, json!({"range": "2:3"})).unwrap();
+        s.execute(command, json!({"range": "E:E"})).unwrap();
+        assert_eq!(formats(&s), [vec![1, 3], vec![3, 5]], "{command}");
+        // Clearing what was typed into the open column of a protected sheet doesn't close it.
+        s.execute("home.lockCell", json!({"range": "G:G", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        let _ = s.execute(command, json!({"range": "G:G"}));
+        s.execute("cell.set", json!({"cell": "G9", "input": "typed"})).unwrap();
+    }
+}
+
 /// Top 10 keeps the top or bottom N items or percent, ties at the threshold included.
 #[test]
 fn filter_top10_items_and_percent() {
