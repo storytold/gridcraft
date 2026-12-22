@@ -269,6 +269,8 @@ fn has_main(body: &str) -> bool {
     let mut word = String::new();
     let mut word_property = false;
     let mut gap = false;
+    let mut paren_depth = 0usize;
+    let mut for_paren: Option<usize> = None;
     while let Some(c) = chars.next() {
         match c {
             '/' if chars.peek() == Some(&'/') => {
@@ -292,7 +294,7 @@ fn has_main(body: &str) -> bool {
             }
             // A regex literal is not a string: keep it whole so a quote inside it does not hide
             // the function after it.
-            '/' if regex_starts(previous, before_previous, &word, word_property) => {
+            '/' if regex_starts(previous, before_previous, &word, word_property, word == "of" && for_paren.is_some()) => {
                 compact.push('/');
                 let mut class = false;
                 while let Some(n) = chars.next() {
@@ -342,6 +344,17 @@ fn has_main(body: &str) -> bool {
             c if c.is_whitespace() => gap = true,
             c => {
                 compact.push(c);
+                if c == '(' {
+                    if word == "for" {
+                        for_paren = Some(paren_depth);
+                    }
+                    paren_depth += 1;
+                } else if c == ')' {
+                    if for_paren == Some(paren_depth.saturating_sub(1)) {
+                        for_paren = None;
+                    }
+                    paren_depth = paren_depth.saturating_sub(1);
+                }
                 if c.is_alphanumeric() || c == '_' || c == '$' {
                     if gap || word.is_empty() {
                         word.clear();
@@ -371,7 +384,7 @@ fn has_main(body: &str) -> bool {
 
 /// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
 /// expression), used only to keep literals whole while looking for `main`.
-fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &str, word_property: bool) -> bool {
+fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &str, word_property: bool, of_in_for: bool) -> bool {
     if word_property || (matches!(previous, Some('+' | '-')) && before_previous == previous) {
         return false;
     }
@@ -388,21 +401,9 @@ fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &st
             "([{=,:;!&|?+-*%<>~^".contains(c)
                 || matches!(
                     word,
-                    "return"
-                        | "typeof"
-                        | "case"
-                        | "delete"
-                        | "void"
-                        | "in"
-                        | "of"
-                        | "new"
-                        | "throw"
-                        | "else"
-                        | "do"
-                        | "instanceof"
-                        | "yield"
-                        | "await"
+                    "return" | "typeof" | "case" | "delete" | "void" | "in" | "new" | "throw" | "else" | "do" | "instanceof" | "yield" | "await"
                 )
+                || (word == "of" && of_in_for)
         }
     }
 }
@@ -483,6 +484,12 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn for_of_regex_and_identifier_of_are_distinguished() {
+        assert!(has_main("function main(){ for (const s of /\"/.exec('x') || []) {} }"));
+        assert!(has_main("const of = 4; const n = of / 2; function main() {}"));
     }
 
     #[test]
