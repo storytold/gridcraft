@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, OutputCommand, PointerButton};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::{Services, SheetApp, grid};
@@ -50,6 +50,57 @@ fn copy_and_cut_publish_html_and_text_without_overwriting_rich_clipboard() {
         assert!(!h.output().platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_))));
         assert_eq!(h.state().session.clipboard.as_ref().map(|c| c.cut), Some(matches!(event, Event::Cut)));
     }
+}
+
+#[test]
+fn markdown_copy_from_command_search_writes_only_plain_text() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let received = calls.clone();
+    let mut h = harness(Services {
+        copy_html: Some(Box::new(move |html, text| {
+            received.borrow_mut().push((html.to_string(), text.to_string()));
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    h.input_mut().events.push(Event::Cut);
+    h.step();
+    assert!(h.state().session.clipboard.as_ref().is_some_and(|c| c.cut));
+    calls.borrow_mut().clear();
+
+    h.state_mut().open_dialog("commandSearch", json!({}));
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("copy as markdown".into()));
+    h.run_steps(3);
+    assert_eq!(h.get_by_label_contains("Copy as Markdown Table").accesskit_node().role(), Role::Button);
+    // Kittest keeps only the final frame's output. Inspect activation before releasing Enter.
+    h.key_down(egui::Key::Enter);
+    h.step();
+    assert!(h.state().dialog.is_none(), "Enter activates the Command Search result");
+    let clipboard_text: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clipboard_text, ["| Name | Score |\n| --- | --- |\n| Ada | 42 |\n"]);
+    assert!(h.state().session.clipboard.is_none(), "the earlier cut cannot be pasted after the Markdown copy");
+    assert!(calls.borrow().is_empty(), "the Markdown table does not publish HTML");
+
+    h.key_up(egui::Key::Enter);
+    h.step();
+    assert!(!h.output().platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(_))));
+
+    h.input_mut().events.push(Event::Copy);
+    h.step();
+    let calls = calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, "Name\tScore\nAda\t42\n");
+    assert!(calls[0].0.contains("<table"));
 }
 
 #[test]
@@ -139,6 +190,58 @@ fn enter_pastes_the_copied_cells_and_ends_copy_mode() {
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
     assert_eq!(h.state().session.active().map(|d| d.selection.active.a1()), Some("D6".to_string()));
+}
+
+#[test]
+fn ribbon_paste_arrow_opens_options_without_pasting() {
+    const OPTIONS: &str = "Paste options";
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", json!({"cell": "D4", "input": "Keep this"})).unwrap();
+    h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("selection.set", json!({"cell": "D4"})).unwrap();
+
+    h.get_by_role_and_label(Role::Button, OPTIONS).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D4").unwrap());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D5").unwrap());
+
+    h.get_by_role_and_label(Role::Button, "Paste").click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("D6").unwrap());
+
+    h.state_mut().run("selection.set", json!({"cell": "D4"})).unwrap();
+    h.state_mut().run("edit.copy", json!({"range": "A1"})).unwrap();
+    h.get_by_role_and_label(Role::Button, OPTIONS).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Values").is_none());
+    assert!(h.get_by_role_and_label(Role::Button, OPTIONS).is_focused());
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Paste Values").click();
+    h.run_steps(3);
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Name")));
+    assert!(h.query_by_label("Paste Values").is_none());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(value_at(&h, "D4"), Some(Value::from("Keep this")));
 }
 
 #[test]

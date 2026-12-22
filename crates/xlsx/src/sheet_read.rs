@@ -12,16 +12,16 @@ use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRe
 use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineKind, Style, Table, TableColumn, TotalsFn,
-    Validation, ValidationKind, XmlColumnPr,
+    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis, SparklineEmpty,
+    SparklineGroup, SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, unwrap_google_sheets};
+use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
-use crate::tables::{col_width_to_px, paper_name, pt_to_px};
+use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
 
 mod parts;
@@ -51,6 +51,8 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
+    /// Skip the fallback scan for sheets with no candidate formula left after unwrapping.
+    may_keep_google_sheets_fallbacks: bool,
     /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
     /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
@@ -282,6 +284,11 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    if st.may_keep_google_sheets_fallbacks
+        && let Some(known) = cx.known_function
+    {
+        cx.google_sheets_fallbacks.record_sheet(&sheet, known);
+    }
     Ok((sheet, read_controls))
 }
 
@@ -308,6 +315,9 @@ fn apply_craft_sheet_part(
             let px = col_width_to_px(w);
             if px > 0.0 {
                 sheet.default_col_width = px;
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                    sheet.xlsx_default_col_width = Some(w);
+                }
             }
         } else if let Some(b) = fmt.base_col_width {
             let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
@@ -464,6 +474,10 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
+            // Canonical widths need no extra metadata: the existing conversion already retains them.
+            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
+                info.xlsx_width = Some(w);
+            }
         }
     }
     info.hidden = c.hidden;
@@ -540,8 +554,17 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     sheet.show_outline_symbols = v.show_outline_symbols.unwrap_or(true);
     sheet.right_to_left = v.right_to_left.unwrap_or(false);
     sheet.view = v.view.as_deref().and_then(gridcraft_model::SheetViewMode::parse).unwrap_or_default();
-    if let Some(z) = v.zoom_scale {
-        sheet.zoom = z.clamp(10, 400) as u16;
+    let saved_percent = |percent: Option<u32>| percent.filter(|z| (10..=400).contains(z)).map(|z| z as u16);
+    sheet.view_zooms = gridcraft_model::SheetViewZooms {
+        normal: saved_percent(v.zoom_scale_normal),
+        page_layout: saved_percent(v.zoom_scale_page_layout_view),
+        page_break_preview: saved_percent(v.zoom_scale_sheet_layout_view),
+    };
+    sheet.zoom = v.zoom_scale.map(|z| z.clamp(10, 400) as u16).or_else(|| sheet.view_zooms.get(sheet.view)).unwrap_or(100);
+    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    if [Normal, PageLayout, PageBreakPreview].into_iter().any(|mode| mode != sheet.view && sheet.view_zooms.get(mode).is_some()) {
+        // The active view's zoom is also needed when switching back from a remembered view.
+        sheet.view_zooms.remember(sheet.view, sheet.zoom);
     }
     if let Some(c) = v.top_left_cell.as_deref().and_then(CellRef::parse) {
         sheet.view_top_left = c;
@@ -557,10 +580,28 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
                     sheet.view_top_left = c;
                 }
             }
+        } else if matches!(p.state.as_deref(), None | Some("split")) {
+            let position = |value: &f64| value.is_finite() && *value >= 0.0;
+            let x = p.x_split.filter(position);
+            let y = p.y_split.filter(position);
+            if x.unwrap_or(0.0) > 0.0 || y.unwrap_or(0.0) > 0.0 {
+                sheet.split_pane = Some(gridcraft_model::sheet::SplitPane {
+                    x,
+                    y,
+                    top_left: p.top_left_cell.as_deref().and_then(CellRef::parse),
+                    active_pane: p.active_pane.clone().filter(|pane| matches!(pane.as_str(), "topLeft" | "topRight" | "bottomLeft" | "bottomRight")),
+                });
+            }
         }
         active_pane = p.active_pane.as_deref();
     }
-    let sel = v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last());
+    let sel = if let Some(split) = &sheet.split_pane {
+        // Both pane@activePane and selection@pane default to topLeft in SpreadsheetML.
+        let active = split.active_pane.as_deref().unwrap_or("topLeft");
+        v.selections.iter().find(|s| s.pane.as_deref().unwrap_or("topLeft") == active)
+    } else {
+        v.selections.iter().find(|s| s.pane.as_deref() == active_pane).or_else(|| v.selections.last())
+    };
     if let Some(c) = sel.and_then(|s| s.active_cell.as_deref()).and_then(CellRef::parse) {
         sheet.view_active = c;
     }
@@ -581,11 +622,13 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
     }
     if let Some(ps) = &print.setup {
+        sheet.print.draft = ps.draft.unwrap_or(false);
         if ps.orientation.as_deref() == Some("landscape") {
             sheet.print.orientation = Orientation::Landscape;
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
         sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
+        sheet.print.black_and_white = ps.black_and_white;
         let dimensions = ps
             .paper_width
             .as_deref()
@@ -597,6 +640,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             Some((w, h)) => gridcraft_model::paper::for_size(w, h),
             None => ps.paper_size.and_then(paper_name),
         };
+        sheet.print.error_print_mode = ps.errors.as_deref().and_then(gridcraft_model::ErrorPrintMode::parse);
         if let Some(p) = paper {
             sheet.print.paper = p.to_string();
         }
@@ -608,6 +652,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
             sheet.print.fit_to = Some((w, h));
         }
+        sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
     }
     if let Some(hf) = &print.header_footer {
         let pr = &mut sheet.print;
@@ -658,7 +703,7 @@ fn push_hyperlink(cx: &mut Ctx<'_>, name: &str, h: RawHyperlink<'_>, rels: &Hash
     }
     let tooltip = h.tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
     let link_bytes = (target.len() + tooltip.as_ref().map_or(0, String::len)) as u64;
-    let link = Hyperlink { target, tooltip, external };
+    let link = Hyperlink { target, tooltip, external, auto_pasted: false };
     for c in h.range.iter() {
         if budget.cells >= MAX_HYPERLINK_CELLS {
             cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
@@ -1000,10 +1045,13 @@ fn read_craft_formula_text(
 ) -> Option<Formula> {
     let mut model = from_file(f.text.trim());
     if let Some(known) = cx.known_function
-        && let Some(u) = unwrap_google_sheets(&model, known)
+        && mentions_dummy_function(&model)
     {
-        model = u;
-        *unwrapped = true;
+        if let Some(u) = unwrap_google_sheets(&model, known) {
+            model = u;
+            *unwrapped = true;
+        }
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
     }
     let text = model.as_str();
     match f.kind {
@@ -1152,6 +1200,53 @@ pub fn parse_sqref(s: Option<&str>) -> Vec<RangeRef> {
     s.unwrap_or("").split_whitespace().filter_map(RangeRef::parse).collect()
 }
 
+fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
+    let Some(members) = group.child("sparklines") else { return };
+    let kind = match group.attr("type") {
+        Some("column") => SparklineKind::Column,
+        Some("stacked") => SparklineKind::WinLoss,
+        _ => SparklineKind::Line,
+    };
+    let color = group.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
+    let markers = group.flag("markers", false);
+    let axis = |kind, manual| match group.attr(kind) {
+        Some("individual") => Some(SparklineAxis::Individual),
+        Some("group") => Some(SparklineAxis::Group),
+        Some("custom") => Some(SparklineAxis::Custom(group.attr_f64(manual))),
+        _ => None,
+    };
+    let empty = match group.attr("displayEmptyCellsAs") {
+        Some("gap") => Some(SparklineEmpty::Gap),
+        Some("zero") => Some(SparklineEmpty::Zero),
+        Some("span") => Some(SparklineEmpty::Span),
+        _ => None,
+    };
+    let start = sheet.sparklines.len();
+    let settings = SparklineGroup {
+        id: start,
+        minimum: axis("minAxisType", "manualMin"),
+        maximum: axis("maxAxisType", "manualMax"),
+        empty,
+        display_hidden: group.attr_bool("displayHidden"),
+    };
+    for member in members.kids("sparkline") {
+        let source = member.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
+        if let Some(cell) = member.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
+            sheet.sparklines.push(Sparkline { cell, source, kind, color, markers, group: Some(settings) });
+        }
+    }
+    // Old GridCraft files and newly authored sparklines use a one-member gap group.
+    if sheet.sparklines.len() == start + 1
+        && settings.minimum.is_none()
+        && settings.maximum.is_none()
+        && settings.empty == Some(SparklineEmpty::Gap)
+        && settings.display_hidden.is_none()
+        && let Some(member) = sheet.sparklines.get_mut(start)
+    {
+        member.group = None;
+    }
+}
+
 /// Worksheet extensions: x14 data validations and sparklines.
 fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64) {
     for ext in e.kids("ext") {
@@ -1166,20 +1261,8 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                     }
                 }
                 "sparklineGroups" => {
-                    for g in c.kids("sparklineGroup") {
-                        let kind = match g.attr("type") {
-                            Some("column") => SparklineKind::Column,
-                            Some("stacked") => SparklineKind::WinLoss,
-                            _ => SparklineKind::Line,
-                        };
-                        let color = g.child("colorSeries").map(|c| read_color(c, &cx.palette)).unwrap_or_default();
-                        let markers = g.flag("markers", false);
-                        for s in g.child("sparklines").map(|s| s.kids("sparkline").collect::<Vec<_>>()).unwrap_or_default() {
-                            let source = s.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
-                            if let Some(cell) = s.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
-                                sheet.sparklines.push(Sparkline { cell, source, kind, color, markers });
-                            }
-                        }
+                    for group in c.kids("sparklineGroup") {
+                        read_sparkline_group(cx, group, sheet);
                     }
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
@@ -1266,6 +1349,7 @@ mod tests {
             xf_map: vec![],
             dxfs: vec![],
             palette: vec![],
+            shape_outline_theme: None,
             date_system: DateSystem::D1900,
             styles: Default::default(),
             persons: Default::default(),
@@ -1276,6 +1360,7 @@ mod tests {
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
+            google_sheets_fallbacks: Default::default(),
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,
