@@ -95,10 +95,10 @@ fn probe_live_commands(calls: &[(String, String)]) -> Probe {
     map
 }
 
-pub fn run(root: &Path, rest: &[&str]) -> Result<(), String> {
+pub fn run(root: &Path, check: bool) -> Result<(), String> {
     #[cfg(not(feature = "engine"))]
     {
-        let _ = (root, rest);
+        let _ = (root, check);
         return Err("cargo xtask keytips needs the default `engine` feature to probe the command catalog".into());
     }
     #[cfg(feature = "engine")]
@@ -110,7 +110,7 @@ pub fn run(root: &Path, rest: &[&str]) -> Result<(), String> {
         let (entries, probe) = parse_and_probe(&source)?;
         let generated =
             [(table_path.as_path(), rustfmt(&render_table(&entries))?), (tests_path.as_path(), rustfmt(&render_tests(&entries, &probe))?)];
-        if rest.contains(&"--check") {
+        if check {
             for (path, expected) in &generated {
                 let on_disk = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
                 if on_disk != *expected {
