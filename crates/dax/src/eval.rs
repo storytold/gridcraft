@@ -1800,6 +1800,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                filters.remove_column(table, column)?;
                 filters.set(table, column, keys);
                 Ok(())
             }
@@ -1822,6 +1823,7 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
+                filters.remove_column(*table, *column)?;
                 filters.set(*table, *column, keys);
                 Ok(())
             }
@@ -1853,6 +1855,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let position = index;
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    filters.remove_column(target_table, target_column)?;
                     filters.set(target_table, target_column, keys);
                 }
                 Ok(())

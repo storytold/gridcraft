@@ -387,6 +387,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 .into_iter()
                 .filter(|candidate| keep(candidate))
                 .map(|candidate| ScalarKey::from(&candidate));
+            filters.remove_column(table, column)?;
             filters.set(table, column, keys);
             Ok(())
         }
@@ -415,7 +416,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             apply_filter_arg(ev, inner, &mut applied, ctx)?;
             for (key, values) in applied.filters {
                 let merged = match filters.filters.get(&key) {
-                    Some(existing) => existing.intersection(&values).cloned().collect(),
+                    Some(existing) => crate::value::fold_intersect(existing, &values),
                     None => values,
                 };
                 filters.filters.insert(key, merged);
