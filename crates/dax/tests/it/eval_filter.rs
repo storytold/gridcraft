@@ -802,6 +802,40 @@ mod inner {
     }
 
     #[test]
+    fn apply_group_domains_and_cluster_joins_bound_the_bytes_they_copy() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: None };
+        let table = |name: &str, columns: Vec<ModelColumn>, rows: Vec<Vec<Scalar>>| ModelTable { name: name.into(), columns, rows };
+        // 100 distinct 32 KiB texts in each of two columns: the 10,000 combined tuples are far
+        // below the row ceiling but would copy about 650 MB.
+        let wide = |tag: &str, id: usize| Scalar::String(format!("{tag}{id:04}{}", "x".repeat(32 * 1024)));
+        let mut model = DataModel {
+            tables: vec![
+                table("Wide", vec![column("A"), column("B")], (0..100).map(|id| vec![wide("a", id), wide("b", id)]).collect()),
+                table("Ids", vec![column("Group"), column("Id")], (0..300).map(|id| vec![Scalar::Integer(id), Scalar::Integer(id)]).collect()),
+                table("One", vec![column("Text")], vec![vec![Scalar::String("x".repeat(1 << 20))]]),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let sources = [
+            // The cross product of the two group columns' domains.
+            "GROUPCROSSAPPLY(Wide[A], Wide[B], ALL(Wide))",
+            "GROUPCROSSAPPLYTABLE(Wide[A], Wide[B], ALL(Wide))",
+            // A computed 1 MiB text repeated in each of 300 groups.
+            "GROUPCROSSAPPLY(Ids[Group], \"Text\", SELECTEDVALUE(One[Text]))",
+            // A natural join of two scans on `J` pairs every row with every row.
+            "FILTERCLUSTER(Ids[Group], \"\", SELECTCOLUMNS(Wide, \"J\", 1, \"A\", Wide[A]), SELECTCOLUMNS(Wide, \"J\", 1, \"B\", Wide[B]))",
+        ];
+        for source in sources {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+            // Only the row count of an unexpected result: its cells would flood the failure output.
+            let error = evaluator(&model).evaluate_table(&bound).map(|table| table.rows.len()).expect_err(source);
+            assert!(error.to_string().contains("too large to materialize"), "{source}: {error}");
+        }
+    }
+
+    #[test]
     fn filtercluster_correlates_scans_with_groups() {
         // The result is the grouped natural join: one row per group, no scan payload.
         let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[ProductKey]))").expect("FILTERCLUSTER");
