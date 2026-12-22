@@ -1413,8 +1413,10 @@ impl Session {
             // The outermost group committed: no rollback can take its data-model writes back, so
             // retire their inverse payloads and release entries that can never run (CodeRabbit,
             // #3412).
-            self.begin_dax_edit();
-            self.dax_writes.mark_permanent_with(&g.dax, Some(&mut self.dax_model), Some(&mut self.dax_metadata), Some(&mut self.dax_view));
+            if !g.dax.is_empty() {
+                self.begin_dax_edit();
+                self.dax_writes.mark_permanent_with(&g.dax, Some(&mut self.dax_model), Some(&mut self.dax_metadata), Some(&mut self.dax_view));
+            }
         }
         // The document closed while the group was open: its edits (and its data-model changes)
         // stand, and there is no workbook left to make a step in.

@@ -438,13 +438,13 @@ impl Writes {
             }
         }
         // Waiters cannot follow a permanent write; retire them instead of dropping the entries.
+        let waiters: HashSet<u64> = released.iter().map(|change| change.write).collect();
         let mut done = HashSet::new();
         let mut queue = released;
         queue.extend(retired);
         while let Some(change) = queue.pop() {
-            let pending_removal =
-                matches!((&change.key, &change.before, &change.after), (Key::Measure(_), Entity::Measure(None), Entity::Measure(Some(_))));
-            if pending_removal && let (Some(model), Some(metadata), Some(view)) = (model.as_deref_mut(), metadata.as_deref_mut(), view.as_deref_mut())
+            if waiters.contains(&change.write)
+                && let (Some(model), Some(metadata), Some(view)) = (model.as_deref_mut(), metadata.as_deref_mut(), view.as_deref_mut())
             {
                 self.revert(&change, model, metadata, view);
                 continue;
