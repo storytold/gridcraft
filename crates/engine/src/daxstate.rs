@@ -484,6 +484,11 @@ impl Writes {
             if *id <= change.write || !is_child_key(key) {
                 continue;
             }
+            // A child inverse already deferred on this whole-model write depends on it: do not
+            // let the model wait for the child it is about to release (CodeRabbit, #3412).
+            if self.deferred.get(&change.write).is_some_and(|waiting| waiting.iter().any(|pending| pending.write == *id)) {
+                continue;
+            }
             if self.is_live(*id) {
                 wait = Some(wait.map_or(*id, |current| current.max(*id)));
             } else if self.permanent.contains(id) {
