@@ -404,12 +404,15 @@ fn a_picture_grouped_on_several_sheets_is_read_and_written_once() {
 
 #[test]
 fn a_damaged_picture_in_a_group_does_not_keep_the_workbook_from_opening() {
-    let noise: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    // Bytes that don't get fewer when they are packed.
+    let noise: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(i).wrapping_mul(2_654_435_761) >> 19) as u8).collect();
     // More sheets than parts of the largest size fit into a package.
-    let mut source = package_with("officeDocument", &drawing("", &cover()), &[LOGO, PLOT], 20, &noise);
+    let body = cover() + &anchor(30, &group(20, &frame(21)));
+    let mut source = package_with("officeDocument", &drawing("", &body), &[LOGO, PLOT], 20, &noise);
     let start = source.windows(19).position(|w| w == b"xl/media/image1.png").unwrap() + 19;
     source[start + 1000..start + 1040].fill(0xff);
     let (wb, report) = read_xlsx(&source).expect("the sheets are fine");
-    assert_eq!(report.warnings.iter().filter(|w| w.contains(SKIPPED)).count(), 20, "{:?}", report.warnings);
     assert_eq!(wb.sheets.len(), 20);
+    // The group without the picture is kept on each of them.
+    assert_eq!([SKIPPED, KEPT].map(|what| report.warnings.iter().filter(|w| w.contains(what)).count()), [20, 20], "{:?}", report.warnings);
 }
