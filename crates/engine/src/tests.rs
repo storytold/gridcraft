@@ -2645,6 +2645,86 @@ fn sorting_one_table_keeps_rows_another_table_excludes() {
     assert!(!sh.rows.get(&1).is_some_and(|row| row.hidden), "row 1 passes both tables and must be shown");
 }
 
+/// A sheet AutoFilter and a filtered table can share a sheet (a reopened file keeps the table's
+/// criteria on the table). A sort that moves the table's criteria column refilters the table too,
+/// not only the sheet AutoFilter.
+#[test]
+fn sorting_refilters_a_table_beside_a_sheet_autofilter() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::{AutoFilter, FilterCriterion};
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group"], ["R1", "Keep"], ["R2", "Hide"], ["R3", "Keep"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "E1", "values": [["Note"], ["x"], ["x"], ["x"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "Orders"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let note = FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: Vec::new() };
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("E1:E4").unwrap(), criteria: vec![(0, note)] });
+        sh.tables[0].filter =
+            vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
+        for r in 1..=3u32 {
+            sh.rows.entry(r).or_default().hidden = sh.value(CellRef::new(r, 1)) != Value::from("Keep");
+        }
+    }
+
+    s.execute("data.sort", json!({"range": "A1:B4", "header": true, "keys": [{"column": "B", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=3u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        assert_eq!(sh.is_row_hidden(r), !keep, "row {r} must match the table criteria after the sort");
+    }
+}
+
+/// Sort and Use AutoFilter are separate protection settings. A sort on a protected sheet that allows
+/// Sort but not Use AutoFilter must leave the filter's rows as they were.
+#[test]
+fn sorting_a_protected_sheet_without_autofilter_leaves_filter_rows_alone() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group"], ["R1", "Keep"], ["R2", "Hide"], ["R3", "Keep"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+    s.execute("home.lockCell", json!({"range": "A1:B4", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        wb.sheet_mut(0).unwrap().protection.as_mut().unwrap().sort = true;
+        d.wb = std::sync::Arc::new(wb);
+    }
+
+    s.execute("data.sort", json!({"range": "A1:B4", "header": true, "keys": [{"column": "B", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "no refresh: row 1 keeps its visible state");
+    assert!(sh.is_row_hidden(2), "Use AutoFilter is off, so the sort must not refilter: row 2 keeps its hidden state");
+}
+
+/// A sort that changes which rows a filter shows keeps a row hidden by hand hidden, even when the
+/// filter now shows that row. The rows the filter hid still follow the sort.
+#[test]
+fn sorting_keeps_a_row_hidden_by_hand_when_membership_changes() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["ID", "Group"], ["R1", "Keep"], ["R2", "Hide"], ["R3", "Keep"], ["R4", "Hide"], ["R5", "Keep"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+    // Excel row 4 is R3, which the filter shows; the user hides it by hand.
+    s.execute("home.hideRows", json!({"rows": "4:4"})).unwrap();
+
+    s.execute("data.sort", json!({"range": "A1:B6", "header": true, "keys": [{"column": "B", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(3), "the row hidden by hand stays hidden after the sort");
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(2), "the Hide rows now sit where the filter hides them");
+    assert!(!sh.is_row_hidden(4) && !sh.is_row_hidden(5), "the Keep rows the filter shows stay visible");
+}
+
 /// A criteria formula can read a sorted cell through an intermediate formula. The sort must reapply the
 /// filter after the formulas recalculate, not stop at the formula's direct precedents.
 #[test]
