@@ -288,8 +288,8 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             })
         })
     };
-    // Notes and links aren't cell contents, so the cell comparison that guards a protected sheet
-    // doesn't see them go: a locked cell's are refused here, stored cell or not.
+    // Notes, links and sparklines aren't cell contents, so the cell comparison that guards a
+    // protected sheet doesn't see them go: a locked cell's are refused here, stored cell or not.
     if matches!(what, "all" | "comments" | "hyperlinks") {
         let d = s.doc()?;
         if let Some(sh) = d.wb.sheet(sheet).filter(|sh| sh.is_protected()) {
@@ -297,7 +297,8 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 let skip = filtered_rows(sh, whole);
                 let notes = matches!(what, "all" | "comments").then(|| sh.comments.keys()).into_iter().flatten();
                 let links = matches!(what, "all" | "hyperlinks").then(|| sh.hyperlinks.keys()).into_iter().flatten();
-                for &c in notes.chain(links).filter(|c| whole.contains(**c) && !skip.contains(&c.row)) {
+                let sparklines = sh.sparklines.iter().filter(|_| what == "all").map(|sp| &sp.cell);
+                for &c in notes.chain(links).chain(sparklines).filter(|c| whole.contains(**c) && !skip.contains(&c.row)) {
                     if d.wb.styles.get(sh.style_id(c)).protection.locked
                         && let Some(m) = locked_cell_error(sh, c, &d.unlocked_ranges)
                     {
@@ -338,14 +339,15 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 }
             }
             let cleared = |c: CellRef| whole.contains(c) && !skip.contains(&c.row);
-            // A removed note or link changes its cell even with nothing stored there.
+            // A removed note, link or sparkline changes its cell even with nothing stored there.
             let metadata: Vec<CellRef> = cx
                 .wb
                 .sheet(sheet)
                 .map(|sh| {
                     let notes = matches!(what, "all" | "comments").then(|| sh.comments.keys()).into_iter().flatten();
                     let links = matches!(what, "all" | "hyperlinks").then(|| sh.hyperlinks.keys()).into_iter().flatten();
-                    notes.chain(links).copied().filter(|c| cleared(*c)).collect()
+                    let sparklines = sh.sparklines.iter().filter(|_| what == "all").map(|sp| &sp.cell);
+                    notes.chain(links).chain(sparklines).copied().filter(|c| cleared(*c)).collect()
                 })
                 .unwrap_or_default();
             cx.changed.extend(metadata.into_iter().map(|c| (sheet, c)));
@@ -370,6 +372,9 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
             if matches!(what, "all" | "hyperlinks") {
                 sh.hyperlinks.retain(|c, _| !cleared(*c));
+            }
+            if what == "all" {
+                sh.sparklines.retain(|sp| !cleared(sp.cell));
             }
             if let Some(r) = used
                 && matches!(what, "all" | "formats")

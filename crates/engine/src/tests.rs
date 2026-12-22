@@ -7366,6 +7366,29 @@ fn analysis_add_sparklines_one_per_row_in_one_undo_step() {
     assert!(s.execute("analysis.addSparklines", json!({"range": "A1:A4"})).is_err());
 }
 
+/// Clear All takes a cell's sparkline, as it takes its note and link; the other Clear commands
+/// leave it. Rows that a filter hides and locked cells of a protected sheet keep theirs.
+#[test]
+fn clear_all_removes_sparklines() {
+    let mut s = s();
+    quick_analysis_block(&mut s);
+    s.execute("analysis.addSparklines", json!({"range": "A1:C4"})).unwrap();
+    let left = |s: &Session| s.doc().unwrap().wb.active().unwrap().sparklines.iter().map(|sp| sp.cell.to_string()).collect::<Vec<_>>();
+    for command in ["edit.clearContents", "edit.clearFormats", "edit.clearComments", "edit.clearHyperlinks"] {
+        s.execute(command, json!({"range": "D2:D4"})).unwrap();
+        assert_eq!(left(&s), ["D2", "D3", "D4"], "{command}");
+    }
+    s.execute("data.filter", json!({"range": "A1:C4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["x", "z"]})).unwrap();
+    s.execute("edit.clearAll", json!({"range": "D2:D4"})).unwrap();
+    assert_eq!(left(&s), ["D3"]);
+    s.execute("data.clearFilter", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let refused = s.execute("edit.clearAll", json!({"range": "D3"})).unwrap_err().to_string();
+    assert!(refused.contains("protected sheet"), "{refused}");
+    assert_eq!(left(&s), ["D3"]);
+}
+
 #[test]
 fn analysis_add_sparklines_refuses_a_protected_sheet() {
     let mut s = s();
