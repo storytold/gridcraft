@@ -880,8 +880,8 @@ impl Workbook {
             macros_unread: Arc::default(),
             text_defaults: TextDefaults::default(),
             preserved: None,
-            dropped_model: None,
             source_dir: None,
+            dropped_model: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
         }

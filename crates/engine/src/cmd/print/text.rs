@@ -30,7 +30,11 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
         if gridcraft_pdf::width_is_char_sum(font, para, direction) {
             wrap_summed_paragraph(para, font, size, width, direction, &mut out);
         } else {
-            let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
+            let fits = |s: &str| match gridcraft_pdf::text_width_checked(font, size, s, direction) {
+                // An oversized paragraph cannot be measured: never take it wholesale.
+                None => false,
+                Some(w) => w <= width,
+            };
             wrap_measured_paragraph(para, &fits, direction, &mut out);
         }
         if out.len() > MAX_WRAP_LINES {
@@ -88,6 +92,11 @@ fn wrap_summed_paragraph(para: &str, font: Font, size: f32, width: f32, directio
 /// One paragraph of [`wrap_lines`] whose width is not a sum of character widths (shaped Arabic,
 /// right-to-left reordering or bidi controls), measuring each candidate line as drawn.
 fn wrap_measured_paragraph(para: &str, fits: &impl Fn(&str) -> bool, direction: TextDirection, out: &mut Vec<TextLine>) {
+    // The whole paragraph fits (the no-wrap case): one measurement instead of one per word.
+    if !para.is_empty() && fits(para) {
+        out.push(TextLine { text: para.to_string(), direction });
+        return;
+    }
     let mut line = String::new();
     for word in para.split(' ') {
         if !line.is_empty() {

@@ -58,7 +58,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
+pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, layouts_limited, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
@@ -209,17 +209,6 @@ fn render_pdf_with_image_budget(
                 }
                 y += seg_size(sh, *rs, true) * k;
             }
-            if !lay.settings.draft
-                && let Some(b) = &body
-            {
-                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
-            }
-            if lay.settings.headings {
-                let fill = [0xF2, 0xF2, 0xF2];
-                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
-                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
-                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
-            }
             let cx = HfContext {
                 page: page_no,
                 pages: total,
@@ -229,6 +218,30 @@ fn render_pdf_with_image_budget(
                 date: date.clone(),
                 time: time.clone(),
             };
+            // The header and footer print after the objects; reserve their text first, so depth
+            // copies cannot spend the space they need.
+            let hf_room = if lay.settings.draft {
+                0
+            } else {
+                let which = lay.settings.hf_page(pi == 0, page_no);
+                [(lay.settings.hf(which, false), true), (lay.settings.hf(which, true), false)]
+                    .into_iter()
+                    .filter(|(spec, _)| !spec.is_empty())
+                    .flat_map(|(spec, _)| expand_header_footer(spec, &cx))
+                    .map(|sec| super::print::objects::text_room(&sec.text))
+                    .sum::<usize>()
+            };
+            if !lay.settings.draft
+                && let Some(b) = &body
+            {
+                draw_objects(pg, wb, lay.sheet, sh, b, &mut pics, hf_room);
+            }
+            if lay.settings.headings {
+                let fill = [0xF2, 0xF2, 0xF2];
+                let ox = if sh.right_to_left { lay.page_w - ox - lay.heading_w * k } else { ox };
+                pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
+                pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
+            }
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
         }
     }
@@ -248,33 +261,33 @@ fn render_pdf_with_image_budget(
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bool)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
-    Ok((pdf.bytes, pdf.pages))
+    Ok((pdf.bytes, pdf.pages, truncated))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
+    let (bytes, pages, truncated) = build_pdf(s, p, "file.exportPdf")?;
     match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            Ok(json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "path": path}))
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => Ok(json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
     }
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
-    let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    let (bytes, pages, truncated) = build_pdf(s, p, "file.print")?;
+    let mut out = json!({"pages": pages, "truncated": truncated, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);
@@ -288,7 +301,7 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "file.printPreview";
     let opts = PrintOptions::from_params(p, CMD)?;
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();
     let (first, last) = opts.page_span(total, CMD)?;
     let mut list = Vec::new();
@@ -327,9 +340,9 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             .find(|pg| pg["page"].as_u64() == Some(page as u64))
             .cloned()
             .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print ({first} to {last})")))?;
-        return Ok(json!({"pages": list.len(), "total": total, "page": one}));
+        return Ok(json!({"pages": list.len(), "total": total, "truncated": truncated, "page": one}));
     }
-    Ok(json!({"pages": list.len(), "total": total, "pageList": list}))
+    Ok(json!({"pages": list.len(), "total": total, "truncated": truncated, "pageList": list}))
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {

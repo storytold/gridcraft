@@ -113,6 +113,35 @@ fn arabic_face_available() -> bool {
     !doc.missing_arabic_font()
 }
 
+/// An object-only sheet seeded from A1 can span enough empty rows to exhaust the shared page
+/// budget (the layout caps its own page list at `MAX_PAGES`); the print must report the cut
+/// instead of handing back a silently incomplete document (#5184 review, "An object far below
+/// the data can exhaust the workbook print page budget").
+#[test]
+fn an_object_only_sheet_that_exhausts_the_page_budget_reports_truncation() {
+    use gridcraft_core::CellRef;
+    use gridcraft_model::{Anchor, Color, Shape, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: CellRef::new(99_999, 0), width: 100.0, height: 60.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let (lays, truncated) = super::layout::layouts_limited(&wb, &PrintOptions::default());
+    assert!(truncated, "the page budget cut the sheet short and the caller is told");
+    assert!(!lays.is_empty(), "what did fit is still laid out");
+    // A sheet that fits is not reported as cut.
+    let plain = Workbook::new();
+    let (_, truncated) = super::layout::layouts_limited(&plain, &PrintOptions::default());
+    assert!(!truncated, "an ordinary sheet fits the budget");
+}
+
 #[test]
 fn editing_page_boundaries_follow_paper_and_orientation_without_changing_print_range() {
     let mut wb = Workbook::new();
@@ -1601,6 +1630,9 @@ fn hostile_settings_never_panic_and_cap_pages() {
     let pv = s.execute("file.printPreview", json!({})).unwrap();
     assert!(pv["pages"].as_u64().unwrap() <= MAX_PAGES as u64);
     assert_eq!(pv["pages"].as_u64().unwrap(), MAX_PAGES as u64);
+    assert_eq!(pv["truncated"], true, "a capped preview must say it is incomplete");
+    let one = s.execute("file.printPreview", json!({"page": 1})).unwrap();
+    assert_eq!(one["truncated"], true, "a single-page preview must say the same");
     let r = s.execute("file.exportPdf", json!({})).unwrap();
     assert_eq!(r["pages"], MAX_PAGES);
     // Over, then down stops at the cap as well, along the first row of pages.
@@ -2395,4 +2427,206 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         let shown = crate::display::value_text_as(wb, &v, code);
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+#[test]
+fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("home.fillColor", json!({"range": "A1:D6", "color": "#336699"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "HOLLOW".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                // An explicit text-box frame, not the card an omitted flag gives a WordArt.
+                tx_box: Some(true),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
+    assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
+    assert!(!contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "no default gray card face is painted: {page}");
+    assert!(!page.contains(" h f"), "no card polygon is painted: {page}");
+}
+
+#[test]
+fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "CARD".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "CARD"), "the WordArt still prints: {page}");
+    assert!(contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "the card face paints behind the letters: {page}");
+    assert!(page.contains(" m ") && page.contains(" h f"), "the card polygon itself is painted: {page}");
+}
+
+#[test]
+fn an_imported_huge_extrusion_depth_is_capped_for_pagination() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: CellRef::new(1, 1), width: 60.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(100_000.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row < 200, "an extreme imported depth is capped at the 1584 pt edit range: {r:?}");
+}
+
+#[test]
+fn a_rotated_flat_face_paginates_its_shape_rotation_not_the_camera() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(2, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::Rectangle,
+            anchor: Anchor { cell: CellRef::new(2, 1), width: 1000.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: String::new(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d::default(),
+                    scene: Some(Scene3d {
+                        camera: Camera3d { rotation: Some(Rotation3d { x: 0.0, y: 0.0, z: 90.0 }), ..Camera3d::default() },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 90.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row - r.start.row > 20, "the flat face paints its 1000 px width vertically: {r:?}");
+}
+
+#[test]
+fn right_to_left_paginates_a_rotated_unwrapped_text_box_above_its_anchor() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
+    let start_row = |rotation: f32| {
+        let mut wb = Workbook::new();
+        {
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.right_to_left = true;
+            sh.set_value(CellRef::new(10, 1), gridcraft_core::Value::Number(1.0));
+            sh.shapes.push(Shape {
+                id: 1,
+                kind: ShapeKind::WordArt,
+                anchor: Anchor { cell: CellRef::new(10, 1), dx: 36.0, dy: 0.0, width: 40.0, height: 20.0, ..Anchor::default() },
+                fill: Color::Auto,
+                line: Color::Auto,
+                text: "A".repeat(30),
+                format: ShapeFormat {
+                    align: Some(ShapeTextAlign::Right),
+                    no_wrap: true,
+                    tx_box: Some(true),
+                    // Three-D is what puts a text box's overflow into the paginated extent.
+                    three_d: Some(Shape3d {
+                        format: Sp3d::default(),
+                        scene: Some(Scene3d {
+                            camera: Camera3d { rotation: Some(Rotation3d::default()), ..Camera3d::default() },
+                            ..Scene3d::default()
+                        }),
+                    }),
+                    ..ShapeFormat::default()
+                },
+                rotation,
+                math: Default::default(),
+            });
+        }
+        super::layout::print_range(wb.sheet(0).unwrap()).unwrap().start.row
+    };
+    // The used cell keeps the unrotated range at its own row; the mirrored 90° text paints above it.
+    assert_eq!(start_row(0.0), 10, "no rotation keeps the anchor's row");
+    assert!(start_row(90.0) < 8, "the mirrored rotation paints above the anchor row: {}", start_row(90.0));
+}
+
+/// A card at zero depth with a rotated camera still has to sit under its front text.
+fn zero_depth_page(rotation: Option<f32>) -> String {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:F8"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Rgb(0xC8C8C8),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d {
+                            preset: "orthographicFront".into(),
+                            rotation: rotation.map(|z| Rotation3d { x: 0.0, y: 0.0, z }),
+                            ..Camera3d::default()
+                        },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    pdf_pages(&mut s).remove(0)
+}
+
+#[test]
+fn zero_depth_wordart_draws_the_projected_card_face() {
+    let flat = zero_depth_page(None);
+    let turned = zero_depth_page(Some(30.0));
+    let fills = |page: &str| page.matches(" f\n").count();
+    assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one:\n{turned}");
 }

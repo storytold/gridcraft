@@ -1,9 +1,9 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for, wrap_lines};
 use super::{
-    Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
-    Visibility, Workbook, bad, bool_param, split_sheet, str_param,
+    Anchor, CellRef, Font, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet,
+    TextDirection, Value, Visibility, Workbook, bad, bool_param, split_sheet, str_param,
 };
 
 /// Cells in a page block above which only stored cells are visited (not every grid position).
@@ -150,6 +150,105 @@ fn split_areas(r: &str) -> Vec<&str> {
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
 /// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
+    print_range_with(sh, sh.print.fit_to.is_some())
+}
+
+/// [`print_range`] with the effective fit-to-page setting the command resolved (the option can
+/// override the sheet's own setting).
+/// Whether the shape's projected zero-depth card replaces its flat face: the anchor itself is
+/// then not painted.
+/// Render scale factor k for a fitted page: the renderer may shrink to 10%, where point-based
+/// sizes cover the most sheet pixels.
+fn fit_k(k: f64, fit_to_page: bool) -> f64 {
+    if fit_to_page { f64::from(PX_TO_PT) * 0.1 } else { k }
+}
+
+fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
+    let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    // The renderer drops the flat face for a camera-turned card at any depth or bevel.
+    filled_card && turned
+}
+
+/// Measured text bounds of a shape without 3-D formatting (wrapped or no-wrap), under its own
+/// rotation and the right-to-left mirror.
+fn flat_text_bounds(
+    s: &gridcraft_model::Shape,
+    (x, y, w, h): (f64, f64, f64, f64),
+    k: f64,
+    fit_to_page: bool,
+    rtl: bool,
+) -> Option<(f64, f64, f64, f64)> {
+    if s.text.is_empty() {
+        return None;
+    }
+    let fm = &s.format;
+    let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
+    let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+    let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+    let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
+    let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
+    let height = wrapped.len() as f32 * size * 1.2;
+    let k_min = fit_k(k, fit_to_page);
+    let size_page = size * k as f32;
+    let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
+    let outline = fm.text_outline;
+    let half = outline.map_or(0.0, |(_, sw)| f64::from((sw / 2.0).clamp(0.25, 20.0)) / k_min);
+    let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
+    let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
+    let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
+    let left = match (align, rtl) {
+        (gridcraft_model::ShapeTextAlign::Center, _) => x + (w - f64::from(widest)) / 2.0,
+        (gridcraft_model::ShapeTextAlign::Left, false) | (gridcraft_model::ShapeTextAlign::Right, true) => x + 2.0,
+        (gridcraft_model::ShapeTextAlign::Right, false) | (gridcraft_model::ShapeTextAlign::Left, true) => x + w - 2.0 - f64::from(widest),
+    };
+    let top = match anchor {
+        gridcraft_model::ShapeTextAnchor::Top => y + 2.0,
+        gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
+        gridcraft_model::ShapeTextAnchor::Bottom => y + h - 2.0 - f64::from(height),
+    };
+    let (left, top) = (left - half - if rtl { shadow } else { 0.0 }, top - half);
+    let (widest, height) = (f64::from(widest) + half * 2.0 + shadow, f64::from(height) + half * 2.0 + shadow);
+    let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]] {
+        let (mx, my) = if rtl { (-p[0], p[1]) } else { (p[0], p[1]) };
+        let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+        let (dx, dy) = (mx - pcx, my - pcy);
+        let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+        let (qx, qy) = if rtl { (-qx, qy) } else { (qx, qy) };
+        b = (b.0.min(qx), b.1.min(qy), b.2.max(qx), b.3.max(qy));
+    }
+    Some(b)
+}
+
+/// Bounds of the flat face: the anchor rectangle under the shape rotation alone (mirrored for
+/// right-to-left). A projected zero-depth card replaces it, so it contributes nothing.
+fn flat_face_bounds(replaces_flat: bool, rtl: bool, angle: f64, (cx, cy): (f64, f64), (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    if replaces_flat {
+        return (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    }
+    let (sn, cs) = angle.sin_cos();
+    let turn = |[px, py]: [f64; 2]| -> [f64; 2] {
+        let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+        let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+        let (dx, dy) = (mx - pcx, my - pcy);
+        let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+        if rtl { [-qx, qy] } else { [qx, qy] }
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+    for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+        let [px, py] = turn(p);
+        x0 = x0.min(px);
+        y0 = y0.min(py);
+        x1 = x1.max(px);
+        y1 = y1.max(py);
+    }
+    (x0, y0, x1, y1)
+}
+
+pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
@@ -157,25 +256,204 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if sh.print.draft {
         return r;
     }
-    let mut grow = |a: &Anchor| {
+    // A sheet with only floating objects still prints from A1, as Excel does: starting the page
+    // at the object's own cell would print it at the page origin instead of at its column/row.
+    let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
+    if r.is_none() && has_objects {
+        r = Some(RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
+    }
+    fn grow(sh: &Sheet, r: &mut Option<RangeRef>, x0: f64, y0: f64, x1: f64, y1: f64) {
+        let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1.max(y0)), sh.col_at(x1.max(x0))));
+        *r = Some(r.map_or(ar, |u| u.union(&ar)));
+    }
+
+    fn grow_anchor(sh: &Sheet, r: &mut Option<RangeRef>, a: &Anchor) {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
         let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
         let ar = RangeRef::new(a.cell, end);
-        r = Some(r.map_or(ar, |u| u.union(&ar)));
-    };
+        *r = Some(r.map_or(ar, |u| u.union(&ar)));
+    }
     for c in &sh.charts {
-        grow(&c.anchor);
+        grow_anchor(sh, &mut r, &c.anchor);
     }
     for i in &sh.images {
-        grow(&i.anchor);
+        grow_anchor(sh, &mut r, &i.anchor);
     }
+    // A 3-D card paints outside its anchor — camera projection, shape rotation and extrusion
+    // reach: paginate over that extent too, or the automatic body would clip a part the physical
+    // page has room for. Only WordArt and text boxes paint a card; other 3-D kinds print flat.
+    let scale = f32::from(sh.print.scale.max(10)) / 100.0;
+    let k = f64::from(PX_TO_PT * scale);
     for s in &sh.shapes {
-        grow(&s.anchor);
+        let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
+        let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
+        let Some(td) = &s.format.three_d else {
+            grow_anchor(sh, &mut r, &s.anchor);
+            if let Some((x0, y0, x1, y1)) = flat_text_bounds(s, (x, y, w, h), k, fit_to_page, sh.right_to_left) {
+                grow(sh, &mut r, x0, y0, x1, y1);
+            }
+            continue;
+        };
+        // A projected zero-depth card without a bevel replaces the flat face: the anchor itself
+        // is not painted, so it does not hold a page.
+        let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
+        let replaces_flat = replaces_flat_face(filled_card, td);
+        if !replaces_flat {
+            grow_anchor(sh, &mut r, &s.anchor);
+        }
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
+        let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+        let (sn, cs) = angle.sin_cos();
+        let rtl = sh.right_to_left;
+        // The renderer mirrors a right-to-left anchor into page coordinates, projects and rotates
+        // there, and the page displays the result: bounds follow the same pipeline instead of an
+        // approximate sign flip (the camera's shear does not survive one).
+        let project = |[px, py]: [f64; 2]| -> [f64; 2] {
+            let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+            let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+            let [qx, qy] = match rot {
+                Some(r) => super::objects::rotate_card([mx as f32, my as f32], [pcx as f32, pcy as f32], (r.x, r.y, r.z)).map(f64::from),
+                None => [mx, my],
+            };
+            let (dx, dy) = (qx - pcx, qy - pcy);
+            let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+            if rtl { [-qx, qy] } else { [qx, qy] }
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = flat_face_bounds(replaces_flat, rtl, angle, (cx, cy), (x, y, w, h));
+        // An empty shape without a card paints its flat frame alone, so its camera projection
+        // adds nothing beyond the flat corners above.
+        if s.text.is_empty() && !filled_card {
+            if x0.is_finite() {
+                grow(sh, &mut r, x0, y0, x1, y1);
+            }
+            continue;
+        }
+        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+            let [qx, qy] = project(p);
+            x0 = x0.min(qx);
+            y0 = y0.min(qy);
+            x1 = x1.max(qx);
+            y1 = y1.max(qy);
+        }
+        // Only content the renderer paints expands the page: a card (a fill, or a frame form) or
+        // glyphs for a fill-less WordArt. An empty fill-less extrusion paints nothing.
+        let card = filled_card;
+        // The renderer draws the extrusion in page units (`height * scale`); sheet pixels are
+        // that divided by k, and only the kinds it extrudes reserve it.
+        // The edit command accepts depths through 1584 pt; an imported extreme beyond that is
+        // capped for pagination so one object cannot consume the whole page allowance.
+        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).clamp(0.0, 1584.0)) * f64::from(scale) / k } else { 0.0 };
+        let reach = depth * 1.1;
+        let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
+        let (gx, gy, gw, gh);
+        // Unwrapped text paints past the anchor: the page must keep the measured box.
+        if !s.text.is_empty() {
+            let fm = &s.format;
+            // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
+            let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
+            let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+            // Text scales with the page, so its sheet extent is the same at any render scale.
+            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+            let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
+            let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
+            let height = wrapped.len() as f32 * size * 1.2;
+            // The shadow paints down and right; the outline paints symmetrically. Both are
+            // measured in the renderer's page points and converted to sheet pixels. A fitted page
+            // may shrink the render scale to 10%, where their minimum point widths cover the most
+            // sheet pixels: reserve that worst case.
+            let size_page = size * k as f32;
+            let k_min = fit_k(k, fit_to_page);
+            let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
+            let outline = fm.text_outline.or_else(|| {
+                (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
+            });
+            let hollow = s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some() && outline.is_some();
+            // Offset copies of a non-hollow outline reach by the half-width (clamped in points);
+            // a hollow 3-D WordArt strokes the letters, reaching half its clamped width.
+            let outline_half = outline.map_or(0.0, |(_, w)| {
+                if hollow { f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k_min } else { f64::from((w * scale / 2.0).clamp(0.25, 20.0)) / k_min }
+            });
+            let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
+            let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
+            let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
+            let pad = 2.0;
+            // The renderer aligns inside the mirrored anchor, so on a right-to-left sheet the
+            // page-left and page-right alignments swap in sheet coordinates.
+            let left = match (align, sh.right_to_left) {
+                (gridcraft_model::ShapeTextAlign::Center, _) => x + (w - f64::from(widest)) / 2.0,
+                (gridcraft_model::ShapeTextAlign::Left, false) | (gridcraft_model::ShapeTextAlign::Right, true) => x + pad,
+                (gridcraft_model::ShapeTextAlign::Right, false) | (gridcraft_model::ShapeTextAlign::Left, true) => x + w - pad - f64::from(widest),
+            };
+            let top = match anchor {
+                gridcraft_model::ShapeTextAnchor::Top => y + pad,
+                gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
+                gridcraft_model::ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
+            };
+            // A right-to-left sheet mirrors the shadow's +x offset: it paints the sheet-left side.
+            let (left, top) = (left - outline_half - if sh.right_to_left { shadow } else { 0.0 }, top - outline_half);
+            let (widest, height) = (f64::from(widest) + outline_half * 2.0 + shadow, f64::from(height) + outline_half * 2.0 + shadow);
+            let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
+            for p in corners {
+                let [qx, qy] = project(p);
+                x0 = x0.min(qx);
+                y0 = y0.min(qy);
+                x1 = x1.max(qx);
+                y1 = y1.max(qy);
+            }
+        }
+        // A card extrudes symmetrically. A fill-less glyph stack paints copies offset down and
+        // right in the shape's frame, plus a top-bevel rim offset up and left: rotate both
+        // offsets with the shape and widen each side by its component.
+        if card {
+            // The card extrudes; overflowing text does not, so only the card bounds expand.
+            gx = (bx0 - reach).min(x0);
+            gy = (by0 - reach).min(y0);
+            gw = (bx1 + reach).max(x1) - gx;
+            gh = (by1 + reach).max(y1) - gy;
+        } else if card_kind && !s.text.is_empty() && (depth > 0.0 || td.format.bevel_top.is_some()) {
+            // Offsets paint in page coordinates and mirror with the sheet: rotate by the
+            // renderer's angle first, then reflect the x component.
+            let rotate = |dx: f64, dy: f64| (dx * cs - dy * sn, dx * sn + dy * cs);
+            let (pgx, pgy) = rotate(depth * 0.35, depth);
+            let (gdx, gdy) = if rtl { (-pgx, pgy) } else { (pgx, pgy) };
+            // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
+            // sheet pixels; reserve that worst case only when fitting, and the configured scale
+            // otherwise. No bevel paints no rim.
+            let rim = if td.format.bevel_top.is_some() { 4.0 / fit_k(k, fit_to_page) } else { 0.0 };
+            let (prx, pry) = rotate(-rim, -1.2 * rim);
+            let (rdx, rdy) = if rtl { (-prx, pry) } else { (prx, pry) };
+            let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
+            let (px1, py1) = (x1 + ddx_max(gdx) + ddx_max(rdx), y1 + ddx_max(gdy) + ddx_max(rdy));
+            gx = px0;
+            gy = py0;
+            gw = px1 - px0;
+            gh = py1 - py0;
+        } else {
+            // No extrusion reach: keep the measured text/flat bounds gathered above.
+            gx = x0;
+            gy = y0;
+            gw = x1 - x0;
+            gh = y1 - y0;
+        }
+        let ar = RangeRef::new(CellRef::new(sh.row_at(gy), sh.col_at(gx)), CellRef::new(sh.row_at(gy + gh.max(0.0)), sh.col_at(gx + gw.max(0.0))));
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r
+}
+
+/// The negative part of an offset (0 when it moves right/down).
+fn ddx_min(d: f64) -> f64 {
+    d.min(0.0)
+}
+
+/// The positive part of an offset (0 when it moves left/up).
+fn ddx_max(d: f64) -> f64 {
+    d.max(0.0)
 }
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
@@ -308,7 +586,13 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => {
+            let fit = match opts.fit_to_page {
+                Some(v) => v,
+                None => sh.print.fit_to.is_some(),
+            };
+            print_range_with(sh, fit).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0)))
+        }
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -447,8 +731,16 @@ pub fn page_break_bands(sh: &Sheet, lay: &SheetLayout) -> (Bands, Bands) {
 
 /// Lays out every sheet a print command covers.
 pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
+    layouts_limited(wb, opts).0
+}
+
+/// [`layouts`] plus whether the shared page budget cut the document short — pages or a whole
+/// sheet left out. The caller must report that; an incomplete print handed back silently is a
+/// defect, not a detail.
+pub fn layouts_limited(wb: &Workbook, opts: &PrintOptions) -> (Vec<SheetLayout>, bool) {
     let mut out = Vec::new();
     let mut pages = 0usize;
+    let mut truncated = false;
     let sheets: Vec<usize> = if opts.all_sheets {
         let visible: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|s| s.visibility == Visibility::Visible)).collect();
         // Sheets left out of workbook printing are skipped, unless that would leave none. A range
@@ -466,19 +758,31 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     // first sheet that would (never one left out of workbook printing).
     let fallback = if sheets.contains(&wb.active_sheet()) { wb.active_sheet() } else { sheets.first().copied().unwrap_or(wb.active_sheet()) };
     for si in sheets {
-        if pages >= MAX_PAGES {
-            break;
-        }
         let areas: Vec<Option<RangeRef>> =
             if si == wb.active_sheet() && !opts.ranges.is_empty() { opts.ranges.iter().copied().map(Some).collect() } else { vec![None] };
         if opts.all_sheets && areas == [None] && wb.sheet(si).is_some_and(|s| print_range(s).is_none()) {
             continue;
         }
+        if pages >= MAX_PAGES {
+            truncated = true;
+            break;
+        }
         for ovr in areas {
             if pages >= MAX_PAGES {
+                truncated = true;
                 break;
             }
             if let Some(mut l) = layout_sheet(wb, si, opts, ovr) {
+                // Two ways the document gets cut short: `bands` stops at MAX_PAGES and drops
+                // the rows/columns past it (the last band then ends before the area does), or
+                // this sheet's page list is clipped by what earlier sheets already used.
+                let covered = l.row_bands.last().is_some_and(|b| b.1 >= l.area.end.row) && l.col_bands.last().is_some_and(|b| b.1 >= l.area.end.col);
+                // `page_sequence` caps its list, so its length cannot reveal a cut. Compare the
+                // uncapped band combinations with the budget the document has left.
+                let combinations = l.row_bands.len().saturating_mul(l.col_bands.len());
+                if !covered || combinations > MAX_PAGES.saturating_sub(pages) {
+                    truncated = true;
+                }
                 l.pages.truncate(MAX_PAGES - pages);
                 pages += l.pages.len();
                 out.push(l);
@@ -488,7 +792,7 @@ pub fn layouts(wb: &Workbook, opts: &PrintOptions) -> Vec<SheetLayout> {
     if out.is_empty() && opts.all_sheets {
         out.extend(layout_sheet(wb, fallback, opts, None));
     }
-    out
+    (out, truncated)
 }
 
 /// Segments of a page along one axis: repeated titles (before the band) then the band.

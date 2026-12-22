@@ -101,6 +101,16 @@ pub struct Baseline {
     pub angle: f32,
 }
 
+/// Text under an affine map: in the page's y-down space the text baseline direction `(1, 0)`
+/// maps to `(linear[0], linear[2])` and the up direction `(0, 1)` to `(linear[1], linear[3])`,
+/// landing at `origin`. Rotation, foreshortening and shear travel together, so a 3-D shape's
+/// card and its front text can share one projection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    pub linear: [f64; 4],
+    pub origin: Point,
+}
+
 /// A page-space rectangle described by its top-left corner and extent.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -279,14 +289,20 @@ pub fn text_width(font: Font, size: f32, text: &str) -> f32 {
 
 /// Width measured with the same base direction as drawing.
 pub fn text_width_with_direction(font: Font, size: f32, text: &str, direction: TextDirection) -> f32 {
+    text_width_checked(font, size, text, direction).unwrap_or(0.0)
+}
+
+/// [`text_width_with_direction`], but `None` when the text cannot be measured (its font cannot
+/// shape it); a successfully measured zero width is `Some(0.0)`.
+pub fn text_width_checked(font: Font, size: f32, text: &str, direction: TextDirection) -> Option<f32> {
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
     if arabic::shaped(font, text) {
-        return arabic::layout(font, text, direction).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
+        return arabic::layout(font, text, direction).ok().map(|layout| layout.width * size / 1000.0);
     }
     // u64: a u32 sum overflows for ~8 million characters.
-    let Ok(visual) = arabic::latin_visual(text, direction) else { return 0.0 };
+    let visual = arabic::latin_visual(text, direction).ok()?;
     let units: u64 = visual.chars().map(|c| u64::from(font.char_width(c))).sum();
-    units as f32 * size / 1000.0
+    Some(units as f32 * size / 1000.0)
 }
 
 /// Unicode → WinAnsiEncoding (CP1252) byte; unmappable characters become `?`.
@@ -956,10 +972,76 @@ impl Page {
         if text.is_empty() || !extent(size) || !finite(&[origin.x, origin.y]) {
             return;
         }
-        let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let (sn, cs) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
         // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
         let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
+        self.text_matrix(matrix, size, font, color, text, direction);
+    }
+
+    /// Text under the affine map `at` (see [`Affine`]).
+    pub fn text_transformed(&mut self, at: Affine, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        let Affine { linear: [l00, l01, l10, l11], origin } = at;
+        if text.is_empty() || !extent(size) || !finite(&[origin.x, origin.y]) || ![l00, l01, l10, l11].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        // Screen y-down to PDF y-up: the y components negate, the translation flips with self.y.
+        let matrix = format!("{} {} {} {} {} {}", n(l00 as f32), n(-(l10 as f32)), n(-(l01 as f32)), n(l11 as f32), n(origin.x), n(self.y(origin.y)));
+        self.text_matrix(matrix, size, font, color, text, direction);
+    }
+
+    /// Text used only as a visual copy (a decorative extrusion, shadow or outline). It is marked
+    /// as an artifact so extraction sees the front run once, not every copy.
+    pub fn text_transformed_artifact(&mut self, at: Affine, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        if text.is_empty() {
+            return;
+        }
+        self.op("/Artifact BMC");
+        self.text_transformed(at, size, font, color, text, direction);
+        self.op("EMC");
+    }
+
+    /// A text outline drawn as a stroke (`1 Tr`) in artifact scope: one run, no filled interior,
+    /// unlike offset filled copies.
+    pub fn text_transformed_stroked_artifact(&mut self, at: Affine, size: f32, font: Font, stroke: (Rgb, f32), text: &str, direction: TextDirection) {
+        let (color, width) = stroke;
+        if text.is_empty() || !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        let mut s = String::new();
+        self.set_stroke(&mut s, color, width, "", JOIN_ROUND);
+        self.op(&s);
+        self.op("/Artifact BMC");
+        self.op("1 Tr");
+        self.text_transformed(at, size, font, color, text, direction);
+        // The closing operators must fit with the body: an unmatched /Artifact BMC would
+        // otherwise survive silently, so record a size-limit error instead.
+        if self.content.len().saturating_add("0 Tr\nEMC\n".len()) > MAX_PAGE_CONTENT {
+            self.error.get_or_insert_with(|| Error("PDF page text exceeds the size limit".into()));
+        } else {
+            self.op("0 Tr");
+            self.op("EMC");
+        }
+    }
+
+    /// Logical text with no paint (`3 Tr`): extraction sees one real run while nothing is drawn.
+    /// A hollow front with no card used to skip its only non-artifact run, leaving only the
+    /// outline/shadow/extrusion copies for artifact-aware consumers.
+    pub fn text_transformed_invisible(&mut self, at: Affine, size: f32, font: Font, text: &str, direction: TextDirection) {
+        if text.is_empty() {
+            return;
+        }
+        self.op("3 Tr");
+        self.text_transformed(at, size, font, [0, 0, 0], text, direction);
+        self.op("0 Tr");
+    }
+
+    /// Bytes left in this page's content stream before the hard size limit.
+    pub fn content_room(&self) -> usize {
+        MAX_PAGE_CONTENT.saturating_sub(self.content.len())
+    }
+
+    fn text_matrix(&mut self, matrix: String, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+        let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let size = size.min(10_000.0);
         let shaping = arabic::shaping(font, text);
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;

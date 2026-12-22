@@ -1,7 +1,8 @@
 use super::{
-    Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
-    Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
-    size_cap, str_param, u32_param,
+    Anchor, Bevel3d, BevelPreset, CAMERA_PRESETS_3D, CellPicture, CellRef, Color, EngineError, Image, Json, LIGHT_DIRECTIONS_3D, LIGHT_RIGS_3D,
+    MATERIALS_3D, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Rotation3d, Scene3d, Session, Shape, Shape3d, ShapeKind, Sp3d, Sparkline,
+    SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok, size_cap,
+    str_param, u32_param,
 };
 
 #[cfg(test)]
@@ -162,7 +163,14 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         fill,
         line,
         text: str_param(p, "text").unwrap_or("").into(),
-        format: Default::default(),
+        format: {
+            let mut format = gridcraft_model::ShapeFormat::default();
+            // A native text box is one on reopening too; the writer only states what was authored.
+            if kind == ShapeKind::TextBox {
+                format.tx_box = Some(true);
+            }
+            format
+        },
         rotation: 0.0,
         math: Default::default(),
     };
@@ -208,6 +216,209 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
         shape.text = text.into();
         Ok(Json::Null)
     })
+}
+
+/// Sets or clears a shape's 3-D format (`a:sp3d`/`a:scene3d` on its `xdr:spPr`).
+pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
+    let id = u32_param(p, "id").ok_or_else(|| bad("shape.set3D", "missing `id`"))?;
+    let Some(three_d) = shape_three_d_param(p)? else { return Err(bad("shape.set3D", "missing `threeD`")) };
+    let sheet = s.doc()?.wb.active_sheet();
+    let d = s.doc()?;
+    let Some(shape) = d.wb.active().and_then(|sh| sh.shapes.iter().find(|shape| shape.id == id)) else {
+        return Err(bad("shape.set3D", "no such shape"));
+    };
+    // An equation has no `a:sp3d` on save (`write_equation`), so reporting success would only
+    // lose the format on reopen; refuse it like an unknown id.
+    // Equations, ink strokes and icons save through writers without `a:sp3d`, so success would
+    // only lose the format on reopen; refuse them like an unknown id.
+    if matches!(shape.kind, ShapeKind::Equation | ShapeKind::Ink | ShapeKind::Icon) {
+        return Err(bad("shape.set3D", "this shape kind does not support 3-D formatting"));
+    }
+    // A format-only edit is still an edit: protection refuses `shape.setText` the same way.
+    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    let prev = shape.format.three_d.clone();
+    edit(s, |cx| {
+        let Some(shape) = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id) else {
+            return Err(bad("shape.set3D", "no such shape"));
+        };
+        shape.format.three_d = three_d.map(|mut td| {
+            if let Some(prev) = &prev {
+                keep_unchanged(&mut td, prev, p);
+            }
+            td
+        });
+        // Disabling 3-D removes the outline the writer generated for its letters, but not an
+        // outline the user chose (the flag tells them apart across save/reopen).
+        if shape.format.three_d.is_none() && shape.format.generated_outline {
+            shape.format.text_outline = None;
+            shape.format.generated_outline = false;
+        }
+        Ok(json!({"shape": id}))
+    })
+}
+
+/// A pane edit resends every 3-D field, and the parser clamps to the command's ranges. When the
+/// raw number equals the stored one the user did not touch it, so a schema-valid imported value
+/// outside those ranges (an imported `z` of 2000 pt, say) must survive instead of being clamped.
+fn keep_unchanged(parsed: &mut Shape3d, prev: &Shape3d, p: &Json) {
+    let Some(three_d) = p.get("threeD") else { return };
+    // Exact after the f32 conversion: a different requested value must take effect.
+    let same = |raw: Option<f64>, stored: Option<f32>| raw.zip(stored).is_some_and(|(raw, stored)| raw as f32 == stored);
+    if let Some(f) = three_d.get("format").and_then(|f| f.as_object()) {
+        if same(f.get("extrusionHeight").and_then(|v| v.as_f64()), prev.format.extrusion_height) {
+            parsed.format.extrusion_height = prev.format.extrusion_height;
+        }
+        if same(f.get("contourWidth").and_then(|v| v.as_f64()), prev.format.contour_width) {
+            parsed.format.contour_width = prev.format.contour_width;
+        }
+        if same(f.get("z").and_then(|v| v.as_f64()), prev.format.z) {
+            parsed.format.z = prev.format.z;
+        }
+        for (key, parsed_bevel, prev_bevel) in [
+            ("bevelTop", &mut parsed.format.bevel_top, prev.format.bevel_top),
+            ("bevelBottom", &mut parsed.format.bevel_bottom, prev.format.bevel_bottom),
+        ] {
+            let (Some(raw), Some(mut bevel)) = (f.get(key).and_then(|b| b.as_object()), parsed_bevel.take()) else {
+                continue;
+            };
+            // A bevel the user just enabled has no stored counterpart: keep it as parsed.
+            let Some(prev) = prev_bevel else {
+                *parsed_bevel = Some(bevel);
+                continue;
+            };
+            if same(raw.get("width").and_then(|v| v.as_f64()), Some(prev.width)) {
+                bevel.width = prev.width;
+            }
+            if same(raw.get("height").and_then(|v| v.as_f64()), Some(prev.height)) {
+                bevel.height = prev.height;
+            }
+            *parsed_bevel = Some(bevel);
+        }
+    }
+    if let (Some(camera), Some(prev_scene), Some(parsed_scene)) =
+        (three_d.get("scene").and_then(|s| s.get("camera")).and_then(|c| c.as_object()), prev.scene.as_ref(), parsed.scene.as_mut())
+        && same(camera.get("zoom").and_then(|v| v.as_f64()), prev_scene.camera.zoom)
+    {
+        parsed_scene.camera.zoom = prev_scene.camera.zoom;
+    }
+}
+
+/// `threeD` for a shape: `{format?: {bevelTop?, bevelBottom?, material?, extrusionHeight?,
+/// contourWidth?, z?}, scene?: {camera?, light?}}`, or `null` to clear it.
+fn shape_three_d_param(p: &Json) -> Result<Option<Option<Shape3d>>> {
+    let Some(v) = p.get("threeD") else { return Ok(None) };
+    if v.is_null() {
+        return Ok(Some(None));
+    }
+    let o = shape_3d_object(v, "")?;
+    let mut shape = Shape3d::default();
+    if let Some(f) = o.get("format") {
+        shape.format = parse_sp3d(f)?;
+    }
+    if let Some(scene) = o.get("scene") {
+        shape.scene = Some(parse_scene(scene)?);
+    }
+    Ok(Some(Some(shape)))
+}
+
+fn shape_3d_object<'a>(v: &'a Json, what: &str) -> Result<&'a serde_json::Map<String, Json>> {
+    v.as_object().ok_or_else(|| bad("shape.set3D", format!("`threeD.{what}` must be an object")))
+}
+
+fn shape_3d_num(o: &serde_json::Map<String, Json>, key: &str) -> Result<Option<f64>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| bad("shape.set3D", format!("`{key}` must be a number"))),
+    }
+}
+
+fn shape_3d_text<'a>(o: &'a serde_json::Map<String, Json>, key: &str, what: &str) -> Result<Option<&'a str>> {
+    match o.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad("shape.set3D", format!("`threeD.{what}.{key}` must be a string"))),
+    }
+}
+
+fn shape_3d_choice<'a>(value: Option<&'a str>, allowed: &[&str], what: &str) -> Result<Option<&'a str>> {
+    match value {
+        None => Ok(None),
+        Some(v) if allowed.contains(&v) => Ok(Some(v)),
+        Some(v) => Err(bad("shape.set3D", format!("unknown {what} `{v}`"))),
+    }
+}
+
+fn parse_rotation(v: &Json) -> Result<Rotation3d> {
+    let o = shape_3d_object(v, "rotation")?;
+    let deg = |key: &str| -> Result<f32> { Ok(shape_3d_num(o, key)?.map_or(0.0, |n| n.clamp(-360.0, 360.0) as f32)) };
+    Ok(Rotation3d { x: deg("x")?, y: deg("y")?, z: deg("z")? })
+}
+
+fn parse_bevel(v: &Json) -> Result<Bevel3d> {
+    let o = shape_3d_object(v, "bevel")?;
+    let mut bevel = Bevel3d::default();
+    if let Some(w) = shape_3d_num(o, "width")? {
+        bevel.width = w.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(h) = shape_3d_num(o, "height")? {
+        bevel.height = h.clamp(0.0, 1584.0) as f32;
+    }
+    if let Some(p) = shape_3d_text(o, "preset", "bevel")? {
+        bevel.preset = BevelPreset::from_xml(p).ok_or_else(|| bad("shape.set3D", format!("unknown bevel preset `{p}`")))?;
+    }
+    Ok(bevel)
+}
+
+fn parse_sp3d(v: &Json) -> Result<Sp3d> {
+    let o = shape_3d_object(v, "format")?;
+    let mut format = Sp3d::default();
+    if let Some(b) = o.get("bevelTop") {
+        format.bevel_top = Some(parse_bevel(b)?);
+    }
+    if let Some(b) = o.get("bevelBottom") {
+        format.bevel_bottom = Some(parse_bevel(b)?);
+    }
+    format.material = shape_3d_choice(shape_3d_text(o, "material", "format")?, MATERIALS_3D, "material")?.map(str::to_string);
+    format.extrusion_height = shape_3d_num(o, "extrusionHeight")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.contour_width = shape_3d_num(o, "contourWidth")?.map(|n| n.clamp(0.0, 1584.0) as f32);
+    format.z = shape_3d_num(o, "z")?.map(|n| n.clamp(-1584.0, 1584.0) as f32);
+    Ok(format)
+}
+
+fn parse_scene(v: &Json) -> Result<Scene3d> {
+    let o = shape_3d_object(v, "scene")?;
+    let mut scene = Scene3d::default();
+    if let Some(c) = o.get("camera") {
+        let c = shape_3d_object(c, "scene.camera")?;
+        if let Some(p) = shape_3d_choice(shape_3d_text(c, "preset", "scene.camera")?, CAMERA_PRESETS_3D, "camera preset")? {
+            scene.camera.preset = p.to_string();
+        }
+        scene.camera.fov = shape_3d_num(c, "fov")?.map(|n| n.clamp(0.0, 180.0) as f32);
+        // DrawingML's zoom can be far smaller than the slider's usual range; clamping an
+        // imported value here would rewrite untouched camera state on the next pane edit.
+        scene.camera.zoom = shape_3d_num(c, "zoom")?.filter(|n| n.is_finite() && *n > 0.0).map(|n| n.clamp(1e-6, 1000.0) as f32);
+        if let Some(r) = c.get("rotation") {
+            scene.camera.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    if let Some(l) = o.get("light") {
+        let l = shape_3d_object(l, "scene.light")?;
+        if let Some(rig) = shape_3d_choice(shape_3d_text(l, "rig", "scene.light")?, LIGHT_RIGS_3D, "light rig")? {
+            scene.light.rig = rig.to_string();
+        }
+        if let Some(dir) = shape_3d_choice(shape_3d_text(l, "direction", "scene.light")?, LIGHT_DIRECTIONS_3D, "light direction")? {
+            scene.light.direction = dir.to_string();
+        }
+        if let Some(r) = l.get("rotation") {
+            scene.light.rotation = Some(parse_rotation(r)?);
+        }
+    }
+    // The pane (and any caller) passes the backdrop through as XML, so an edit to depth or
+    // rotation does not drop the imported backdrop.
+    scene.backdrop = shape_3d_text(o, "backdrop", "scene")?.map(str::to_string);
+    Ok(scene)
 }
 
 /// The floating object a `{kind, id}` command names on the active sheet. Unknown kinds and

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::model::{Anchor, Color, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -199,10 +199,16 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     mesh
 }
 
-/// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
-/// alignment and vertical anchor. Shapes other than text boxes default to white text centred in
-/// the shape; text boxes to black text at the top left.
-fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) {
+/// The text layout a shape's label uses: the same job, font and position [`paint_shape_text`]
+/// draws, so the 3-D extrusion lines up with the letters letter-for-letter.
+struct ShapeText {
+    galley: std::sync::Arc<egui::Galley>,
+    pos: Pos2,
+    font: FontId,
+    color: Color32,
+}
+
+fn shape_text_layout(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> ShapeText {
     use gridcraft_engine::model::{ShapeTextAlign, ShapeTextAnchor};
     let f = &sp.format;
     let word_art = sp.kind == ShapeKind::WordArt;
@@ -215,14 +221,15 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let size = f.font_size.map_or(14.0, |pt| pt * 96.0 / 72.0).clamp(1.0, 2000.0) * z;
     let family = theme::cell_family(f.font.as_deref().unwrap_or(""), f.bold, f.italic);
     let inset = 4.0;
-    let width = (r.width() - 2.0 * inset).max(1.0);
-    let mut job = egui::text::LayoutJob::simple(sp.text.clone(), FontId::new(size, family), color, width);
+    let width = if f.no_wrap { f32::INFINITY } else { (r.width() - 2.0 * inset).max(1.0) };
+    let font = FontId::new(size, family);
+    let mut job = egui::text::LayoutJob::simple(sp.text.clone(), font.clone(), color, width);
     job.halign = match align {
         ShapeTextAlign::Left => egui::Align::LEFT,
         ShapeTextAlign::Center => egui::Align::Center,
         ShapeTextAlign::Right => egui::Align::RIGHT,
     };
-    let g = p.layout_job(job);
+    let galley = p.layout_job(job);
     let x = match align {
         ShapeTextAlign::Left => r.left() + inset,
         ShapeTextAlign::Center => r.center().x,
@@ -230,27 +237,335 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     };
     let y = match anchor {
         ShapeTextAnchor::Top => r.top() + inset,
-        ShapeTextAnchor::Middle => r.center().y - g.size().y / 2.0,
-        ShapeTextAnchor::Bottom => r.bottom() - inset - g.size().y,
+        ShapeTextAnchor::Middle => r.center().y - galley.size().y / 2.0,
+        ShapeTextAnchor::Bottom => r.bottom() - inset - galley.size().y,
     };
-    let pos = pos2(x, y);
-    let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
-    // WordArt's drop shadow: the text again, offset down and right, under everything else.
-    if let Some(sc) = f.text_shadow.and_then(|c| c.resolve(&wb.theme)).map(theme::color32) {
-        let d = (size * 0.05).clamp(1.0, 24.0);
-        clip.galley_with_override_text_color(pos + vec2(d, d), g.clone(), sc);
+    ShapeText { galley, pos: pos2(x, y), font, color }
+}
+
+/// Paints a shape's 3-D solid. A shape with a real fill gets its card extruded through the
+/// shared renderer (sides, bevel rim, front, material/light/camera); a fill-less WordArt gets
+/// its glyph outlines extruded instead, so no gray card appears where Excel shows only letters.
+/// Returns the glyph-path bevel rim strokes to paint after the text pass — the rim sits on the
+/// letter faces, which that pass draws.
+fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, fill: Color32) -> Vec<egui::Shape> {
+    use craft_drawingml::chart3d::render;
+    let Some(td) = &sp.format.three_d else { return Vec::new() };
+    // The extruder works in the outline's units (screen pixels here), so model-point bevel
+    // dimensions scale with the zoom like the outline and depth do.
+    let bevel = |b: &gridcraft_engine::model::Bevel3d| craft_drawingml::chart3d::Bevel {
+        width: f64::from(b.width) * (96.0 / 72.0) * f64::from(z),
+        height: f64::from(b.height) * (96.0 / 72.0) * f64::from(z),
+        preset: b.preset.xml().to_string(),
+    };
+    let shape = craft_drawingml::chart3d::Shape3D {
+        bevel_top: td.format.bevel_top.as_ref().map(bevel),
+        bevel_bottom: td.format.bevel_bottom.as_ref().map(bevel),
+        material: td.format.material.clone(),
+        extrusion_height: td.format.extrusion_height.map(f64::from),
+        contour_width: td.format.contour_width.map(f64::from),
+        z: td.format.z.map(f64::from),
+    };
+    let scene = td.scene.as_ref().map(|scene| craft_drawingml::chart3d::Scene3D {
+        camera: craft_drawingml::chart3d::Camera3D {
+            preset: scene.camera.preset.clone(),
+            fov: scene.camera.fov.map(f64::from),
+            zoom: scene.camera.zoom.map(f64::from),
+            rotation: scene.camera.rotation.as_ref().map(|r| craft_drawingml::chart3d::Rotation3D {
+                x: f64::from(r.x),
+                y: f64::from(r.y),
+                z: f64::from(r.z),
+            }),
+        },
+        light: craft_drawingml::chart3d::LightRig {
+            rig: scene.light.rig.clone(),
+            direction: scene.light.direction.clone(),
+            rotation: scene.light.rotation.as_ref().map(|r| craft_drawingml::chart3d::Rotation3D {
+                x: f64::from(r.x),
+                y: f64::from(r.y),
+                z: f64::from(r.z),
+            }),
+        },
+        backdrop: scene.backdrop.clone(),
+    });
+    // The depth the file says and the renderers draw: the 6 pt default when none is stored.
+    let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
+    let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref());
+    // The same effective-frame rule as export: an absent txBox is true for text shapes, so a
+    // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
+    let text_box_frame = sp.format.text_box_frame(sp.kind);
+    if fill != Color32::TRANSPARENT || !text_box_frame {
+        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+        let base = if fill == Color32::TRANSPARENT { Tokens::light().wordart_card } else { fill };
+        let rgba = [base.r(), base.g(), base.b(), base.a()];
+        let mut outline = vec![
+            [f64::from(r.left()), f64::from(r.top())],
+            [f64::from(r.right()), f64::from(r.top())],
+            [f64::from(r.right()), f64::from(r.bottom())],
+            [f64::from(r.left()), f64::from(r.bottom())],
+        ];
+        if let Some(rot) = rotation {
+            for q in &mut outline {
+                *q = crate::wordart_glyphs::project(*q, [f64::from(r.center().x), f64::from(r.center().y)], (rot.x, rot.y, rot.z));
+            }
+        }
+        // Sides and front first, the bevel rim last: the extruder emits the rim inset inside the
+        // front polygon, so a front painted after it would hide the bevel completely.
+        let faces = render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces;
+        let mut rim = Vec::new();
+        for face in &faces {
+            if let render::Face::Polygon { points, fill, depth: d, .. } = face {
+                if *d > 0.0 && *d < 1.0 {
+                    rim.push((points, fill));
+                    continue;
+                }
+                let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
+                if pts.len() >= 3 {
+                    p.add(PathShape::convex_polygon(pts, Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]), Stroke::NONE));
+                }
+            }
+        }
+        for (points, fill) in rim {
+            let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
+            if pts.len() >= 3 {
+                p.add(PathShape::convex_polygon(pts, Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]), Stroke::NONE));
+            }
+        }
+        return Vec::new();
     }
-    // egui has no stroked text: the outline is the text drawn in the outline colour, offset in
-    // eight directions by the outline width, under the filled text.
-    if let Some((c, w)) = f.text_outline
-        && let Some(oc) = c.resolve(&wb.theme).map(theme::color32)
-    {
-        let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
-        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-            clip.galley_with_override_text_color(pos + vec2(dx * d, dy * d), g.clone(), oc);
+    // Fill-less WordArt: extrude the letters' contours, then the text pass paints their fronts.
+    let text = shape_text_layout(p, wb, sp, r, z);
+    let mut glyphs = Vec::new();
+    for row in &text.galley.rows {
+        for glyph in &row.glyphs {
+            let origin = pos2(text.pos.x + row.pos.x + glyph.pos.x, text.pos.y + row.pos.y + glyph.pos.y);
+            glyphs.push(crate::wordart_glyphs::Glyph { ch: glyph.chr, origin, size: text.font.size });
         }
     }
-    clip.galley(pos, g, color);
+    let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
+    let mut shapes = crate::wordart_glyphs::outlines(&definitions, &text.font.family, &glyphs);
+    if let Some(rot) = rotation {
+        crate::wordart_glyphs::rotate(&mut shapes, r.center(), (rot.x, rot.y, rot.z));
+    }
+    let rgba = {
+        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+        let c = Tokens::light().wordart_extrusion;
+        [c.r(), c.g(), c.b(), 255]
+    };
+    let rim_width = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * z / 3.0).clamp(0.5, 6.0));
+    let mut rim = Vec::new();
+    for glyph in &shapes {
+        for (i, contour) in glyph.contours.iter().enumerate() {
+            let outline: Vec<[f64; 2]> = contour.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
+            for face in render::extrude_outline(&outline, depth, Some(&shape), scene.as_ref(), rgba).faces {
+                let render::Face::Polygon { points, fill, depth: d, .. } = face else { continue };
+                let pts: Vec<Pos2> = points.iter().map(|q| pos2(q[0] as f32, q[1] as f32)).collect();
+                if pts.len() < 3 {
+                    continue;
+                }
+                let fill = Color32::from_rgba_unmultiplied(fill[0], fill[1], fill[2], fill[3]);
+                if d >= 1.0 {
+                    p.add(PathShape::convex_polygon(pts, fill, Stroke::NONE));
+                } else if d > 0.0 && !glyph.hole[i] && rim_width > 0.0 {
+                    rim.push(PathShape::closed_line(pts, PathStroke::new(rim_width, fill)));
+                }
+            }
+        }
+    }
+    // The fronts arrive with the text pass below; the rim draws over them, so it waits.
+    rim.into_iter().map(egui::Shape::Path).collect()
+}
+
+/// Tessellates `shape` and projects every vertex through the camera map
+/// ([`crate::wordart_glyphs::project`]) about `center`, so the front letters share the card's
+/// silhouette instead of staying full-size and axis-aligned behind it.
+fn text_mesh(p: &Painter, shape: &egui::epaint::TextShape, center: Pos2, rot: (f32, f32, f32)) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let mut tess = egui::epaint::Tessellator::new(
+        p.ctx().pixels_per_point(),
+        egui::epaint::TessellationOptions::default(),
+        p.ctx().fonts(|f| f.font_image_size()),
+        Vec::new(),
+    );
+    tess.tessellate_text(shape, &mut mesh);
+    let center = [f64::from(center.x), f64::from(center.y)];
+    for v in &mut mesh.vertices {
+        let [x, y] = crate::wordart_glyphs::project([f64::from(v.pos.x), f64::from(v.pos.y)], center, rot);
+        v.pos = pos2(x as f32, y as f32);
+    }
+    mesh
+}
+
+/// A shape's text with its formatting: size, bold/italic, typeface, colour, outline, horizontal
+/// alignment and vertical anchor. Shapes other than text boxes default to white text centred in
+/// the shape; text boxes to black text at the top left. With a 3-D camera rotation the text is
+/// drawn as a projected mesh — through the same projection as the card and glyph outlines — so
+/// the front letters rotate and foreshorten with the solid behind them.
+fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) {
+    let f = &sp.format;
+    let text = shape_text_layout(p, wb, sp, r, z);
+    let (g, color, size) = (text.galley, text.color, text.font.size);
+    // Only WordArt and text boxes paint a projected card; other kinds keep a flat label.
+    let rot = if matches!(sp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+        f.three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .map(|r| (r.x, r.y, r.z))
+            .filter(|(x, y, z)| *x != 0.0 || *y != 0.0 || *z != 0.0)
+    } else {
+        None
+    };
+    let local_clip = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let sheet_clip = p.with_clip_rect(p.clip_rect());
+    let draw = |pos: Pos2, g: std::sync::Arc<egui::Galley>, color: Color32| {
+        // The galley carries the layout's own colour; the tessellator only honours an override.
+        let shape = egui::epaint::TextShape::new(pos, g, color).with_override_text_color(color);
+        match rot {
+            // A projected front can extend far beyond the original short rectangle, so it is
+            // clipped to the sheet instead of the unprojected frame.
+            None => local_clip.add(shape),
+            Some(rot) => sheet_clip.add(text_mesh(p, &shape, r.center(), rot)),
+        }
+    };
+    if let Some(sc) = f.text_shadow.and_then(|c| c.resolve(&wb.theme)).map(theme::color32) {
+        let d = (size * 0.05).clamp(1.0, 24.0);
+        draw(text.pos + vec2(d, d), g.clone(), sc);
+    }
+    // The configured outline colour, when it resolves: the copies below and the hollow front
+    // styling both depend on those copies actually drawing.
+    // A 3-D WordArt always saves with a text outline (Excel needs it to extrude the letters), so
+    // the renderers use the same effective outline instead of showing solid text until a save.
+    let outline = f
+        .text_outline
+        .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some()).then_some((Color::Rgb(0x1F3864), 1.5)))
+        .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
+    // A 3-D WordArt's letters are hollow only while the outline draws them. With a card the
+    // outline is eight filled copies under a card-coloured front; with no card the interior must
+    // stay transparent, so the glyph contours themselves are stroked instead.
+    let hollow = (sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some()).then(|| {
+        // The same effective-frame rule as the extrusion above: an absent txBox is Excel's text
+        // frame, so only Some(false) or a fill makes a card behind the hollow letters.
+        let text_box_frame = f.text_box_frame(sp.kind);
+        !text_box_frame || sp.fill.resolve(&wb.theme).is_some()
+    });
+    if let Some((oc, w)) = outline {
+        if hollow == Some(false) {
+            let glyphs: Vec<crate::wordart_glyphs::Glyph> = g
+                .rows
+                .iter()
+                .flat_map(|row| {
+                    row.glyphs.iter().map(move |glyph| crate::wordart_glyphs::Glyph {
+                        ch: glyph.chr,
+                        origin: pos2(text.pos.x + row.pos.x + glyph.pos.x, text.pos.y + row.pos.y + glyph.pos.y),
+                        size,
+                    })
+                })
+                .collect();
+            let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
+            // `outlines` caps glyphs per call; stroke every letter through chunks so none vanish.
+            let mut paths = Vec::new();
+            for chunk in glyphs.chunks(64) {
+                paths.extend(crate::wordart_glyphs::outlines(&definitions, &text.font.family, chunk));
+            }
+            if let Some(rot) = rot {
+                crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
+            }
+            let width = (w * 96.0 / 72.0 * z).clamp(0.5, 20.0);
+            // Unprojected contours stay inside the frame, as the outline copies did.
+            let target = if rot.is_some() { &sheet_clip } else { &local_clip };
+            for glyph in &paths {
+                for contour in &glyph.contours {
+                    let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
+                    target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
+                }
+            }
+        } else {
+            let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
+            }
+        }
+    }
+    // With no card the interior stays unpainted (the stroked outline above is the whole mark);
+    // otherwise the card colour fills the hollow letters, as Excel paints a:noFill run text.
+    let fill = match hollow {
+        Some(true) => {
+            // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card)
+        }
+        Some(false) => Color32::TRANSPARENT,
+        None => color,
+    };
+    if fill != Color32::TRANSPARENT {
+        draw(text.pos, g, fill);
+    }
+}
+
+/// A rectangle or text box's flat paint.
+struct BoxPaint {
+    fill: Color32,
+    line: Color32,
+    stroke_w: f32,
+}
+
+/// A rectangle or text box: its flat fill/border, replaced by the projected card when a camera
+/// rotation draws one, plus a text box's 3-D letters (their rim returns for the text pass).
+fn paint_box_shape(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Shape, r: Rect, z: f32, paint: BoxPaint) -> Vec<egui::Shape> {
+    let BoxPaint { fill, line, stroke_w } = paint;
+    // A rotated 3-D TextBox's front is painted by the projected card; painting the original
+    // rectangle too leaves its flat fill and border beside the solid.
+    let projected_card = sp.kind == ShapeKind::TextBox
+        && sp
+            .format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    if !projected_card {
+        p.rect_filled(r, 0.0, fill);
+        p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
+    }
+    if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
+        paint_textbox_3d(p, wb, sp, r, z, fill, Stroke::new(stroke_w, line))
+    } else {
+        Vec::new()
+    }
+}
+
+/// A text box's 3-D form: the extruded card/letters plus, for a camera rotation, the projected
+/// frame (the card faces themselves have no stroke).
+fn paint_textbox_3d(
+    p: &Painter,
+    wb: &Workbook,
+    sp: &gridcraft_engine::model::Shape,
+    r: Rect,
+    z: f32,
+    fill: Color32,
+    stroke: Stroke,
+) -> Vec<egui::Shape> {
+    let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, fill);
+    // The card covers the flat border: queue the frame after it, projected when the camera turns
+    // (an unrotated frame keeps the border on the card's edge).
+    let rot = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
+    let rot = rot.map_or((0.0, 0.0, 0.0), |rot| (rot.x, rot.y, rot.z));
+    rim.push(projected_frame(r, rot, stroke));
+    rim
+}
+
+/// A frame stroke for a camera-projected shape: the anchor corners through the same projection
+/// as the card, drawn above the card faces.
+fn projected_frame(r: Rect, rot: (f32, f32, f32), stroke: Stroke) -> egui::Shape {
+    let centre = [f64::from(r.center().x), f64::from(r.center().y)];
+    let corners = [[r.left(), r.top()], [r.right(), r.top()], [r.right(), r.bottom()], [r.left(), r.bottom()]];
+    let pts: Vec<Pos2> = corners
+        .map(|q| {
+            let p = crate::wordart_glyphs::project([f64::from(q[0]), f64::from(q[1])], centre, rot);
+            pos2(p[0] as f32, p[1] as f32)
+        })
+        .to_vec();
+    PathShape::closed_line(pts, PathStroke::new(stroke.width, stroke.color)).into()
 }
 
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.
@@ -299,6 +614,27 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
+/// Whether the camera turns the shape, and the rectangle culling must test (anchor plus
+/// extrusion reach).
+fn shape_cull_rect(sp: &gridcraft_engine::model::Shape, r: Rect, z: f32) -> (bool, Rect) {
+    let camera_turned = sp
+        .format
+        .three_d
+        .as_ref()
+        .and_then(|td| td.scene.as_ref())
+        .and_then(|s| s.camera.rotation.as_ref())
+        .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    // A rotated shape's painted reach leaves the unrotated envelope: bypass anchor culling.
+    let rotated = camera_turned || (sp.rotation.is_finite() && sp.rotation != 0.0);
+    let depth = f64::from(sp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)) * 96.0 / 72.0 * f64::from(z);
+    let cull = if sp.format.three_d.is_some() && depth.is_finite() && depth > 0.0 {
+        egui::Rect::from_min_max(r.min, egui::pos2(r.max.x + (depth * 0.35) as f32, r.max.y + depth as f32))
+    } else {
+        r
+    };
+    (rotated, cull)
+}
+
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
     let mut painted = Vec::new();
     if objects_hidden(wb) {
@@ -329,31 +665,40 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     let doc = app.session.active().map_or(0, |d| d.uid);
     for sp in &sh.shapes {
         let r = anchor_rect(geo, sh, &sp.anchor);
-        if !r.intersects(p.clip_rect()) {
+        // A rotated camera projects the card and letters outside the anchor; an unrotated
+        // card's extrusion also reaches down and right past it.
+        let (rotated_3d, cull) = shape_cull_rect(sp, r, geo.z);
+        if !rotated_3d && !cull.intersects(p.clip_rect()) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
         let mut label = true;
+        // The glyph-path bevel rim draws over the letter faces, so it waits for the text pass.
+        let mut rim: Vec<egui::Shape> = Vec::new();
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
-        // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
-        let line_width = if sp.format.stroke_width_pt() == Some(0.0) {
-            Some(p.pixels_per_point().recip())
-        } else {
-            sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)
+        // The authored width, with DrawingML zero as a device hairline. Absent renders as the
+        // exported default (9525 EMU, 0.75 pt), so saving and reopening a shape keeps its outline.
+        let stroke_w = match sp.format.stroke_width_pt() {
+            Some(0.0) => p.pixels_per_point().recip(),
+            Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
+            None => 0.75 * (4.0 / 3.0) * geo.z,
         };
-        let outline = Stroke::new(line_width.unwrap_or(1.0), line);
         match sp.kind {
-            // WordArt is only its text (no fill or outline of its own).
-            ShapeKind::WordArt => {}
+            // WordArt is only its text (no fill or outline of its own); a 3-D format
+            // extrudes the letters behind it through the shared craft-libs helper.
+            ShapeKind::WordArt => {
+                if sp.format.three_d.is_some() {
+                    rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill);
+                }
+            }
             ShapeKind::Rectangle | ShapeKind::TextBox => {
-                p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
+                rim = paint_box_shape(p, wb, sp, r, geo.z, BoxPaint { fill, line, stroke_w });
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, outline, StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(stroke_w, line), StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
@@ -362,10 +707,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
                     })
                     .collect();
-                p.add(PathShape::convex_polygon(pts, fill, outline));
+                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(stroke_w, line)));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, outline));
+                p.add(PathShape::convex_polygon(
+                    vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()],
+                    fill,
+                    Stroke::new(stroke_w, line),
+                ));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -390,7 +739,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
+                let lw = match sp.format.stroke_width_pt() {
+                    Some(0.0) => p.pixels_per_point().recip(),
+                    Some(w) => w as f32 * (4.0 / 3.0) * geo.z,
+                    None => 2.0,
+                };
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(lw, line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();
                     let n = vec2(-d.y, d.x);
@@ -401,6 +755,9 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         }
         if label && !sp.text.is_empty() && !app.editing_text_box(sp.id) {
             paint_shape_text(p, wb, sp, r, geo.z);
+        }
+        for shape in rim {
+            p.add(shape);
         }
         if sp.rotation != 0.0 {
             turn_painted(p, start, r.center(), sp.rotation);
@@ -811,6 +1168,47 @@ pub(crate) mod tests {
     thread_local! {
         /// Charts resolved and rendered on this thread (a test runs on its own thread).
         pub(crate) static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The front letters share the card's silhouette: with a camera rotation the text draws as a
+    /// mesh whose vertices are the plain tessellation put through `project` — the same function
+    /// the card outline and the glyph outlines take (#5184 review, "Camera rotation rotates the
+    /// extrusion outline but not the front letters").
+    #[test]
+    fn the_front_text_mesh_projects_with_the_card() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::pinned_font_definitions());
+        let mut checked = false;
+        // Fonts are ready from the second pass on.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let p = ui.painter();
+                let job =
+                    egui::text::LayoutJob::simple("WordArt".into(), egui::FontId::new(24.0, egui::FontFamily::Proportional), Color32::WHITE, 400.0);
+                let galley = p.layout_job(job);
+                let ts = egui::epaint::TextShape::new(pos2(30.0, 40.0), galley, Color32::WHITE);
+                let mut raw = egui::Mesh::default();
+                let mut tess = egui::epaint::Tessellator::new(
+                    p.ctx().pixels_per_point(),
+                    egui::epaint::TessellationOptions::default(),
+                    p.ctx().fonts(|f| f.font_image_size()),
+                    Vec::new(),
+                );
+                tess.tessellate_text(&ts, &mut raw);
+                assert!(!raw.vertices.is_empty(), "the word laid out");
+                let rot = (12.0, 340.0, 0.0);
+                let spun = text_mesh(p, &ts, pos2(100.0, 50.0), rot);
+                assert_eq!(spun.vertices.len(), raw.vertices.len());
+                let per_vertex = raw.vertices.iter().zip(&spun.vertices).all(|(a, b)| {
+                    let want = crate::wordart_glyphs::project([f64::from(a.pos.x), f64::from(a.pos.y)], [100.0, 50.0], rot);
+                    (f64::from(b.pos.x) - want[0]).abs() < 1e-3 && (f64::from(b.pos.y) - want[1]).abs() < 1e-3
+                });
+                let moved = raw.vertices.iter().zip(&spun.vertices).any(|(a, b)| (a.pos - b.pos).length() > 0.5);
+                checked = per_vertex && moved;
+            });
+            out.textures_delta.clear();
+        }
+        assert!(checked, "every vertex moved exactly with the card's projection");
     }
 
     /// The production measure is not monotone for labels with a line break: egui lays the text out

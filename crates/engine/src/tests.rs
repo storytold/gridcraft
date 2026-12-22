@@ -2758,6 +2758,139 @@ fn protection_refuses_edits_of_locked_cells() {
     assert_eq!(v(&s, "A1"), Value::Number(1.0));
 }
 
+// ---------------------------------------------------------------- 3-D format (#5184 review)
+
+#[test]
+fn shape_set3d_is_refused_on_a_protected_sheet() {
+    let mut s = s();
+    s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let e = s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 10.0}}})).expect_err("protected").to_string();
+    assert!(e.contains("protected sheet"), "{e}");
+    assert_eq!(*s.doc().unwrap().wb, *before, "the workbook did not change");
+}
+
+#[test]
+fn shape_set3d_refuses_an_equation() {
+    // An equation saves through `write_equation`, which has no `a:sp3d`; success would lose it.
+    let mut s = s();
+    s.execute("insert.equation", json!({"at": "C3", "latex": "x=1"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    let before = s.doc().unwrap().wb.clone();
+    let e = s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 10.0}}})).expect_err("equation").to_string();
+    assert!(e.contains("does not support 3-D"), "{e}");
+    assert_eq!(*s.doc().unwrap().wb, *before, "the workbook did not change");
+}
+
+#[test]
+fn shape_set3d_keeps_an_untouched_imported_z() {
+    let mut s = s();
+    s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let td = wb.sheet_mut(0).unwrap().shapes[0].format.three_d.get_or_insert_with(Default::default);
+        td.format.z = Some(2000.0);
+    }
+    s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"z": 2000.0, "extrusionHeight": 10.0}}})).unwrap();
+    let td = s.doc().unwrap().wb.active().unwrap().shapes[0].format.three_d.clone().unwrap();
+    assert_eq!(td.format.z, Some(2000.0), "an untouched imported z is not clamped");
+    assert_eq!(td.format.extrusion_height, Some(10.0));
+}
+
+#[test]
+fn disabling_3d_clears_a_generated_outline_but_keeps_a_users() {
+    let mut sess = s();
+    sess.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = sess.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut sess.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().shapes[0].format;
+        f.three_d = Some(Default::default());
+        f.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5));
+        f.generated_outline = true;
+    }
+    sess.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "the outline the writer generated for 3-D goes with the 3-D");
+    assert!(!f.generated_outline);
+
+    let mut s2 = s();
+    s2.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s2.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s2.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().shapes[0].format;
+        f.three_d = Some(Default::default());
+        f.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5));
+    }
+    s2.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &s2.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert!(f.text_outline.is_some(), "a user's own outline survives disabling 3-D");
+}
+
+#[test]
+fn width_only_edits_keep_generated_outline_provenance() {
+    let mut sess = s();
+    sess.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = sess.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    sess.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 6.0}}})).unwrap();
+    sess.execute("wordArt.set", json!({"id": id, "outlineWidth": 3.0})).unwrap();
+    sess.execute("wordArt.set", json!({"id": id, "outlineWidth": 3.0})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, Some((gridcraft_model::Color::Rgb(0x1F3864), 3.0)));
+    assert!(f.generated_outline, "repeated width-only edits keep the generated provenance");
+    sess.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "disabling 3-D removes the generated outline");
+
+    // An explicit removal is not undone by a width parameter.
+    let mut s2 = s();
+    s2.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id2 = s2.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    s2.execute("shape.set3D", json!({"id": id2, "threeD": {"format": {"extrusionHeight": 6.0}}})).unwrap();
+    s2.execute("wordArt.set", json!({"id": id2, "outline": false, "outlineWidth": 3.0})).unwrap();
+    let f = &s2.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "outline: false is not recreated by outlineWidth");
+}
+
+#[test]
+fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
+    let mut s = s();
+    s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    let scene_json = || {
+        json!({
+            "camera": {"preset": "legacyObliqueTopLeft", "fov": 45.0, "zoom": 1.5, "rotation": {"x": 10.0, "y": 20.0, "z": 30.0}},
+            "light": {"rig": "twoPt", "direction": "tl"},
+            "backdrop": "<a:anchor x=\"1\" y=\"2\" z=\"3\"/>"
+        })
+    };
+    // `legacyObliqueTopLeft` and `twoPt` are DrawingML values the pane does not offer: an
+    // imported shape with them must still validate when another 3-D property is edited, and
+    // the edit must carry fov, zoom and the backdrop through (#5184 review).
+    s.execute("shape.set3D", json!({"id": id, "threeD": {"scene": scene_json()}})).unwrap();
+    s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 12.0}, "scene": scene_json()}})).unwrap();
+    let d = s.doc().unwrap();
+    let shp = d.wb.active().unwrap().shapes.iter().find(|s| s.id == id).unwrap();
+    let td = shp.format.three_d.as_ref().expect("3-D saved");
+    assert_eq!(td.format.extrusion_height, Some(12.0));
+    let scene = td.scene.as_ref().expect("scene saved");
+    assert_eq!(scene.camera.preset, "legacyObliqueTopLeft");
+    assert_eq!(scene.camera.fov, Some(45.0));
+    assert_eq!(scene.camera.zoom, Some(1.5));
+    assert_eq!(scene.light.rig, "twoPt");
+    assert!(scene.backdrop.as_deref().is_some_and(|b| b.contains("anchor")), "backdrop: {:?}", scene.backdrop);
+    // A value outside the DrawingML schema is still rejected.
+    let e = s
+        .execute("shape.set3D", json!({"id": id, "threeD": {"scene": {"light": {"rig": "chorus", "direction": "t"}}}}))
+        .expect_err("chorus")
+        .to_string();
+    assert!(e.contains("chorus"), "{e}");
+}
+
 #[test]
 fn locked_cell_message_matches_what_an_edit_would_be_refused_with() {
     let s = protected(json!({}));
