@@ -15,6 +15,14 @@ use crate::MathError;
 /// The run size when the caller's size is not a number, as a new text box's.
 const DEFAULT_SIZE_PT: f32 = 11.0;
 
+/// Stands for a group brace inside a text argument while craft-math reads the source: its reader
+/// keeps the braces of `\text{a{b}c}` as characters, which Office would show. A noncharacter, so
+/// no text holds it.
+const GROUP_MARK: char = '\u{FDD0}';
+
+/// The commands whose argument craft-math reads as text.
+const TEXT_ARGUMENTS: &[&str] = &["text", "textrm", "mbox", "hbox", "textnormal", "textbf", "textit", "emph", "textsf", "operatorname", "tag"];
+
 /// `latex` as an `<m:oMath>` element (prefix `m` for the OMML namespace and `a` for DrawingML,
 /// declared by the caller), with runs at `size_pt` points in the `ink` colour (none: the
 /// paragraph's own). An explicit colour in the source wins over the ink, black included. Only
@@ -27,21 +35,92 @@ pub fn to_omml(latex: &str, size_pt: f32, ink: Option<[u8; 3]>) -> Result<String
     crate::check_caps_at_depth(latex, crate::MAX_DEPTH.min(max_groups))?;
     crate::guarded(|| {
         crate::parse(latex)?;
-        let mut nodes = parse_latex_checked(latex).map_err(|what| MathError::new(format!("{what} can't be saved as an Office equation."), None))?;
+        let marked = mark_text_groups(latex)?;
+        let mut nodes = parse_latex_checked(&marked).map_err(|what| MathError::new(format!("{what} can't be saved as an Office equation."), None))?;
         if !fits_drawingml_matrices(&nodes) {
             return Err(MathError::new(
                 format!("An Office Math matrix can have at most {MAX_MATRIX_COLS} columns and {MAX_MATRIX_ROWS} rows."),
                 None,
             ));
         }
-        if let Some([r, g, b]) = ink {
-            each_run_mut(&mut nodes, &mut |run| {
+        each_run_mut(&mut nodes, &mut |run| {
+            run.text.retain(|c| c != GROUP_MARK);
+            if let Some([r, g, b]) = ink {
                 run.color.get_or_insert(Rgb(r, g, b));
-            });
-        }
+            }
+        });
         let size_pt = if size_pt.is_finite() { size_pt } else { DEFAULT_SIZE_PT };
         Ok(write_omath_drawingml(&nodes, size_pt))
     })
+}
+
+/// `latex` with the group braces inside text arguments turned into [`GROUP_MARK`]. A `$` there
+/// starts math, which craft-math would keep as a character, so it is an error.
+fn mark_text_groups(latex: &str) -> Result<String, MathError> {
+    let mut out = String::with_capacity(latex.len());
+    let mut chars = latex.chars().peekable();
+    // A text command was just read, so a `{` next opens its argument.
+    let mut text_next = false;
+    // The groups open inside the text argument being read.
+    let mut inner: Option<usize> = None;
+    while let Some(c) = chars.next() {
+        match c {
+            // A comment ends with its line; its braces open nothing.
+            '%' => {
+                out.push(c);
+                while let Some(n) = chars.next_if(|n| !matches!(n, '\r' | '\n')) {
+                    out.push(n);
+                }
+                continue;
+            }
+            '\\' => {
+                out.push(c);
+                let mut word = String::new();
+                while let Some(n) = chars.next_if(char::is_ascii_alphabetic) {
+                    word.push(n);
+                }
+                // An escaped character (`\{`, `\$`, `\%`) is itself, not a group.
+                if word.is_empty() {
+                    out.extend(chars.next());
+                }
+                out.push_str(&word);
+                if matches!(word.as_str(), "operatorname" | "tag") && chars.next_if_eq(&'*').is_some() {
+                    out.push('*');
+                }
+                text_next = inner.is_none() && TEXT_ARGUMENTS.contains(&word.as_str());
+                continue;
+            }
+            '{' => match inner {
+                Some(n) => {
+                    inner = Some(n + 1);
+                    out.push(GROUP_MARK);
+                }
+                None => {
+                    inner = text_next.then_some(0);
+                    out.push(c);
+                }
+            },
+            '}' => match inner {
+                Some(n) if n > 0 => {
+                    inner = Some(n - 1);
+                    out.push(GROUP_MARK);
+                }
+                _ => {
+                    inner = None;
+                    out.push(c);
+                }
+            },
+            '$' if inner.is_some() => return Err(MathError::new("Math inside text can't be saved as an Office equation.", None)),
+            // White space between a command and its `{` doesn't end the wait.
+            ' ' | '\t' | '\r' | '\n' => {
+                out.push(c);
+                continue;
+            }
+            _ => out.push(c),
+        }
+        text_next = false;
+    }
+    Ok(out)
 }
 
 // Let the XLSX caller save the source as text when the shared writer would clip a matrix.
@@ -70,6 +149,16 @@ mod tests {
         let source = nested(32);
         assert!(crate::check(&source).is_ok());
         assert!(to_omml(&source, 11.0, None).is_err());
+    }
+
+    #[test]
+    fn groups_inside_text_show_no_braces_and_math_inside_text_falls_back() {
+        for (source, text) in [(r"\text{a{b{}}c}", ">abc</m:t>"), (r"\operatorname{d{e}}", ">de</m:t>"), (r"\text{\{f\}}", ">{f}</m:t>")] {
+            let o = om(source);
+            assert!(o.contains(text), "{source}: {o}");
+        }
+        let e = to_omml(r"\text{if $x>0$}", 11.0, None).unwrap_err();
+        assert!(e.message.contains("inside text"), "{e:?}");
     }
 
     #[test]
