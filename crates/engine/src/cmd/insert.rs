@@ -524,6 +524,25 @@ mod tests {
                 s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
             }
         }
+        let headers = [("A1", "Name"), ("B1", "Qty")];
+        for (cells, selected, covered, first) in [
+            // Values that a formula beside the column spills into it are data in it.
+            (&[("B1", "Qty"), ("B2", "10"), ("A3", "=SEQUENCE(3,2)")][..], "B:B", "B1:B5", "Qty"),
+            // Headers alone stay headers, with an empty row for the data.
+            (&headers, "A:B", "A1:B2", "Name"),
+            (&headers, "1:3", "A1:B2", "Name"),
+            // In a single row they are the data, as in a range of one row.
+            (&headers, "1:1", "A1:B2", "Column1"),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (cell, input) in cells {
+                s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+            }
+            s.execute("insert.table", json!({"range": selected})).unwrap();
+            let table = &s.doc().unwrap().wb.active().unwrap().tables[0];
+            assert_eq!((table.range.a1().as_str(), table.columns[0].name.as_str()), (covered, first), "{selected}");
+        }
     }
 
     #[test]
