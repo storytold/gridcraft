@@ -75,12 +75,12 @@ use quick_xml::{Reader, XmlVersion};
 use crate::IoError;
 use crate::package::{Rel, normalize};
 use crate::passthrough::used_pivot_caches;
+use crate::pivot_model::CT_CONNECTIONS;
 use crate::read::Ctx;
 use crate::sheet_write::{written, written_connection_id};
 use crate::write::{NS_MAIN, Out, Rels, XML_DECL};
 use crate::xml::{self, El, esc_attr};
 
-pub(crate) const CT_CONNECTIONS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml";
 const EXT_URI: &str = "{A8DD6010-3AD6-4AD6-81BC-61DC0A822334}";
 const NS_GC: &str = "https://gridcraft.app/ns/spreadsheetml/2026/webconnection";
 /// Longest `<webPr url>` Excel takes (MS-OI29500 2.1.837 b), in bytes, which is never fewer than

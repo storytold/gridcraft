@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use gridcraft_model::{Sparkline, SparklineKind};
 use serde_json::json;
 
@@ -366,6 +368,26 @@ fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
         let short = pdf_pages(&mut s).remove(0);
         assert!(short.contains(matrix) && short.contains("(##"), "the short cell prints rotated hashes: {short}");
         assert!(!short.contains("(12/07/2026) Tj"), "column width cannot make the rotated date fit: {short}");
+    }
+}
+
+#[test]
+fn rotated_wrapped_general_uses_row_height_and_region_in_pdf() {
+    for (angle, matrix) in [("up", "\n0 1 -1 0 "), ("down", "\n0 -1 1 0 ")] {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": 1234.5})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1", "angle": angle})).unwrap();
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 267})).unwrap();
+        let tall = pdf_pages(&mut s).remove(0);
+        assert!(tall.contains(matrix) && tall.contains("(1234,5) Tj"), "{angle}: the tall cell fits the full regional number: {tall}");
+
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 120})).unwrap();
+        s.execute("home.rowHeight", json!({"rows": "1:1", "height": 20})).unwrap();
+        let short = pdf_pages(&mut s).remove(0);
+        assert!(short.contains(matrix) && !short.contains("(1234,5) Tj"), "{angle}: a wider column cannot compensate for a short row: {short}");
     }
 }
 
@@ -1270,13 +1292,138 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, 1..=usize::MAX).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
     let kept = image_bytes(&capped);
     assert!((1..=budget).contains(&kept), "{kept} bytes of images kept with a {budget}-byte budget");
     assert!(contains(&capped, "%%EOF"));
+}
+
+#[test]
+fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
+    let mut s = s();
+    for (cell, input) in [("A1", "Print text alpha"), ("A12", "Print text omega")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("pageLayout.pageSetup", json!({"paper": "A4", "orientation": "landscape", "printArea": "A1:J13"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "H10", "color": "#DDEEAA"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "F6", "width": 75, "height": 50, "fill": "#EE3366"})).unwrap();
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(22, 15, image::Rgba([0, 85, 211, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let id = wb.next_object_id();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(2, 2), width: 85.0, height: 45.0, ..Default::default() },
+        data: std::sync::Arc::new(png.clone()),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    sh.set_picture(CellRef::new(8, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    for draft in [false, true, false] {
+        s.execute("pageLayout.pageSetup", json!({"draft": draft})).unwrap();
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        assert_eq!(pages, 1);
+        for unchanged in ["/MediaBox [0 0 841.89 595.28]", "(Print text alpha) Tj", "(Print text omega) Tj", "0.867 0.933 0.667 rg"] {
+            assert!(contains(&pdf, unchanged), "{unchanged}");
+        }
+        // The floating and the cell picture have a Draft check each; this count fails without either.
+        assert_eq!(String::from_utf8_lossy(&pdf).matches(" Do Q").count(), if draft { 0 } else { 2 }, "pictures drawn with draft {draft}");
+        // Not a check that the picture is omitted (the count is): an omitted cell picture must not
+        // fall through to the text branch, which would print its fallback value.
+        assert!(!contains(&pdf, "(#VALUE!) Tj"), "the cell picture printed its fallback value with draft {draft}");
+        assert_eq!(contains(&pdf, "0.933 0.2 0.4 rg"), !draft);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!((sh.images.len(), sh.shapes.len(), sh.cell_pictures.len()), (1, 1, 1));
+    }
+}
+
+#[test]
+fn draft_print_omits_gridlines_and_keeps_the_gridlines_option() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Grid text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "Merged text"})).unwrap();
+    // A merged block outlines itself with the gridlines; its cells' own borders are not gridlines.
+    s.execute("home.mergeCells", json!({"range": "B3:C4"})).unwrap();
+    s.execute("home.borders", json!({"range": "A6:B6", "preset": "outside", "style": "thick"})).unwrap();
+    let mut print = |gridlines: bool, draft: bool| {
+        s.execute("pageLayout.pageSetup", json!({"gridlines": gridlines, "draft": draft})).unwrap();
+        let out = s.execute("file.print", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().print.gridlines, gridlines, "printing keeps the option");
+        crate::io::base64_decode(out["base64"].as_str().unwrap()).unwrap()
+    };
+    let strokes = |pdf: &[u8]| String::from_utf8_lossy(pdf).lines().filter(|l| l.ends_with(" S")).map(str::to_string).collect::<Vec<_>>();
+    let plain = print(false, false);
+    let normal = print(true, false);
+    let draft = print(true, true);
+    for pdf in [&plain, &normal, &draft] {
+        assert!(contains(pdf, "(Grid text) Tj") && contains(pdf, "(Merged text) Tj"));
+    }
+    assert!(!strokes(&plain).is_empty(), "the cell borders print");
+    assert!(strokes(&normal).len() > strokes(&plain).len(), "a normal print draws the gridlines");
+    assert_eq!(strokes(&draft), strokes(&plain), "Draft draws the borders and no gridlines");
+    assert!(draft == print(false, true), "in Draft the gridlines option changes nothing on the page");
+    assert!(print(true, false) == normal, "clearing Draft prints the gridlines again");
+}
+
+#[test]
+fn draft_print_only_grows_the_automatic_range_for_printed_drawings() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Keep this on page one"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let preview = |s: &mut Session| s.execute("file.printPreview", json!({})).unwrap()["pages"].as_u64().unwrap();
+
+    let ordinary = preview(&mut s);
+    assert!(ordinary > 1, "the outlying shape expands the ordinary print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    assert_eq!(preview(&mut s), 1);
+    let (draft, pages) = pdf_of(&mut s, json!({}));
+    assert_eq!(pages, 1);
+    assert!(contains(&draft, "(Keep this on page one) Tj"));
+    assert!(!contains(&draft, "0.933 0.2 0.4 rg"));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 1);
+
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B145"})).unwrap();
+    let explicit = preview(&mut s);
+    assert!(explicit > 1, "Draft honors the explicit print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, explicit);
+    s.execute("pageLayout.pageSetup", json!({"draft": false, "printArea": ""})).unwrap();
+    assert_eq!(preview(&mut s), ordinary);
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+}
+
+#[test]
+fn workbook_draft_print_skips_object_only_sheets_and_keeps_one_blank_fallback() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(sheet.used_range().is_none(), "the shape is the only content");
+    let name = sheet.name.clone();
+    let book = json!({"sheets": "all"});
+    let ordinary = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(ordinary["pageList"][0]["sheet"], name.as_str());
+    assert_ne!(ordinary["pageList"][0]["range"], "A1");
+
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    let fallback = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(fallback["pages"], 1);
+    assert_eq!(fallback["pageList"][0]["sheet"], name.as_str());
+    assert_eq!(fallback["pageList"][0]["range"], "A1");
+
+    s.execute("home.insertSheet", json!({"name": "Text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Visible sheet text"})).unwrap();
+    let preview = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(preview["pages"], 1);
+    assert_eq!(preview["pageList"][0]["sheet"], "Text");
+    let (pdf, pages) = pdf_of(&mut s, book);
+    assert_eq!(pages, 1);
+    assert!(contains(&pdf, "(Visible sheet text) Tj"));
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().shapes.len(), 1);
 }
 
 #[test]
@@ -1680,6 +1827,186 @@ fn checkbox_cells_print_as_boxes_not_true_false() {
     assert!(contains(&pdf, "0.431 0.431 0.431 RG"), "the unchecked box is not outlined");
 }
 
+/// #3016's workbook: Sheet1 holds A1:A50 with a page break every 10 rows (5 pages), sheet Two
+/// A1:A30 (3 pages), both with the footer "Page &P of &N". Each cell names its sheet, page and
+/// row (`S1P2R11`).
+fn paged_book() -> Session {
+    let mut s = s();
+    let labels =
+        |sheet: u32, rows: u32| -> Vec<Vec<Json>> { (1..=rows).map(|r| vec![json!(format!("S{sheet}P{}R{r}", (r - 1) / 10 + 1))]).collect() };
+    s.execute("range.setValues", json!({"range": "A1", "values": labels(1, 50)})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"rowBreaks": [11, 21, 31, 41], "footer": "&CPage &P of &N"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": labels(2, 30)})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"rowBreaks": [11, 21], "footer": "&CPage &P of &N"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s
+}
+
+/// Each page of a PDF as (the sheet and page its cells name, its footer): `("S1P2", "Page 2 of
+/// 5")`. Pages are the content streams in order (one per page; the workbook has no pictures).
+fn printed_pages(pdf: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(pdf);
+    let chunks: Vec<&str> = text.split("endstream").collect();
+    let streams = chunks.get(..chunks.len().saturating_sub(1)).unwrap_or_default();
+    streams
+        .iter()
+        .map(|page| {
+            let shown: Vec<&str> = page.lines().filter_map(|l| l.strip_prefix('(')?.strip_suffix(") Tj")).collect();
+            let cells: BTreeSet<&str> = shown.iter().filter(|t| t.starts_with('S')).filter_map(|t| t.split_once('R').map(|(sp, _)| sp)).collect();
+            assert_eq!(cells.len(), 1, "a page shows the cells of one printed page: {shown:?}");
+            let footer = shown.iter().find(|t| t.starts_with("Page ")).copied().unwrap_or_default();
+            (cells.into_iter().next().unwrap_or_default().to_string(), footer.to_string())
+        })
+        .collect()
+}
+
+fn pages_of(s: &mut Session, cmd: &str, p: Json) -> Vec<(String, String)> {
+    let r = s.execute(cmd, p.clone()).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"));
+    let pdf = crate::io::base64_decode(r["base64"].as_str().unwrap()).unwrap();
+    let pages = printed_pages(&pdf);
+    assert_eq!(r["pages"].as_u64(), Some(pages.len() as u64), "{cmd} {p}: `pages` counts the printed pages");
+    pages
+}
+
+#[test]
+fn a_page_range_prints_its_pages_under_the_whole_jobs_numbers() {
+    // #3016: the cases measured in Excel (ExportAsFixedFormat with From and To).
+    let mut s = paged_book();
+    let page = |sp: &str, n: u32, of: u32| (sp.to_string(), format!("Page {n} of {of}"));
+    let sheet1 = |pages: &[u32]| pages.iter().map(|n| page(&format!("S1P{n}"), *n, 5)).collect::<Vec<_>>();
+    for (params, want) in [
+        (json!({}), sheet1(&[1, 2, 3, 4, 5])),
+        (json!({"from": 2, "to": 3}), sheet1(&[2, 3])),
+        (json!({"from": 5, "to": 5}), sheet1(&[5])),
+        // `to` past the last page stops at the last page.
+        (json!({"from": 4, "to": 99}), sheet1(&[4, 5])),
+        // `from` greater than `to` prints the pages between them.
+        (json!({"from": 3, "to": 2}), sheet1(&[2, 3])),
+        // Only `from`: to the last page; only `to`: from the first.
+        (json!({"from": 4}), sheet1(&[4, 5])),
+        (json!({"to": 2}), sheet1(&[1, 2])),
+        // Whole numbers as text or as 3.0, and `null` or empty text for no bound.
+        (json!({"from": "2", "to": 3.0}), sheet1(&[2, 3])),
+        (json!({"from": null, "to": ""}), sheet1(&[1, 2, 3, 4, 5])),
+        // The whole workbook counts its pages in sheet order: Two's first page is page 6 of 8.
+        (json!({"sheets": "all", "from": 5, "to": 6}), vec![page("S1P5", 5, 8), page("S2P1", 6, 8)]),
+        (json!({"sheets": "all", "from": 6, "to": 8}), vec![page("S2P1", 6, 8), page("S2P2", 7, 8), page("S2P3", 8, 8)]),
+    ] {
+        assert_eq!(pages_of(&mut s, "file.exportPdf", params.clone()), want, "file.exportPdf {params}");
+        // The printer gets the same pages.
+        assert_eq!(pages_of(&mut s, "file.print", params.clone()), want, "file.print {params}");
+    }
+    // A range that starts after the last page prints nothing: an error, not an empty PDF.
+    for cmd in ["file.exportPdf", "file.print", "file.printPreview"] {
+        for params in [json!({"from": 6, "to": 7}), json!({"from": 6}), json!({"from": 9, "to": 9, "sheets": "all"})] {
+            let e = s.execute(cmd, params.clone()).unwrap_err().to_string();
+            assert!(e.contains("nothing to print"), "{cmd} {params}: {e}");
+        }
+    }
+    // A written file holds the same pages.
+    let dir = std::env::temp_dir().join(format!("gridcraft-print-range-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.pdf");
+    let r = s.execute("file.exportPdf", json!({"path": path.to_str().unwrap(), "from": 2, "to": 3})).unwrap();
+    assert_eq!(r["pages"], 2);
+    assert_eq!(printed_pages(&std::fs::read(&path).unwrap()), sheet1(&[2, 3]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn print_preview_lists_the_pages_of_a_range_under_their_numbers() {
+    let mut s = paged_book();
+    let pv = s.execute("file.printPreview", json!({"from": 2, "to": 3})).unwrap();
+    assert_eq!((pv["pages"].as_u64(), pv["total"].as_u64()), (Some(2), Some(5)));
+    let listed: Vec<(u64, &str)> =
+        pv["pageList"].as_array().unwrap().iter().map(|p| (p["page"].as_u64().unwrap(), p["rows"].as_str().unwrap())).collect();
+    assert_eq!(listed, [(2, "11:20"), (3, "21:30")]);
+    let pv = s.execute("file.printPreview", json!({"sheets": "all", "from": 5, "to": 6})).unwrap();
+    let listed: Vec<(u64, &str)> =
+        pv["pageList"].as_array().unwrap().iter().map(|p| (p["page"].as_u64().unwrap(), p["sheet"].as_str().unwrap())).collect();
+    assert_eq!(listed, [(5, "Sheet1"), (6, "Two")]);
+    assert_eq!(pv["total"], 8);
+    // `page` picks a page by its number in the job; one outside the range is an error.
+    assert_eq!(s.execute("file.printPreview", json!({"page": 3, "from": 2, "to": 3})).unwrap()["page"]["rows"], "21:30");
+    assert!(s.execute("file.printPreview", json!({"page": 1, "from": 2, "to": 3})).is_err());
+    assert!(s.execute("file.printPreview", json!({"page": 6})).is_err());
+    // Without a range nothing changes: every page, `pages` and `total` alike.
+    let pv = s.execute("file.printPreview", json!({})).unwrap();
+    assert_eq!((pv["pages"].as_u64(), pv["total"].as_u64(), pv["pageList"].as_array().map(Vec::len)), (Some(5), Some(5), Some(5)));
+}
+
+#[test]
+fn a_page_range_counts_the_pages_in_the_sheets_page_order() {
+    let mut s = s();
+    let rows: Vec<Vec<Json>> = (0..60).map(|r| (0..15).map(|c| json!(r * 100 + c)).collect()).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"pageOrder": "overThenDown"})).unwrap();
+    let pv = s.execute("file.printPreview", json!({"from": 2, "to": 3})).unwrap();
+    let listed: Vec<(u64, &str)> =
+        pv["pageList"].as_array().unwrap().iter().map(|p| (p["page"].as_u64().unwrap(), p["range"].as_str().unwrap())).collect();
+    // Over, then down: page 2 is the top right of the four, page 3 the bottom left.
+    assert_eq!(listed, [(2, "K1:O45"), (3, "A46:J60")]);
+    assert_eq!(pv["total"], 4);
+}
+
+#[test]
+fn page_range_params_that_are_not_page_numbers_are_clear_errors() {
+    let mut s = paged_book();
+    for cmd in ["file.exportPdf", "file.print", "file.printPreview"] {
+        for bad_value in [json!(0), json!(-1), json!(2.5), json!("x"), json!("-2"), json!("1.5"), json!(true), json!([2]), json!({"page": 2})] {
+            for key in ["from", "to"] {
+                let params = json!({ key: bad_value.clone() });
+                let e = s.execute(cmd, params.clone()).unwrap_err();
+                assert!(matches!(e, crate::EngineError::BadParams { .. }), "{cmd} {params}: {e:?}");
+                assert!(e.to_string().contains(&format!("`{key}` must be a page number from 1")), "{cmd} {params}: {e}");
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_page_ranges_never_panic() {
+    // `every_command_survives_empty_params` for the page range: any value, alone or paired, on
+    // every print command gives a result or a clear error, never a caught panic.
+    let mut s = paged_book();
+    let values = [
+        json!(null),
+        json!(0),
+        json!(1),
+        json!(-1),
+        json!(2.5),
+        json!(1e300),
+        json!(-1e300),
+        json!(u64::MAX),
+        json!(i64::MIN),
+        json!(MAX_PAGES + 1),
+        json!(""),
+        json!(" 3 "),
+        json!("x"),
+        json!("99999999999999999999999999"),
+        json!(true),
+        json!([]),
+        json!({}),
+    ];
+    for cmd in ["file.exportPdf", "file.print", "file.printPreview"] {
+        for from in &values {
+            for to in [json!(null), json!(2), json!(u64::MAX), json!("x")] {
+                for params in [json!({"from": from, "to": to}), json!({"to": from}), json!({"from": from, "to": to, "sheets": "all", "page": 7})] {
+                    let r = s.execute(cmd, params.clone());
+                    assert!(!matches!(r, Err(crate::EngineError::Internal(..))), "{cmd} {params}: {r:?}");
+                }
+            }
+        }
+    }
+    // Huge numbers are pages after the last one, not an overflow.
+    let e = s.execute("file.exportPdf", json!({"from": u64::MAX})).unwrap_err().to_string();
+    assert!(e.contains("nothing to print"), "{e}");
+    assert_eq!(pages_of(&mut s, "file.exportPdf", json!({"from": 5, "to": u64::MAX})).len(), 1);
+    assert_eq!(pages_of(&mut s, "file.exportPdf", json!({"from": 5, "to": 1e300})).len(), 1);
+}
+
 #[test]
 fn an_equation_without_a_layout_prints_its_source_one_line_per_line() {
     use super::objects::{MAX_FALLBACK_LINES, fallback_lines};
@@ -1959,6 +2286,15 @@ fn a_range_prints_instead_of_the_print_area_and_each_area_gets_its_own_pages() {
     assert_eq!(preview_ranges(&mut s, json!({"range": "A1:B2"})), ["A1:B2"]);
     // Several areas, like a multi-area selection: one run of pages each, in the order given.
     assert_eq!(preview_ranges(&mut s, json!({"range": "D4:E5,A1:B2"})), ["D4:E5", "A1:B2"]);
+    let second_area = json!({"range": "D4:E5,A1:B2", "from": 2, "to": 2});
+    let preview = s.execute("file.printPreview", second_area.clone()).unwrap();
+    assert_eq!(preview["pageList"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["pageList"][0]["range"], "A1:B2");
+    assert_eq!(preview["pageList"][0]["page"], 2);
+    let (pdf, count) = pdf_of(&mut s, second_area);
+    assert_eq!(count, 1);
+    assert!(contains(&pdf, "/Count 1 >>"));
+    assert!(contains(&pdf, "(x) Tj"));
     assert_eq!(preview_ranges(&mut s, json!({"range": "Sheet1!A1:B2, D4:E5"})), ["A1:B2", "D4:E5"]);
     let (_, pages) = pdf_of(&mut s, json!({"range": "A1:B2,D4:E5"}));
     assert_eq!(pages, 2);

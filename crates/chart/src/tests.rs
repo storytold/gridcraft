@@ -1689,7 +1689,7 @@ fn union_series_references() {
     assert_eq!(d.series[0].values, vec![Some(1.0), Some(2.0), Some(4.0)]);
     assert_eq!(d.series[0].name, "Sum of X");
     assert_eq!(d.categories, vec!["a", "b", "d"]);
-    wb.names = vec![
+    *wb.names_mut() = vec![
         gridcraft_model::DefinedName {
             name: "Amounts".into(),
             scope: None,
@@ -1723,7 +1723,7 @@ fn named_category_blocks_keep_their_levels_and_scope() {
         data.set_value(CellRef::new(r as u32, 2), Value::Number(*value));
     }
     wb.sheets.push(Arc::new(data));
-    wb.names = vec![
+    *wb.names_mut() = vec![
         gridcraft_model::DefinedName { name: "Groups".into(), scope: Some(1), formula: "$A$1:$B$2".into(), comment: String::new(), hidden: false },
         gridcraft_model::DefinedName { name: "Amounts".into(), scope: Some(1), formula: "$C$1:$C$2".into(), comment: String::new(), hidden: false },
     ];
@@ -2171,7 +2171,13 @@ fn box_whisker_draws_each_series_quartile_method() {
 fn parenthesized_name_titles_follow_cells_while_literal_titles_stay_literal() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::from("Before"));
-    wb.names.push(gridcraft_model::DefinedName { name: "Title".into(), scope: None, formula: "$A$1".into(), comment: String::new(), hidden: false });
+    wb.names_mut().push(gridcraft_model::DefinedName {
+        name: "Title".into(),
+        scope: None,
+        formula: "$A$1".into(),
+        comment: String::new(),
+        hidden: false,
+    });
     let mut c = chart(ChartKind::ColumnClustered);
     c.series = vec![Series { values: "{1}".into(), ..Series::default() }];
     for (title, expected) in [
@@ -2205,7 +2211,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
         s.set_value(CellRef::new(1, 0), Value::Number(4.0));
         s.set_value(CellRef::new(2, 0), Value::Number(9.0));
     }
-    wb.names.push(gridcraft_model::DefinedName {
+    wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Title".into(),
         scope: Some(0),
         formula: "'Bob''s'!$A$1".into(),
@@ -2243,7 +2249,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_a_bang_resolves() {
         s.set_value(CellRef::new(1, 0), Value::Number(4.0));
         s.set_value(CellRef::new(2, 0), Value::Number(9.0));
     }
-    wb.names.push(gridcraft_model::DefinedName {
+    wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Title".into(),
         scope: Some(0),
         formula: "'a!b'!$A$1".into(),
@@ -2331,13 +2337,13 @@ fn volatile_defined_names_are_followed() {
     };
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().name = "Bob's".into();
-    wb.names.push(name("FreshClock", None, "NOW()"));
-    wb.names.push(name("Later", None, "FreshClock+1"));
-    wb.names.push(name("Dice", Some(0), "RANDBETWEEN(1,6)"));
-    wb.names.push(name("Rates", None, "'Bob''s'!$A$1:$A$3"));
-    wb.names.push(name("Loop", None, "Loop+1"));
-    wb.names.push(name("Spin", None, "Spin+NOW()"));
-    wb.names.push(name("Roll", None, "LAMBDA(n,n*RAND())"));
+    wb.names_mut().push(name("FreshClock", None, "NOW()"));
+    wb.names_mut().push(name("Later", None, "FreshClock+1"));
+    wb.names_mut().push(name("Dice", Some(0), "RANDBETWEEN(1,6)"));
+    wb.names_mut().push(name("Rates", None, "'Bob''s'!$A$1:$A$3"));
+    wb.names_mut().push(name("Loop", None, "Loop+1"));
+    wb.names_mut().push(name("Spin", None, "Spin+NOW()"));
+    wb.names_mut().push(name("Roll", None, "LAMBDA(n,n*RAND())"));
     // A workbook-scoped name, a name used inside another, and a sheet-scoped one, bare or qualified.
     assert!(has_volatile_series(&wb, 0, &with("=FreshClock")));
     assert!(has_volatile_series(&wb, 0, &with("=SUM(Later, 1)")));
@@ -2355,7 +2361,7 @@ fn volatile_defined_names_are_followed() {
     assert!(!has_volatile_series(&wb, 0, &many));
     // Names nested deeper than the limit are not known to be stable.
     for i in 0..10 {
-        wb.names.push(name(&format!("Deep{i}"), None, &format!("Deep{}", i + 1)));
+        wb.names_mut().push(name(&format!("Deep{i}"), None, &format!("Deep{}", i + 1)));
     }
     assert!(has_volatile_series(&wb, 0, &with("=Deep0")));
     // A name that refers to cells, a name inside a string and a name of another scope are stable.
@@ -2365,14 +2371,90 @@ fn volatile_defined_names_are_followed() {
     wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
     assert!(!has_volatile_series(&wb, 1, &with("=Dice")));
     assert!(has_volatile_series(&wb, 1, &with("=FreshClock")));
-    wb.names.push(name("FreshClock", Some(1), "42"));
+    wb.names_mut().push(name("FreshClock", Some(1), "42"));
     assert!(!has_volatile_series(&wb, 1, &with("=FreshClock")));
     assert!(has_volatile_series(&wb, 1, &with("=[0]!FreshClock")));
-    wb.names.push(name("Tick", None, "42"));
-    wb.names.push(name("Tick?", None, "NOW()"));
-    wb.names.push(name("Tick?", Some(1), "42"));
+    wb.names_mut().push(name("Tick", None, "42"));
+    wb.names_mut().push(name("Tick?", None, "NOW()"));
+    wb.names_mut().push(name("Tick?", Some(1), "42"));
     assert!(!has_volatile_series(&wb, 1, &with("=Tick?")));
     assert!(has_volatile_series(&wb, 1, &with("=[0]!Tick?")));
+}
+
+/// A defined name reached through `INDIRECT("Name")` or written with a `?` is followed too: a
+/// formula that calls a volatile name that way must not be taken for stable.
+#[test]
+fn volatile_names_are_followed_through_literal_indirect_and_question_marks() {
+    let name = |name: &str, formula: &str| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: None,
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    let mut wb = Workbook::new();
+    wb.names.push(name("Clock", "OFFSET($B$11,0,0,1,RANDBETWEEN(1,12))"));
+    wb.names.push(name("Today?", "TODAY()"));
+    wb.names.push(name("Rates", "Sheet1!$A$1:$A$3"));
+    let volatile = |f: &str| formula_is_volatile(&wb, 0, f);
+    assert!(volatile("=INDIRECT(\"Clock\")"));
+    assert!(volatile("=B2:M2*(indirect( \"Sheet1!Clock\" )>0)"));
+    assert!(volatile("=SUM(INDIRECT(\"Rates\"), INDIRECT(\"Clock\"))"));
+    assert!(volatile("=B2:M2*(Today?>0)"));
+    assert!(volatile("=INDIRECT(\"Today?\")"));
+    assert!(volatile("=_xlfn.INDIRECT(\"Clock\")"));
+    assert!(volatile("=INDIRECT(\"Clo\" & \"ck\")"));
+    assert!(volatile("=INDIRECT(A1)"));
+    assert!(volatile("=SUM(INDIRECT(\"Rates\"), _xlfn.INDIRECT(A1))"));
+    // A stable name, no name, and text that is not an INDIRECT call remain cacheable.
+    assert!(!volatile("=INDIRECT(\"Rates\")"));
+    assert!(!volatile("=_xlfn.INDIRECT(\"Rates\", TRUE)"));
+    assert!(!volatile("=INDIRECT(\"B2:M2\")"));
+    assert!(!volatile("=IF(A1=\"Clock\",B2:M2,B3:M3)"));
+    assert!(!volatile("=MYINDIRECT(\"Clock\")"));
+    assert!(!volatile("=\"INDIRECT(A1)\""));
+}
+
+/// A computed `INDIRECT` target reaches volatility only through a defined name, so it is stable
+/// while no name of the workbook is volatile, and an unclosed quote is text, not an INDIRECT call.
+#[test]
+fn computed_indirect_is_volatile_only_when_a_name_is() {
+    let name = |name: &str, formula: &str| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: None,
+        formula: formula.into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    let mut wb = Workbook::new();
+    wb.names.push(name("Picked", "INDIRECT(Sheet1!$Z$1)"));
+    wb.names.push(name("Rates", "Sheet1!$A$1:$A$3"));
+    let volatile = |wb: &Workbook, f: &str| formula_is_volatile(wb, 0, f);
+    assert!(!volatile(&wb, "=Picked"));
+    assert!(!volatile(&wb, "=INDIRECT(A1)"));
+    assert!(!volatile(&wb, "=INDIRECT(\"Clo\" & \"ck\")"));
+    assert!(!volatile(&wb, "=INDIRECT(\"Rates\")"));
+    let mut clocked = wb.clone();
+    clocked.names.push(name("Clock", "NOW()"));
+    assert!(volatile(&clocked, "=Picked"));
+    assert!(volatile(&clocked, "=INDIRECT(A1)"));
+    assert!(!volatile(&clocked, "=Rates"));
+    // A name that cannot be followed to its end is not shown stable either.
+    for i in 0..10 {
+        wb.names.push(name(&format!("Deep{i}"), &format!("Deep{}", i + 1)));
+    }
+    assert!(volatile(&wb, "=INDIRECT(A1)"));
+}
+
+/// A literal series name read from a file is bare text: its apostrophe is no unclosed quote.
+#[test]
+fn a_series_name_with_an_apostrophe_is_not_volatile() {
+    let wb = Workbook::new();
+    let mut c = chart(ChartKind::Line);
+    c.series.push(Series { name: Some("Bob's sales".into()), values: "Sheet1!$B$2:$B$9".into(), ..Series::default() });
+    assert!(!has_volatile_series(&wb, 0, &c));
+    assert!(!formula_is_volatile(&wb, 0, "Bob's sales"));
+    assert!(formula_is_volatile(&wb, 0, "Bob's sales & NOW()"));
 }
 
 /// Explicit Excel chart styles should affect default series colours,

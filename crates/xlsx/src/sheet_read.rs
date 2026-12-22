@@ -17,7 +17,7 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, unwrap_google_sheets};
+use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
@@ -51,6 +51,8 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
+    /// Skip the fallback scan for sheets with no candidate formula left after unwrapping.
+    may_keep_google_sheets_fallbacks: bool,
     /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
     /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
@@ -282,6 +284,11 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    if st.may_keep_google_sheets_fallbacks
+        && let Some(known) = cx.known_function
+    {
+        cx.google_sheets_fallbacks.record_sheet(&sheet, known);
+    }
     Ok((sheet, read_controls))
 }
 
@@ -371,12 +378,15 @@ fn apply_craft_sheet_part(
                         format_cells: !e.flag("formatCells", true),
                         format_columns: !e.flag("formatColumns", true),
                         format_rows: !e.flag("formatRows", true),
+                        insert_hyperlinks: !e.flag("insertHyperlinks", true),
                         insert_columns: !e.flag("insertColumns", true),
                         insert_rows: !e.flag("insertRows", true),
                         delete_columns: !e.flag("deleteColumns", true),
                         delete_rows: !e.flag("deleteRows", true),
                         sort: !e.flag("sort", true),
                         autofilter: !e.flag("autoFilter", true),
+                        edit_objects: !e.flag("objects", false),
+                        edit_scenarios: !e.flag("scenarios", false),
                     });
                 }
             }
@@ -615,6 +625,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
     }
     if let Some(ps) = &print.setup {
+        sheet.print.draft = ps.draft.unwrap_or(false);
         if ps.orientation.as_deref() == Some("landscape") {
             sheet.print.orientation = Orientation::Landscape;
         }
@@ -1037,10 +1048,13 @@ fn read_craft_formula_text(
 ) -> Option<Formula> {
     let mut model = from_file(f.text.trim());
     if let Some(known) = cx.known_function
-        && let Some(u) = unwrap_google_sheets(&model, known)
+        && mentions_dummy_function(&model)
     {
-        model = u;
-        *unwrapped = true;
+        if let Some(u) = unwrap_google_sheets(&model, known) {
+            model = u;
+            *unwrapped = true;
+        }
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
     }
     let text = model.as_str();
     match f.kind {
@@ -1111,14 +1125,19 @@ fn read_craft_formula_text(
     }
 }
 
-/// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial.
+/// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial. A time-zone offset (`Z`,
+/// `+05:30`, `-00:00`, `-0800`) is dropped and the wall time kept; a malformed one is `None`.
 pub fn parse_iso_datetime(s: &str, sys: DateSystem) -> Option<f64> {
     parse_iso_datetime_with(s, |y, m, d| serial_from_ymd(sys, y, m, d))
 }
 
 /// [`parse_iso_datetime`] with `ymd` turning the date part (year, month 1–12, day 1–31) into a serial.
 pub(crate) fn parse_iso_datetime_with(s: &str, ymd: impl Fn(i64, i64, i64) -> Option<f64>) -> Option<f64> {
-    let s = s.trim_end_matches('Z');
+    // One trailing `Z` at most (`ZZ` is malformed); it is itself the offset.
+    let (s, zulu) = match s.strip_suffix('Z') {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
     let (date, time) = match s.split_once('T') {
         Some((d, t)) => (d, Some(t)),
         None if s.contains(':') => ("", Some(s)),
@@ -1130,24 +1149,50 @@ pub(crate) fn parse_iso_datetime_with(s: &str, ymd: impl Fn(i64, i64, i64) -> Op
         let y: i64 = it.next()?.parse().ok()?;
         let m: i64 = it.next()?.parse().ok()?;
         let d: i64 = it.next()?.parse().ok()?;
-        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        // Nothing after the day: `2025-01-02-05` is no date.
+        if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
             return None;
         }
         serial = ymd(y, m, d)?;
     }
     if let Some(t) = time {
-        // Drop a time-zone offset.
-        let t = t.split(['+']).next().unwrap_or(t);
+        let t = if zulu { t } else { strip_utc_offset(t)? };
+        // One offset at most: a numeric offset next to `Z`, or a repeated one, is refused.
+        if t.contains(['+', '-']) {
+            return None;
+        }
         let mut it = t.split(':');
         let h: f64 = it.next()?.parse().ok()?;
         let mi: f64 = it.next().unwrap_or("0").parse().ok()?;
         let se: f64 = it.next().unwrap_or("0").parse().ok()?;
-        if !(0.0..24.0).contains(&h) || !(0.0..60.0).contains(&mi) || !(0.0..61.0).contains(&se) {
+        // Nothing after the seconds: `10:34:56:Z` is no time.
+        if it.next().is_some() || !(0.0..24.0).contains(&h) || !(0.0..60.0).contains(&mi) || !(0.0..61.0).contains(&se) {
             return None;
         }
         serial += time_fraction(h, mi, se);
     }
     Some(serial)
+}
+
+/// The time without a trailing `+hh:mm`, `-hh:mm`, `+hhmm` or `+hh` offset; `None` when the
+/// offset is malformed.
+fn strip_utc_offset(t: &str) -> Option<&str> {
+    let Some(at) = t.rfind(['+', '-']) else { return Some(t) };
+    let off = &t[at + 1..];
+    // ASCII only: `split_at(2)` below must not land inside a multi-byte character (`-€0`).
+    if !off.is_ascii() {
+        return None;
+    }
+    let (h, m) = match off.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if off.len() == 4 => off.split_at(2),
+        None => (off, "00"),
+    };
+    let two_digits = |p: &str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit());
+    if !two_digits(h) || !two_digits(m) || h > "23" || m > "59" {
+        return None;
+    }
+    Some(&t[..at])
 }
 
 /// What one dependent of a shared formula costs: its printed text plus its expression tree.
@@ -1328,6 +1373,48 @@ mod tests {
         assert_eq!(parse_iso_datetime("2024-13-01", DateSystem::D1900), None);
     }
 
+    /// #4455: negative offsets read like positive ones (wall time kept); bad offsets are refused.
+    #[test]
+    fn iso_dates_drop_any_utc_offset() {
+        let want = Some(45659.0 + time_fraction(10.0, 34.0, 56.0));
+        for s in [
+            "2025-01-02T10:34:56Z",
+            "2025-01-02T10:34:56+00:00",
+            "2025-01-02T10:34:56-00:00",
+            "2025-01-02T10:34:56-08:00",
+            "2025-01-02T10:34:56+0530",
+            "2025-01-02T10:34:56-03",
+        ] {
+            assert_eq!(parse_iso_datetime(s, DateSystem::D1900), want, "{s}");
+        }
+        assert_eq!(parse_iso_datetime("06:00:00-05:00", DateSystem::D1900), Some(0.25));
+        for s in ["2025-01-02T10:34:56-8", "2025-01-02T10:34:56+24:00", "2025-01-02T10:34:56-0a:00", "2025-01-02T10:34:56-€0", "10:34-é1"] {
+            assert_eq!(parse_iso_datetime(s, DateSystem::D1900), None, "{s}");
+        }
+    }
+
+    /// One offset at most: a numeric offset next to `Z`, a repeated `Z` or a repeated offset is refused.
+    #[test]
+    fn iso_dates_refuse_stacked_offsets() {
+        for s in [
+            "2025-01-02T10:34:56+05:00Z",
+            "2025-01-02T10:34:56-08:00Z",
+            "2025-01-02T10:34:56+0530Z",
+            "06:00:00-05:00Z",
+            "2025-01-02T10:34:56ZZ",
+            "2025-01-02T10:34:56+05:00+05:00",
+            "2025-01-02T10:34:56Z-05:00",
+            // Nothing is left over after the day or the seconds.
+            "2025-01-02-05Z",
+            "2025-01-02-05",
+            "10:34:56:ZZ",
+            "10:34:56:-05:00",
+            "2025-01-02T10:34:56:00",
+        ] {
+            assert_eq!(parse_iso_datetime(s, DateSystem::D1900), None, "{s}");
+        }
+    }
+
     fn ctx(pkg: crate::package::Package<'_>) -> Ctx<'_> {
         Ctx {
             pkg,
@@ -1349,6 +1436,7 @@ mod tests {
             sheet_exts: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
+            google_sheets_fallbacks: Default::default(),
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,
