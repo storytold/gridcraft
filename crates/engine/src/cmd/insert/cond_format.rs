@@ -310,8 +310,14 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn clear_cf(s: &mut Session, p: &Json) -> Result<Json> {
-    let sheet = target_sheet(s, p)?;
-    let whole = bool_param(p, "sheet").unwrap_or(false);
+    // Here a Boolean `sheet` says how much to clear; it doesn't name a sheet.
+    let mut named = p.clone();
+    let whole = bool_param(p, "sheet");
+    if whole.is_some() {
+        named["sheet"] = Json::Null;
+    }
+    let sheet = target_sheet(s, &named)?;
+    let whole = whole.unwrap_or(false);
     let ranges = target_ranges(s, p)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {

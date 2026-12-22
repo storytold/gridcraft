@@ -4066,6 +4066,61 @@ fn sheets() {
     assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["formula"], "='My Data'!A1*2");
 }
 
+/// Two sheets, `Sheet2` active, with a chart and a conditional format on the active one.
+fn two_sheets_with_a_chart_and_a_rule() -> Session {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1], [2]]})).unwrap();
+    s.execute("insert.chart", json!({"type": "column", "range": "A1:A3"})).unwrap();
+    s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "cellIs", "operator": "greaterThan", "value": 1}})).unwrap();
+    s
+}
+
+#[test]
+fn a_sheet_that_names_no_sheet_is_refused_and_nothing_changes() {
+    let mut s = two_sheets_with_a_chart_and_a_rule();
+    let before = s.doc().unwrap().wb.clone();
+    let history = s.execute("history.list", json!({})).unwrap();
+    for (id, params) in [
+        ("home.deleteSheet", json!({})),
+        ("sheet.rename", json!({"name": "Renamed"})),
+        ("cell.set", json!({"cell": "Sheet1!A1", "input": "x"})),
+        ("chart.move", json!({"at": "D9"})),
+        ("home.clearRules", json!({"range": "A1:A3"})),
+    ] {
+        for sheet in [json!(-1), json!(1.5), json!(true), json!([]), json!({})] {
+            // Clear Rules takes a Boolean `sheet` of its own: the whole sheet or the range.
+            if id == "home.clearRules" && sheet.is_boolean() {
+                continue;
+            }
+            let mut params = params.clone();
+            params["sheet"] = sheet.clone();
+            let error = s.execute(id, params).expect_err(&format!("{id} with sheet {sheet}")).to_string();
+            assert!(error.contains("sheet") && error.contains(&sheet.to_string()), "{id} with sheet {sheet}: {error}");
+            assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "{id} with sheet {sheet}");
+        }
+    }
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+}
+
+#[test]
+fn a_null_sheet_is_the_active_sheet_and_an_index_names_one() {
+    let mut s = two_sheets_with_a_chart_and_a_rule();
+    let names = |s: &Session| s.doc().unwrap().wb.sheets.iter().map(|sh| sh.name.clone()).collect::<Vec<_>>();
+    s.execute("sheet.rename", json!({"sheet": null, "name": "Active"})).unwrap();
+    assert_eq!(names(&s), ["Sheet1", "Active"]);
+    // A null `sheet` leaves the sheet to the reference, as a missing one does.
+    s.execute("cell.set", json!({"sheet": null, "cell": "Sheet1!B2", "input": "7"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("B2").unwrap()), Value::Number(7.0));
+    let charts = |s: &Session| s.doc().unwrap().wb.sheets.iter().map(|sh| sh.charts.len()).collect::<Vec<_>>();
+    s.execute("chart.move", json!({"sheet": null, "at": "D9"})).unwrap();
+    assert_eq!(charts(&s), [0, 1]);
+    s.execute("chart.move", json!({"sheet": 0})).unwrap();
+    assert_eq!(charts(&s), [1, 0]);
+    s.execute("home.deleteSheet", json!({"sheet": null})).unwrap();
+    assert_eq!(names(&s), ["Sheet1"]);
+}
+
 #[test]
 fn sheet_operations_keep_names_on_their_sheets() {
     let names = |s: &Session| -> Vec<(String, Option<String>, String)> {
@@ -4751,7 +4806,11 @@ fn clear_rules_preserves_disjoint_rules_and_retains_entire_sheet_clear() {
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, before);
     s.execute("home.clearRules", json!({"range": "A1:A10"})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, [before[0].clone()]);
-    s.execute("home.clearRules", json!({"sheet": true})).unwrap();
+    // A false `sheet` clears the range only, and either Boolean leaves the sheet to the range's prefix.
+    s.execute("home.clearRules", json!({"sheet": false, "range": "B1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats, [before[0].clone()]);
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("home.clearRules", json!({"sheet": true, "range": "Sheet1!B1"})).unwrap();
     assert!(s.doc().unwrap().wb.sheet(0).unwrap().cond_formats.is_empty());
 }
 
