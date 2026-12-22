@@ -20,7 +20,10 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 /// format). Inherits the destination's cell, row or column style, including its number
 /// format, before parsing. Errors when the formula can't be parsed.
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
-    let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    let mut style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    if !input.starts_with('=') {
+        style = crate::links::typed_style(wb, sheet, at, None, style);
+    }
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
         return Ok(if c.is_blank() { None } else { Some(c) });
@@ -45,6 +48,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         let body = input.strip_prefix('=').unwrap_or(input);
         let expr = wb.name_call_case(parse_typed_formula(body)?);
         check_arg_counts(&expr)?;
+        style = crate::links::typed_style(wb, sheet, at, Some(&expr), style);
         let mut cell = Cell::formula(Formula::from_expr(expr));
         cell.style = style;
         // Formulas whose result is a date/time get a format from functions like TODAY().
@@ -83,7 +87,6 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     {
         parsed.value = Value::Number(n / 100.0);
     }
-    let mut style = style;
     if let Some(code) = parsed.format
         && wb.styles.get(style).num_fmt.as_str() == "General"
     {

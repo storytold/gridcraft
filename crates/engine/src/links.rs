@@ -127,6 +127,31 @@ pub(crate) fn remove_hyperlink_style(wb: &mut Workbook, base: StyleId, inherited
     })
 }
 
+/// The style of a cell whose contents are typed over with the formula `typed`, or with anything else
+/// (`None`): a formula that makes the cell a link ([`cell_link`]) gives it a link's look, and the look
+/// goes with the formula. A colour or an underline that the cell has already stays (#4484).
+pub(crate) fn typed_style(wb: &mut Workbook, sheet: usize, at: CellRef, typed: Option<&Expr>, style: StyleId) -> StyleId {
+    let Some(sh) = wb.sheet(sheet) else { return style };
+    let was_link = sh.cell(at).and_then(|c| c.formula.as_ref()?.with_expr(|e| link_target(e).is_some())).unwrap_or(false);
+    let is_link = typed.is_some_and(|e| link_target(e).is_some());
+    let inherited = sh.inherited_style_id(at);
+    let (font, normal) = (&wb.styles.get(style).font, &wb.styles.get(StyleId::DEFAULT).font);
+    let plain = font.color == normal.color && font.underline == normal.underline;
+    match (was_link, is_link) {
+        (false, true) if plain => hyperlink_style(wb, style),
+        (true, false) => remove_hyperlink_style(wb, style, inherited),
+        _ => style,
+    }
+}
+
+/// The target of a formula that makes its cell a link: `HYPERLINK(target, …)` and nothing around it.
+fn link_target(formula: &Expr) -> Option<&Expr> {
+    match formula {
+        Expr::Call(name, args) if name == "HYPERLINK" => args.first(),
+        _ => None,
+    }
+}
+
 /// The link of a cell: the one stored with it, or, for a cell whose formula is `HYPERLINK(target, …)`,
 /// the target that formula currently evaluates to. A scheme-less web address (`google.com`) is
 /// opened over `https`, as Excel does.
@@ -136,11 +161,7 @@ pub fn cell_link(wb: &Workbook, sheet: usize, at: CellRef) -> Option<Hyperlink> 
         return Some(h.clone());
     }
     let expr = sh.cell(at)?.formula.as_ref()?.expr()?;
-    let Expr::Call(name, args) = &expr else { return None };
-    if name != "HYPERLINK" {
-        return None;
-    }
-    let value = gridcraft_calc::evaluate_expr(wb, sheet, at, args.first()?);
+    let value = gridcraft_calc::evaluate_expr(wb, sheet, at, link_target(&expr)?);
     let target = value.display().trim().to_string();
     if target.is_empty() || matches!(value, gridcraft_core::Value::Error(_)) {
         return None;

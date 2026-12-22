@@ -10311,6 +10311,45 @@ fn hyperlink_function_makes_a_cell_link() {
     assert_eq!(link.target, "sales.data");
 }
 
+/// A formula that makes its cell a link gives it the look of one, and takes it along when it is
+/// replaced (#4484).
+#[test]
+fn a_typed_link_formula_looks_like_a_link() {
+    let mut s = s();
+    let go = "=HYPERLINK(\"https://example.com\",\"Go\")";
+    let look = |s: &Session, cell: &str| {
+        let wb = &s.doc().unwrap().wb;
+        let style = wb.styles.get(wb.sheet(0).unwrap().style_id(CellRef::parse(cell).unwrap()));
+        (style.font.color, style.font.underline, style.fill.clone())
+    };
+    let set = |s: &mut Session, cell: &str, input: &str| s.execute("cell.set", json!({"cell": cell, "input": input})).map(drop).unwrap();
+    s.execute("home.fillColor", json!({"range": "A:B", "color": "#FFFF00"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A1", "target": "https://example.com"})).unwrap();
+    let (plain, link) = (look(&s, "A9"), look(&s, "A1"));
+    assert_ne!(plain, link);
+
+    set(&mut s, "B1", go);
+    assert_eq!(look(&s, "B1"), link, "typed");
+    // Clicking this one follows no link.
+    set(&mut s, "B2", "=IF(TRUE,HYPERLINK(\"https://example.com\"))");
+    assert_eq!(look(&s, "B2"), plain, "inside another function");
+    for input in ["5", "", "text", "=1+1", "=TODAY()"] {
+        set(&mut s, "B3", go);
+        set(&mut s, "B3", input);
+        assert_eq!(look(&s, "B3"), plain, "replaced by {input:?}");
+    }
+
+    // A look that the cell was given stays.
+    s.execute("home.fontColor", json!({"range": "B4", "color": "#FF0000"})).unwrap();
+    let red = look(&s, "B4");
+    set(&mut s, "B4", go);
+    assert_eq!(look(&s, "B4"), red, "a red cell");
+    s.execute("edit.clearFormats", json!({"range": "B1"})).unwrap();
+    let cleared = look(&s, "B1");
+    set(&mut s, "B1", "=HYPERLINK(\"https://example.com\",\"Site\")");
+    assert_eq!(look(&s, "B1"), cleared, "a link whose look was cleared");
+}
+
 /// #1348: the selection a workbook opens with, and the one a sheet gets on its first visit, take
 /// a merged active cell whole, as a click on it does: a merge at A1 and one elsewhere. A
 /// selection the sheet remembers comes back as it was, even inside a merged cell.
