@@ -1656,8 +1656,7 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
         .xml
         .find("<x15:dataModel")
         .and_then(|at| {
-            let rest = &element.xml[at + "<x15:dataModel".len()..];
-            rest.find('>').map(|end| rest[..end].trim_end().trim_end_matches('/').to_string())
+            tag_end(&element.xml, at).map(|end| element.xml[at + "<x15:dataModel".len()..end].trim_end().trim_end_matches('/').to_string())
         })
         .unwrap_or_default();
     let mut xml = format!("<ext uri=\"{EXT_DATA_MODEL}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel{attrs}><x15:modelTables>");

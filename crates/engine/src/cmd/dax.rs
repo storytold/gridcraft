@@ -594,7 +594,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         let step = unit / 86_400_000.0;
         let rounded = (serial / step).round() * step;
         let date = if rounded < 61.0 { rounded - 1.0 } else { rounded };
-        return number_format.format_serial(*serial, date, date, DateSystem::D1900, false).0.text;
+        return number_format.format_serial(*serial, date, rounded, DateSystem::D1900, false).0.text;
     }
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
@@ -1987,7 +1987,7 @@ fn set_show_implicit_measures(s: &mut Session, p: &Json) -> Result<Json> {
 /// the current code's decimal places. `format: null` clears it (General).
 fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setFormat";
-    let name = required_str(p, CMD, "name")?;
+    let name = required_identifier(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
     let current = model.measures[index].format.clone();
