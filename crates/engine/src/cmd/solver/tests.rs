@@ -2025,6 +2025,26 @@ fn precision_as_displayed_methods_search_unrounded_values() {
 }
 
 #[test]
+fn precision_as_displayed_verification_keeps_the_objective_when_the_budget_is_spent() {
+    for max_evals in [2, 3, 4, 5] {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "0.0"})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let r = s
+            .execute(
+                "data.solver",
+                json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 0.34"], "method": "simplex", "maxEvaluations": max_evals}),
+            )
+            .unwrap();
+        if r["changed"] == true {
+            assert!(r["objective"].is_number(), "{max_evals}: {r}");
+            assert_eq!(r["objective"].as_f64(), Some(n(&s, "B1")), "{max_evals}: {r}");
+        }
+    }
+}
+
+#[test]
 fn precision_as_displayed_rounded_objective_must_reach_value_of_target() {
     // A1 shows one decimal: 0.5 is reachable, while 0.54 rounds to 0.5 and misses the target.
     for (target, reachable) in [(0.54, false), (0.5, true)] {

@@ -352,7 +352,9 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let evaluations = ev.evals;
     // The objective's value at the solution.
     let objective = solution.as_ref().and_then(|x| {
-        ev.budget = ev.budget.saturating_add(1);
+        // Verifying a rounded point also spends evaluations, so the allowance is raised from
+        // what has been used, not from the original budget.
+        ev.budget = ev.budget.max(ev.evals).saturating_add(1);
         ev.eval(x).map(|p| p.f)
     });
     let mut values = serde_json::Map::new();
