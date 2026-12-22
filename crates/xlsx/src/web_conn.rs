@@ -743,31 +743,26 @@ fn prefixed_read_attr(e: &BytesStart<'_>) -> bool {
     })
 }
 
-/// The namespace declarations on `e`: (prefix, URI), with "" for the default namespace.
-fn declarations(e: &BytesStart<'_>) -> Vec<(String, String)> {
-    e.attributes()
-        .with_checks(false)
-        .flatten()
-        .filter_map(|a| {
-            let key: &str = a.key.as_ref();
-            let prefix = if key == "xmlns" { "" } else { key.strip_prefix("xmlns:")? };
-            Some((prefix.to_string(), value(&a)))
-        })
-        .collect()
-}
-
-/// The namespace declarations in force, by prefix with the innermost last, so that a lookup does
-/// not search them all: a file may declare any number, and each element looks one up.
+/// The namespace declarations in force, by prefix ("" for the default) with the innermost last, so
+/// that a lookup does not search them all. A file may declare any number, so one is held only when
+/// it is of a namespace [`scan`] looks for or hides one that is.
 #[derive(Default)]
-struct Namespaces(HashMap<String, Vec<String>>);
+struct Namespaces(HashMap<String, Vec<Option<&'static str>>>);
 
 impl Namespaces {
-    /// Puts the declarations on `e` in force; returns their prefixes for [`Self::close`].
+    /// Puts the declarations on `e` in force; returns the prefixes of those held for
+    /// [`Self::close`].
     fn open(&mut self, e: &BytesStart<'_>) -> Vec<String> {
         let mut prefixes = vec![];
-        for (prefix, uri) in declarations(e) {
-            self.0.entry(prefix.clone()).or_default().push(uri);
-            prefixes.push(prefix);
+        for a in e.attributes().with_checks(false).flatten() {
+            let key: &str = a.key.as_ref();
+            let Some(prefix) = (if key == "xmlns" { Some("") } else { key.strip_prefix("xmlns:") }) else { continue };
+            let uri = value(&a);
+            let known = [NS_MAIN, NS_GC].into_iter().find(|ns| *ns == uri);
+            if known.is_some() || self.0.contains_key(prefix) {
+                self.0.entry(prefix.to_string()).or_default().push(known);
+                prefixes.push(prefix.to_string());
+            }
         }
         prefixes
     }
@@ -784,8 +779,9 @@ impl Namespaces {
         }
     }
 
-    fn get(&self, prefix: &str) -> Option<&str> {
-        self.0.get(prefix)?.last().map(String::as_str)
+    /// The namespace `prefix` stands for, when it is one [`scan`] looks for.
+    fn get(&self, prefix: &str) -> Option<&'static str> {
+        self.0.get(prefix).and_then(|uris| *uris.last()?)
     }
 }
 
@@ -1149,14 +1145,20 @@ mod tests {
     }
 
     #[test]
-    fn a_namespace_prefix_is_let_go_with_its_last_declaration() {
-        let element = |xml: &'static str| BytesStart::from_content(xml, 1);
+    fn a_namespace_prefix_is_held_only_while_it_matters() {
         let mut namespaces = Namespaces::default();
-        let outer = namespaces.open(&element(r#"x xmlns:a="urn:1""#));
-        let inner = namespaces.open(&element(r#"x xmlns:a="urn:2" xmlns:b="urn:3""#));
-        namespaces.close(&inner);
-        assert_eq!((namespaces.get("a"), namespaces.0.len()), (Some("urn:1"), 1));
-        namespaces.close(&outer);
+        let mut open = |xml: &str| {
+            let prefixes = namespaces.open(&BytesStart::from_content(xml, 1));
+            (prefixes, namespaces.get("a"), namespaces.0.len())
+        };
+        // One that is not looked for is not held.
+        assert_eq!(open(r#"x xmlns:b="urn:1" xmlns="urn:2""#), (vec![], None, 0));
+        assert_eq!(open(&format!(r#"x xmlns:a="{NS_MAIN}""#)), (vec!["a".to_string()], Some(NS_MAIN), 1));
+        // Unless it hides one that is, until it ends.
+        assert_eq!(open(r#"x xmlns:a="urn:1" xmlns:b="urn:1""#), (vec!["a".to_string()], None, 1));
+        namespaces.close(&["a".to_string()]);
+        assert_eq!(namespaces.get("a"), Some(NS_MAIN));
+        namespaces.close(&["a".to_string()]);
         assert!(namespaces.0.is_empty());
     }
 }
