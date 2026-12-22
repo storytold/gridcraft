@@ -85,23 +85,27 @@ fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut Cha
     if old.border_width != new.border_width {
         local.border_width = None;
     }
-    if old.effects.blur != new.effects.blur {
-        local.effects.blur = None;
-    }
-    if old.effects.outer_shadow != new.effects.outer_shadow {
-        local.effects.outer_shadow = None;
-    }
-    if old.effects.inner_shadow != new.effects.inner_shadow {
-        local.effects.inner_shadow = None;
-    }
-    if old.effects.glow != new.effects.glow {
-        local.effects.glow = None;
-    }
-    if old.effects.soft_edge != new.effects.soft_edge {
-        local.effects.soft_edge = None;
-    }
-    if old.effects.reflection != new.effects.reflection {
-        local.effects.reflection = None;
+    // An explicit local list is a complete choice (including "No Effects"), so a chart-wide
+    // effect edit must not punch holes in it.
+    if true {
+        if old.effects.blur != new.effects.blur {
+            local.effects.blur = None;
+        }
+        if old.effects.outer_shadow != new.effects.outer_shadow {
+            local.effects.outer_shadow = None;
+        }
+        if old.effects.inner_shadow != new.effects.inner_shadow {
+            local.effects.inner_shadow = None;
+        }
+        if old.effects.glow != new.effects.glow {
+            local.effects.glow = None;
+        }
+        if old.effects.soft_edge != new.effects.soft_edge {
+            local.effects.soft_edge = None;
+        }
+        if old.effects.reflection != new.effects.reflection {
+            local.effects.reflection = None;
+        }
     }
 }
 
@@ -129,23 +133,27 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
     if old.caps != new.caps {
         local.caps = None;
     }
-    if old.effects.blur != new.effects.blur {
-        local.effects.blur = None;
-    }
-    if old.effects.outer_shadow != new.effects.outer_shadow {
-        local.effects.outer_shadow = None;
-    }
-    if old.effects.inner_shadow != new.effects.inner_shadow {
-        local.effects.inner_shadow = None;
-    }
-    if old.effects.glow != new.effects.glow {
-        local.effects.glow = None;
-    }
-    if old.effects.soft_edge != new.effects.soft_edge {
-        local.effects.soft_edge = None;
-    }
-    if old.effects.reflection != new.effects.reflection {
-        local.effects.reflection = None;
+    // An explicit local list is a complete choice (including "No Effects"), so a chart-wide
+    // effect edit must not punch holes in it.
+    if !local.effects_explicit {
+        if old.effects.blur != new.effects.blur {
+            local.effects.blur = None;
+        }
+        if old.effects.outer_shadow != new.effects.outer_shadow {
+            local.effects.outer_shadow = None;
+        }
+        if old.effects.inner_shadow != new.effects.inner_shadow {
+            local.effects.inner_shadow = None;
+        }
+        if old.effects.glow != new.effects.glow {
+            local.effects.glow = None;
+        }
+        if old.effects.soft_edge != new.effects.soft_edge {
+            local.effects.soft_edge = None;
+        }
+        if old.effects.reflection != new.effects.reflection {
+            local.effects.reflection = None;
+        }
     }
 }
 
