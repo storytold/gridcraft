@@ -426,8 +426,29 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             let Some(index) = table.lineage else {
                 return Err(EvalError::new("a filter table needs a source table"));
             };
-            for (position, column) in table.columns.iter().enumerate() {
-                let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
+            let mut columns: Vec<(usize, usize)> = Vec::new();
+            for position in 0..table.columns.len() {
+                if let Some((model_table, model_column)) = super::super::support::column_model_identity(ev, &table, position)
+                    && model_table == index
+                {
+                    columns.push((position, model_column));
+                }
+            }
+            if columns.len() > 1 {
+                let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+                for row in &table.rows {
+                    let tuple: Vec<ScalarKey> = columns
+                        .iter()
+                        .map(|(position, _)| {
+                            row.get(*position).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+                        })
+                        .collect();
+                    tuples.insert(tuple);
+                }
+                let constrained: Vec<usize> = columns.iter().map(|(_, model_column)| *model_column).collect();
+                filters.tuples.entry(index).or_default().push(crate::eval::RowFilter { columns: constrained, rows: tuples });
+            }
+            for (position, model_column) in columns {
                 let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                 filters.set(index, model_column, keys);
             }
