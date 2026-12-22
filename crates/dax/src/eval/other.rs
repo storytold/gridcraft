@@ -729,6 +729,22 @@ fn is_constant_expr(expr: &BoundExpr) -> bool {
                 | "RIGHT"
                 | "MID"
                 | "TRIM"
+                | "DIVIDE"
+                | "COALESCE"
+                | "IFERROR"
+                | "IFNA"
+                | "ISBLANK"
+                | "ISNUMBER"
+                | "ISTEXT"
+                | "ISLOGICAL"
+                | "CHOOSE"
+                | "VALUE"
+                | "FORMAT"
+                | "ROUNDUP"
+                | "ROUNDDOWN"
+                | "MROUND"
+                | "EVEN"
+                | "ODD"
         ),
         _ => false,
     }
