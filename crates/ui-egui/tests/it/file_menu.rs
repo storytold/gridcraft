@@ -1492,5 +1492,9 @@ fn an_export_does_not_replace_a_file_the_picker_did_not_name() {
     picked.lock().unwrap().clone_from(&existing);
     assert!(gridcraft_ui_egui::backstage::export_as(app, "parquet", serde_json::json!({})));
     assert_ne!(std::fs::read(&existing).unwrap(), b"keep");
+    let upper = dir.join("Other.PARQUET");
+    picked.lock().unwrap().clone_from(&upper);
+    assert!(gridcraft_ui_egui::backstage::export_as(app, "parquet", serde_json::json!({})));
+    assert!(upper.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

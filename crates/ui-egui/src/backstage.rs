@@ -861,7 +861,9 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
         // The picker may suggest a workbook extension; the export writes the chosen format.
         let picked = std::path::Path::new(&path);
-        let target = picked.with_extension(fmt);
+        // A name that already has the extension, in any case, is written as it was picked.
+        let named = picked.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(fmt));
+        let target = if named { picked.to_path_buf() } else { picked.with_extension(fmt) };
         // The picker asked about replacing the name it returned, not this one.
         if target != picked && target.exists() {
             let name = target.file_name().unwrap_or_default().to_string_lossy();
