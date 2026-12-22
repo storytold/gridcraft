@@ -1046,7 +1046,8 @@ fn set(s: &mut Session, obj: &Obj, prop: &str, value: &Json) -> R<()> {
             let d = s.active().ok_or_else(|| OfficeError("GeneralException", "no workbook is open".into()))?;
             let n = d.wb.names.get(*i).cloned().ok_or_else(|| OfficeError("ItemNotFound", "the defined name is gone".into()))?;
             let formula = value.as_str().ok_or_else(|| invalid("a defined name's formula is text"))?;
-            let mut params = json!({"name": n.name, "oldName": n.name, "refersTo": formula, "comment": n.comment, "hidden": n.hidden});
+            let mut params =
+                json!({"name": n.name, "oldName": n.name, "refersTo": formula, "comment": n.comment, "hidden": n.hidden, "relative": false});
             match n.scope {
                 Some(scope) => {
                     let sheet = d.wb.sheets.get(scope).map(|sh| sh.name.clone()).ok_or_else(|| invalid("the name's worksheet is gone"))?;

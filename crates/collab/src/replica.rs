@@ -1613,6 +1613,8 @@ impl Replica {
                             if sc.props {
                                 let props = sub_map(root, &txn, "props");
                                 read_sheet_fields(&txn, Some(root), props.as_ref(), s);
+                                // A sheet-property-only change still changes the workbook.
+                                structural = true;
                             }
                             let cells = sub_map(root, &txn, "cells");
                             for key in &sc.cells {
