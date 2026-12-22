@@ -8522,6 +8522,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         style: 2,
         x_title: None,
         y_title: None,
+        date_axis: None,
         source: None,
         by_rows: false,
         pivot: Some("Graph!PivotTable1".into()),

@@ -44,7 +44,8 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Legend | position, overlay, formatting, per-entry delete | position only |
 | Data labels | value, category, series, percentage, from cells, callouts, position | one on/off flag |
 | Gridlines | major/minor per axis, formatting | one on/off flag |
-| Axis options | min/max/units, log scale, reverse order, crossing point, display units, date axis, number format | **missing** (auto only) |
+| Axis options | min/max/units, log scale, reverse order, crossing point, display units, number format | **missing** (auto only) |
+| Date axis (`c:dateAx`) | points placed by their dates in days, months or years; distance between labels | read, drawn in column, bar, line, area, stock and combo charts, and kept when an edited chart is saved (base and major units). Still a text axis: a category axis that picks its kind from its data (`c:auto`), and a chart with a data table |
 | Multi-level category axis (a category range two or more columns wide beside the values: year beside month) | the outer levels grouped under the labels with separators | read (`multiLvlStrRef`), drawn (rows under the labels; columns beside them in bar charts; up to three outer levels), written back with Excel's level caches |
 | Doughnut hole size, first slice angle | 10–90% hole (Excel default 75%), 0–359° first slice | Format Chart pane sliders; read from and written to `c:holeSize` / `c:firstSliceAng`; documents saved before the setting existed keep their old 50% hole |
 | Secondary axis | any series | any combo series; a one-kind chart's secondary series keep their axis in XLSX |
@@ -144,6 +145,7 @@ column chart draws and saves its forecast series as columns, not lines.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Date axes: the points stand at their dates, one step for each base time unit, whatever the order of the rows; read from XLSX and written back with an edited chart (#5830). No readiness score change. |
 | 2026-12-18 | minor | `chart.set` preserves explicitly requested legacy XLSX chart style IDs 1–48. This preserves the stored ID through save/reload; it does not add rendering for Excel's full style catalogue (#5623). |
 | 2026-11-16 | minor | A selected chart outlines its series names (red), category labels (purple) and values (one blue block), and the values outline has corner handles: dragging one changes the block the series plot through the new `chart.setValuesRange` command, keeping each series' formatting (#4389, #4390). Engine and real-input UI tests cover growing, shrinking, adding series, undo and Esc. No readiness score change. |
 | 2026-11-14 | minor | Combo series drawn and saved by their own kind (`Chart::series_kind`): areas, stacked columns and marker lines in combos round-trip XLSX; the series of one type on one pair of axes share the first one's grouping on screen and in the file (as Excel keeps them); combo charts are drawn and saved on category axes (pies, doughnuts, bubbles and chartex kinds as columns, scatter and radar as lines); one-kind charts keep secondary-axis series (pie and doughnut charts stay one group); changing the type applies it to every series; charts without series survive XLSX. No readiness score change. |

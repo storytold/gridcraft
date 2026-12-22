@@ -76,6 +76,7 @@ pub(super) fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
         style: 2,
         x_title: None,
         y_title: None,
+        date_axis: None,
         source: None,
         by_rows: false,
         pivot: Some(link),

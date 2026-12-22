@@ -1,6 +1,7 @@
 //! Pulls chart data (names, categories, values, formats, colours) out of a workbook.
 
 use gridcraft_calc::evaluate;
+use gridcraft_core::date::{datetime_from_serial, serial_in_system};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
 use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
 use gridcraft_numfmt::{NumberFormat, format_value};
@@ -592,6 +593,47 @@ fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {
     t.to_string()
 }
 
+/// Whether the points of `chart` stand at their dates: it has a date axis and is drawn along it.
+/// Above a data table every row keeps a slot of its own, over its column in the table.
+fn placed_by_date(chart: &Chart) -> bool {
+    let along_axis = if chart.supports_data_table() { chart.data_table.is_none() } else { matches!(chart.kind, ChartKind::Stock | ChartKind::Combo) };
+    chart.date_axis.is_some() && along_axis
+}
+
+/// Puts the rows of a chart with a date axis (`c:dateAx`, ECMA-376 Part 1 §21.2.2.39) in date order,
+/// the usual one of an axis (§21.2.3.30), and gives every series the dates as its X values.
+/// `formula` holds the categories. A blank row is left out. When a value has no date, `data` stays
+/// as it is: the axis is a text axis then.
+fn order_by_date(wb: &Workbook, sheet: usize, formula: &str, limit: usize, data: &mut ChartData) {
+    let cells = eval_list_in(wb, sheet, formula, limit, 0);
+    if cells.len() != data.categories.len() {
+        return;
+    }
+    let has_value = |j: usize| data.series.iter().any(|s| s.values.get(j).is_some_and(Option::is_some));
+    let mut order = Vec::with_capacity(cells.len());
+    for j in 0..data.series.iter().map(|s| s.values.len()).fold(cells.len(), usize::max) {
+        match cells.get(j) {
+            Some(Value::Number(date)) if datetime_from_serial(wb.date_system, *date).is_some() => order.push((*date, j)),
+            None | Some(Value::Empty) if !has_value(j) => {}
+            _ => return,
+        }
+    }
+    if order.is_empty() {
+        return;
+    }
+    // Rows on one date keep their order.
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let epoch = serial_in_system(wb.date_system, 0.0);
+    let dates: Vec<Option<f64>> = order.iter().map(|(date, _)| Some(date - epoch)).collect();
+    let date_format = ref_format(wb, sheet, formula);
+    data.categories = order.iter().map(|(_, j)| data.categories.get(*j).cloned().unwrap_or_default()).collect();
+    for s in &mut data.series {
+        s.values = order.iter().map(|(_, j)| s.values.get(*j).copied().flatten()).collect();
+        s.x = Some(dates.clone());
+        s.date_format = Some(date_format.clone());
+    }
+}
+
 /// Evaluates a chart's series formulas: names, values, categories (default "1", "2", …), X
 /// values (scatter/bubble), bubble sizes, number formats and colours (explicit, else the
 /// default palette derived from the workbook theme accents).
@@ -599,6 +641,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let numeric_x = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     let mut series = Vec::new();
     let mut categories: Option<Vec<String>> = None;
+    let mut category_formula = None;
     let limit = points_per_series(chart.series.len());
     let mut trend_left = MAX_TRENDLINES;
     let mut category_levels = Vec::new();
@@ -627,6 +670,8 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             if !c.is_empty() {
                 categories = Some(c);
                 category_levels = outer;
+                // One cell for each category: an axis with levels has no dates to stand at.
+                category_formula = (category_levels.is_empty() && !s.innermost_categories).then_some(f);
             }
         }
         let sizes = s.bubble_sizes.as_deref().map(|f| nums(wb, sheet, f, limit));
@@ -644,6 +689,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             name,
             values,
             x,
+            date_format: None,
             sizes,
             color,
             kind,
@@ -663,7 +709,11 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     } else {
         default_palette(&wb.theme, n.min(PALETTE_CYCLE))
     };
-    ChartData { categories, category_levels, series, palette }
+    let mut data = ChartData { categories, category_levels, series, palette };
+    if let Some(f) = category_formula.filter(|_| placed_by_date(chart)) {
+        order_by_date(wb, sheet, f, limit, &mut data);
+    }
+    data
 }
 
 #[cfg(test)]

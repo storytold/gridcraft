@@ -8,6 +8,7 @@ use crate::*;
 
 mod budget;
 mod data_table;
+mod date_axis;
 mod long_series;
 
 const ALL_KINDS: [ChartKind; 29] = [
@@ -58,6 +59,7 @@ fn chart(kind: ChartKind) -> Chart {
         first_slice_angle: 0,
         x_title: Some("Quarter".into()),
         y_title: Some("Revenue".into()),
+        date_axis: None,
         source: None,
         by_rows: false,
         pivot: None,
@@ -69,6 +71,7 @@ fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesDat
         name: name.into(),
         values: values.iter().map(|v| Some(*v)).collect(),
         x: Some(values.iter().enumerate().map(|(i, _)| Some(i as f64 * 1.5 + 2.0)).collect()),
+        date_format: None,
         sizes: Some(values.iter().map(|v| Some(v.abs() + 1.0)).collect()),
         color,
         kind,
@@ -1159,6 +1162,7 @@ fn fuzz_random_data_and_sizes() {
                 name: format!("S{i}"),
                 values: (0..npts).map(|_| val(&mut r)).collect(),
                 x: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
+                date_format: None,
                 sizes: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
                 color: [(r.next() % 256) as u8, 100, 50, 255],
                 kind: ALL_KINDS[(r.next() % ALL_KINDS.len() as u64) as usize],

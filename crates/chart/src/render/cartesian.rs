@@ -1,3 +1,4 @@
+use super::dates::Dates;
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::lines::{decimate_area, draw_markers, draw_runs};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
@@ -337,9 +338,12 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         .filter(|(i, _)| kinds.get(*i).is_some_and(|k| supports_trendline(*k)))
         .map(|(_, s)| max_forward(s))
         .fold(0.0, f64::max);
-    let ncat_slots = ncat.saturating_add(fwd.min(max_forward_slots(ncat)).ceil() as usize).min(MAX_POINTS.max(ncat));
-    // Forecast slots have no label; only the labels the axis draws are built.
-    let labels = Labels::Cats { data, cats: ncat, slots: ncat_slots, tail: "" };
+    // A date axis has a slot for each base time unit instead of one for each category.
+    let dates = Dates::new(chart, data);
+    let slots = dates.as_ref().map_or(ncat, |d| d.slots);
+    let ncat_slots = slots.saturating_add(fwd.min(max_forward_slots(slots)).ceil() as usize).min(MAX_POINTS.max(slots));
+    // Forecast slots have no label on a text axis; only the labels the axis draws are built.
+    let labels = Labels::along(data, dates.as_ref(), ncat, ncat_slots);
     // Outer levels cut to the slots (forecast slots stay in the last group: a missing entry
     // starts no group).
     let outer: Vec<&[String]> = data.category_levels.iter().map(|l| l.get(..ncat_slots).unwrap_or(l)).collect();
@@ -352,11 +356,14 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let scale_of = |i: usize| -> Scale { if sec.get(i).copied().unwrap_or(false) { y2.as_ref().map(|a| a.scale).unwrap_or(*s1) } else { *s1 } };
     let cat_len = if horizontal { plot.h } else { plot.w };
     let cw = cat_len / ncat_slots as f32;
-    let center = |j: usize| if horizontal { plot.bottom() - (j as f32 + 0.5) * cw } else { plot.x + (j as f32 + 0.5) * cw };
+    let along = |j: usize| (labels.slot(j) as f32 + 0.5) * cw;
+    let center = |j: usize| if horizontal { plot.bottom() - along(j) } else { plot.x + along(j) };
     let vpos = |v: f64, sc: &Scale| if horizontal { plot.x + sc.frac(v) * plot.w } else { plot.bottom() - sc.frac(v) * plot.h };
 
     let (slot_of, nslots) = column_slots(&fams, &sec);
-    let bw = cw / (nslots + 1.5);
+    let share = cw / (nslots + 1.5);
+    // A long date axis can hold few points: columns and markers stay visible however narrow a slot is.
+    let (bw, spacing) = if dates.is_some() { (share.max(1.0), cat_len / ncat as f32) } else { (share, cw) };
     let labels_on = chart.data_labels && ncat <= MAX_LABELS;
     // Area labels wait until every area is filled, so a later (stacked) area can't paint over them.
     let mut area_labels = Vec::new();
@@ -411,7 +418,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                 1 => {
                     let k = slot_of.get(i).copied().unwrap_or(0) as f32;
                     // Hairline bars are merged per pixel column (their envelope is what shows).
-                    let cull = merge_hairlines(bw, labels_on);
+                    let cull = merge_hairlines(share, labels_on);
                     let stroke = (chart.style == 9).then_some((WHITE, 1.0));
                     let mut sink = BarSink::new(bw, horizontal, s.color, stroke, nslots, k);
                     for (j, sp) in row.iter().enumerate() {
@@ -452,7 +459,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     let pts: Vec<Option<[f32; 2]>> = row.iter().enumerate().map(|(j, sp)| sp.map(|(_, t)| [center(j), vpos(t, &sc)])).collect();
                     draw_runs(ctx, &pts, s.color, line_style_width(chart.style), s.smooth.then_some(plot));
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
-                    if has_markers(k) && cw >= 3.0 {
+                    if has_markers(k) && spacing >= 3.0 {
                         draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
                     }
                     if labels_on {
@@ -469,14 +476,14 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
         }
     }
-    // Trendlines on top: x is the category number 1..n.
+    // Trendlines on top: x is the slot, counted from 1 (the category number on a text axis).
     let mut trend_labels = Vec::new();
     for (i, s) in data.series.iter().enumerate() {
         if s.trendlines.is_empty() || !kinds.get(i).is_some_and(|k| supports_trendline(*k)) {
             continue;
         }
         let sc = scale_of(i);
-        let pts: Vec<(f64, f64)> = s.values.iter().take(ncat).enumerate().filter_map(|(j, v)| v.map(|v| ((j + 1) as f64, v))).collect();
+        let pts: Vec<(f64, f64)> = s.values.iter().take(ncat).enumerate().filter_map(|(j, v)| v.map(|v| ((labels.slot(j) + 1) as f64, v))).collect();
         let frac = |x: f64, y: f64| ((x - 0.5) / ncat_slots as f64, (y - sc.min) / (sc.max - sc.min));
         let px = |(fx, fy): (f64, f64)| {
             if horizontal {

@@ -50,6 +50,7 @@ fn literal_category_with_separators_survives_save() {
         first_slice_angle: 0,
         x_title: None,
         y_title: None,
+        date_axis: None,
         source: None,
         by_rows: false,
         pivot: None,
