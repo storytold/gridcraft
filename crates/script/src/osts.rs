@@ -271,6 +271,7 @@ fn has_main(body: &str) -> bool {
     let mut gap = false;
     let mut paren_depth = 0usize;
     let mut for_paren: Option<usize> = None;
+    let mut for_pending = false;
     while let Some(c) = chars.next() {
         match c {
             '/' if chars.peek() == Some(&'/') => {
@@ -298,12 +299,9 @@ fn has_main(body: &str) -> bool {
                 compact.push('/');
                 let mut class = false;
                 while let Some(n) = chars.next() {
-                    compact.push(n);
                     match n {
                         '\\' => {
-                            if let Some(escaped) = chars.next() {
-                                compact.push(escaped);
-                            }
+                            chars.next();
                         }
                         '[' => class = true,
                         ']' => class = false,
@@ -345,9 +343,10 @@ fn has_main(body: &str) -> bool {
             c => {
                 compact.push(c);
                 if c == '(' {
-                    if word == "for" {
+                    if word == "for" || for_pending {
                         for_paren = Some(paren_depth);
                     }
+                    for_pending = false;
                     paren_depth += 1;
                 } else if c == ')' {
                     if for_paren == Some(paren_depth.saturating_sub(1)) {
@@ -357,6 +356,9 @@ fn has_main(body: &str) -> bool {
                 }
                 if c.is_alphanumeric() || c == '_' || c == '$' {
                     if gap || word.is_empty() {
+                        if word == "for" {
+                            for_pending = true;
+                        }
                         word.clear();
                         word_property = previous == Some('.');
                         gap = false;
@@ -366,9 +368,12 @@ fn has_main(body: &str) -> bool {
                     // A postfix `!` follows a value; keep the word so a keyword before it
                     // (`return !/…/`) still classifies the slash.
                     if c != '!' {
+                        if word == "for" {
+                            for_pending = true;
+                        }
                         word.clear();
+                        word_property = false;
                     }
-                    word_property = false;
                     gap = false;
                 }
                 before_previous = previous;
@@ -484,6 +489,17 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn for_await_headers_recognize_of() {
+        assert!(has_main("async function helper() { for await (const s of /\"/.exec('x') || []) {} } function main() {}"));
+    }
+
+    #[test]
+    fn regex_contents_and_property_context_do_not_hide_or_invent_main() {
+        assert!(!has_main("const r = /functionmain()/;"));
+        assert!(has_main("const obj = {return: 4}; const n = obj.return! / 2; function main() {}"));
     }
 
     #[test]
