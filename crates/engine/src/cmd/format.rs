@@ -340,9 +340,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
-                    if cx.wb.sheet(sheet).is_some_and(|sh| sh.style_id(*c) != new) {
-                        cx.sheet_mut(sheet)?.set_style(*c, new);
-                    }
+                    cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
