@@ -297,7 +297,10 @@ fn effect_raster_bounds_are_finite_and_inside_the_chart_canvas() {
             images += 1;
             assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(), "{p:?}");
             assert!(*w > 0.0 && *h > 0.0 && *w <= 4096.0 && *h <= 4096.0, "{p:?}");
-            assert!(*x >= -4096.0 && *y >= -4096.0, "the layer stays near the canvas: {x},{y}");
+            assert!(
+                *x >= -64.0 && *y >= -64.0 && *x + *w <= 480.0 + 64.0 && *y + *h <= 320.0 + 64.0,
+                "the layer stays on the 480x320 canvas within effect padding: {x},{y},{w},{h}"
+            );
         }
     }
     assert!(images >= 3, "blur, shadow, glow, soft edge and inner shadow rasterise: {images}");

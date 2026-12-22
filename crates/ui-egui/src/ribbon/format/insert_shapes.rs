@@ -178,7 +178,7 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
 
 fn shaded(color: egui::Color32, shade: f32) -> egui::Color32 {
     let f = |c: u8| (f32::from(c) * shade).round().clamp(0.0, 255.0) as u8;
-    egui::Color32::from_rgba_unmultiplied(f(color.r()), f(color.g()), f(color.b()), color.a())
+    egui::Color32::from_rgba_premultiplied(f(color.r()), f(color.g()), f(color.b()), color.a())
 }
 
 /// The More arrow under the preview tiles; it opens the full preset gallery.

@@ -187,13 +187,7 @@ pub(super) fn draw_mark(ctx: &mut super::Ctx, p: [f32; 2], m: &Mark) {
                     [x + radius * a.cos(), y + radius * a.sin()]
                 })
                 .collect();
-            for i in 0..pts.len() {
-                ctx.out.push(Prim::Polygon {
-                    pts: vec![[x, y], pts[i], pts[(i + 1) % pts.len()]],
-                    fill: m.fill.unwrap_or([0, 0, 0, 0]),
-                    stroke: None,
-                });
-            }
+            ctx.out.push(Prim::Polygon { pts: pts.clone(), fill: m.fill.unwrap_or([0, 0, 0, 0]), stroke: None });
             if let Some((color, width)) = m.stroke {
                 let mut closed = pts;
                 if let Some(first) = closed.first().copied() {
