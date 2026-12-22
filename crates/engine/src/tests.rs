@@ -2585,6 +2585,118 @@ fn sorting_cells_below_the_filter_refilters_formula_criteria() {
     }
 }
 
+/// A reopened table's criteria formulas can read sorted cells outside the table. The sort touches no
+/// table cell, so the table's filter must still reapply once those formulas recalculate.
+#[test]
+fn sorting_reopened_table_refilters_on_formulas_reading_cells_outside_it() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 30], ["R02", "", 10], ["R03", "", 20], ["R04", "Hide", 40], ["R05", "Hide", 5]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "H10", "values": [[30], [10], [20]]})).unwrap();
+    for (r, src) in [(2, 10), (3, 11), (4, 12)] {
+        s.execute("cell.set", json!({"cell": format!("B{r}"), "input": format!("=IF(H{src}>25,\"Keep\",\"Hide\")")})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = None;
+        sh.tables[0].filter =
+            vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
+        for r in 1..=5u32 {
+            sh.rows.entry(r).or_default().hidden = sh.value(CellRef::new(r, 1)) != Value::from("Keep");
+        }
+    }
+
+    s.execute("data.sort", json!({"range": "H10:H12", "header": false, "keys": [{"column": "H", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow the criteria its formulas now read");
+    }
+}
+
+/// Two filtered tables on one sheet can both exclude a row. Reapplying one table after a sort must not
+/// reveal a row the other table still excludes.
+#[test]
+fn sorting_one_table_keeps_rows_another_table_excludes() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group"], ["R1", "Keep"], ["R2", "Keep"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["ID", "Kind"], ["R1", "x"], ["R2", "y"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true, "name": "Left"})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:E3", "header": true, "name": "Right"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = None;
+        let left = sh.tables.iter().position(|t| t.name == "Left").unwrap();
+        let right = sh.tables.iter().position(|t| t.name == "Right").unwrap();
+        sh.tables[left].filter =
+            vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
+        sh.tables[right].filter =
+            vec![(1, gridcraft_model::FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: Vec::new() })];
+        // Row 2 (R2) fails the Right table's criterion, so it is hidden.
+        sh.rows.entry(2).or_default().hidden = true;
+    }
+
+    s.execute("data.sort", json!({"range": "A1:B3", "header": true, "keys": [{"column": "A", "order": "desc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.rows.get(&2).is_some_and(|row| row.hidden), "row 2 must stay hidden: the Right table still excludes it");
+    assert!(!sh.rows.get(&1).is_some_and(|row| row.hidden), "row 1 passes both tables and must be shown");
+}
+
+/// A criteria formula can read a sorted cell through an intermediate formula. The sort must reapply the
+/// filter after the formulas recalculate, not stop at the formula's direct precedents.
+#[test]
+fn sorting_cells_a_criteria_formula_reads_through_another_formula_refilters() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 30], ["R02", "", 10], ["R03", "", 20], ["R04", "", 40], ["R05", "", 5]]})).unwrap();
+    for r in 2..=6 {
+        s.execute("cell.set", json!({"cell": format!("D{r}"), "input": format!("=C{r}")})).unwrap();
+        s.execute("cell.set", json!({"cell": format!("B{r}"), "input": format!("=IF(D{r}>25,\"Keep\",\"Hide\")")})).unwrap();
+    }
+    s.execute("insert.table", json!({"range": "A1:C6", "header": true, "name": "Orders"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "values": ["Keep"]})).unwrap();
+
+    s.execute("data.sort", json!({"range": "C1:C6", "header": true, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    for r in 1..=5u32 {
+        let keep = sh.value(CellRef::new(r, 1)) == Value::from("Keep");
+        let hidden = sh.rows.get(&r).is_some_and(|row| row.hidden);
+        assert_eq!(hidden, !keep, "row {r} must follow the criteria its chained formulas now read");
+    }
+}
+
+/// A colour criterion reads styles, which a sort moves only by moving cells. A formula that reads the
+/// sorted cells must not reapply a colour filter, or it would reveal a row hidden by hand.
+#[test]
+fn sorting_cells_a_colour_criteria_formula_reads_keeps_hidden_rows() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ID", "Group", "Amount"], ["R01", "", 20], ["R02", "", 10]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "=C2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "=C3"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "B2:B3", "color": "#FFFF00"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C3", "header": true, "name": "Orders"})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    {
+        let fill = {
+            let wb = &s.doc().unwrap().wb;
+            wb.styles.get(wb.active().unwrap().style_id(CellRef::new(1, 1))).fill.fg
+        };
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = None;
+        sh.tables[0].filter = vec![(1, gridcraft_model::FilterCriterion::FillColor(fill))];
+    }
+
+    s.execute("data.sort", json!({"range": "C2:C3", "header": false, "keys": [{"column": "C", "order": "asc"}]})).unwrap();
+
+    assert_eq!(v(&s, "B2"), Value::Number(10.0));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.rows.get(&1).is_some_and(|row| row.hidden), "row 2 was hidden by hand and must stay hidden after a colour-filter sort");
+}
+
 /// Delete and the Clear commands on a filtered selection clear only the rows showing, as in
 /// Excel (#1419); rows hidden by hand are cleared with the rest.
 #[test]
