@@ -289,14 +289,20 @@ pub fn text_width(font: Font, size: f32, text: &str) -> f32 {
 
 /// Width measured with the same base direction as drawing.
 pub fn text_width_with_direction(font: Font, size: f32, text: &str, direction: TextDirection) -> f32 {
+    text_width_checked(font, size, text, direction).unwrap_or(0.0)
+}
+
+/// [`text_width_with_direction`], but `None` when the text cannot be measured (its font cannot
+/// shape it); a successfully measured zero width is `Some(0.0)`.
+pub fn text_width_checked(font: Font, size: f32, text: &str, direction: TextDirection) -> Option<f32> {
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
     if arabic::shaped(font, text) {
-        return arabic::layout(font, text, direction).map(|layout| layout.width * size / 1000.0).unwrap_or(0.0);
+        return arabic::layout(font, text, direction).ok().map(|layout| layout.width * size / 1000.0);
     }
     // u64: a u32 sum overflows for ~8 million characters.
-    let Ok(visual) = arabic::latin_visual(text, direction) else { return 0.0 };
+    let visual = arabic::latin_visual(text, direction).ok()?;
     let units: u64 = visual.chars().map(|c| u64::from(font.char_width(c))).sum();
-    units as f32 * size / 1000.0
+    Some(units as f32 * size / 1000.0)
 }
 
 /// Unicode → WinAnsiEncoding (CP1252) byte; unmappable characters become `?`.

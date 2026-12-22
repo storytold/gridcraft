@@ -484,12 +484,11 @@ fn read_scene3d(e: &El) -> Scene3d {
 /// DrawingML, so it is dropped rather than mangled.
 fn backdrop_xml(b: &El) -> String {
     let mut s = String::new();
-    for c in &b.children {
-        if !matches!(c.name.as_str(), "anchor" | "norm" | "up") || !c.children.is_empty() {
-            continue;
-        }
+    // CT_Backdrop requires anchor, norm, up in that order whichever order the input used.
+    for name in ["anchor", "norm", "up"] {
+        let Some(c) = b.child(name) else { continue };
         let attrs: String = c.attrs.iter().map(|(k, v)| format!(" {k}=\"{}\"", esc_attr(v))).collect();
-        let _ = write!(s, "<a:{}{attrs}/>", c.name);
+        let _ = write!(s, "<a:{name}{attrs}/>");
     }
     s
 }
@@ -545,9 +544,10 @@ fn emu(v: f32) -> i64 {
     (f64::from(v) * EMU_PER_PT).round().clamp(0.0, 2_147_483_647.0) as i64
 }
 
-/// A signed coordinate (the 3-D `z`), clamped to the 32-bit attribute range.
+/// A signed coordinate (the 3-D `z`): DrawingML's `ST_Coordinate` is a 64-bit integer, so only
+/// the `i64` range bounds it, not the 32-bit dimension limits.
 fn emu_signed(v: f32) -> i64 {
-    (f64::from(v) * EMU_PER_PT).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i64
+    (f64::from(v) * EMU_PER_PT).round().clamp(-9.223_372_036_854_776e18, 9.223_372_036_854_776e18) as i64
 }
 
 fn rotation_xml(r: &Rotation3d) -> String {

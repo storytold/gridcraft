@@ -269,13 +269,16 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;
             // The shadow paints down and right; the outline paints symmetrically. Both are
-            // measured in the renderer's page points and converted to sheet pixels.
+            // measured in the renderer's page points and converted to sheet pixels. A fitted page
+            // may shrink the render scale to 10%, where their minimum point widths cover the most
+            // sheet pixels: reserve that worst case.
             let size_page = size * k as f32;
-            let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k } else { 0.0 };
+            let k_min = if fit_to_page { f64::from(PX_TO_PT) * 0.1 } else { k };
+            let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
             let outline = fm.text_outline.or_else(|| {
                 (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
             });
-            let outline_half = outline.map_or(0.0, |(_, w)| f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k);
+            let outline_half = outline.map_or(0.0, |(_, w)| f64::from((w * scale).clamp(0.25, 20.0)) / 2.0 / k_min);
             let text_box = s.kind == gridcraft_model::ShapeKind::TextBox;
             let align = fm.align.unwrap_or(if text_box { gridcraft_model::ShapeTextAlign::Left } else { gridcraft_model::ShapeTextAlign::Center });
             let anchor = fm.anchor.unwrap_or(if text_box { gridcraft_model::ShapeTextAnchor::Top } else { gridcraft_model::ShapeTextAnchor::Middle });
@@ -292,7 +295,8 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
                 gridcraft_model::ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
                 gridcraft_model::ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
             };
-            let (left, top) = (left - outline_half, top - outline_half);
+            // A right-to-left sheet mirrors the shadow's +x offset: it paints the sheet-left side.
+            let (left, top) = (left - outline_half - if sh.right_to_left { shadow } else { 0.0 }, top - outline_half);
             let (widest, height) = (f64::from(widest) + outline_half * 2.0 + shadow, f64::from(height) + outline_half * 2.0 + shadow);
             let corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]];
             for p in corners {

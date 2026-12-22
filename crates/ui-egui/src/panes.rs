@@ -421,37 +421,47 @@ fn chart_slider(ui: &mut Ui, draft: egui::Id, value: u32, range: std::ops::Range
 
 /// Format Shape ▸ 3-D Format for a selected WordArt/text shape. One edit is one `shape.set3D`.
 fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_engine::model::Shape) {
+    let lang = crate::i18n::current(ui.ctx());
     let id = shape.id;
     let mut state = shape.format.three_d.clone();
     let mut enabled = state.is_some();
     let mut changed = false;
-    egui::CollapsingHeader::new("3-D Format").id_salt("shape_3d_format").default_open(true).show(ui, |ui| {
+    egui::CollapsingHeader::new(lang.tr("3-D Format")).id_salt("shape_3d_format").default_open(true).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
-        if ui.checkbox(&mut enabled, "Enable 3-D").changed() {
+        if ui.checkbox(&mut enabled, lang.tr("Enable 3-D")).changed() {
             state = enabled.then(Shape3d::default);
             changed = true;
         }
         let Some(td) = state.as_mut() else {
-            ui.label(egui::RichText::new("Extrudes the text with the shape's bevel, material and lighting.").italics());
+            ui.label(egui::RichText::new(lang.tr("Extrudes the text with the shape's bevel, material and lighting.")).italics());
             return;
         };
         // The renderers draw 6 pt when no depth is stored, so the pane shows 6 pt — and an
         // existing value outside the slider's range (an imported 600 pt) is shown as it is, not
         // clamped back and sent as a change the moment the pane opens.
         let mut extrusion = td.format.extrusion_height.unwrap_or(6.0);
-        if ui.add(egui::DragValue::new(&mut extrusion).range(0.0..=400.0).clamp_existing_to_range(false).suffix(" pt").prefix("Depth ")).changed() {
+        if ui
+            .add(
+                egui::DragValue::new(&mut extrusion)
+                    .range(0.0..=400.0)
+                    .clamp_existing_to_range(false)
+                    .suffix(" pt")
+                    .prefix(format!("{} ", lang.tr("Depth"))),
+            )
+            .changed()
+        {
             td.format.extrusion_height = Some(extrusion);
             changed = true;
         }
         let mut format = td.format.clone();
-        let mut f_changed = bevel_controls(ui, "Top", &mut format.bevel_top);
-        f_changed |= bevel_controls(ui, "Bottom", &mut format.bevel_bottom);
+        let mut f_changed = bevel_controls(ui, lang, lang.tr("Top"), &mut format.bevel_top);
+        f_changed |= bevel_controls(ui, lang, lang.tr("Bottom"), &mut format.bevel_bottom);
         ui.horizontal(|ui| {
-            ui.label("Material");
-            egui::ComboBox::from_id_salt(("wordart_3d_material", id)).selected_text(format.material.as_deref().unwrap_or("Automatic")).show_ui(
-                ui,
-                |ui| {
-                    if ui.selectable_label(format.material.is_none(), "Automatic").clicked() {
+            ui.label(lang.tr("Material"));
+            egui::ComboBox::from_id_salt(("wordart_3d_material", id))
+                .selected_text(format.material.as_deref().unwrap_or(lang.tr("Automatic")))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(format.material.is_none(), lang.tr("Automatic")).clicked() {
                         format.material = None;
                         f_changed = true;
                     }
@@ -461,8 +471,7 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
                             f_changed = true;
                         }
                     }
-                },
-            );
+                });
         });
         if f_changed {
             td.format = format;
@@ -580,23 +589,25 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
 }
 
 /// A bevel's on/off checkbox and width/height fields; returns whether anything changed.
-fn bevel_controls(ui: &mut Ui, label: &str, slot: &mut Option<Bevel3d>) -> bool {
+fn bevel_controls(ui: &mut Ui, lang: crate::i18n::Language, label: &str, slot: &mut Option<Bevel3d>) -> bool {
     use gridcraft_engine::model::BevelPreset;
     let mut changed = false;
     let mut on = slot.is_some();
     ui.horizontal(|ui| {
-        if ui.checkbox(&mut on, format!("Bevel {label}")).changed() {
+        if ui.checkbox(&mut on, format!("{} {label}", lang.tr("Bevel"))).changed() {
             *slot = on.then(Bevel3d::default);
             changed = true;
         }
         if let Some(b) = slot {
             let mut w = b.width;
             let mut h = b.height;
-            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).clamp_existing_to_range(false).prefix("W ")).changed() {
+            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).clamp_existing_to_range(false).prefix(format!("{} ", lang.tr("W")))).changed()
+            {
                 b.width = w;
                 changed = true;
             }
-            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).clamp_existing_to_range(false).prefix("H ")).changed() {
+            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).clamp_existing_to_range(false).prefix(format!("{} ", lang.tr("H")))).changed()
+            {
                 b.height = h;
                 changed = true;
             }

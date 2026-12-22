@@ -574,7 +574,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 // A stroke, not eight filled copies: the letters keep an open interior.
                 pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, (*oc, width), &l.text, l.direction);
             } else {
-                let d = width / 2.0;
+                // Offset copies keep the original half-width clamp: a wide outline is wider, not
+                // clamped to the hollow stroke's full-width limit.
+                let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
                 for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
                     pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
                 }
