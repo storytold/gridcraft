@@ -3190,6 +3190,7 @@ mod native_merge_tests {
             gradient: Default::default(),
             pattern: Default::default(),
             picture: Default::default(),
+            effects_explicit: false,
         };
         let native = crate::xml::parse(b"<spPr><ln w=\"25400\"/></spPr>").unwrap();
 

@@ -343,7 +343,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 Some((rgba, wpx, hpx)) => pg.image_rgba_chart(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
                 None => false,
             };
-            if let Some(text) = fresh_text {
+            if admitted && let Some(text) = fresh_text {
                 pics.fallback_text.entry((si, chi)).or_insert(text);
             }
             if admitted && let Some(text) = pics.fallback_text.get(&(si, chi)) {
