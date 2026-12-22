@@ -141,11 +141,7 @@ pub(super) fn base_mark<'a>(chart: &'a Chart, si: usize, r: f32, color: Rgba) ->
         return None;
     }
     let r = spec.marker_size.map_or(r, |size| (size / 2.0).clamp(0.5, 36.0));
-    let fill = match spec.marker_fill {
-        Some(c) => Some(c),
-        None if spec.marker_no_fill => None,
-        None => Some(color),
-    };
+    let fill = if spec.marker_no_fill { None } else { Some(spec.marker_fill.unwrap_or(color)) };
     let width = spec.marker_border_width.or(spec.border_width);
     let stroke = match (spec.marker_border_color, width) {
         (Some(c), w) => (w.unwrap_or(1.0) > 0.0).then_some((c, w.unwrap_or(1.0))),

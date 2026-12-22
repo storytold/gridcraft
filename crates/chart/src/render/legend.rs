@@ -260,7 +260,17 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                         let start = ctx.out.len();
                         draw_swatch(ctx, e.2, x, yc, s, e.1);
                         if i < series_count {
-                            style_series(ctx, start, chart.format.series.get(&i), e.1);
+                            let spec = chart.format.series.get(&i);
+                            style_series(ctx, start, spec, e.1);
+                            if matches!(e.2, Swatch::Box)
+                                && let Some(mid) = spec.and_then(|s| {
+                                    s.gradient.as_ref().map(fill::mid_color).or_else(|| s.pattern.as_ref().and_then(pattern::mid_color))
+                                })
+                                && let Some(Prim::Rect { fill: Some(fill), .. }) =
+                                    ctx.out[start..].iter_mut().find(|p| matches!(p, Prim::Rect { .. }))
+                            {
+                                *fill = mid;
+                            }
                         }
                         let sx = swatch_w(e.2, s) + gap;
                         let t = ctx.fit_weight_font(&drawn(&e.0), size, (iw - sx).max(0.0) + 0.5, bold, style.name.as_deref());
