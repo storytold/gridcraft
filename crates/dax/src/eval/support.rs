@@ -170,6 +170,8 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
+            (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
+            (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
             _ => number(left).total_cmp(&number(right)),
         },
         ordering => ordering,

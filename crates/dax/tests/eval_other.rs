@@ -348,6 +348,63 @@ fn window_sort_uses_collation_and_collects_nested_expression_columns() {
 }
 
 #[test]
+fn window_nested_relation_exact_numeric_order_and_blank_partitions() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Nested".into(),
+        columns: vec![
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(10), Scalar::Integer(1)],
+            vec![Scalar::Integer(10), Scalar::Integer(2)],
+            vec![Scalar::Integer(20), Scalar::Integer(3)],
+        ],
+    });
+    model.tables.push(ModelTable {
+        name: "BigInt".into(),
+        columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) }],
+        rows: vec![vec![Scalar::Integer(9_007_199_254_740_993)], vec![Scalar::Integer(9_007_199_254_740_992)]],
+    });
+    model.tables.push(ModelTable {
+        name: "BigCurrency".into(),
+        columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Currency".into()) }],
+        rows: vec![vec![Scalar::Currency(9_007_199_254_740_993)], vec![Scalar::Currency(9_007_199_254_740_992)]],
+    });
+    model.tables.push(ModelTable {
+        name: "BlankPart".into(),
+        columns: vec![
+            ModelColumn { name: "P".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+        ],
+        rows: vec![vec![Scalar::Blank, Scalar::Integer(1)], vec![Scalar::Integer(0), Scalar::Integer(2)], vec![Scalar::Blank, Scalar::Integer(3)]],
+    });
+    model.parse_formulas().expect("model parses");
+
+    assert_eq!(
+        eval_on(&model, "SUMX(Nested, RANK(SKIP, ORDERBY(Nested[Amount] + 0)))"),
+        Ok(Scalar::Decimal(4.0)),
+        "nested ordering expressions still infer the relation table"
+    );
+    for (table, expression) in [
+        ("BigInt", "ADDCOLUMNS(BigInt, \"N\", ROWNUMBER(BigInt, ORDERBY(BigInt[Amount])))"),
+        ("BigCurrency", "ADDCOLUMNS(BigCurrency, \"N\", ROWNUMBER(BigCurrency, ORDERBY(BigCurrency[Amount])))"),
+    ] {
+        let rows = eval_table_on(&model, expression).expect(table);
+        let n = rows.column_index("N").expect("N column");
+        let numbers: Vec<&Scalar> = rows.rows.iter().filter_map(|row| row.get(n)).collect();
+        assert_eq!(numbers, vec![&Scalar::Integer(2), &Scalar::Integer(1)], "{table} orders large numeric values exactly");
+    }
+    let partitioned =
+        eval_table_on(&model, "ADDCOLUMNS(BlankPart, \"N\", ROWNUMBER(BlankPart, ORDERBY(BlankPart[K]), DEFAULT, PARTITIONBY(BlankPart[P])))")
+            .expect("blank partition");
+    let n = partitioned.column_index("N").expect("N column");
+    let numbers: Vec<&Scalar> = partitioned.rows.iter().filter_map(|row| row.get(n)).collect();
+    assert_eq!(numbers, vec![&Scalar::Integer(1), &Scalar::Integer(1), &Scalar::Integer(2)], "BLANK partitions sort contiguously");
+}
+
+#[test]
 fn rank_and_rownumber_partition_and_order_blanks() {
     // Partitions by region: East [10 -> 1, 20 -> 2], West [30 -> 1], North [40 -> 1],
     // South [20 -> 1]; sum = 6.

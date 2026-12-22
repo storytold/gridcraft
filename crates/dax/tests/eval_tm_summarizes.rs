@@ -654,6 +654,8 @@ fn topnskip_accepts_keyword_directions() {
     assert_eq!(ascending.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![money(7.0), money(10.0)]);
     let descending = eval_table("TOPNSKIP(2, 1, Sales, Sales[Amount], DESC)").expect("keyword DESC");
     assert_eq!(descending.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![money(30.0), money(20.0)]);
+    let numeric_expression = eval_table("TOPNSKIP(1, 0, Sales, Sales[Amount], 0, 1)").expect("numeric next expression");
+    assert_eq!(numeric_expression.rows[0][2], money(50.0), "a numeric expression after a direction is a second key");
 }
 
 #[test]

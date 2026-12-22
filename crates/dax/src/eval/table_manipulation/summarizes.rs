@@ -1540,14 +1540,19 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut index = 3usize;
+    let mut expect_direction = false;
     while index < args.len() {
-        if let Some(ascending) = order_direction(&args[index]) {
-            if let Some(last) = keys.last_mut() {
-                last.1 = ascending;
-            }
-        } else {
-            keys.push((&args[index], false));
+        if expect_direction
+            && let Some(ascending) = order_direction(&args[index])
+            && let Some(last) = keys.last_mut()
+        {
+            last.1 = ascending;
+            expect_direction = false;
+            index += 1;
+            continue;
         }
+        keys.push((&args[index], false));
+        expect_direction = true;
         index += 1;
     }
     let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>, Option<usize>)> = Vec::with_capacity(table.rows.len());

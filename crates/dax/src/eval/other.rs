@@ -188,9 +188,14 @@ fn resolve_column_reference(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context,
     }
 }
 
-fn column_reference(expr: &BoundExpr) -> Option<(usize, usize)> {
+fn first_column_reference(expr: &BoundExpr) -> Option<(usize, usize)> {
     match expr {
         BoundExpr::Column { table, column } => Some((*table, *column)),
+        BoundExpr::Call { args, .. } => args.iter().find_map(first_column_reference),
+        BoundExpr::Unary { expr, .. } => first_column_reference(expr),
+        BoundExpr::Binary { left, right, .. } => first_column_reference(left).or_else(|| first_column_reference(right)),
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().find_map(first_column_reference),
+        BoundExpr::VarReturn { vars, body } => vars.iter().find_map(|var| first_column_reference(&var.expr)).or_else(|| first_column_reference(body)),
         _ => None,
     }
 }
@@ -542,7 +547,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         let (candidate, _) = order
             .iter()
             .find_map(|key| match key.source {
-                KeySource::Expr(expr) => column_reference(expr),
+                KeySource::Expr(expr) => first_column_reference(expr),
                 KeySource::Column(_) => None,
             })
             .ok_or_else(|| EvalError::new(format!("{name} needs a relation or an ORDERBY clause")))?;
@@ -853,7 +858,9 @@ fn compare_keys(keys: &[OrderKey<'_>], default_blanks: BlanksOrder, left: &[Scal
 
 fn compare_partition(left: &[Scalar], right: &[Scalar]) -> Ordering {
     for (a, b) in left.iter().zip(right.iter()) {
-        let ordering = compare_values(a, b, false, BlanksOrder::Default);
+        // Partition grouping treats BLANK and zero as distinct, so blanks must sort contiguously
+        // rather than through the ordering-key DEFAULT rule that treats BLANK as zero.
+        let ordering = compare_values(a, b, false, BlanksOrder::First);
         if ordering != Ordering::Equal {
             return ordering;
         }

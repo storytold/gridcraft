@@ -340,7 +340,7 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
         Scalar::Integer(value) => value.to_string(),
-        Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
+        Scalar::Currency(value) => Scalar::Currency(*value).to_dax_text(),
         Scalar::Decimal(value) => number_text(*value),
         Scalar::DateTime(value) => number_text(*value),
         Scalar::String(value) => value.clone(),
@@ -2945,6 +2945,9 @@ mod tests {
         assert_eq!(view_sort_cmp(&i, &c), std::cmp::Ordering::Less);
         assert_eq!(view_sort_cmp(&c, &d), std::cmp::Ordering::Greater);
         assert_eq!(view_sort_cmp(&i, &d), std::cmp::Ordering::Equal);
+
+        assert_eq!(scalar_text(&Scalar::Currency(9_007_199_254_740_992)), "900719925474.0992");
+        assert_eq!(scalar_text(&Scalar::Currency(9_007_199_254_740_993)), "900719925474.0993");
     }
 
     #[test]
