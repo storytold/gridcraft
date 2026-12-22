@@ -1368,20 +1368,55 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     Some(text)
 }
 
+/// Removes every `encoding` pseudo-attribute from an XML declaration, case-insensitively and
+/// with optional whitespace around `=`, so transcoded UTF-8 text no longer claims UTF-16.
+fn without_encoding(declaration: &str) -> String {
+    let lower = declaration.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut cuts = Vec::new();
+    let mut at = 0;
+    while at + 8 <= bytes.len() {
+        if &lower[at..at + 8] == "encoding" {
+            let boundary = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_' || bytes[at - 1] == b':');
+            let mut cursor = at + 8;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if boundary && bytes.get(cursor) == Some(&b'=') {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if let Some(&quote) = bytes.get(cursor).filter(|quote| **quote == b'"' || **quote == b'\'')
+                    && let Some(close) = bytes[cursor + 1..].iter().position(|byte| *byte == quote)
+                {
+                    cursor += close + 2;
+                    cuts.push((at, cursor));
+                    at = cursor;
+                    continue;
+                }
+            }
+        }
+        at += 1;
+    }
+    let mut out = declaration.to_string();
+    for (start, end) in cuts.into_iter().rev() {
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, String), &'static str> {
     let wanted = connection_id.max(1);
     let name = connections_part(p).unwrap_or_else(|| CONNECTIONS_PART.to_string());
     if let Some(part) = p.parts.iter_mut().find(|q| crate::package::normalize(&q.name) == crate::package::normalize(&name)) {
         let decoded = String::from_utf8_lossy(&crate::xml::to_utf8(&part.data)).into_owned();
-        let text = match decoded.find("?>") {
-            Some(end) => {
-                let mut declaration = decoded[..end].to_string();
-                for encoding in ["UTF-16", "UTF-16LE", "UTF-16BE"] {
-                    declaration = declaration.replace(&format!("encoding=\"{encoding}\""), "").replace(&format!("encoding='{encoding}'"), "");
-                }
-                format!("{declaration}{}", &decoded[end..])
-            }
-            None => decoded,
+        let text = if decoded.starts_with("<?xml")
+            && let Some(end) = decoded.find("?>")
+        {
+            format!("{}{}", without_encoding(&decoded[..end]), &decoded[end..])
+        } else {
+            decoded
         };
         if let Some(id) = model_connection_id(&text) {
             return Ok((id, part.name.clone()));
