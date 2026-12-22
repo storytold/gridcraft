@@ -278,10 +278,12 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     }
 }
 
-fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u32, limit: u32) -> Result<()> {
+fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, areas: &[(u32, u32)], limit: u32) -> Result<()> {
     if let Some(u) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) {
         let last = if axis == Axis::Rows { u.end.row } else { u.end.col };
-        if last >= at && last as u64 + count as u64 >= limit as u64 {
+        // Every area at or before the last line in use moves it.
+        let count: u64 = areas.iter().filter(|&&(at, _)| at <= last).map(|&(_, count)| u64::from(count)).sum();
+        if u64::from(last) + count >= u64::from(limit) {
             return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
         }
     }
@@ -289,34 +291,50 @@ fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u
 }
 
 fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
-    let (at, count) = lines(s, p, axis)?;
+    // `count` goes with a single area.
+    let areas = if u32_param(p, "count").is_some() { vec![lines(s, p, axis)?] } else { line_areas(s, p, axis)? };
     let limit = if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS };
-    if at.checked_add(count).is_none_or(|end| end > limit) {
+    if areas.iter().any(|&(at, count)| at.checked_add(count).is_none_or(|end| end > limit)) {
         let cmd = if axis == Axis::Rows { "home.insertRows" } else { "home.insertColumns" };
         return Err(bad(cmd, "the inserted lines would extend past the end of the worksheet"));
     }
-    check_lines_protection(s, p, axis, at, count, true)?;
+    for &(at, count) in &areas {
+        check_lines_protection(s, p, axis, at, count, true)?;
+    }
     let sheet = target_sheet(s, p)?;
-    check_push_off_sheet(s, sheet, axis, at, count, limit)?;
+    check_push_off_sheet(s, sheet, axis, &areas, limit)?;
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
+        let mut edits: Vec<Edit> = Vec::new();
         {
             let sh = cx.sheet_mut(sheet)?;
-            match axis {
-                Axis::Rows => sh.cells.shift_rows(at, count as i64),
-                Axis::Cols => {
-                    sh.cells.shift_cols(at, count as i64);
-                    if at < sh.csv_min_columns {
-                        sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
+            // The first area first, so that new table columns are numbered from left to right. The
+            // others have moved by then, and the last ones perhaps off the sheet.
+            let mut inserted = 0;
+            for &(at, count) in areas.iter().rev() {
+                let at = at + inserted;
+                let count = count.min(limit.saturating_sub(at));
+                if count == 0 {
+                    break;
+                }
+                match axis {
+                    Axis::Rows => sh.cells.shift_rows(at, count as i64),
+                    Axis::Cols => {
+                        sh.cells.shift_cols(at, count as i64);
+                        if at < sh.csv_min_columns {
+                            sh.csv_min_columns = sh.csv_min_columns.saturating_add(count).min(MAX_COLS);
+                        }
                     }
                 }
+                shift_sheet_features(sh, axis, at, count, true);
+                // New lines take the format of the line before ("Format Same As Above").
+                inherit_line_format(sh, axis, at, count);
+                edits.push(Edit::Insert { axis, at, count });
+                inserted += count;
             }
-            shift_sheet_features(sh, axis, at, count, true);
-            // New lines take the format of the line before (Excel's "Format Same As Above").
-            inherit_line_format(sh, axis, at, count);
         }
-        rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
+        rewrite_many(cx, &name, &edits)?;
         cx.structural = true;
         Ok(Json::Null)
     })?;
@@ -327,7 +345,7 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
 /// The areas a line delete/insert targets as `(first line, count)`, merged and sorted from the
 /// last line to the first so deleting one never shifts the next. A comma-separated list
 /// (`"3:3,7:8"`) or a multi-area selection yields several; `count` forces the single-area form.
-fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
+fn line_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
     let key = if axis == Axis::Rows { "rows" } else { "cols" };
     let spans: Vec<(u32, u32)> = if u32_param(p, "count").is_some() {
         let (at, count) = lines(s, p, axis)?;
@@ -380,7 +398,7 @@ fn delete_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
 }
 
 fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body: bool) -> Result<Json> {
-    let areas = delete_areas(s, p, axis)?;
+    let areas = line_areas(s, p, axis)?;
     for &(at, count) in &areas {
         check_lines_protection(s, p, axis, at, count, false)?;
     }

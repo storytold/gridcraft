@@ -3709,6 +3709,45 @@ fn inserting_a_column_next_to_far_right_data_names_gridcraft_in_the_refusal() {
 }
 
 #[test]
+fn inserting_with_several_rows_or_columns_selected_inserts_at_each() {
+    let mut s = s();
+    let values: Vec<Vec<u32>> = (1..=5).map(|r| (1..=5).map(|c| r * 10 + c).collect()).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    s.execute("cell.set", json!({"cell": "A9", "input": "=SUM(A2:A4)"})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40})).unwrap();
+    s.execute("selection.set", json!({"range": "2:2,4:5"})).unwrap();
+    let steps = s.doc().unwrap().undo.len();
+    s.execute("home.insertRows", json!({})).unwrap();
+    let numbers = |s: &Session, cells: &[&str]| -> Vec<f64> { cells.iter().map(|c| if let Value::Number(n) = v(s, c) { n } else { 0.0 }).collect() };
+    assert_eq!(numbers(&s, &["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"]), [11.0, 0.0, 21.0, 31.0, 0.0, 0.0, 41.0, 51.0]);
+    assert_eq!(formula_at(&s, "A12").as_deref(), Some("SUM(A3:A7)"));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!([1, 3, 4, 5, 6].map(|r| sh.row_height(r) == 40.0), [false, true, true, true, false], "the new rows take the height of the row above");
+    assert_eq!(s.doc().unwrap().undo.len(), steps + 1, "one undo step");
+
+    // Columns, named in the call.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("home.insertColumns", json!({"cols": "B:B,D:D"})).unwrap();
+    assert_eq!(numbers(&s, &["A1", "B1", "C1", "D1", "E1", "F1", "G1"]), [11.0, 0.0, 12.0, 13.0, 0.0, 14.0, 15.0]);
+
+    // Two rows would push the last value off the sheet, one doesn't.
+    s.execute("cell.set", json!({"cell": "A1048575", "input": "end"})).unwrap();
+    assert!(s.execute("home.insertRows", json!({"rows": "2:2,4:4"})).is_err());
+    assert_eq!(v(&s, "A1048575"), Value::Text("end".into()));
+    s.execute("home.rowHeight", json!({"rows": "1048575:1048575", "height": 40})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "2:2,1048576:1048576"})).unwrap();
+    assert_eq!(v(&s, "A1048576"), Value::Text("end".into()));
+    assert!(s.doc().unwrap().wb.active().unwrap().rows.keys().all(|r| *r < gridcraft_core::MAX_ROWS), "no row past the end");
+
+    // Inside a table the new columns are numbered as when they are inserted one after the other.
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b", "c", "d", "e"], [1, 2, 3, 4, 5]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:E2", "header": true})).unwrap();
+    s.execute("home.insertColumns", json!({"cols": "B:C,E:F"})).unwrap();
+    assert_eq!(["B1", "C1", "G1", "H1"].map(|c| v(&s, c)), ["Column2", "Column3", "Column7", "Column8"].map(|n| Value::Text(n.into())));
+}
+
+#[test]
 fn inserting_cells_refuses_to_push_values_off_the_sheet() {
     for (shift, edge, last_fit, last_ok) in [("right", "XFD1", "XFC1", "XFD1"), ("down", "A1048576", "A1048575", "A1048576")] {
         let mut sess = s();
