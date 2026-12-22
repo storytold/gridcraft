@@ -265,6 +265,10 @@ pub(crate) struct NameCache {
     /// The workbook's defined names by lower-cased name and scope, built when the pass first
     /// looks one up (names do not change during a pass).
     index: Option<NameIndex>,
+    /// How many times the name list was scanned to build the index (once per pass).
+    pub(crate) index_builds: usize,
+    /// How many name lookups went through the index, whether for a mention or a function call.
+    pub(crate) lookups: usize,
 }
 
 impl NameCache {
@@ -273,6 +277,10 @@ impl NameCache {
     /// list (#4438). The rest of the pass (analysing definitions, copying their closures) is
     /// unchanged.
     fn name<'w>(&mut self, wb: &'w Workbook, name: &str, sheet: usize) -> Option<&'w DefinedName> {
+        self.lookups += 1;
+        if self.index.is_none() {
+            self.index_builds += 1;
+        }
         self.index.get_or_insert_with(|| NameIndex::build(wb)).get(wb, name, sheet)
     }
 }

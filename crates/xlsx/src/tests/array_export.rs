@@ -624,38 +624,47 @@ fn long_flat_chains_are_scalar_formulas() {
     assert_eq!(cell(&sheet, "B1").child("f").unwrap().text, refs);
 }
 
-/// Each name mention finds its definition through an index built once per pass, so the name-list
-/// scan is gone. It used to scan the whole name list for every mention (#4438).
+/// Each name mention and each call of a non-built-in function finds its definition through an
+/// index built once per pass, not by scanning the name list (#4438): the list is scanned once,
+/// however many mentions there are.
 #[test]
-#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
 fn legacy_name_lookup_does_not_scale_with_the_name_list() {
-    // Chains of eight names, one formula per chain reading its last link, as in the report.
-    let pass = |names: usize| {
+    use crate::array_formula::{Export, NameCache, export};
+    // Without the function library every name counts as built in and a call looks up nothing:
+    // here no function is, so each call is checked against the defined names.
+    let functions = crate::FunctionInfo { is_builtin: |_| false, is_scalar_arg: |_, _| true };
+    // `chains` chains of eight names, one formula per chain reading its last link, as in the
+    // report; `calls` LAMBDA names, one formula per name calling it and an unknown function.
+    let pass = |chains: u32, calls: u32| {
         let mut wb = Workbook::new();
-        for chain in 0..names / 8 {
+        let mut define = |name: String, formula: String| {
+            wb.names.push(DefinedName { name, scope: None, formula, comment: String::new(), hidden: false });
+        };
+        for chain in 0..chains {
             for link in 0..8 {
                 let formula = if link == 0 { "Sheet1!$B$1".to_string() } else { format!("Chain_{chain}_Link_{}", link - 1) };
-                wb.names.push(DefinedName {
-                    name: format!("Chain_{chain}_Link_{link}"),
-                    scope: None,
-                    formula,
-                    comment: String::new(),
-                    hidden: false,
-                });
+                define(format!("Chain_{chain}_Link_{link}"), formula);
             }
         }
-        let cells: Vec<CellRef> = (0..names as u32 / 8).map(|c| CellRef::new(c + 1, 0)).collect();
-        for (c, chain) in cells.iter().zip(0..) {
-            wb.sheet_mut(0).unwrap().cells.set(*c, Cell::formula(Formula::new(&format!("=Chain_{chain}_Link_7"))));
+        for i in 0..calls {
+            define(format!("Fn_{i}"), "LAMBDA(x,x+1)".to_string());
         }
-        let t0 = std::time::Instant::now();
-        crate::array_formula::apply_legacy(&mut wb, vec![(0, cells)], crate::FunctionInfo::default());
-        t0.elapsed()
+        let texts = (0..chains).map(|c| format!("Chain_{c}_Link_7")).chain((0..calls).map(|i| format!("Fn_{i}(1)+Nope_{i}(2)")));
+        let mut shared = NameCache::default();
+        for (row, text) in texts.enumerate() {
+            let out = export(&wb, 0, CellRef::new(row as u32 + 1, 0), &Formula::new(&text), functions, &mut shared);
+            // A LAMBDA call is not analysed: its formula keeps its dynamic-array metadata.
+            assert_eq!(matches!(out, Export::Dynamic), text.contains("Fn_"), "{text}");
+        }
+        shared
     };
-    pass(1000);
-    let took = pass(32000);
-    // About 0.06 s here; scanning the whole name list for every mention took over 4 s.
-    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    for (chains, calls) in [(125, 125), (4000, 4000)] {
+        let shared = pass(chains, calls);
+        assert_eq!(shared.index_builds, 1, "{chains} chains, {calls} calls");
+        // Each chain: its last link, then the link each definition reads (eight lookups). Each
+        // call formula: the LAMBDA name, then the unknown function (two lookups).
+        assert_eq!(shared.lookups, (chains * 8 + calls * 2) as usize, "every lookup goes through the index");
+    }
 }
 
 /// The index finds the name [`Workbook::name`] finds: the first in workbook order matching
