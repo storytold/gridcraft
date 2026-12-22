@@ -343,6 +343,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save As" => "შენახვა როგორც",
         "Export" => "ექსპორტირება",
         "Close" => "დახურვა",
+        "Exit" => "გასვლა",
         "Options" => "პარამეტრები",
         "Blank workbook" => "ცარიელი სამუშაო წიგნი",
         "Recent" => "ბოლოდროინდელი",
@@ -1421,6 +1422,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
             "Simplex LP: წრფივი მოდელებისთვის; მთელრიცხვა და ორობითი შეზღუდვები შტოებისა და საზღვრების მეთოდით."
         }
         "This rule type isn't available yet." => "ეს წესის ტიპი ჯერ ხელმისაწვდომი არ არის.",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "ამ ფორმულაში შეცდომაა: „{formula}“. ფუნქციის არგუმენტებს შორის, სიმბოლოსთან №{position}, გამოიყენეთ „{separator}“."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "ამ ფორმულაში შეცდომაა: „{formula}“. შეამოწმეთ ფორმულა სიმბოლოსთან №{position}."
+        }
         "Use a formula to determine which cells to format" => "დასაფორმატებელი უჯრების ფორმულით განსაზღვრა",
         "{count} engine commands are available. See docs/mcp.md and docs/control-protocol.md." => {
             "ხელმისაწვდომია ძრავის {count} ბრძანება. იხილეთ docs/mcp.md და docs/control-protocol.md."
