@@ -282,6 +282,13 @@ fn services() -> Services {
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
         })),
+        pick_text: Some(Box::new(|| {
+            rfd::FileDialog::new()
+                .add_filter("Text files", &["csv", "tsv", "txt", "json"])
+                .add_filter("CSV", &["csv"])
+                .pick_file()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
                 .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
@@ -292,7 +299,7 @@ fn services() -> Services {
             let path = std::path::Path::new(suggested);
             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
             // The suggested name's type (an export asks for .pdf, .csv, .parquet or .html) comes first.
-            const TYPES: [(&str, &str); 5] = [
+            const TYPES: [(&str, &str); 6] = [
                 ("Excel Workbook (.xlsx)", "xlsx"),
                 ("CSV UTF-8 (.csv)", "csv"),
                 ("Web Page (.html)", "html"),

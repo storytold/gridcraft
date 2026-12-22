@@ -194,3 +194,35 @@ fn invalid_model_coordinates_are_refused_before_arithmetic() {
     s.set_value(CellRef::new(u32::MAX, u32::MAX), Value::Text("Header".into()));
     assert!(write(&s).unwrap_err().to_string().contains("worksheet dimensions"));
 }
+
+#[test]
+fn damaged_nullable_pages_do_not_unwind() {
+    let mut table = sheet();
+    for row in 1..=16 {
+        if row % 3 != 0 {
+            table.set_value(CellRef::new(row, 0), Value::Text(format!("Row {row}").into()));
+            table.set_value(CellRef::new(row, 1), Value::Number(f64::from(row)));
+            table.set_value(CellRef::new(row, 2), Value::Bool(row % 2 == 0));
+        }
+    }
+    let original = write(&table).unwrap();
+    for offset in 4..limits::footer(&original).unwrap() {
+        for bit in 0..8 {
+            let mut damaged = original.clone();
+            damaged[offset] ^= 1 << bit;
+            let _ = super::read_owned(damaged);
+        }
+    }
+}
+
+#[test]
+fn repeated_dictionary_values_charge_each_cell_to_the_text_budget() {
+    let mut s = sheet();
+    for row in 1..=3 {
+        s.set_value(CellRef::new(row, 0), Value::Text("repeat".into()));
+    }
+    let data = Bytes::from(write(&s).unwrap());
+    let footer = limits::footer(&data).unwrap();
+    assert!(decode(data.clone(), footer, 18).is_ok());
+    assert!(decode(data, footer, 17).unwrap_err().to_string().contains("expanded text"));
+}

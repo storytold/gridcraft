@@ -64,6 +64,7 @@ fn folder_confinement_all_exports_and_implicit_save_are_checked() {
         ("file.save", "xlsx"),
         ("file.saveAs", "xlsx"),
         ("file.exportCsv", "csv"),
+        ("file.exportParquet", "parquet"),
         ("file.exportHtml", "html"),
         ("file.exportPdf", "pdf"),
         ("file.print", "pdf"),

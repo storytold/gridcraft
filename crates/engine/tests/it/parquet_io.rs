@@ -87,3 +87,14 @@ fn owned_input_preserves_borrowed_format_detection_values_and_warnings() {
         assert_eq!(borrowed, owned);
     }
 }
+
+#[test]
+fn text_headers_starting_with_parquet_magic_stay_text() {
+    for (name, data, header) in [("parents.csv", "PARENT_ID,NAME\n1,Ada\n", "PARENT_ID"), ("par1.txt", "PAR1\tNAME\n1\tAda\n", "PAR1")] {
+        let mut session = Session::new();
+        session.execute("file.open", json!({"name":name,"base64":io::base64_encode(data.as_bytes())})).unwrap();
+        let doc = session.active().unwrap();
+        assert_eq!(doc.wb.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::Text(header.into()));
+        assert_eq!(doc.wb.sheet(0).unwrap().value(CellRef::new(1, 1)), Value::Text("Ada".into()));
+    }
+}

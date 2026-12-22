@@ -37,7 +37,8 @@ const MAX_TEXT_BYTES: usize = 1 << 20;
 
 /// Recognizes Parquet even when it has an unrelated extension.
 pub fn is_parquet(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PAR1") || bytes.starts_with(b"PARE")
+    // A text header can start with PARENT_ID or PAR1. Require both signatures.
+    bytes.len() >= 12 && ((bytes.starts_with(b"PAR1") && bytes.ends_with(b"PAR1")) || (bytes.starts_with(b"PARE") && bytes.ends_with(b"PARE")))
 }
 
 /// Import notices for conversions that a worksheet cannot represent losslessly.
@@ -59,6 +60,12 @@ pub fn read_owned(bytes: Vec<u8>) -> Result<(Workbook, ReadReport)> {
 }
 
 fn read_buffer(bytes: Bytes, footer_start: usize) -> Result<(Workbook, ReadReport)> {
+    // Malformed column payloads can trip assertions in the third-party record reader.
+    // Keep a partial table private and turn decoder unwinds into an import error.
+    std::panic::catch_unwind(|| decode(bytes, footer_start, limits::MAX_DECODED)).map_err(|_| invalid("Cannot decode damaged Parquet data"))?
+}
+
+fn decode(bytes: Bytes, footer_start: usize, mut text_budget: usize) -> Result<(Workbook, ReadReport)> {
     let reader = SerializedFileReader::new(bytes.clone())?;
     let metadata = reader.metadata();
     let info = metadata.file_metadata();
@@ -125,6 +132,10 @@ fn read_buffer(bytes: Bytes, footer_start: usize) -> Result<(Workbook, ReadRepor
                 || matches!(&field, Field::Long(v) if v.unsigned_abs() > (1u64 << 53))
                 || matches!(&field, Field::ULong(v) if *v > (1u64 << 53));
             let value = value(field)?;
+            // Dictionary entries expand into separate strings in the worksheet.
+            if let Value::Text(ref text) = value {
+                text_budget = text_budget.checked_sub(text.len()).ok_or_else(|| invalid("Parquet import exceeds the expanded text budget"))?;
+            }
             if value != Value::Empty {
                 set(&mut sheet, count as u32 + 1, col as u32, value, style);
             }

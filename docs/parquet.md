@@ -35,7 +35,7 @@ The header leaves room for 1,048,575 data rows; at most 16,384 columns and
 5,000,000 rectangular cells can be imported/exported at once. The decoder
 preflights the compact-Thrift footer and page headers: at most 16 MiB metadata,
 32 envelope nesting levels, 1,000,000 pages, 64 MiB per page and 512 MiB decoded page data.
-Text cells are capped at 1 MiB and export text at 512 MiB. These are expansion
+Text cells are capped at 1 MiB. Expanded text is limited to 512 MiB on import and export. These are expansion
 budgets, not a blanket small-file-size limit. Unsupported/oversized files fail
 with a message rather than being silently truncated. A smaller source table can
 be prepared in a separate file; opening never modifies the source.
