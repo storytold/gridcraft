@@ -531,6 +531,17 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Checks typed input against the validation of a cell. `Ok(None)` = valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    // A Text cell keeps the entry as typed.
+    let v = if wb.styles.get(wb.sheet(sheet)?.style_id(at)).num_fmt.as_str() == "@" {
+        Value::text(input)
+    } else {
+        gridcraft_core::parse::parse_input(input, wb.date_system).value
+    };
+    check_value(wb, sheet, at, v, input)
+}
+
+/// Checks `v`, the value that a cell has or will get from `input`, against its validation.
+fn check_value(wb: &Workbook, sheet: usize, at: CellRef, v: Value, input: &str) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
     if dv.kind == ValidationKind::Any || !dv.show_error {
@@ -539,7 +550,6 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     if input.is_empty() && dv.allow_blank {
         return None;
     }
-    let v = gridcraft_core::parse::parse_input(input, wb.date_system).value;
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
@@ -558,16 +568,19 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     };
     let eval = |f: &str| gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at));
     let num = |f: &str| eval(f).to_number().ok();
+    // Text counts without the apostrophe that marks it as text.
+    let text = if let Value::Text(t) = &v { t.as_ref() } else { input };
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(input)),
+        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(text)),
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
-            let n = input.chars().count() as f64;
+            let n = text.chars().count() as f64;
             compare_op(dv.op, n, num(&dv.f1), dv.f2.as_deref().and_then(num))
         }
-        _ => match v.as_f64() {
+        // A number is a number in a Text cell too.
+        _ => match gridcraft_core::parse::parse_input(input, wb.date_system).value.as_f64() {
             Some(n) => {
                 if dv.kind == ValidationKind::Whole && n.fract() != 0.0 {
                     false
@@ -657,7 +670,15 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             for c in r.iter().take(budget) {
                 budget -= 1;
                 let text = sh.input_text(c);
-                if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
+                if text.is_empty() {
+                    continue;
+                }
+                // Typing the text of a cell again could give another value than the one it has.
+                let invalid = match sh.cell(c) {
+                    Some(cell) if cell.formula.is_none() => check_value(&d.wb, sheet, c, cell.value.clone(), &text),
+                    _ => check_validation(&d.wb, sheet, c, &text),
+                };
+                if invalid.is_some() {
                     bad_cells.push(c.a1());
                 }
             }

@@ -764,6 +764,32 @@ fn a_rule_with_an_unknown_type_operator_or_error_style_is_refused() {
     assert_eq!(sh.validations.len(), 3);
     assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::parse("A2").unwrap(), "0").is_some());
 }
+
+/// A code such as `01234` is text in a Text cell, or with an apostrophe in front. A rule checks that
+/// text, not the number its digits make, and doesn't count the apostrophe (#5832).
+#[test]
+fn a_rule_checks_the_text_that_a_code_is_kept_as() {
+    for (format, mark) in [("@", ""), ("General", "'")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["'01234"], ["'56789"]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": format})).unwrap();
+        for (kind, rule) in [("custom", "=LEN(A1)=5"), ("textLength", "5"), ("list", "=$D$1:$D$2")] {
+            s.execute("data.validation", json!({"range": "A1", "type": kind, "operator": "equal", "formula1": rule})).unwrap();
+            for (code, valid) in [("01234", true), ("012345", false)] {
+                let typed = format!("{mark}{code}");
+                let accepted = check_validation(&s.doc().unwrap().wb, 0, CellRef::default(), &typed).is_none();
+                s.execute("cell.set", json!({"cell": "A1", "input": typed})).unwrap();
+                let circled = s.execute("data.circleInvalid", json!({})).unwrap()["invalid"] == json!(["A1"]);
+                assert_eq!((accepted, circled), (valid, !valid), "{typed} in a {format} cell, {kind} {rule}");
+            }
+        }
+        // A rule on numbers takes one in a Text cell, as before.
+        s.execute("data.validation", json!({"range": "A1", "type": "whole", "operator": "equal", "formula1": "5"})).unwrap();
+        assert_eq!(check_validation(&s.doc().unwrap().wb, 0, CellRef::default(), &format!("{mark}5")).is_none(), format == "@");
+    }
+}
+
 /// Excel AutoFilter ignores surrounding spaces when matching text values.
 #[test]
 fn autofilter_value_lists_and_equality_ignore_surrounding_spaces() {
