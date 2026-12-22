@@ -785,6 +785,34 @@ mod tests {
     }
 
     #[test]
+    fn an_entity_is_decoded_whatever_multibyte_text_is_near_it() {
+        // The 12-byte entity window ends inside the third `é`; the entity before the `;` still decodes,
+        // so the span after it counts and `b` lands at row 4 (index 3), not row 2.
+        let html = "<table><tr style='font-family:&quot;aééé&quot;;mso-xlrowspan:3'></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3][0].text, "b");
+    }
+
+    #[test]
+    fn a_parenthesized_block_is_not_a_declaration_boundary() {
+        // `(a;mso-xlrowspan:3;b)` is one custom-property value: its semicolons are inside a block.
+        let html = "<table><tr style='--note:(a;mso-xlrowspan:3;b)'><td>a</td></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][0].text, "b");
+    }
+
+    #[test]
+    fn a_css_comment_is_not_a_declaration() {
+        // The comment's contents are not CSS, so the `mso-xlrowspan` inside it counts for nothing.
+        let html = "<table><tr style='/* ;mso-xlrowspan:3; */'><td>a</td></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][0].text, "b");
+    }
+
+    #[test]
     fn rowspan_keeps_later_rows_in_their_columns() {
         // A merged A1:A2 is one `rowspan=2` cell; row 2 omits it, and its text has an empty field there.
         let html = r#"<table><tr><td rowspan=2 colspan=2>Merged</td><td x:num="1">1</td></tr>
