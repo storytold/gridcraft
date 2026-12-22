@@ -381,8 +381,23 @@ fn has_main(body: &str) -> bool {
             }
         }
     }
+    let top_level = |i: usize| {
+        let mut depth = 0i32;
+        for c in compact[..i].chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        depth == 0
+    };
     let token = |needle: &str| {
-        compact.match_indices(needle).any(|(i, _)| compact[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$'))))
+        compact.match_indices(needle).any(|(i, _)| {
+            top_level(i)
+                && (compact[..i].ends_with("async")
+                    || compact[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))))
+        })
     };
     token("functionmain(") || token("main=(") || token("main=function")
 }
@@ -489,6 +504,13 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn main_must_be_a_top_level_binding() {
+        assert!(!has_main("const obj = { main: () => 1 };"));
+        assert!(!has_main("const helper = () => { function main() {} };"));
+        assert!(has_main("async function main(workbook) {}"));
     }
 
     #[test]
