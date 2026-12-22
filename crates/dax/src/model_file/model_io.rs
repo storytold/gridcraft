@@ -599,11 +599,8 @@ fn load_dictionary_bytes(base: &Base<'_>, name: &str) -> Result<Vec<u8>> {
     base.decode(index)
 }
 
-fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
-    let kind = column.kind();
-    let Some(idf_name) = &column.idf else {
-        return Ok((blank_column_values(row_count)?, Vec::new(), 0, 0));
-    };
+/// Validates one column payload's ids and returns them with the payload length.
+fn read_column_ids(base: &Base<'_>, idf_name: &str, column: &ColumnMeta, row_count: usize) -> Result<(Vec<u32>, usize)> {
     let idf_index = base.find(idf_name).ok_or_else(|| ModelFileError::Corrupt(format!("missing column data file {idf_name}")))?;
     let idf = base.decode(idf_index)?;
     let ids = decode_column_ids(&idf, &column.segments, row_count)?;
@@ -618,6 +615,15 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
             return Err(ModelFileError::Corrupt(format!("column {} data id exceeds MaxDataID", column.storage)));
         }
     }
+    Ok((ids, idf.len()))
+}
+
+fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
+    let kind = column.kind();
+    let Some(idf_name) = &column.idf else {
+        return Ok((blank_column_values(row_count)?, Vec::new(), 0, 0));
+    };
+    let (ids, encoded_bytes) = read_column_ids(base, idf_name, column, row_count)?;
     let mut strings: Option<Vec<String>> = None;
     let mut numbers: Option<(bool, Vec<i64>)> = None;
     let mut dictionary_size = 0usize;
@@ -646,16 +652,14 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
         }
         let value = match &column.encoding {
             ColumnEncoding::Value { base_id, magnitude } => {
-                let raw = (i64::from(*id) + *base_id) as f64 * *magnitude;
+                let raw_id = value_data_id(&column.storage, *id, *base_id)?;
+                let raw = raw_id as f64 * *magnitude;
                 match kind {
                     ColumnKind::Currency => Scalar::Currency(round_currency(raw)),
                     ColumnKind::Date => Scalar::DateTime(raw),
                     ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
                     ColumnKind::Real => Scalar::Decimal(raw),
-                    _ => {
-                        let raw_id = i64::from(*id) + *base_id;
-                        Scalar::Integer(if (*magnitude - 1.0).abs() < 1.0e-9 { raw_id } else { (raw_id as f64 * *magnitude).round() as i64 })
-                    }
+                    _ => Scalar::Integer(if (*magnitude - 1.0).abs() < 1.0e-9 { raw_id } else { (raw_id as f64 * *magnitude).round() as i64 }),
                 }
             }
             ColumnEncoding::HashString { .. } => {
@@ -678,8 +682,11 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
         };
         values.push(value);
     }
-    let encoded_bytes = idf.len();
     Ok((values, ids, encoded_bytes, dictionary_size))
+}
+
+fn value_data_id(storage: &str, id: u32, base_id: i64) -> Result<i64> {
+    i64::from(id).checked_add(base_id).ok_or_else(|| ModelFileError::Corrupt(format!("column {storage} data id overflows BaseId")))
 }
 
 fn round_currency(value: f64) -> i64 {
@@ -878,7 +885,7 @@ pub fn write_model(base: &[u8], model: &ModelData) -> Result<Vec<u8>> {
     // Preserve every stored byte of a column whose values did not change: Excel's own ids,
     // dictionaries and hierarchy arrays are known-good and need no rebuild.
     let previous = read_model(base).unwrap_or_default();
-    let plan = build_write_plan(&layout, model, &previous)?;
+    let plan = build_write_plan(&loaded, &layout, model, &previous)?;
     apply_write_plan(&loaded, &layout, model, plan)
 }
 
@@ -966,7 +973,7 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
     Ok(())
 }
 
-fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
+fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
     let mut tables: Vec<TableWrite> = Vec::new();
     for dimension in &order {
@@ -1025,7 +1032,12 @@ fn build_write_plan(layout: &ModelLayout, model: &ModelData, previous: &ModelDat
                         && previous_column.values == model_column.values
                 })
             });
-            let mut write = build_column_write(layout, column, model_column, rows, unchanged)?;
+            let original_ids = if unchanged {
+                column.idf.as_deref().map(|idf_name| read_column_ids(base, idf_name, column, rows).map(|(ids, _)| ids)).transpose()?
+            } else {
+                None
+            };
+            let mut write = build_column_write(layout, column, model_column, rows, unchanged, original_ids.as_deref())?;
             write.unchanged = unchanged;
             columns.push(write);
         }
@@ -1158,12 +1170,13 @@ fn build_column_write(
     model_column: &ModelColumnData,
     rows: usize,
     unchanged: bool,
+    original_ids: Option<&[u32]>,
 ) -> Result<ColumnWrite> {
     let kind = column.kind();
     validate_values(kind, &model_column.values, &model_column.name)?;
     let mut dictionary: Option<(String, Vec<u8>)> = None;
     let mut value_base_id = None;
-    let ids: Vec<u32>;
+    let mut ids: Vec<u32>;
     match (&column.encoding, kind) {
         (ColumnEncoding::Value { magnitude, .. }, _) => {
             let magnitude = if magnitude.is_finite() && *magnitude != 0.0 { *magnitude } else { 1.0 };
@@ -1171,7 +1184,7 @@ fn build_column_write(
             value_base_id = Some(base_id);
             ids = encoded;
         }
-        (ColumnEncoding::HashString { dictionary: name, .. }, ColumnKind::String) => {
+        (ColumnEncoding::HashString { dictionary: name, flags }, ColumnKind::String) => {
             let mut distinct: BTreeMap<ScalarKey, String> = BTreeMap::new();
             for value in &model_column.values {
                 match value {
@@ -1199,7 +1212,7 @@ fn build_column_write(
                 })
                 .collect::<Result<Vec<_>>>()?;
             let has_nulls = model_column.values.iter().any(|value| matches!(value, Scalar::Blank));
-            dictionary = Some((name.clone(), encode_string_dictionary(&values, has_nulls)?));
+            dictionary = Some((name.clone(), encode_string_dictionary(&values, has_nulls, flags & 1 != 0)?));
         }
         (ColumnEncoding::HashNumeric { dictionary: name, real, element_bytes }, _) => {
             let mut distinct: BTreeMap<ScalarKey, Scalar> = BTreeMap::new();
@@ -1234,6 +1247,12 @@ fn build_column_write(
             }
             ids = vec![2u32; model_column.values.len()];
         }
+    }
+    if let Some(original) = original_ids {
+        if original.len() != rows {
+            return Err(ModelFileError::InvalidModel(format!("column {} has inconsistent original ids", model_column.name)));
+        }
+        ids = original.to_vec();
     }
     if ids.len() != rows {
         return Err(ModelFileError::InvalidModel(format!("column {} has an inconsistent row count", model_column.name)));
@@ -1879,6 +1898,68 @@ mod tests {
         assert_eq!(blank_column_values(2).expect("blank rows"), vec![Scalar::Blank; 2]);
         assert_eq!(dictionary_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
         assert_eq!(dictionary_scalar(ColumnKind::Currency, false, 123_400), Scalar::Currency(12_340_000));
+        assert_eq!(value_data_id("Amount", 3, 7).expect("value id"), 10);
+        assert!(matches!(value_data_id("Amount", 3, i64::MAX), Err(ModelFileError::Corrupt(message)) if message.contains("overflows")));
+    }
+
+    fn string_column(flags: i64) -> ColumnMeta {
+        ColumnMeta {
+            storage: "Region".into(),
+            db_type: 130,
+            xm_type: 2,
+            stats: ColumnStats::default(),
+            encoding: ColumnEncoding::HashString { dictionary: "column.dict".into(), flags },
+            idf: Some("column.idf".into()),
+            hidx: None,
+            segments: vec![SegmentInfo { records: 2, min: 2, width: 2 }],
+            hierarchy: None,
+            row_number: false,
+        }
+    }
+
+    fn empty_layout() -> ModelLayout {
+        ModelLayout { tables: Vec::new(), dimensions: Vec::new(), hierarchies: Vec::new(), relationship_tables: Vec::new(), cube: None }
+    }
+
+    fn string_values(values: &[&str]) -> ModelColumnData {
+        ModelColumnData {
+            name: "Region".into(),
+            data_type: "String".into(),
+            values: values.iter().map(|value| Scalar::String((*value).into())).collect(),
+        }
+    }
+
+    #[test]
+    fn unchanged_string_column_keeps_original_ids_for_relationship_rebuilds() {
+        let layout = empty_layout();
+        let column = string_column(1);
+        let foreign_model = string_values(&["West", "East"]);
+        let regenerated = build_column_write(&layout, &column, &foreign_model, 2, false, None).expect("regenerated write");
+        assert_eq!(regenerated.ids, vec![4, 3], "regenerated ids follow sorted values");
+        let foreign = build_column_write(&layout, &column, &foreign_model, 2, true, Some(&[3, 4])).expect("unchanged write");
+        assert_eq!(foreign.ids, vec![3, 4], "unchanged column keeps the stored dictionary ids");
+
+        let primary_model = string_values(&["East", "West"]);
+        let primary = build_column_write(&layout, &column, &primary_model, 2, false, None).expect("primary write");
+        let relationship = build_relationship_index(&foreign, &primary, "R$index".into()).expect("relationship index");
+        assert_eq!(relationship.index[3], 1, "stored West id maps to the primary West row");
+        assert_eq!(relationship.index[4], 0, "stored East id maps to the primary East row");
+    }
+
+    #[test]
+    fn changed_string_dictionary_preserves_the_metadata_header_mode() {
+        let layout = empty_layout();
+        let model = string_values(&["West", "East"]);
+        let column = string_column(0);
+        let write = build_column_write(&layout, &column, &model, 2, false, None).expect("flags-zero write");
+        let (_, bytes) = write.dictionary.expect("dictionary");
+        let decoded = decode_string_dictionary(&bytes, false).expect("decode without hash information");
+        assert_eq!(decoded, vec!["East".to_string(), "West".to_string()]);
+
+        let hashed = string_column(1);
+        let write = build_column_write(&layout, &hashed, &model, 2, false, None).expect("flags-one write");
+        let (_, bytes) = write.dictionary.expect("dictionary");
+        assert_eq!(decode_string_dictionary(&bytes, true).expect("decode with hash information").len(), 2);
     }
 
     #[test]
