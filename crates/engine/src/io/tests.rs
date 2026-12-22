@@ -94,6 +94,231 @@ fn copied(wb: &Workbook, range: &str) -> String {
     range_html(wb, 0, r, &crate::display::range_text(wb, 0, r)).unwrap()
 }
 
+#[test]
+fn native_save_warns_about_an_unsupported_imported_chart_and_keeps_the_rest() {
+    use gridcraft_core::Value;
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::io::{Cursor, Read, Write};
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let cell = CellRef::new(0, 0);
+    source.sheet_mut(0).unwrap().set_value(cell, Value::Number(23.0));
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        charts.parts.push(PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews></chartsheet>"#[..]),
+            ..Default::default()
+        });
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    // An XLSX reader can retain a chart sheet with this legacy tab name, but the
+    // stricter native model cannot write it again. The independent sibling is valid.
+    let unsupported_name = "A chart-sheet name longer than 31 characters";
+    let mut original = zip::ZipArchive::new(Cursor::new(xlsx)).unwrap();
+    let mut rebuilt = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..original.len() {
+        let mut part = original.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        rebuilt.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        if name == "xl/workbook.xml" {
+            let mut xml = String::new();
+            part.read_to_string(&mut xml).unwrap();
+            assert!(xml.contains("name=\"Omitted\""));
+            rebuilt.write_all(xml.replace("name=\"Omitted\"", &format!("name=\"{unsupported_name}\"")).as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut part, &mut rebuilt).unwrap();
+        }
+    }
+    let imported = rebuilt.finish().unwrap().into_inner();
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&imported)})).unwrap();
+
+    let doc = session.doc().unwrap();
+    let chart_names = |wb: &Workbook| wb.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(chart_names(&doc.wb), [unsupported_name, "Kept"]);
+    for format in ["json", "scjson"] {
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains(unsupported_name));
+        assert!(!warnings[0].as_str().unwrap().contains("Kept"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let wb = &reopened.doc().unwrap().wb;
+        assert_eq!(wb.sheet(0).unwrap().value(cell), Value::Number(23.0));
+        assert_eq!(chart_names(wb), ["Kept"]);
+    }
+    assert_eq!(chart_names(&session.doc().unwrap().wb), [unsupported_name, "Kept"]);
+}
+
+#[test]
+fn native_save_omits_unsupported_external_chart_graph_with_warning_and_keeps_sibling() {
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let mut source = Workbook::new();
+    let mut charts = Preserved::default();
+    for (i, name) in ["Omitted", "Kept"].into_iter().enumerate() {
+        let id = format!("chart{}", i + 1);
+        let target = format!("xl/chartsheets/sheet{}.xml", i + 1);
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: i as u32 + 2, ..Default::default() });
+        charts.rels.push(PreservedRel {
+            id,
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: target.clone(),
+            external: false,
+        });
+        let mut part = PreservedPart {
+            name: target,
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(&br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#[..]),
+            ..Default::default()
+        };
+        if i == 0 {
+            // The opaque owner XML references this unsupported external relationship. Dropping
+            // only the relationship would leave a dangling r:id, so native save omits this graph.
+            part.data = Arc::from(
+                &br#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><extLst><ext uri="urn:example:inert"><future r:id="unsupportedExternal"/></ext></extLst></chartsheet>"#[..],
+            );
+            part.rels.push(PreservedRel {
+                id: "unsupportedExternal".into(),
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalData".into(),
+                target: "https://example.invalid/opaque".into(),
+                external: true,
+            });
+        }
+        charts.parts.push(part);
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    for format in ["json", "scjson"] {
+        let mut session = crate::Session::new();
+        session.execute("file.open", json!({"name": "mixed.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+        let original_names: Vec<_> = session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(original_names, ["Omitted", "Kept"]);
+
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("unsupported external relationships"));
+        assert!(warnings[0].as_str().unwrap().contains("Omitted"));
+        assert!(warnings[0].as_str().unwrap().contains("Other valid chart sheets"));
+
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("mixed.{format}"), "base64": saved["base64"]})).unwrap();
+        let names: Vec<_> = reopened.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(names, ["Kept"]);
+        assert_eq!(
+            session.doc().unwrap().wb.preserved.as_ref().unwrap().sheets.iter().map(|sheet| sheet.name.as_str()).collect::<Vec<_>>(),
+            ["Omitted", "Kept"],
+            "the source workbook remains intact after the native copy"
+        );
+    }
+}
+
+#[test]
+fn native_save_omits_chart_sheets_that_plot_a_linked_workbook_or_a_missing_sheet() {
+    use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rel = |id: &str, kind: &str, target: &str| PreservedRel {
+        id: id.into(),
+        rel_type: format!("{office}/{kind}"),
+        target: target.into(),
+        external: false,
+    };
+    let part = |name: &str, content_type: &str, data: String, rels: Vec<PreservedRel>| PreservedPart {
+        name: name.into(),
+        content_type: format!("application/vnd.openxmlformats-officedocument.{content_type}"),
+        data: Arc::from(data.as_bytes()),
+        rels,
+        ..Default::default()
+    };
+    let mut source = Workbook::new();
+    let mut charts = Preserved::default();
+    for (i, (name, formula)) in [("Linked", "[1]Sheet1!$A$1"), ("Stale", "Sheet1!$B$1"), ("Kept", "[0]!Series")].into_iter().enumerate() {
+        let n = i + 1;
+        let (sheet, drawing, chart) =
+            (format!("xl/chartsheets/sheet{n}.xml"), format!("xl/drawings/drawing{n}.xml"), format!("xl/charts/chart{n}.xml"));
+        let id = format!("chart{n}");
+        charts.sheets.push(PreservedSheet { name: name.into(), before: 1, rel_id: id.clone(), sheet_id: n as u32 + 1, ..Default::default() });
+        charts.rels.push(rel(&id, "chartsheet", &sheet));
+        charts.parts.push(part(
+            &sheet,
+            "spreadsheetml.chartsheet+xml",
+            format!(r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{office}"><drawing r:id="rId1"/></chartsheet>"#),
+            vec![rel("rId1", "drawing", &drawing)],
+        ));
+        charts.parts.push(part(
+            &drawing,
+            "drawing+xml",
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#.into(),
+            vec![rel("rId1", "chart", &chart)],
+        ));
+        charts.parts.push(part(
+            &chart,
+            "drawingml.chart+xml",
+            format!(r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:f>{formula}</c:f></c:chartSpace>"#),
+            vec![],
+        ));
+    }
+    source.preserved = Some(Arc::new(charts));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+    let chart_names = |wb: &Workbook| wb.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "linked.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+    assert_eq!(chart_names(&session.doc().unwrap().wb), ["Linked", "Stale", "Kept"]);
+    for format in ["json", "scjson"] {
+        let saved = session.execute("file.saveBytes", json!({"format": format})).unwrap();
+        let warnings = saved["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains("Linked"));
+        assert!(!warnings[0].as_str().unwrap().contains("Stale"));
+        let mut reopened = crate::Session::new();
+        reopened.execute("file.open", json!({"name": format!("linked.{format}"), "base64": saved["base64"]})).unwrap();
+        assert_eq!(chart_names(&reopened.doc().unwrap().wb), ["Stale", "Kept"]);
+    }
+
+    // Once the sheet a chart plots is gone, the chart and its cached values leave the file too.
+    let (mut wb, _) = open_bytes("linked.xlsx", &xlsx).unwrap();
+    wb.sheet_mut(0).unwrap().name = "Replaced".into();
+    let (back, _) = open_bytes("linked.json", &save_bytes(&wb, "linked.json").unwrap()).unwrap();
+    assert_eq!(chart_names(&back), ["Kept"]);
+    assert_eq!(back.preserved.as_ref().unwrap().parts.len(), 3, "only the kept chart's graph is in the file");
+}
+
+#[test]
+fn damaged_chart_sheets_leave_the_rest_of_a_native_workbook_openable() {
+    let mut wb = Workbook::new();
+    let cell = CellRef::new(0, 0);
+    wb.sheet_mut(0).unwrap().set_value(cell, gridcraft_core::Value::Number(23.0));
+    let mut file = serde_json::to_value(&wb).unwrap();
+    file["chart_sheets"] = serde_json::json!({"sheets": "not a list"});
+    let (back, warnings) = open_bytes("damaged.json", file.to_string().as_bytes()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().value(cell), gridcraft_core::Value::Number(23.0));
+    assert!(back.preserved.is_none());
+    assert!(warnings.iter().any(|w| w.contains("chart sheets")), "{warnings:?}");
+}
+
 /// Isolate each native save fixture and clean it on normal return or unwinding. Set
 /// `GRIDCRAFT_RETAIN_TEST_FIXTURES` to retain diagnostics on workstations that forbid cleanup.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1277,6 +1502,22 @@ fn a_web_page_table_opens_after_a_leading_comment_and_keeps_nonbreaking_spaces()
     let sh = wb.sheet(0).unwrap();
     assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::text("New\u{a0}\u{a0}York"));
     assert_eq!(sh.value(CellRef::parse("B1").unwrap()), gridcraft_core::Value::text("a b"));
+}
+
+#[test]
+fn html_import_preserves_outer_cells_and_rows_after_nested_table() {
+    let page = "<!doctype html>\n<table>\n  <tr><td>Start</td><td>11</td></tr>\n  <tr><td>Container<table><tr><td>Inner</td></tr></table></td><td>22</td></tr>\n  <tr><td>After inner table</td><td>33</td></tr>\n</table>";
+    let (wb, warnings) = open_bytes("nested.html", page.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let sh = wb.sheet(0).unwrap();
+    let v = |a: &str| sh.value(CellRef::parse(a).unwrap());
+    assert_eq!(v("A1"), gridcraft_core::Value::text("Start"));
+    assert_eq!(v("B1"), gridcraft_core::Value::number(11.0));
+    assert_eq!(v("A2"), gridcraft_core::Value::text("Container"));
+    assert_eq!(v("B2"), gridcraft_core::Value::number(22.0));
+    assert_eq!(v("A3"), gridcraft_core::Value::text("Inner"));
+    assert_eq!(v("A4"), gridcraft_core::Value::text("After inner table"));
+    assert_eq!(v("B4"), gridcraft_core::Value::number(33.0));
 }
 
 /// A small SYLK file written the way spreadsheets export one: a header, number formats, column

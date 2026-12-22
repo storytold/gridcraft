@@ -1193,6 +1193,175 @@ fn find_and_replace_within_the_selection() {
 }
 
 #[test]
+fn paste_all_clears_destination_note_and_hyperlink_when_source_has_none() {
+    let setup = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "D1", "input": "old record"})).unwrap();
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Note for OLD RECORD"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D1", "target": "https://example.com/old", "text": "old record"})).unwrap();
+        s
+    };
+
+    // Copy unannotated nonblank cell -> ordinary paste clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy unannotated nonblank cell -> Paste Special All clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Cut unannotated cell -> ordinary paste clears old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy blank cell -> Paste Special All clears old value, note and hyperlink.
+    let mut s = setup();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert!(d1["value"].is_null(), "expected D1 value cleared, got {d1}");
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+    assert!(d1["hyperlink"].is_null(), "expected D1 hyperlink cleared, got {d1}");
+
+    // Copy blank cell -> Paste Special All clears a destination cell that only holds a note.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newNote", json!({"cell": "D1", "text": "Only a note"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert!(d1["comment"].is_null(), "expected D1 note cleared, got {d1}");
+
+    // Copy annotated cell -> Paste All replaces both note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "A1", "text": "Note for NEW"})).unwrap();
+    s.execute("insert.link", json!({"cell": "A1", "target": "https://example.com/new", "text": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["comment"]["text"], "Note for NEW");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/new");
+
+    // Paste Special Values retains old note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "new value"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "new value");
+    assert_eq!(d1["comment"]["text"], "Note for OLD RECORD");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/old");
+
+    // Blank source with All + Skip Blanks retains old value, note and hyperlink.
+    let mut s = setup();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true, "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], "old record");
+    assert_eq!(d1["comment"]["text"], "Note for OLD RECORD");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/old");
+}
+
+#[test]
+fn paste_link_and_operations_keep_destination_note_and_hyperlink() {
+    let setup = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Kept"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D1", "target": "https://example.com/kept"})).unwrap();
+        s
+    };
+
+    // Paste Link writes a reference and keeps the destination's note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "link": true, "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["formula"], "=A1", "got {d1}");
+    assert_eq!(d1["comment"]["text"], "Kept");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/kept");
+
+    // A blank source pasted with an operation leaves a cell holding only a note empty.
+    for what in ["all", "values", "formulas", "valuesAndNumberFormats"] {
+        for op in ["add", "subtract", "multiply", "divide"] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("review.newNote", json!({"cell": "D1", "text": "Kept"})).unwrap();
+            s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+            s.execute("edit.pasteSpecial", json!({"what": what, "operation": op, "at": "D1"})).unwrap();
+            let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+            assert!(d1["value"].is_null(), "{what} {op}: expected D1 empty, got {d1}");
+            assert_eq!(d1["comment"]["text"], "Kept", "{what} {op}");
+        }
+    }
+
+    // Paste All with an operation keeps the destination's note and hyperlink.
+    let mut s = setup();
+    s.execute("cell.set", json!({"cell": "D1", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "3"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "operation": "multiply", "at": "D1"})).unwrap();
+    let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+    assert_eq!(d1["value"], 6.0, "got {d1}");
+    assert_eq!(d1["comment"]["text"], "Kept");
+    assert_eq!(d1["hyperlink"]["target"], "https://example.com/kept");
+}
+
+#[test]
+fn paste_all_does_not_remove_notes_from_locked_cells_on_a_protected_sheet() {
+    for source in [None, Some("same")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        if let Some(v) = source {
+            s.execute("cell.set", json!({"cell": "A1", "input": v})).unwrap();
+            s.execute("cell.set", json!({"cell": "D1", "input": v})).unwrap();
+            s.execute("cell.set", json!({"cell": "D2", "input": v})).unwrap();
+        }
+        s.execute("review.newNote", json!({"cell": "D1", "text": "Locked note"})).unwrap();
+        s.execute("insert.link", json!({"cell": "D2", "target": "https://example.com/locked"})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        assert!(s.execute("edit.pasteSpecial", json!({"what": "all", "at": "D1"})).is_err(), "{source:?}: pasting over D1's note");
+        assert!(s.execute("edit.paste", json!({"at": "D2"})).is_err(), "{source:?}: pasting over D2's link");
+        let d1 = s.execute("cell.get", json!({"cell": "D1"})).unwrap();
+        assert_eq!(d1["comment"]["text"], "Locked note", "{source:?}");
+        let d2 = s.execute("cell.get", json!({"cell": "D2"})).unwrap();
+        assert_eq!(d2["hyperlink"]["target"], "https://example.com/locked", "{source:?}");
+    }
+
+    // An unlocked cell on the protected sheet still takes the paste.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("review.newNote", json!({"cell": "D1", "text": "Unlocked note"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "D1", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+    assert!(s.execute("cell.get", json!({"cell": "D1"})).unwrap()["comment"].is_null());
+}
+
+#[test]
 fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
     // #3893: Skip Blanks must still copy a source note when the source cell has no value,
     // while preserving the destination cell's existing value.

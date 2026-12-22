@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gridcraft_calc::Calc;
+use gridcraft_calc::{Calc, DisplayedPrecision};
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{CalcMode, Cell, DefinedName, Sheet, StyleId, Workbook};
 use serde::{Deserialize, Serialize};
@@ -206,6 +206,11 @@ impl Trial {
         Trial { base, calc: d.calc.clone() }
     }
 
+    /// Whether the workbook stores numbers as displayed.
+    pub(crate) fn precision_as_displayed(&self) -> bool {
+        self.base.calc.precision_as_displayed
+    }
+
     /// Sets `sets` to constants, recalculates their dependents and reads `reads`.
     pub(crate) fn run(&mut self, sets: &[(usize, CellRef, Value)], reads: &[(usize, CellRef)]) -> Vec<Value> {
         let mut wb = self.base.clone();
@@ -340,15 +345,22 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
         trial.run(&[(csi, chg, Value::number(x))], &[(ssi, set)]).first().and_then(Value::as_f64).map(|v| v - target).unwrap_or(f64::NAN)
     };
     let r = seek(x0, &mut f, max_iter, tol);
+    // With Precision as displayed the commit stores the input rounded: report that value.
+    // A locked cell on a protected sheet is not rounded by the commit, so it is not rounded here.
+    let x = if trial.base.calc.precision_as_displayed && super::rounds_as_displayed(&trial.base, csi, chg) {
+        DisplayedPrecision::new().round(&trial.base, csi, chg, r.x)
+    } else {
+        r.x
+    };
     edit(s, |cx| {
         let sh = cx.sheet_mut(csi)?;
         let style = sh.style_id(chg);
-        sh.set_cell(chg, Cell { value: Value::number(r.x), formula: None, style, py: None });
+        sh.set_cell(chg, Cell { value: Value::number(x), formula: None, style, py: None });
         cx.touch(csi, chg);
         Ok(())
     })?;
     let result = s.doc()?.wb.sheet(ssi).map(|sh| sh.value(set)).unwrap_or_default();
-    Ok(json!({"value": r.x, "result": value_json(&result), "iterations": r.iterations, "converged": r.converged}))
+    Ok(json!({"value": x, "result": value_json(&result), "iterations": r.iterations, "converged": r.converged}))
 }
 
 // ---------------------------------------------------------------- data tables
