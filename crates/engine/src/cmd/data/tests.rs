@@ -787,6 +787,11 @@ fn a_rule_checks_the_text_that_a_code_is_kept_as() {
         // A rule on numbers takes one in a Text cell, as before.
         s.execute("data.validation", json!({"range": "A1", "type": "whole", "operator": "equal", "formula1": "5"})).unwrap();
         assert_eq!(check_validation(&s.doc().unwrap().wb, 0, CellRef::default(), &format!("{mark}5")).is_none(), format == "@");
+        // Nothing typed leaves the cell empty, and a text is cut to what a cell holds.
+        for (kind, rule, typed) in [("custom", "=ISBLANK(A1)", String::new()), ("textLength", "32767", "x".repeat(40_000))] {
+            s.execute("data.validation", json!({"range": "A1", "type": kind, "operator": "equal", "formula1": rule, "ignoreBlank": false})).unwrap();
+            assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::default(), &typed).is_none(), "{kind} {rule} in a {format} cell");
+        }
     }
 }
 

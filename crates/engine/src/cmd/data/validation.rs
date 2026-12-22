@@ -532,12 +532,12 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
 /// Checks typed input against the validation of a cell. `Ok(None)` = valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
     // A Text cell keeps the entry as typed.
-    let v = if wb.styles.get(wb.sheet(sheet)?.style_id(at)).num_fmt.as_str() == "@" {
+    let v = if !input.is_empty() && wb.styles.get(wb.sheet(sheet)?.style_id(at)).num_fmt.as_str() == "@" {
         Value::text(input)
     } else {
         gridcraft_core::parse::parse_input(input, wb.date_system).value
     };
-    check_value(wb, sheet, at, v, input)
+    check_value(wb, sheet, at, gridcraft_core::cap_value(v), input)
 }
 
 /// Checks `v`, the value that a cell has or will get from `input`, against its validation.
