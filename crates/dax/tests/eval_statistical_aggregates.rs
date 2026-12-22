@@ -192,6 +192,7 @@ fn median_and_medianx() {
     assert_eq!(eval("MEDIAN(Single[Value])").expect("MEDIAN single"), Scalar::Decimal(5.0));
     assert_eq!(eval("MEDIANX(Sales, Sales[Amount] / 2)").expect("MEDIANX expression"), Scalar::Decimal(12.5));
     assert_eq!(eval("MEDIANX(Sales, 1E308)").expect("MEDIANX extreme finite"), Scalar::Decimal(1e308));
+    assert_eq!(eval("MEDIANX(Sales, 5E-324)").expect("MEDIANX subnormal"), Scalar::Decimal(5e-324));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,6 +324,7 @@ fn rank_x() {
     assert!(eval("RANKX(Ties, Ties[Value], 10, 0, \"Middle\")").is_err());
     assert_integer(eval("RANKX(Big, Big[Value], 9007199254740992)").expect("RANKX exact integer"), 2);
     assert_integer(eval("RANK.EQ(9007199254740992, Big[Value])").expect("RANK.EQ exact integer"), 2);
+    assert_integer(eval("RANKX ( { 9007199254740994, 9007199254740994.0 }, [Value], 0, 0, \"Dense\" )").expect("dense mixed numeric"), 2);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 2)").is_err());
 }
 

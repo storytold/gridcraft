@@ -360,8 +360,19 @@ fn generated_rows_keep_model_column_identity_while_computed_columns_stay_separat
     assert_eq!(total, Scalar::Decimal(100.0));
     let extra = eval("SUMX ( GENERATE ( Sales, ROW ( \"Extra\", 1 ) ), [Extra] )").expect("computed column resolves unqualified");
     assert_eq!(extra, Scalar::Decimal(4.0));
-    let wrong = error("SUMX ( GENERATE ( Sales, ROW ( \"Category\", \"x\" ) ), Product[Category] )");
-    assert!(!wrong.is_empty(), "a computed column is not Product[Category]");
+    let wrong =
+        eval("SUMX ( GENERATE ( Sales, ROW ( \"Category\", \"x\" ) ), Product[Category] )").expect_err("a computed column is not Product[Category]");
+    assert!(wrong.contains("Product[Category]"), "column-resolution failure names the column: {wrong}");
+    let added = eval("SUMX ( ADDCOLUMNS ( GENERATE ( VALUES ( Sales[Amount] ), VALUES ( Product[Category] ) ), \"Extra\", 1 ), Sales[Amount] )")
+        .expect("ADDCOLUMNS preserves source identities");
+    assert_eq!(added, Scalar::Decimal(200.0));
+    let filtered = eval("CALCULATE ( COUNTROWS ( Sales ), GENERATE ( VALUES ( Sales[Amount] ), ROW ( \"ProductKey\", 0 ) ) )")
+        .expect("computed ProductKey must not restrict the model column");
+    assert_eq!(filtered, Scalar::Integer(4));
+    let joined =
+        eval("SUMX ( NATURALINNERJOIN ( GENERATE ( VALUES ( Sales[Amount] ), ROW ( \"Extra\", 1 ) ), ROW ( \"Extra\", 1 ) ), Sales[Amount] )")
+            .expect("natural join matches computed Extra columns by identity");
+    assert_eq!(joined, Scalar::Decimal(100.0));
 }
 
 #[test]

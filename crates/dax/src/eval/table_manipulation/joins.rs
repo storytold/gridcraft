@@ -389,7 +389,13 @@ fn natural_join_columns(left: &TableValue, right: &TableValue) -> Result<(Vec<(u
         let Some(right_index) = right.columns.iter().position(|candidate| candidate.name.eq_ignore_ascii_case(&left_column.name)) else {
             continue;
         };
-        match (left.lineage, right.lineage) {
+        let identity = |table: &TableValue, index: usize| -> Option<usize> {
+            if let Some(identities) = &table.column_identities {
+                return identities.get(index).and_then(|identity| identity.map(|(table, _)| table));
+            }
+            table.lineage
+        };
+        match (identity(left, left_index), identity(right, right_index)) {
             (Some(a), Some(b)) if a == b => {}
             (Some(_), Some(_)) => {
                 return Err(EvalError::new(format!("natural join column `{}` has a different lineage on each side", left_column.name)));

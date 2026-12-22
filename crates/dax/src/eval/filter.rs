@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::Literal;
 use crate::value::{distinct_key, fold_intersect, folded_key};
 
-use super::support::{eval_table as support_eval_table, frame_for, total_order};
+use super::support::{column_model_identity, eval_table as support_eval_table, frame_for, total_order};
 use super::*;
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -589,13 +589,7 @@ fn partition_values(clause: &WindowClause, ctx: &Context) -> Option<Vec<Option<S
     let mut values = Vec::with_capacity(clause.partitions.len());
     let mut any_known = false;
     for (table, column) in &clause.partitions {
-        let row_value = ctx
-            .rows
-            .iter()
-            .rev()
-            .find(|frame| frame.lineage == Some(*table) && frame.get(*column).is_some())
-            .and_then(|frame| frame.get(*column))
-            .map(ScalarKey::from);
+        let row_value = ctx.rows.iter().rev().find_map(|frame| frame.get_in(*table, *column)).map(ScalarKey::from);
         let known = if let Some(value) = row_value {
             any_known = true;
             Some(value)
@@ -1322,30 +1316,29 @@ fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> AppliedFilt
         for (key, keys) in table_filter_keys(ev, table) {
             combined.entry(key).and_modify(|existing| *existing = fold_intersect(existing, &keys)).or_insert(keys);
         }
-        let Some(lineage) = table.lineage else { continue };
-        // Map the exposed columns to model columns by name: a table expression can expose a
-        // subset or a reordering of the model columns (VALUES, DATESMTD, SELECTCOLUMNS).
-        let exposed: Vec<(usize, usize)> = table
-            .columns
-            .iter()
-            .enumerate()
-            .filter_map(|(position, column)| ev.model().column_index(lineage, &column.name).map(|model_column| (position, model_column)))
-            .collect();
-        if exposed.len() <= 1 {
-            continue;
+        let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for position in 0..table.columns.len() {
+            if let Some((model_table, model_column)) = column_model_identity(ev, table, position) {
+                by_table.entry(model_table).or_default().push((position, model_column));
+            }
         }
-        let columns: Vec<usize> = exposed.iter().map(|(_, model_column)| *model_column).collect();
-        let rows: BTreeSet<Vec<ScalarKey>> = table
-            .rows
-            .iter()
-            .map(|row| {
-                exposed
-                    .iter()
-                    .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-                    .collect()
-            })
-            .collect();
-        tuples.entry(lineage).or_default().push(RowFilter { columns, rows });
+        for (lineage, exposed) in by_table {
+            if exposed.len() <= 1 {
+                continue;
+            }
+            let columns: Vec<usize> = exposed.iter().map(|(_, model_column)| *model_column).collect();
+            let rows: BTreeSet<Vec<ScalarKey>> = table
+                .rows
+                .iter()
+                .map(|row| {
+                    exposed
+                        .iter()
+                        .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                        .collect()
+                })
+                .collect();
+            tuples.entry(lineage).or_default().push(RowFilter { columns, rows });
+        }
     }
     AppliedFilters { columns: combined.into_iter().collect(), tuples }
 }
@@ -1365,14 +1358,9 @@ fn install_applied_filters(filters: &mut FilterContext, applied: AppliedFilters)
 /// Applies a table expression as a CALCULATE filter: every column of its lineage is restricted to
 /// the values present in the table.
 fn table_filter_keys(ev: &Evaluator<'_>, table: &TableValue) -> Vec<((usize, usize), BTreeSet<ScalarKey>)> {
-    let Some(lineage) = table.lineage else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for (position, column) in table.columns.iter().enumerate() {
-        // Map by name: a table expression can expose a subset or a reordering of the model
-        // columns (VALUES, DATESMTD, SELECTCOLUMNS).
-        let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
+    for position in 0..table.columns.len() {
+        let Some((lineage, model_column)) = column_model_identity(ev, table, position) else { continue };
         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
         out.push(((lineage, model_column), keys));
     }

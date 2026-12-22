@@ -304,7 +304,7 @@ impl RowFrame {
         self.model_columns.iter().position(|candidate| *candidate == Some(column)).and_then(|index| self.values.get(index))
     }
 
-    fn get_in(&self, table: usize, column: usize) -> Option<&Scalar> {
+    pub(crate) fn get_in(&self, table: usize, column: usize) -> Option<&Scalar> {
         (0..self.model_columns.len())
             .find(|index| self.model_tables.get(*index) == Some(&Some(table)) && self.model_columns.get(*index) == Some(&Some(column)))
             .and_then(|index| self.values.get(index))
@@ -605,7 +605,10 @@ impl<'a> Evaluator<'a> {
         {
             return values.iter().next().map(scalar_from_key).ok_or_else(|| EvalError::new("empty filter"));
         }
-        Err(EvalError::new("a column reference needs a row or a single-value filter context"))
+        let table_name = self.model.tables.get(table).map(|table| table.name.as_str()).unwrap_or("<table>");
+        let column_name =
+            self.model.tables.get(table).and_then(|table| table.columns.get(column)).map(|column| column.name.as_str()).unwrap_or("<column>");
+        Err(EvalError::new(format!("column {table_name}[{column_name}] needs a row or a single-value filter context")))
     }
 
     pub(crate) fn unqualified_column(&self, name: &str, ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1285,7 +1288,16 @@ impl<'a> Evaluator<'a> {
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
                 // added-columns form keeps it, and with it the model row each row came from.
-                let added = TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage });
+                let added = if select {
+                    TableValue::new(columns, rows)
+                } else {
+                    let mut added = TableValue::new(columns, rows).with_lineage_if(table.lineage);
+                    if let Some(mut identities) = table.column_identities.clone() {
+                        identities.resize(added.columns.len(), None);
+                        added = added.with_column_identities(identities);
+                    }
+                    added
+                };
                 Ok(if select { added } else { added.with_row_origins_if(table.row_origins.clone()) })
             }
             "UNION" => {
@@ -1854,10 +1866,12 @@ impl<'a> Evaluator<'a> {
                     // A multi-column table is a set of row combinations, not independent column
                     // filters: `(East,1)` and `(West,2)` must not also admit `(East,2)`.
                     let mut columns: Vec<(usize, usize)> = Vec::new();
-                    for (position, column) in table.columns.iter().enumerate() {
-                        // A table expression may expose a subset/reordering of the model
-                        // columns, so map by name, not by position.
-                        if let Some(model_column) = self.model.column_index(table_index, &column.name) {
+                    for position in 0..table.columns.len() {
+                        // Explicit identities exclude computed columns; name lookup is only the
+                        // fallback for legacy tables without identity metadata.
+                        if let Some((model_table, model_column)) = column_model_identity(self, &table, position)
+                            && model_table == table_index
+                        {
                             columns.push((position, model_column));
                         }
                     }
@@ -1885,10 +1899,11 @@ impl<'a> Evaluator<'a> {
                     let constrained = columns.iter().map(|(_, model_column)| *model_column).collect();
                     filters.tuples.insert(table_index, vec![RowFilter { columns: constrained, rows: tuples }]);
                 } else {
-                    for (position, column) in table.columns.iter().enumerate() {
-                        // A table expression may expose a subset/reordering of the model columns
-                        // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                        let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                    for position in 0..table.columns.len() {
+                        let Some((model_table, model_column)) = column_model_identity(self, &table, position) else { continue };
+                        if model_table != table_index {
+                            continue;
+                        }
                         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                         filters.set(table_index, model_column, keys);
                     }

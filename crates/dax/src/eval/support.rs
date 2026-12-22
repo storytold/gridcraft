@@ -108,6 +108,17 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], 
     }
 }
 
+/// Resolves one table column to its model identity, using explicit `column_identities` when
+/// present (so computed columns stay unowned) and falling back to lineage+name only when absent.
+pub(crate) fn column_model_identity(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
+    if let Some(identities) = &table.column_identities {
+        return identities.get(position).copied().flatten();
+    }
+    let lineage = table.lineage?;
+    let name = &table.columns.get(position)?.name;
+    ev.model().column_index(lineage, name).map(|column| (lineage, column))
+}
+
 /// [`frame_for`] for a row the evaluator synthesizes instead of reading it from `table`: no
 /// position names it, so a visual calculation resolves it by value alone.
 pub(crate) fn synthesized_frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {

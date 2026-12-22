@@ -172,6 +172,16 @@ fn window_default_order_unique_rows_and_outer_partition_coordinates() {
 }
 
 #[test]
+fn outer_partition_coordinates_resolve_mixed_table_column_identities() {
+    let total = eval(
+        "SUMX ( GENERATE ( VALUES ( Sales[Region] ), VALUES ( Products[Category] ) ), \
+         SUMX ( INDEX ( 1, ALL ( Sales ), ORDERBY ( Sales[OrderKey] ), PARTITIONBY ( Sales[Region] ) ), Sales[Amount] ) )",
+    )
+    .expect("mixed-table outer frame supplies Sales[Region]");
+    assert_eq!(total, Scalar::Decimal(600.0));
+}
+
+#[test]
 fn index_returns_the_row_at_an_absolute_position() {
     let first = eval_table("INDEX(1, Sales, ORDERBY(Sales[OrderKey]))").expect("INDEX");
     assert_eq!(column(&first, "OrderKey"), vec![Scalar::Integer(1)]);

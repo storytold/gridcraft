@@ -184,7 +184,10 @@ impl StatValue {
 }
 
 fn midpoint(a: f64, b: f64) -> f64 {
-    if a.is_sign_negative() == b.is_sign_negative() { a / 2.0 + b / 2.0 } else { (a + b) / 2.0 }
+    if a == b {
+        return a;
+    }
+    if a.is_sign_negative() == b.is_sign_negative() { a + (b - a) / 2.0 } else { a / 2.0 + b / 2.0 }
 }
 
 fn stat_order(left: &StatValue, right: &StatValue) -> Ordering {
@@ -491,10 +494,9 @@ impl SortOrder {
 
 fn rank_of(value: &Scalar, values: &[Scalar], order: SortOrder, dense: bool) -> i64 {
     if dense {
-        // Count distinct better values in an ordered set: the `Vec::contains` scan was quadratic,
-        // and `RANKX(..., Dense)` runs once per row in the usual calculated-column pattern.
-        let better: BTreeSet<crate::value::ScalarKey> =
-            values.iter().filter(|candidate| order.better(candidate, value)).map(crate::value::distinct_key).collect();
+        let mut better: Vec<&Scalar> = values.iter().filter(|candidate| order.better(candidate, value)).collect();
+        better.sort_by(|a, b| a.compare(b).unwrap_or(Ordering::Equal));
+        better.dedup_by(|a, b| a.compare(b) == Some(Ordering::Equal));
         1 + better.len() as i64
     } else {
         let count = values.iter().filter(|candidate| order.better(candidate, value)).count();
