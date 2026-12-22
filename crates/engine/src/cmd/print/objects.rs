@@ -406,6 +406,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 turn: &turn,
             },
         );
+        // Replacing the flat fill must not drop the shape's configured outline.
+        if replaces_flat && let Some((c, cw)) = line {
+            let pts: Vec<[f32; 2]> =
+                [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].iter().map(|p| turn(rotate_card(*p, [cx, cy], (rx, ry, rz)))).collect();
+            pg.polygon(&pts, None, Some((c, cw)));
+        }
     }
     if shp.text.is_empty() {
         return;
@@ -608,9 +614,9 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    // Ordinary shapes and equations write their text too; only the text-effect copies belong to
-    // WordArt and text boxes.
-    let copies = if matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) { reserved_copies(shp) } else { 1 };
+    // Ordinary shapes and equations write their text and draw the same effect passes; count them
+    // all so decorative copies cannot exhaust the room they need.
+    let copies = reserved_copies(shp);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
 
@@ -636,14 +642,6 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             y1 = y1.max(qy);
         }
     }
-    if shp.format.three_d.is_some() {
-        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
-        let reach = f64::from(depth.abs() * 1.1);
-        x0 -= reach;
-        y0 -= reach;
-        x1 += reach;
-        y1 += reach;
-    }
     // Unwrapped text paints past its anchor: measure it as the renderer does and include the
     // aligned box, projected like the card.
     if !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
@@ -657,8 +655,12 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         let widest_page = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let widest = widest_page / k;
         let height = wrapped.len() as f32 * size * 1.2 / k;
-        let extra_pt = fm.text_shadow.map_or(0.0, |_| (size * 0.06).max(0.5)) + fm.text_outline.map_or(0.0, |(_, w)| w / 2.0);
-        let extra = extra_pt / k;
+        let size_page = size * k;
+        let shadow = if fm.text_shadow.is_some() { (size_page * 0.06).max(0.5) / k } else { 0.0 };
+        let outline = fm
+            .text_outline
+            .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
+        let outline_half = outline.map_or(0.0, |(_, w)| (w * scale).clamp(0.25, 20.0) / 2.0 / k);
         let pad = 2.0;
         let text_box = shp.kind == ShapeKind::TextBox;
         let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
@@ -673,8 +675,11 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             ShapeTextAnchor::Middle => y + (h - f64::from(height)) / 2.0,
             ShapeTextAnchor::Bottom => y + h - pad - f64::from(height),
         };
-        let (left, top) = (left - f64::from(extra), top - f64::from(extra));
-        let (widest, height) = (f64::from(widest) + f64::from(extra) * 2.0, f64::from(height) + f64::from(extra) * 2.0);
+        let (left, top) = (left - f64::from(outline_half), top - f64::from(outline_half));
+        let (widest, height) = (
+            f64::from(widest) + f64::from(outline_half) * 2.0 + f64::from(shadow),
+            f64::from(height) + f64::from(outline_half) * 2.0 + f64::from(shadow),
+        );
         let mut corners = [[left, top], [left + widest, top], [left + widest, top + height], [left, top + height]].to_vec();
         if rtl {
             // The mirrored anchor places the box on the other side of the anchor centre.
@@ -692,6 +697,15 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
             x1 = x1.max(qx);
             y1 = y1.max(qy);
         }
+    }
+    if shp.format.three_d.is_some() {
+        // Depth reaches around the painted text too, not only the anchor.
+        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
+        let reach = f64::from(depth.abs() * 1.1);
+        x0 -= reach;
+        y0 -= reach;
+        x1 += reach;
+        y1 += reach;
     }
     (x0, y0, x1 - x0, y1 - y0)
 }
