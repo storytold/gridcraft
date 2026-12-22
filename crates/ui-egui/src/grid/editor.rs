@@ -1,6 +1,6 @@
 use super::cell_paint::ink_on;
 use super::geo::Geo;
-use super::selection::{gridline_span, gridline_span_mirrored, outline_sides};
+use super::selection::{gridline_span, gridline_span_mirrored, outline_sides, sides_in_pane};
 use super::{
     Align2, Arc, CellRef, Color32, FontId, MAX_COLS, MAX_ROWS, PatternType, Pos2, RangeRef, Rect, Sheet, SheetApp, Tokens, Workbook, json, pos2,
     theme, vec2,
@@ -49,8 +49,12 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
         let text_w = ui.painter().layout_no_wrap(ed.text.clone(), font.clone(), Color32::BLACK).size().x;
         (vec2(editor_width(text_w, rect.width(), size), editor_height(size, lines, rect.height())), text_w)
     };
-    // The editor is its cell until the text needs more, and then takes whole cells.
+    // The editor is its cell until the text needs more, and then takes whole cells. Wrap Text
+    // wraps at the column's width, so the editor keeps it when part of the column is out of view
+    // and the pane cuts it off: wrapped narrower, the text would take more lines than it was
+    // measured for, and the ones below would be painted over the next row without covering it.
     let grown = editor_size(geo, sh, cell, rect, need);
+    let grown = if wrap { vec2(rect.width(), grown.y) } else { grown };
     // The text field stays as wide as its text needs. On a right-to-left sheet the editor grows
     // leftwards but the text runs from the field's left edge: in a field as wide as the cells
     // grown over, the text would sit over the next cell and not its own.
@@ -96,7 +100,9 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
     for cells in &cover.cells {
         paint(*cells, fill);
     }
-    for side in highlight_sides([left, top, right, bottom], cover.over, cover.tall).into_iter().flatten() {
+    // A side against the edge of the cell's pane is moved into it, as the selection's is.
+    let kept = sides_in_pane(highlight_sides([left, top, right, bottom], cover.over, cover.tall), rect, ppp, geo.mirror_axis(), quadrant);
+    for side in kept.into_iter().flatten() {
         paint(side, green);
     }
     let id = egui::Id::unique("gridcraft.cell_editor");
@@ -135,27 +141,41 @@ fn editor_size(geo: &Geo, sh: &Sheet, cell: CellRef, rect: Rect, need: egui::Vec
     let last_col = if area.end.col < geo.fc { geo.fc.saturating_sub(1) } else { MAX_COLS - 1 };
     let last_row = if area.end.row < geo.fr { geo.fr.saturating_sub(1) } else { MAX_ROWS - 1 };
     let in_view = vec2(geo.cells.right() - rect.left(), geo.cells.bottom() - rect.top());
-    let w = editor_extent(need.x, rect.width(), in_view.x, |n| {
-        let col = area.end.col.checked_add(n).filter(|col| *col <= last_col)?;
-        Some(geo.cell_rect(sh, CellRef::new(cell.row, col)).right() - rect.left())
-    });
-    let h = editor_extent(need.y, rect.height(), in_view.y, |n| {
-        let row = area.end.row.checked_add(n).filter(|row| *row <= last_row)?;
-        Some(geo.cell_rect(sh, CellRef::new(row, cell.col)).bottom() - rect.top())
-    });
+    // The far edges of the columns and rows after the cell that are shown: a run of hidden ones,
+    // however long, is passed over in one step.
+    let cols =
+        geo.shown_cols(area.end.col.saturating_add(1), last_col).map(|col| geo.cell_rect(sh, CellRef::new(cell.row, col)).right() - rect.left());
+    let rows =
+        geo.shown_rows(area.end.row.saturating_add(1), last_row).map(|row| geo.cell_rect(sh, CellRef::new(row, cell.col)).bottom() - rect.top());
+    // When its pane runs out of columns, the text runs on to the pane's edge, which cuts it off.
+    // When it runs out of rows, the lines below would not show: the editor stops at the last row
+    // there is, and does not clear a bottom line it covers nothing below.
+    let w = editor_extent(need.x, rect.width(), in_view.x, cols).unwrap_or(need.x);
+    let h = editor_extent(need.y, rect.height(), in_view.y, rows).unwrap_or_else(|last| last);
     vec2(w.min(in_view.x), h)
 }
 
+/// The most columns or rows the in-cell editor looks through for room. Those on screen are
+/// fewer, unless they are too thin to see.
+const EDITOR_SEARCH: usize = 2048;
+
 /// The in-cell editor's size along one axis: the cell's `own` while `need` fits in it, and
 /// otherwise out to the far edge of the first following column or row that gives it room.
-/// `far_edge(n)` is the far edge of the `n`th one after the cell, `None` when there is none.
-/// Past `in_view` nothing shows, so the search stops there.
-fn editor_extent(need: f32, own: f32, in_view: f32, far_edge: impl Fn(u32) -> Option<f32>) -> f32 {
+/// `far_edges` are the far edges of the shown ones after the cell, in order. Past `in_view`
+/// nothing shows, so the search stops there. When they run out first, `Err` holds the far edge
+/// of the last of them (`own` when there are none).
+fn editor_extent(need: f32, own: f32, in_view: f32, far_edges: impl Iterator<Item = f32>) -> Result<f32, f32> {
     if !need.is_finite() || need <= own {
-        return own;
+        return Ok(own);
     }
-    // Hidden columns and rows have no width: a long run of them is not searched for ever.
-    (1..=2048).map_while(far_edge).find(|edge| *edge >= need || *edge >= in_view).unwrap_or(need)
+    let mut last = own;
+    for edge in far_edges.take(EDITOR_SEARCH) {
+        if edge >= need || edge >= in_view {
+            return Ok(edge);
+        }
+        last = edge;
+    }
+    Err(last)
 }
 
 /// What the in-cell editor does to what is round its cell, in the grid's logical coordinates.
@@ -542,6 +562,30 @@ mod editor_tests {
         // B4, in the same pane, still has C4.
         let b4 = geo.cell_rect(&sh, CellRef::new(3, 1));
         assert_eq!(editor_size(&geo, &sh, CellRef::new(3, 1), b4, need(b4, b4.width(), 1.0)).x, at.right() - b4.left());
+    }
+
+    #[test]
+    fn the_editor_passes_a_long_run_of_hidden_columns_and_stays_in_the_last_frozen_row() {
+        // D to DKM (3,000 columns) are hidden: the next gridline is the far edge of the column after them.
+        let (sh, geo) = sheet(|sh| {
+            for col in 3..3003 {
+                sh.cols.insert(col, LineInfo { hidden: true, ..Default::default() });
+            }
+        });
+        let at = geo.cell_rect(&sh, C4);
+        let next = geo.cell_rect(&sh, CellRef::new(3, 3003));
+        assert!(next.width() > 0.0 && (next.left() - at.right()).abs() < 0.01);
+        assert_eq!(editor_size(&geo, &sh, C4, at, need(at, at.width(), 1.0)).x, next.right() - at.left());
+        // Rows 1 to 4 are frozen and C4 is in the last of them: a second line has no row to go
+        // to in its pane, so the editor stays the cell's height (and the highlight keeps its
+        // bottom side). C3, in the same pane, still grows down over C4.
+        let (sh, geo) = sheet(|sh| sh.freeze = Some((4, 0)));
+        let at = geo.cell_rect(&sh, C4);
+        assert_eq!(editor_size(&geo, &sh, C4, at, need(at, 0.0, 2.0)).y, at.height());
+        let c3 = geo.cell_rect(&sh, CellRef::new(2, 2));
+        assert_eq!(editor_size(&geo, &sh, CellRef::new(2, 2), c3, need(c3, 0.0, 2.0)).y, at.bottom() - c3.top());
+        // Lines that need more than the rows left: down to the last of them, and no further.
+        assert_eq!(editor_size(&geo, &sh, CellRef::new(2, 2), c3, need(c3, 0.0, 9.0)).y, at.bottom() - c3.top());
     }
 
     #[test]

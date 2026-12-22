@@ -361,3 +361,66 @@ fn no_corner_of_the_highlight_reaches_across_a_line_the_text_cleared() {
         assert_eq!(on_top(&h, at), Some(green), "the corner at {at:?}, of two sides that stay");
     }
 }
+
+#[test]
+fn the_highlight_of_a_cell_against_the_edge_of_its_pane_shows_every_side() {
+    // A1, under the headers: its left and top sides would reach out of the pane, where its clip
+    // hides them. They show inside it, both of their pixels at a pixel a point.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = harness(s);
+    let green = Paint::Fill(Tokens::get(&h.ctx).sel_border);
+    typed(&mut h, "Hi");
+    let a1 = cell(&h, "A1");
+    let c = a1.center();
+    for at in [pos2(a1.left() + 0.6, c.y), pos2(a1.left() + 1.4, c.y), pos2(c.x, a1.top() + 0.6), pos2(c.x, a1.top() + 1.4)] {
+        assert_eq!(on_top(&h, at), Some(green), "at {at:?} in {a1:?}");
+    }
+    let [_, _, right, bottom] = sides(&h, "A1");
+    for side in [right, bottom] {
+        assert_eq!(on_top(&h, side.center()), Some(green), "at {side:?}");
+    }
+    // C4 in the last of the frozen rows 1 to 4: a second line has no row below it in the pane.
+    // The editor stays in its row, and its bottom side shows, inside the pane above the freeze line.
+    let mut s = session();
+    s.execute("view.freezePanes", json!({"cell": "A5"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().begin_edit(Some("one\ntwo".into()), false);
+    h.run_steps(3);
+    let c4 = cell(&h, "C4");
+    for y in [c4.bottom() - 0.6, c4.bottom() - 1.4] {
+        assert_eq!(on_top(&h, pos2(c4.center().x, y)), Some(green), "at y {y} in {c4:?}");
+    }
+}
+
+#[test]
+fn a_wrap_text_cell_partly_out_of_view_wraps_at_its_column_width() {
+    let mut s = session();
+    s.execute("home.wrapText", json!({"range": "C4", "on": true})).unwrap();
+    // Column C runs on past the right of the window.
+    s.execute("home.columnWidth", json!({"cols": "C:C", "width": 1300})).unwrap();
+    let mut h = harness(s);
+    // Words that fit on one line the column's width, but not in the part of it in view.
+    let text = "word ".repeat(26);
+    let text = text.trim_end();
+    h.state_mut().begin_edit(Some(text.into()), false);
+    h.run_steps(3);
+    let c4 = cell(&h, "C4");
+    let in_view = geo(&h).cells.right() - c4.left();
+    assert!(c4.width() > in_view, "{c4:?} is partly out of view");
+    let editor: Rect = h.ctx.data(|d| d.get_temp(egui::Id::unique("gridcraft.cell_editor.rect"))).expect("the in-cell editor is laid out");
+    assert!((editor.width() - c4.width()).abs() < 0.01, "it keeps the column's width: {editor:?} in {c4:?}");
+    // The text in the cell (the formula bar shows it too, above the grid): one line, wider
+    // than the part of the column in view.
+    let galley = painted(&h)
+        .into_iter()
+        .find_map(|(_, shape)| match shape {
+            Shape::Text(t) if t.galley.text() == text && (c4.top() - 1.0..=c4.bottom()).contains(&t.pos.y) => Some(t.galley.clone()),
+            _ => None,
+        })
+        .expect("the text being typed is painted in its cell");
+    assert!(galley.size().x > in_view, "the text, {} wide, is wider than the {in_view} in view", galley.size().x);
+    assert_eq!(galley.rows.len(), 1, "and it is laid out on one line, as it was measured");
+    assert!((editor.height() - c4.height()).abs() < 0.01, "in the cell's own row: {editor:?}");
+}
