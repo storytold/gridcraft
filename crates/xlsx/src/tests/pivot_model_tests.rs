@@ -939,7 +939,7 @@ fn one_real_connection_keeps_the_extension_but_omits_the_blank_ones() {
 
 #[test]
 fn connection_names_are_resolved_from_the_kept_connections_part() {
-    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/><connection id=\"2\" name=\"WorksheetConnection_book.xlsx!Sales\" type=\"102\"/><connection id=\"3\" name='WorksheetConnection_book.xlsx!Products' type=\"102\"/><connection id=\"4\" name=\"WorksheetConnection_book.xlsx!Customers\" type=\"102\"/></connections>";
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/><connection id=\"5\" name=\"Archive!Sales\" type=\"1\"/><connection id=\"2\" name=\"WorksheetConnection_book.xlsx!Sales\" type=\"102\"/><connection id=\"3\" name='WorksheetConnection_book.xlsx!Products' type=\"102\"/><connection id=\"4\" name=\"WorksheetConnection_book.xlsx!Customers\" type=\"102\"/></connections>";
     let mut wb = workbook();
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
         parts: vec![gridcraft_model::PreservedPart {

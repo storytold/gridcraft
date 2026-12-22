@@ -67,6 +67,9 @@ use crate::web_conn::{attr, held_ids, kept_part_in};
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
+/// The SpreadsheetML namespace of a strict (ISO/IEC 29500) file.
+const NS_STRICT: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+
 /// Content type of a PivotTable definition part.
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 /// Content type of a PivotTable cache definition part.
@@ -1165,12 +1168,12 @@ struct ConnectionsRoot {
     model: Option<u32>,
     /// Every connection id in the part, those inside markup-compatibility content included.
     used: HashSet<u32>,
-    /// The names of its connections.
-    names: Vec<String>,
+    /// The names of its connections to worksheet data.
+    worksheet: Vec<String>,
 }
 
-/// Finds the `<connections>` root of `text`, whatever its prefix, and the ids below it. `None` when
-/// the XML is damaged or the root is something else.
+/// Finds the SpreadsheetML `<connections>` root of `text`, whatever its prefix, and the ids below
+/// it. `None` when the XML is damaged or the root is something else.
 ///
 /// The ids are read through the XML reader: attribute spacing, quoting and line breaks are the
 /// document's business, and a missed `id` here would duplicate one.
@@ -1207,9 +1210,11 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
             }
             root.tag = (start, usize::try_from(reader.buffer_position()).ok()?);
             root.name = name.to_string();
-            if let Some(prefix) = prefix {
-                root.ns = Some(attr(&e, &format!("xmlns:{prefix}"))?);
+            let ns = attr(&e, &prefix.map_or_else(|| "xmlns".to_string(), |p| format!("xmlns:{p}")))?;
+            if ns != NS_MAIN && ns != NS_STRICT {
+                return None;
             }
+            root.ns = prefix.map(|_| ns);
             if empty {
                 return Some(root);
             }
@@ -1220,11 +1225,12 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
                 && let Some(name) = attr(&e, "name")
             {
                 // The name alone could be another source's: type 5 is an OLE DB source, which the
-                // Data Model is.
-                if root.model.is_none() && name == MODEL_CONNECTION_NAME && attr(&e, "type").is_some_and(|t| t.trim() == "5") {
-                    root.model = id;
+                // Data Model is, and 102 is worksheet data in the model.
+                match attr(&e, "type").as_deref().map(str::trim) {
+                    Some("5") if root.model.is_none() && name == MODEL_CONNECTION_NAME => root.model = id,
+                    Some("102") => root.worksheet.push(name),
+                    _ => {}
                 }
-                root.names.push(name);
             }
         }
         depth += usize::from(!empty);
@@ -1306,7 +1312,7 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
             continue;
         }
         let suffix = format!("!{}", table.name);
-        if let Some(name) = root.names.iter().find(|n| n.ends_with(&suffix)) {
+        if let Some(name) = root.worksheet.iter().find(|n| n.ends_with(&suffix)) {
             table.connection = name.clone();
         }
     }

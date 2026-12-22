@@ -1618,7 +1618,11 @@ fn a_connections_part_that_cannot_take_the_model_connection_refuses_it() {
     let damaged = format!(r#"<connections xmlns="{NS_MAIN}"><connection id="1" name="A" type="1"></connections>"#);
     // Two byte order marks, which the reader skips but doesn't count.
     let marked = format!("\u{feff}\u{feff}<connections xmlns=\"{NS_MAIN}\"><connection id=\"1\" name=\"A\" type=\"1\"/></connections>");
-    for part in [damaged.as_str(), "<other><connection/></other>", marked.as_str()] {
+    // The right names in no namespace or another one.
+    let bare = "<connections/>";
+    let foreign = r#"<connections xmlns="urn:example:other"/>"#;
+    let prefixed = r#"<x:connections xmlns:x="urn:example:other"></x:connections>"#;
+    for part in [damaged.as_str(), "<other><connection/></other>", marked.as_str(), bare, foreign, prefixed] {
         let (mut wb, _) = read_xlsx(&file_with_part(part.into())).unwrap();
         let before = wb.preserved.clone();
         let error = try_attach_model(&mut wb, 1).expect_err("the part can't hold the connection");
@@ -1658,5 +1662,22 @@ fn a_text_source_that_asks_for_its_file_is_not_saved_as_one_that_does_not() {
         let bytes = write_xlsx(&native).unwrap();
         assert_eq!(saved(&bytes)[0].child("textPr").is_some(), standard, "{prompt}");
         assert_eq!(read_xlsx(&bytes).unwrap().0.web_connections[0].url, "https://example.com/a.csv");
+    }
+}
+
+#[test]
+fn the_model_connection_joins_a_strict_connections_part() {
+    let strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+    for (root, close) in
+        [(format!(r#"<connections xmlns="{strict}">"#), "</connections>"), (format!(r#"<x:connections xmlns:x="{strict}">"#), "</x:connections>")]
+    {
+        let (mut wb, _) = read_xlsx(&file_with_part(format!("{root}{close}").into_bytes())).unwrap();
+        attach_model(&mut wb, 1);
+        let bytes = write_xlsx(&wb).unwrap();
+        assert_eq!(model_id(&bytes), 1);
+        // It is in the root's namespace.
+        let text = connections_text(&bytes).unwrap();
+        assert!(!text.contains(NS_MAIN) && text.contains(&root), "{text}");
+        assert_eq!(text.contains(&format!(r#"<connection xmlns="{strict}" id="1""#)), root.starts_with("<x:"), "{text}");
     }
 }
