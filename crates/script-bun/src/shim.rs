@@ -448,6 +448,26 @@ class Comment {
   }
 }
 
+class DataValidationRule {
+  constructor(public value?: any) {}
+  list(): any { return this.value; }
+}
+
+class DataValidationErrorAlert {
+  constructor(public value?: any) {}
+  message(): any { return this.value?.message; }
+  showAlert(): any { return this.value?.showAlert; }
+  style(): any { return this.value?.style; }
+  title(): any { return this.value?.title; }
+}
+
+class DataValidationPrompt {
+  constructor(public value?: any) {}
+  message(): any { return this.value?.message; }
+  showPrompt(): any { return this.value?.showPrompt; }
+  title(): any { return this.value?.title; }
+}
+
 class DataValidation {
   constructor(
     public sheetName: string | undefined,
