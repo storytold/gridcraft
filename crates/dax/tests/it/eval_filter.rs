@@ -821,8 +821,8 @@ mod inner {
         model.parse_formulas().expect("model parses");
         let sources = [
             // The cross product of the two group columns' domains.
-            "GROUPCROSSAPPLY(Wide[A], Wide[B], ALL(Wide))",
-            "GROUPCROSSAPPLYTABLE(Wide[A], Wide[B], ALL(Wide))",
+            "GROUPCROSSAPPLY(Wide[A], Wide[B], ALL(Ids))",
+            "GROUPCROSSAPPLYTABLE(Wide[A], Wide[B], ALL(Ids))",
             // A computed 1 MiB text repeated in each of 300 groups.
             "GROUPCROSSAPPLY(Ids[Group], \"Text\", SELECTEDVALUE(One[Text]))",
             // A natural join of two scans on `J` pairs every row with every row.
@@ -2350,6 +2350,34 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         assert_eq!(eval_in(&model, "CALCULATE(COUNTROWS(T), GROUPCROSSAPPLY(T[K], \"Amount\", 0))").expect("computed apply"), Scalar::Integer(2));
+    }
+
+    #[test]
+    fn correlated_apply_enforces_the_limit_after_pruning() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=1001).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=1001).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let pairs = r#"TREATAS(ADDCOLUMNS(SELECTCOLUMNS(GENERATESERIES(1, 1001), "K", [Value]), "J", [K]), A[K], B[K])"#;
+        let source = format!(r#"GROUPCROSSAPPLY(A[K], {pairs}, "N", COUNTROWS(B))"#);
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("correlated product fits after pruning");
+        assert_eq!(result.rows.len(), 1001);
     }
 
     #[test]

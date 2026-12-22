@@ -1655,13 +1655,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
     let tuple_probes = group_tuple_probes(&base, &split.groups);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false)?
-        .into_iter()
-        .filter(|group| {
-            correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group))
-                && group_respects_tuple_probes(&tuple_probes, group)
-        })
-        .collect();
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &|group| {
+        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)) && group_respects_tuple_probes(&tuple_probes, group)
+    })?;
 
     let mut columns = group_columns;
     let mut origins: Vec<Option<(usize, usize)>> = split.groups.iter().map(|column| Some(*column)).collect();
@@ -1877,6 +1873,7 @@ fn group_domain(
     filters: &FilterContext,
     name: &str,
     auto_exist: bool,
+    keep: &dyn Fn(&[Scalar]) -> bool,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let (sources, positions) = if auto_exist {
         group_sources(groups)
@@ -1896,27 +1893,26 @@ fn group_domain(
     // Check every product before reserving it: two large domains would otherwise be allocated
     // (and the process exhausted) before the limit is noticed.
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
-    let mut rows_bytes = rows.iter().map(|row| row_bytes(row)).sum::<usize>();
     for (domain, positions) in domains.iter().zip(&positions) {
-        let product = rows.len().saturating_mul(domain.len());
-        if product > MAX_APPLY_ROWS {
-            return Err(EvalError::new(format!("{name} result is too large")));
-        }
-        // Every prefix repeats once per domain tuple and every domain tuple once per prefix, and
-        // a row ceiling alone does not bound the text copied into them.
-        let domain_bytes = domain.iter().fold(0usize, |total, values| total.saturating_add(row_bytes(values)));
-        let placeholder_bytes = positions.len().saturating_mul(scalar_bytes(&Scalar::Blank)).saturating_mul(rows.len());
-        rows_bytes =
-            rows_bytes.saturating_sub(placeholder_bytes).saturating_mul(domain.len()).saturating_add(domain_bytes.saturating_mul(rows.len()));
-        if rows_bytes > MAX_APPLY_BYTES {
-            return Err(EvalError::new(format!("{name} result is too large to materialize")));
-        }
-        let mut next = Vec::with_capacity(product);
+        // Correlated filter rows prune candidates, so the raw Cartesian product can be larger than
+        // the result that survives; enforce both ceilings on the candidates kept.
+        let mut next = Vec::new();
+        let mut next_bytes = 0usize;
         for prefix in &rows {
             for values in domain {
                 let mut combined = prefix.clone();
                 for (position, value) in positions.iter().zip(values) {
                     combined[*position] = value.clone();
+                }
+                if !keep(&combined) {
+                    continue;
+                }
+                if next.len() >= MAX_APPLY_ROWS {
+                    return Err(EvalError::new(format!("{name} result is too large")));
+                }
+                next_bytes = next_bytes.saturating_add(row_bytes(&combined));
+                if next_bytes > MAX_APPLY_BYTES {
+                    return Err(EvalError::new(format!("{name} result is too large to materialize")));
                 }
                 next.push(combined);
             }
@@ -2046,10 +2042,9 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true)?
-        .into_iter()
-        .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
-        .collect();
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &|group| {
+        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group))
+    })?;
     let mut rows = Vec::new();
     for group in &groups {
         let mut filters = base.clone();
