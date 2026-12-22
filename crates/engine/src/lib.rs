@@ -1052,7 +1052,9 @@ impl Session {
                     rec.attach_ran(ran);
                 }
             }
-            if self.journal_paused == 0 {
+            // Script bodies belong to the external script library, not the workbook journal: a
+            // confined reader can inspect `engine.journal` without a script-store read grant.
+            if self.journal_paused == 0 && !id.starts_with("script.") {
                 self.push_journal(id, cmd::journal_params(&params), journal_sheet.clone());
                 if id == "home.insertSheet" {
                     if self.insert_positions.len() < self.journal.len() {

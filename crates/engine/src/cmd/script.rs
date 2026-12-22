@@ -2041,6 +2041,21 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_script_body_stays_out_of_the_journal() {
+        let base = std::env::temp_dir().join(format!("gc-script-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut s = Session::new();
+        s.scripts_dir = Some(base.display().to_string());
+        const SECRET: &str = "top-secret-script-body-8271";
+        s.execute("script.save", json!({"name": "Kept", "code": format!("function main() {{ /* {SECRET} */ }}")})).unwrap();
+        let serialized = serde_json::to_string(&s.journal).unwrap();
+        assert!(!serialized.contains(SECRET), "{serialized}");
+        assert!(!s.journal.iter().any(|(id, _)| id.starts_with("script.")), "{:?}", s.journal);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_journal_trim_moves_the_recording_start_with_it() {
         // Record starts at the end of a full journal; the `script.record` command itself then
         // evicts the oldest half. The start must move with the eviction, or the recording is
