@@ -989,7 +989,7 @@ impl ChartTile {
             align: token(self.align),
             mirror: token(self.mirror),
         };
-        (tile != Self::default()).then_some(tile)
+        Some(tile)
     }
 }
 

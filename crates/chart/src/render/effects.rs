@@ -790,7 +790,15 @@ fn text_shadow(base: &Prim, shadow: &ChartShadow, out: &mut Vec<Prim>) {
     };
     let ShadowOffset { dx, dy, .. } = shadow_offset(shadow, rotation);
     let length = (dx * dx + dy * dy).sqrt();
-    let (ux, uy) = if length > 1e-6 { (dx / length, dy / length) } else { (0.0, 1.0) };
+    let (ux, uy) = if length > 1e-6 {
+        (dx / length, dy / length)
+    } else {
+        // A blur-only shadow has no distance, but its fan still follows the requested direction.
+        let degrees =
+            shadow.align.as_deref().and_then(align_direction).or_else(|| shadow.direction.filter(|v| v.is_finite())).unwrap_or(0.0).to_radians();
+        let rotation = if shadow.rotate_with_shape.unwrap_or(true) { rotation } else { 0.0 };
+        (degrees + rotation).sin_cos().1.is_nan().then_some((0.0, 1.0)).unwrap_or(((degrees + rotation).cos(), (degrees + rotation).sin()))
+    };
     if blur <= 0.0 {
         if let Some(color) = tint(color, opacity) {
             out.push(text_copy(base, distance * ux, distance * uy, color));
