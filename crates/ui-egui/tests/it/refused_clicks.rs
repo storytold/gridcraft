@@ -65,11 +65,16 @@ fn key(h: &mut Harness, key: Key, modifiers: Modifiers) {
     h.run_steps(6);
 }
 
-/// Presses `button` in the menu of the list's filter.
-fn in_filter_menu(h: &mut Harness, button: &str) {
+/// Opens the menu of the list's filter.
+fn open_filter_menu(h: &mut Harness) {
     h.state_mut().session.execute("selection.set", json!({"range": "A1"})).unwrap();
     h.run_steps(2);
     key(h, Key::ArrowDown, Modifiers::ALT);
+}
+
+/// Presses `button` in the menu of the list's filter.
+fn in_filter_menu(h: &mut Harness, button: &str) {
+    open_filter_menu(h);
     h.get_by_label(button).click();
     h.run_steps(3);
 }
@@ -77,9 +82,28 @@ fn in_filter_menu(h: &mut Harness, button: &str) {
 #[test]
 fn a_refused_click_or_drag_says_why() {
     type Act = fn(&mut Harness);
-    let clicks: [(&str, Act, &str); 9] = [
+    let clicks: [(&str, Act, &str); 11] = [
         ("Sort Ascending", |h| in_filter_menu(h, "↑  Sort Ascending"), SORT),
+        (
+            "Sort Ascending with Enter",
+            |h| {
+                open_filter_menu(h);
+                h.get_by_label("↑  Sort Ascending").focus();
+                h.run_steps(2);
+                key(h, Key::Enter, Modifiers::NONE);
+            },
+            SORT,
+        ),
         ("Sort Descending", |h| in_filter_menu(h, "↓  Sort Descending"), SORT),
+        (
+            "Enter that pastes",
+            |h| {
+                h.state_mut().session.execute("edit.copy", json!({})).unwrap();
+                h.state_mut().session.execute("selection.set", json!({"range": "C7"})).unwrap();
+                key(h, Key::Enter, Modifiers::NONE);
+            },
+            CELL,
+        ),
         ("Apply", |h| in_filter_menu(h, "Apply"), FILTER),
         ("Clear Filter", |h| in_filter_menu(h, "Clear Filter"), FILTER),
         ("checkbox", |h| click(h, cell(h, "D2").center()), CELL),

@@ -223,6 +223,7 @@ impl SheetApp {
             return;
         }
         let t0 = now_ms();
+        let old_message = self.message.is_some();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
         // This window's key tip request that waited for this frame (its tab or ribbon was just
@@ -274,6 +275,10 @@ impl SheetApp {
             });
         }
         tabs::apply_tab_strip_ratio(self, &ctx);
+        // The Enter that brought up a message isn't also the answer to it.
+        if !old_message && self.message.is_some() {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
         // An existing message owns Enter/Escape before the underlying dialog.
         // A newly created message is still shown in the same frame (#2189).
         let had_message = self.message.is_some();
