@@ -103,9 +103,13 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                     let rem_rows = parent.grid.max_rows.saturating_sub(used_rows);
                     // Hold back what the open host cell still needs so the nested table can't drop it.
                     // Its row, column and the rowspans above can't change while it stays open, so the
-                    // count is worked out once per host cell, not at every nested table.
+                    // count is worked out once per host cell, not at every nested table. A full
+                    // table drops its host cell anyway, so it reserves nothing and counts nothing.
                     let grid = &parent.grid;
-                    let reserve = parent.cell.as_mut().map_or(0, |c| *c.reserve.get_or_insert_with(|| grid.cells_needed(c.colspan)));
+                    let reserve = match parent.cell.as_mut() {
+                        Some(c) if !grid.full => *c.reserve.get_or_insert_with(|| grid.cells_needed(c.colspan)),
+                        _ => 0,
+                    };
                     let budget = parent.grid.budget.saturating_sub(reserve);
                     frames.push(TableFrame::new(rem_rows, max_cols, budget));
                 } else {
@@ -679,6 +683,19 @@ mod tests {
         assert_eq!(rows.len(), 2 + 100_000);
         assert_eq!(rows[1].len(), 16_384);
         assert_eq!(rows[1][16_383].text.trim(), "H");
+    }
+
+    #[test]
+    fn nested_tables_in_a_full_table_need_no_reserve_scan() {
+        // The inner table spends its budget on a sheet-wide rowspan, then goes on reading: its host
+        // cells are dropped, so none of the nested tables below them may rescan the coverage.
+        let filler = "<tr><td>x</td></tr>".repeat(70);
+        let hosts = "<tr><td>H<table></table></td></tr>".repeat(100_000);
+        let html = format!("<table><tr><td>O<table><tr><td colspan=16384 rowspan=1048576>W</td></tr>{filler}{hosts}</table></td></tr></table>");
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(rows[0][0].text, "O");
+        assert_eq!(rows[1][0].text, "W");
+        assert!(rows.iter().map(Vec::len).sum::<usize>() <= MAX_HTML_CELLS);
     }
 
     #[test]
