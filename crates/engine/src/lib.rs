@@ -564,6 +564,8 @@ pub struct Session {
     pub(crate) script_recording_end: Option<usize>,
     /// The document the capture started in.
     pub(crate) script_recording_doc: Option<u64>,
+    /// The steps of a failed Stop, retained so a retry does not depend on journal retention.
+    pub(crate) script_recording_pending: Option<Vec<gridcraft_script::recorder::JournalStep>>,
     /// The document each journal entry ran in, aligned with the journal.
     pub(crate) journal_docs: Vec<u64>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a
@@ -756,16 +758,9 @@ impl Session {
         self.journal_docs.push(self.doc().map(|d| d.uid).unwrap_or(0));
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
-        // A failed Stop keeps its extent; do not evict the work it needs before a retry.
-        let mut n = if self.script_recording_end.is_some() {
-            0
-        } else if len > JOURNAL_MAX_ENTRIES {
-            len - JOURNAL_MAX_ENTRIES / 2
-        } else {
-            0
-        };
+        let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
         let mut kept = self.journal_bytes.saturating_sub(self.journal_sizes.iter().take(n).sum());
-        if self.script_recording_end.is_none() && self.journal_bytes > JOURNAL_MAX_BYTES {
+        if self.journal_bytes > JOURNAL_MAX_BYTES {
             // The newest entry stays even when it is larger than the cap on its own.
             while kept > JOURNAL_MAX_BYTES / 2 && n + 1 < len {
                 kept = kept.saturating_sub(self.journal_sizes.get(n).copied().unwrap_or(0));

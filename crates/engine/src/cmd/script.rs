@@ -355,62 +355,66 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     // formula it is; a number replays as a number (the shim drops `parse`, so the saved script
     // must carry what the cell stored, not the text typed). A stale sheet index cannot replay
     // anyway, so it stays skipped by the recorder.
-    let cell_values: Vec<Option<Json>> = s.cell_inputs.get(start..end).map(|slice| slice.to_vec()).unwrap_or_default();
-    let steps: Vec<JournalStep> = s.journal[start..end]
-        .iter()
-        .enumerate()
-        .filter(|(_, (id, _))| id != "script.record")
-        .map(|(offset, (id, params))| {
-            if start_doc.is_some() && s.journal_docs.get(start + offset).copied() != start_doc {
-                return JournalStep::new("other.document", json!({}));
-            }
-            let name = s.sheet_names.get(start + offset).cloned().flatten();
-            let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
-            if id == "home.insertSheet"
-                && let Json::Object(map) = &mut params
-                && let Some(index) = s.insert_positions.get(start + offset).copied().flatten()
-            {
-                // The index the command reported when it ran, before any later sheet move.
-                map.insert("position".into(), json!(index));
-            }
-            if id == "cell.set"
-                && let Json::Object(map) = &mut params
-                && let Some(stored) = cell_values.get(offset).cloned().flatten()
-            {
-                // The saved script carries what the cell stored, like a range write's values:
-                // the shim drops `parse`, so the text typed would replay as the wrong value.
-                map.insert("input".into(), stored);
-                map.remove("parse");
-            }
-            if id == "range.setValues"
-                && let Json::Object(map) = &mut params
-            {
-                // The values the command stored (typed input and the cell's format applied). The
-                // range narrows to the block the values cover either way, so a declared `A1:C3`
-                // with an uncaptured 2x2 write still records `A1:B2`.
-                let captured = s.write_values.get(start + offset).cloned().flatten();
-                let shape = captured.as_ref().or_else(|| map.get("values"));
-                let address = map.get("range").and_then(Json::as_str).and_then(|range| written_address(Some(range), shape?));
-                if let Some(address) = address {
-                    map.insert("range".into(), Json::String(address));
+    let steps: Vec<JournalStep> = if let Some(pending) = s.script_recording_pending.clone() {
+        pending
+    } else {
+        let cell_values: Vec<Option<Json>> = s.cell_inputs.get(start..end).map(|slice| slice.to_vec()).unwrap_or_default();
+        s.journal[start..end]
+            .iter()
+            .enumerate()
+            .filter(|(_, (id, _))| id != "script.record")
+            .map(|(offset, (id, params))| {
+                if start_doc.is_some() && s.journal_docs.get(start + offset).copied() != start_doc {
+                    return JournalStep::new("other.document", json!({}));
                 }
-                match captured {
-                    Some(values) => {
-                        map.insert("values".into(), values);
-                        // The values are the cells' stored values, not typed input: a replay stores
-                        // them as they are (`'=1+1` is text, a number stays a number).
-                        map.insert("parse".into(), Json::Bool(false));
+                let name = s.sheet_names.get(start + offset).cloned().flatten();
+                let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
+                if id == "home.insertSheet"
+                    && let Json::Object(map) = &mut params
+                    && let Some(index) = s.insert_positions.get(start + offset).copied().flatten()
+                {
+                    // The index the command reported when it ran, before any later sheet move.
+                    map.insert("position".into(), json!(index));
+                }
+                if id == "cell.set"
+                    && let Json::Object(map) = &mut params
+                    && let Some(stored) = cell_values.get(offset).cloned().flatten()
+                {
+                    // The saved script carries what the cell stored, like a range write's values:
+                    // the shim drops `parse`, so the text typed would replay as the wrong value.
+                    map.insert("input".into(), stored);
+                    map.remove("parse");
+                }
+                if id == "range.setValues"
+                    && let Json::Object(map) = &mut params
+                {
+                    // The values the command stored (typed input and the cell's format applied). The
+                    // range narrows to the block the values cover either way, so a declared `A1:C3`
+                    // with an uncaptured 2x2 write still records `A1:B2`.
+                    let captured = s.write_values.get(start + offset).cloned().flatten();
+                    let shape = captured.as_ref().or_else(|| map.get("values"));
+                    let address = map.get("range").and_then(Json::as_str).and_then(|range| written_address(Some(range), shape?));
+                    if let Some(address) = address {
+                        map.insert("range".into(), Json::String(address));
                     }
-                    // Above the capture bound the stored values are unknown: the recorder leaves
-                    // the step out instead of replaying inputs that may have read differently.
-                    None => {
-                        map.insert("uncaptured".into(), Json::Bool(true));
+                    match captured {
+                        Some(values) => {
+                            map.insert("values".into(), values);
+                            // The values are the cells' stored values, not typed input: a replay stores
+                            // them as they are (`'=1+1` is text, a number stays a number).
+                            map.insert("parse".into(), Json::Bool(false));
+                        }
+                        // Above the capture bound the stored values are unknown: the recorder leaves
+                        // the step out instead of replaying inputs that may have read differently.
+                        None => {
+                            map.insert("uncaptured".into(), Json::Bool(true));
+                        }
                     }
                 }
-            }
-            JournalStep::new(id.clone(), params)
-        })
-        .collect();
+                JournalStep::new(id.clone(), params)
+            })
+            .collect()
+    };
     let recording = gridcraft_script::recorder::record(&steps);
     let base = str_param(p, "name").unwrap_or("Recorded Script");
     let mut base = base.to_string();
@@ -424,13 +428,17 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
                 base = name;
                 continue;
             }
-            Err(e) => return Err(store_error("script.record", e)),
+            Err(e) => {
+                s.script_recording_pending = Some(steps.clone());
+                return Err(store_error("script.record", e));
+            }
         }
     };
     s.script_recording = None;
     s.script_recording_confined = false;
     s.script_recording_end = None;
     s.script_recording_doc = None;
+    s.script_recording_pending = None;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
