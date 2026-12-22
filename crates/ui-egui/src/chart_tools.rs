@@ -90,7 +90,14 @@ fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut Cha
     if old.effects_explicit != new.effects_explicit && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
-    } else if !local.effects_explicit {
+    } else if local.effects_explicit {
+        // A chart-wide effect edit cannot be merged into an explicit local list; drop the local
+        // choice so the new group effect reaches the point.
+        if old.effects != new.effects && !new.effects.is_default() {
+            local.effects = Default::default();
+            local.effects_explicit = false;
+        }
+    } else {
         if old.effects.blur != new.effects.blur {
             local.effects.blur = None;
         }
@@ -140,7 +147,14 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
     if old.effects_explicit != new.effects_explicit && new.effects_explicit && new.effects.is_default() {
         local.effects = Default::default();
         local.effects_explicit = true;
-    } else if !local.effects_explicit {
+    } else if local.effects_explicit {
+        // A chart-wide effect edit cannot be merged into an explicit local list; drop the local
+        // choice so the new group effect reaches the point.
+        if old.effects != new.effects && !new.effects.is_default() {
+            local.effects = Default::default();
+            local.effects_explicit = false;
+        }
+    } else {
         if old.effects.blur != new.effects.blur {
             local.effects.blur = None;
         }
