@@ -1469,7 +1469,7 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
             if (number - rounded).abs() > 1.0e-6 {
                 return Err(ModelFileError::InvalidModel("a fractional value cannot be stored in a long dictionary".into()));
             }
-            if rounded as f64 != *number {
+            if rounded != *number {
                 return Err(ModelFileError::InvalidModel("a decimal value does not survive long dictionary encoding".into()));
             }
             Ok(rounded as i64)

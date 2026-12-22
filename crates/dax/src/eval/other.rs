@@ -130,11 +130,7 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
 
     // Frames of this column's table, ordered outermost to innermost. The innermost one is the
     // current row context; one step further out is level 1.
-    let frames: Vec<&RowFrame> = ctx
-        .rows
-        .iter()
-        .filter(|frame| frame.lineage == Some(table) || frame.model_tables.iter().any(|candidate| *candidate == Some(table)))
-        .collect();
+    let frames: Vec<&RowFrame> = ctx.rows.iter().filter(|frame| frame.lineage == Some(table) || frame.model_tables.contains(&Some(table))).collect();
     let target = match level {
         Some(level) => {
             let Ok(level) = usize::try_from(level) else {
@@ -773,11 +769,7 @@ fn current_row_indexes(
     match_by: &[&BoundExpr],
     ctx: &Context,
 ) -> Result<Vec<usize>, EvalError> {
-    let frame = ctx
-        .rows
-        .iter()
-        .rev()
-        .find(|frame| frame.lineage == Some(relation_table) || frame.model_tables.iter().any(|candidate| *candidate == Some(relation_table)));
+    let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table) || frame.model_tables.contains(&Some(relation_table)));
     if match_by.is_empty()
         && let Some(frame) = frame
         && let Some(origin) = frame.model_index
