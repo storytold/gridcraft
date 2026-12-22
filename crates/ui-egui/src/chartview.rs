@@ -550,6 +550,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         // below only serves primitives the renderer left unbracketed (a trendline).
         // A primitive the click missed claims nothing: without the hit test, the first owned shape
         // in reverse draw order would win over the title text the pointer is actually on.
+        if hit && drawing.is_data_label(index) {
+            return remember(ChartElement::DataLabels);
+        }
         if hit
             && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. } | Prim::Wedge { .. })
             && let Some(i) = drawing.owner(index)
@@ -1968,6 +1971,7 @@ mod selection_tests {
             owners: vec![Some(0), Some(1), Some(1), Some(1)],
             tiles: Vec::new(),
             legend: Vec::new(),
+            labels: Vec::new(),
         };
         let first = series_selection_marks(&drawing, &[color], 0);
         assert_eq!(first.len(), 1, "series 0 is marked on its own bar only: {first:?}");
@@ -1987,6 +1991,7 @@ mod selection_tests {
             owners: vec![Some(0), Some(0), Some(0)],
             tiles: vec![(0, 2), (2, 3)],
             legend: Vec::new(),
+            labels: Vec::new(),
         };
         let marks = series_selection_marks(&drawing, &[color], 0);
         let boxes: Vec<Rect> = marks
@@ -2006,7 +2011,8 @@ mod selection_tests {
         let color = [30, 100, 180, 255];
         let n = 2000;
         let prims: Vec<Prim> = (0..n).map(|i| tile(i as f32 * 20.0)).collect();
-        let drawing = Drawing { prims, owners: vec![Some(0); n], tiles: (0..n).map(|i| (i, i + 1)).collect(), legend: Vec::new() };
+        let drawing =
+            Drawing { prims, owners: vec![Some(0); n], tiles: (0..n).map(|i| (i, i + 1)).collect(), legend: Vec::new(), labels: Vec::new() };
         let marks = series_selection_marks(&drawing, &[color], 0);
         assert_eq!(marks.len(), n, "each stretched picture bar is marked once, from its own tile range");
     }

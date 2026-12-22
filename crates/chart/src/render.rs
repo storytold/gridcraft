@@ -275,6 +275,8 @@ struct Ctx<'a> {
     tile_groups: Vec<(usize, usize)>,
     /// Index ranges of the primitives the legend emitted (swatches and text).
     legend_ranges: Vec<(usize, usize)>,
+    /// Index ranges of one data label (legend key and text).
+    label_ranges: Vec<(usize, usize)>,
     /// Convolution work left for this drawing's raster shape effects; past it effects keep their
     /// cheaper vector approximation or crisp fill.
     raster: rasterfx::Budget,
@@ -392,6 +394,7 @@ impl Ctx<'_> {
     /// aside to make room), then the label with its per-point backdrop and text style.
     #[allow(clippy::too_many_arguments)]
     fn data_label_point(&mut self, x: f32, y: f32, label: &PointLabel, size: f32, color: Rgba, align: HAlign, valign: VAlign, key: Rgba) {
+        let label_start = self.out.len();
         let style = self.label_style(Some(label));
         let size = style.size.unwrap_or(size);
         let bold = style.bold.unwrap_or(false);
@@ -416,6 +419,9 @@ impl Ctx<'_> {
             (x, align)
         };
         self.data_label_over(x, y, &label.text, size, color, align, valign, Some(label));
+        if self.out.len() > label_start {
+            self.label_ranges.push((label_start, self.out.len()));
+        }
     }
 
     /// The merged text style for data labels: the `data_labels` role, then the chart-wide label
@@ -742,6 +748,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
         tile_groups: Vec::new(),
+        label_ranges: Vec::new(),
         legend_ranges: Vec::new(),
         raster: rasterfx::Budget::default(),
     };
@@ -840,7 +847,8 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
 /// in the filtered list identifies its pre-filter index, and that index is inside exactly the
 /// series ranges it was drawn between.
 fn owned(mut ctx: Ctx, w: f32, h: f32) -> Drawing {
-    let (tile_groups, legend_ranges) = (std::mem::take(&mut ctx.tile_groups), std::mem::take(&mut ctx.legend_ranges));
+    let (tile_groups, legend_ranges, label_ranges) =
+        (std::mem::take(&mut ctx.tile_groups), std::mem::take(&mut ctx.legend_ranges), std::mem::take(&mut ctx.label_ranges));
     let (prims, kept) = finalize_mapped(ctx.out, w, h);
     let owners = kept
         .iter()
@@ -860,7 +868,8 @@ fn owned(mut ctx: Ctx, w: f32, h: f32) -> Drawing {
     };
     let tiles = kept_ranges(tile_groups);
     let legend = kept_ranges(legend_ranges);
-    Drawing { prims, owners, tiles, legend }
+    let labels = kept_ranges(label_ranges);
+    Drawing { prims, owners, tiles, legend, labels }
 }
 
 fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {

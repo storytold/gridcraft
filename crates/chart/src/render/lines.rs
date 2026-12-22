@@ -587,6 +587,7 @@ mod smooth_tests {
             series_ranges: Vec::new(),
             tile_groups: Vec::new(),
             legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
             raster: Default::default(),
         };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));

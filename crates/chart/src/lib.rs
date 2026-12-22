@@ -164,12 +164,15 @@ pub struct Drawing {
     /// selects the Legend even though the swatch carries a series' colour.
     #[serde(default)]
     pub legend: Vec<(usize, usize)>,
+    /// Index ranges into `prims` one data-label drew (its legend key and text).
+    #[serde(default)]
+    pub labels: Vec<(usize, usize)>,
 }
 
 impl Drawing {
     /// A drawing in which no primitive belongs to a series.
     pub fn unowned(prims: Vec<Prim>) -> Self {
-        Self { owners: vec![None; prims.len()], prims, tiles: Vec::new(), legend: Vec::new() }
+        Self { owners: vec![None; prims.len()], prims, tiles: Vec::new(), legend: Vec::new(), labels: Vec::new() }
     }
 
     /// The series that owns `prims[index]`, if any.
@@ -180,6 +183,11 @@ impl Drawing {
     /// Whether `prims[index]` is legend geometry (a swatch or its text).
     pub fn is_legend(&self, index: usize) -> bool {
         self.legend.iter().any(|&(from, to)| index >= from && index < to)
+    }
+
+    /// Whether primitive `index` was emitted by a data label.
+    pub fn is_data_label(&self, index: usize) -> bool {
+        self.labels.iter().any(|&(from, to)| index >= from && index < to)
     }
 }
 
