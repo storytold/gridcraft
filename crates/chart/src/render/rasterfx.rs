@@ -67,6 +67,9 @@ pub(super) struct Mask {
     pub w: usize,
     pub h: usize,
     pub alpha: Vec<f32>,
+    /// Bottom of the shape's own bounds in chart coordinates; blur padding can extend `y + h`
+    /// beyond it, so reflections are positioned from this instead.
+    pub shape_bottom: f32,
 }
 
 impl Mask {
@@ -112,13 +115,13 @@ impl Mask {
                 out[y * w + x] = sum;
             }
         }
-        Mask { x: self.x, y: self.y, w, h, alpha: out }
+        Mask { x: self.x, y: self.y, w, h, alpha: out, shape_bottom: self.shape_bottom }
     }
 
     /// The mask translated by `(dx, dy)` points while its samples stay in place: the image's
     /// origin moves, not the alpha grid (an outer shadow must be displaced exactly once).
     pub(super) fn moved(&self, dx: f32, dy: f32) -> Mask {
-        Mask { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h, alpha: self.alpha.clone() }
+        Mask { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h, alpha: self.alpha.clone(), shape_bottom: self.shape_bottom + dy }
     }
 
     /// The mask surrounded by `pad` transparent points on every side, or `None` past the raster
@@ -134,7 +137,7 @@ impl Mask {
         for row in 0..self.h {
             alpha[(row + border) * w + border..(row + border) * w + border + self.w].copy_from_slice(&self.alpha[row * self.w..(row + 1) * self.w]);
         }
-        Some(Mask { x: self.x - border as f32, y: self.y - border as f32, w, h, alpha })
+        Some(Mask { x: self.x - border as f32, y: self.y - border as f32, w, h, alpha, shape_bottom: self.shape_bottom })
     }
 
     /// The mask translated by `(dx, dy)` points, with the origin expanded so no coverage is
@@ -158,7 +161,7 @@ impl Mask {
                 }
             }
         }
-        Mask { x, y, w, h, alpha }
+        Mask { x, y, w, h, alpha, shape_bottom: self.shape_bottom + dy }
     }
 
     /// The product of two aligned masks, used for a feathered soft edge.
@@ -170,7 +173,7 @@ impl Mask {
                 alpha.push(self.alpha[y * self.w + x] * other.alpha[y * other.w + x]);
             }
         }
-        Mask { x: self.x, y: self.y, w, h, alpha }
+        Mask { x: self.x, y: self.y, w, h, alpha, shape_bottom: self.shape_bottom }
     }
 
     /// An inner shadow: the shape's coverage minus a shifted, blurred copy of it (clamped at
@@ -186,7 +189,7 @@ impl Mask {
                 alpha.push((cov * (1.0 - shadow)).clamp(0.0, 1.0));
             }
         }
-        Mask { x: self.x, y: self.y, w, h, alpha }
+        Mask { x: self.x, y: self.y, w, h, alpha, shape_bottom: self.shape_bottom }
     }
 
     /// The mask mirrored below its bottom edge, narrowed to `size` (0–1 of the height) and fading
@@ -196,7 +199,7 @@ impl Mask {
         let size = size.clamp(0.0, 1.0);
         let h = (self.h as f32 * size).round() as usize;
         if h == 0 {
-            return Mask { x: self.x, y: self.y, w: 0, h: 0, alpha: Vec::new() };
+            return Mask { x: self.x, y: self.y, w: 0, h: 0, alpha: Vec::new(), shape_bottom: self.shape_bottom };
         }
         let mut alpha = vec![0.0f32; self.w * h];
         for row in 0..h {
@@ -214,8 +217,8 @@ impl Mask {
                 alpha[row * self.w + col] = self.alpha[sy as usize * self.w + col] * fade;
             }
         }
-        let y = self.y + self.h as f32 + distance;
-        Mask { x: self.x, y, w: self.w, h, alpha }
+        let y = self.shape_bottom + distance;
+        Mask { x: self.x, y, w: self.w, h, alpha, shape_bottom: y + h as f32 }
     }
 
     /// Encodes the coverage as a tinted RGBA image primitive.
@@ -309,7 +312,7 @@ pub(super) fn coverage(points: &[[f32; 2]], pad: f32) -> Option<Mask> {
         return None;
     }
     let alpha = buf.chunks(4).map(|px| px[3] as f32 / 255.0).collect();
-    Some(Mask { x: x0, y: y0, w, h, alpha })
+    Some(Mask { x: x0, y: y0, w, h, alpha, shape_bottom: max_y })
 }
 
 /// The mask dimensions [`coverage`] would allocate for `points` padded by `pad`, or `None` when
@@ -375,7 +378,7 @@ mod tests {
     fn impulse(size: usize, at: usize) -> Mask {
         let mut alpha = vec![0.0; size * size];
         alpha[at * size + at] = 1.0;
-        Mask { x: 0.0, y: 0.0, w: size, h: size, alpha }
+        Mask { x: 0.0, y: 0.0, w: size, h: size, alpha, shape_bottom: size as f32 }
     }
 
     #[test]
