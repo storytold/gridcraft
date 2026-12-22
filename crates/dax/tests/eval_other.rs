@@ -96,6 +96,20 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
     evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
 }
 
+fn eval_on(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate(&bound).map_err(|error| error.to_string())
+}
+
+fn eval_table_on(model: &DataModel, src: &str) -> Result<TableValue, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.to_string())?;
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
 #[test]
 fn bit_shifts_follow_two_complement_semantics() {
     assert_eq!(scalar("BITLSHIFT(4, 2)"), Scalar::Integer(16));
@@ -227,6 +241,46 @@ fn rank_handles_ties_and_dense_mode() {
     assert_eq!(scalar("SUMX(Sales, RANK(DENSE, Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(12.0));
     // The default is SKIP.
     assert_eq!(scalar("SUMX(Sales, RANK(Sales, ORDERBY(Sales[Amount])))"), Scalar::Decimal(14.0));
+}
+
+#[test]
+fn window_default_relation_and_row_identity_use_collation_and_origins() {
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "T".into(),
+        columns: vec![
+            ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+            ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+            ModelColumn { name: "Value".into(), data_type: Some("Double".into()) },
+        ],
+        rows: vec![
+            vec![Scalar::Integer(10), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Blank],
+            vec![Scalar::Integer(10), Scalar::Integer(2), Scalar::String("east".into()), Scalar::Integer(0)],
+            vec![Scalar::Integer(20), Scalar::Integer(3), Scalar::String("North".into()), Scalar::Integer(1)],
+        ],
+    });
+    model.parse_formulas().expect("model parses");
+
+    assert_eq!(
+        eval_on(&model, "SUMX(VALUES(T[Amount]), RANK(SKIP, ORDERBY(T[Amount])))"),
+        Ok(Scalar::Decimal(3.0)),
+        "the default relation is the distinct projected relation, so 10/20 rank 1/2"
+    );
+    let rows = eval_table_on(&model, "ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount])))").expect("rownumber table");
+    let numbers: Vec<&Scalar> = rows.rows.iter().filter_map(|row| row.get(1)).collect();
+    assert_eq!(numbers, vec![&Scalar::Integer(1), &Scalar::Integer(2), &Scalar::Integer(3)], "duplicate source rows keep distinct origins");
+    assert_eq!(eval_on(&model, "SUMX(T, RANK(DENSE, T, ORDERBY(T[Name])))"), Ok(Scalar::Decimal(4.0)), "East and east tie under DAX collation");
+    assert_eq!(
+        eval_on(&model, "SUMX(T, ROWNUMBER(T, ORDERBY(T[Key]), PARTITIONBY(T[Name])))"),
+        Ok(Scalar::Decimal(4.0)),
+        "East and east share one partition under DAX collation"
+    );
+    assert_eq!(
+        eval_on(&model, "SUMX(VALUES(T[Value]), ROWNUMBER(T, ORDERBY(T[Value]), FIRST))"),
+        Ok(Scalar::Decimal(6.0)),
+        "BLANK and zero remain distinct rows when matching the current row"
+    );
 }
 
 #[test]

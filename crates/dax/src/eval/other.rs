@@ -525,8 +525,10 @@ fn direction_word(word: &str) -> Option<bool> {
 
 fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, rank: bool) -> Result<Scalar, EvalError> {
     let spec = parse_window(name, exprs, rank)?;
+    let mut order = spec.order;
 
-    // The relation: an explicit table expression, or the table of the first ordering column.
+    // The relation: an explicit table expression, or the ALLSELECTED projection of the ordering
+    // and partitioning columns for the default (no-relation) form.
     let table: TableValue;
     let relation_table: usize;
     if let Some(relation) = spec.relation {
@@ -537,8 +539,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             ev.model().table_index(keyword).ok_or_else(|| EvalError::new(format!("{name} expected a relation table, found `{keyword}`")))?;
         table = ev.table(relation_table, &ctx.filters);
     } else {
-        let (candidate, _) = spec
-            .order
+        let (candidate, _) = order
             .iter()
             .find_map(|key| match key.source {
                 KeySource::Expr(expr) => column_reference(expr),
@@ -549,10 +550,10 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
         relation_table = candidate;
-        table = ev.table(relation_table, &ctx.filters);
+        let base = ev.table(relation_table, &ctx.filters);
+        table = default_window_relation(ev, relation_table, &base, &order, &spec.partition);
     }
 
-    let mut order = spec.order;
     if order.is_empty() {
         order = default_order_keys(ev, &table, relation_table, &spec.partition);
     }
@@ -585,7 +586,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     let mut previous_keys: Option<&[Scalar]> = None;
     let mut previous_partition: Option<&[Scalar]> = None;
     for (position, row) in rows.iter().enumerate() {
-        let new_partition = previous_partition.is_none_or(|partition| compare_partition(partition, &row.partition) != Ordering::Equal);
+        let new_partition = previous_partition.is_none_or(|partition| !partitions_equal(partition, &row.partition));
         if new_partition {
             partition_start = position;
             dense_rank = 0;
@@ -593,7 +594,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             previous_keys = None;
             previous_partition = Some(&row.partition);
         }
-        let same_group = !new_partition && previous_keys.is_some_and(|keys| compare_keys(&order, spec.blanks, keys, &row.keys) == Ordering::Equal);
+        let same_group = !new_partition && previous_keys.is_some_and(|keys| keys_equal(keys, &row.keys));
         if !same_group {
             dense_rank += 1;
             skip_rank = (position - partition_start) as i64 + 1;
@@ -605,6 +606,62 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         previous_keys = Some(&row.keys);
     }
     Err(EvalError::new(format!("{name} could not locate the current row in the relation")))
+}
+
+/// Builds the default relation for a window without an explicit relation: the distinct active
+/// rows projected onto the ordering and partitioning columns, which is the ALLSELECTED relation
+/// dax.guide describes for `RANK`/`ROWNUMBER`.
+fn default_window_relation(
+    ev: &Evaluator<'_>,
+    relation_table: usize,
+    base: &TableValue,
+    order: &[OrderKey<'_>],
+    partition: &[&BoundExpr],
+) -> TableValue {
+    let mut selected = BTreeSet::new();
+    for key in order {
+        match key.source {
+            KeySource::Column(column) => {
+                selected.insert(column);
+            }
+            KeySource::Expr(expr) => {
+                if let Some((table, column)) = column_reference(expr)
+                    && table == relation_table
+                {
+                    selected.insert(column);
+                }
+            }
+        }
+    }
+    for expr in partition {
+        if let Some((table, column)) = column_reference(expr)
+            && table == relation_table
+        {
+            selected.insert(column);
+        }
+    }
+    let Some(model_table) = ev.model().tables.get(relation_table) else { return base.clone() };
+    let mut columns = Vec::new();
+    let mut positions = Vec::new();
+    for column in selected {
+        let Some(name) = model_table.columns.get(column).map(|column| column.name.as_str()) else { continue };
+        if let Some(position) = base.column_index(name) {
+            columns.push(TableColumn { name: name.to_string() });
+            positions.push(position);
+        }
+    }
+    if positions.is_empty() {
+        return base.clone();
+    }
+    let mut rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in &base.rows {
+        let Some(projected) = positions.iter().map(|position| row.get(*position).cloned()).collect::<Option<Vec<_>>>() else { continue };
+        if seen.insert(projected.iter().map(distinct_key).collect::<Vec<_>>()) {
+            rows.push(projected);
+        }
+    }
+    TableValue::from_rows(columns, rows, Some(relation_table))
 }
 
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
@@ -658,6 +715,13 @@ fn current_row_index(
     ctx: &Context,
 ) -> Result<usize, EvalError> {
     let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
+    if match_by.is_empty()
+        && let Some(frame) = frame
+        && let Some(origin) = frame.model_index
+        && let Some(position) = table.row_origins.as_ref().and_then(|origins| origins.iter().position(|candidate| *candidate == origin))
+    {
+        return Ok(position);
+    }
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
     if let Some(frame) = frame {
         if match_by.is_empty() {
@@ -699,11 +763,18 @@ fn current_row_index(
     if wanted.is_empty() {
         return Err(EvalError::new("RANK/ROWNUMBER requires a row context or a single-value filter context"));
     }
-    table
+    let matches: Vec<usize> = table
         .rows
         .iter()
-        .position(|row| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
-        .ok_or_else(|| EvalError::new("RANK/ROWNUMBER could not match the current row in the relation"))
+        .enumerate()
+        .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| values_match(candidate, value))))
+        .map(|(index, _)| index)
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(*only),
+        [] => Err(EvalError::new("RANK/ROWNUMBER could not match the current row in the relation")),
+        _ => Err(EvalError::new("RANK/ROWNUMBER current row is ambiguous in the relation")),
+    }
 }
 
 fn compare_values(left: &Scalar, right: &Scalar, descending: bool, blanks: BlanksOrder) -> Ordering {
@@ -756,10 +827,22 @@ fn compare_partition(left: &[Scalar], right: &[Scalar]) -> Ordering {
 }
 
 fn values_match(left: &Scalar, right: &Scalar) -> bool {
-    match left.compare(right) {
-        Some(ordering) => ordering == Ordering::Equal,
-        None => left.strict_eq(right),
+    match (left.is_blank(), right.is_blank()) {
+        (true, true) => true,
+        (true, false) | (false, true) => false,
+        _ => match left.compare(right) {
+            Some(ordering) => ordering == Ordering::Equal,
+            None => left.strict_eq(right),
+        },
     }
+}
+
+fn keys_equal(left: &[Scalar], right: &[Scalar]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| values_match(a, b))
+}
+
+fn partitions_equal(left: &[Scalar], right: &[Scalar]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| values_match(a, b))
 }
 
 // ---------------------------------------------------------------------------------------------
