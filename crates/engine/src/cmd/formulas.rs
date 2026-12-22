@@ -125,7 +125,7 @@ fn selection_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, func: &st
     // past it: to the right of a single row, below each column of anything taller. Columns
     // past the sheet's data get no total (a whole-row selection doesn't write 16,384
     // formulas), nor do rows past it, and all totals are one edit (one undo step).
-    let Some(used) = sh.cells.used_range() else { return Ok(None) };
+    let Some(used) = sh.used_range() else { return Ok(None) };
     if sel.start.row == sel.end.row { single_row_totals(sh, sel, used, func).map(Some) } else { block_totals(sh, sel, used, func).map(Some) }
 }
 

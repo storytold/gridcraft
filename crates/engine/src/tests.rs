@@ -3807,11 +3807,20 @@ fn autosum_over_whole_columns_totals_them_below_the_data() {
         }
         assert_eq!(s.doc().unwrap().wb.active().unwrap().cells.len(), 6 + totals.len(), "{range}");
     }
-    // One value alone gets its total below, not beside it as a row does.
-    let mut s = s();
-    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
-    s.execute("formulas.autoSum", json!({"range": "A:A"})).unwrap();
-    assert_eq!(formula_at(&s, "A2").as_deref(), Some("SUM(A1)"));
+    // One value alone gets its total below, not beside it as a row does. The values a formula
+    // spills are data too: a total among them would block it.
+    for (input, range, total, formula) in [
+        ("7", "A:A", "A2", "SUM(A1)"),
+        ("=SEQUENCE(3)", "A:A", "A4", "SUM(A1:A3)"),
+        ("=SEQUENCE(1,3)", "1:1", "D1", "SUM(A1:C1)"),
+        ("=SEQUENCE(2,2)", "A:B", "B3", "SUM(B1:B2)"),
+    ] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        s.execute("formulas.autoSum", json!({"range": range})).unwrap();
+        assert_eq!(formula_at(&s, total).as_deref(), Some(formula), "{input} {range}");
+        assert!(v(&s, "A1").is_number(), "{input} {range}");
+    }
 }
 
 #[test]
