@@ -315,15 +315,20 @@ pub(super) fn insert_chart(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
-    let d = s.doc()?;
-    let sheet = d.wb.active_sheet();
-    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    let idx = match u32_param(p, "chart") {
-        Some(id) => sh.charts.iter().position(|c| c.id == id),
-        None => sh.charts.len().checked_sub(1),
-    };
-    idx.map(|i| (sheet, i)).ok_or_else(|| bad("chart", "no such chart"))
+/// (sheet, index) of the chart a call targets: the one with the id `chart` on whichever sheet it
+/// is (the active sheet first), or the active sheet's last chart when the call names none.
+pub(crate) fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
+    let wb = &s.doc()?.wb;
+    let active = wb.active_sheet();
+    if p.get("chart").is_none_or(Json::is_null) {
+        let last = wb.sheet(active).ok_or(EngineError::NoDocument)?.charts.len().checked_sub(1);
+        return last.map(|i| (active, i)).ok_or_else(|| bad("chart", "no chart on this sheet"));
+    }
+    let id = u32_param(p, "chart");
+    std::iter::once(active)
+        .chain((0..wb.sheets.len()).filter(|&i| i != active))
+        .find_map(|si| wb.sheet(si)?.charts.iter().position(|c| Some(c.id) == id).map(|i| (si, i)))
+        .ok_or_else(|| bad("chart", "no such chart"))
 }
 
 pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {

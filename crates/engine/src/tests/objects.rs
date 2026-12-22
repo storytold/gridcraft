@@ -444,6 +444,50 @@ fn chart_set_keeps_a_chart_size_a_file_made_larger_than_the_limit() {
     assert_eq!(size(&s), (11_990.0, 10_000.0), "hostile sizes are capped at the current width and at 10,000");
 }
 
+/// A chart's id names it on whichever sheet it is, and the sheet on screen stays (#3513). Without
+/// an id a chart command means the active sheet's last chart, never one on another sheet, and
+/// something that is no id never means that last chart.
+#[test]
+fn a_chart_is_found_by_its_id_from_another_sheet() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
+    let chart = id_of(&s.execute("insert.chart", json!({"range": "A1:A3", "type": "column", "at": "C2"})).unwrap(), "chart");
+    s.execute("home.insertSheet", json!({"name": "Dashboard"})).unwrap();
+    let place = |s: &Session| -> Vec<(usize, u32, CellRef)> {
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(wb.active_sheet(), 1, "the sheet on screen stays");
+        wb.sheets.iter().enumerate().flat_map(|(i, sh)| sh.charts.iter().map(move |c| (i, c.id, c.anchor.cell))).collect()
+    };
+    for (id, params) in [("chart.move", json!({"at": "B2"})), ("chart.set", json!({"title": "x"})), ("chart.delete", json!({}))] {
+        assert!(s.execute(id, params).is_err(), "{id}: the active sheet has no chart, and none is named");
+        assert!(s.execute(id, json!({"chart": 9999})).is_err(), "{id}: no sheet has this chart");
+    }
+    assert_eq!(place(&s), [(0, chart, at("C2"))]);
+
+    s.execute("chart.move", json!({"chart": chart, "at": "F9"})).unwrap();
+    assert_eq!(place(&s), [(0, chart, at("F9"))], "moved on its own sheet");
+    s.execute("chart.set", json!({"chart": chart, "title": "Sales"})).unwrap();
+    assert_eq!(sheet(&s, 0).charts[0].title.as_deref(), Some("Sales"));
+    s.execute("chart.move", json!({"chart": chart, "sheet": "Dashboard", "at": "A40"})).unwrap();
+    assert_eq!(place(&s), [(1, chart, at("A40"))]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(place(&s), [(0, chart, at("F9"))], "one undo step takes it back");
+
+    // Should two sheets hold the same id, the one on screen is meant.
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let twin = wb.sheet(0).unwrap().charts[0].clone();
+    wb.sheet_mut(1).unwrap().charts.push(twin);
+    let both = place(&s);
+    for wrong in [json!(chart.to_string()), json!(-1), json!(1.5)] {
+        assert!(s.execute("chart.delete", json!({"chart": wrong})).is_err(), "{wrong} is no id");
+    }
+    assert_eq!(place(&s), both);
+    s.execute("chart.delete", json!({"chart": chart})).unwrap();
+    assert_eq!(place(&s), [(0, chart, at("F9"))]);
+    s.execute("chart.delete", json!({"chart": chart})).unwrap();
+    assert_eq!(place(&s), []);
+}
+
 #[test]
 fn arrange_and_align_match_a_shape_id_to_its_kind() {
     // `arrange.*` and `arrange.align` under `kind: "equation"` act on equations only: an
