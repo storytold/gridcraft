@@ -169,8 +169,8 @@ fn too_many_cells() -> EngineError {
     EngineError::Other(format!("The data is too large to import ({MAX_IMPORT_CELLS} cells at most)."))
 }
 
-/// Sheet and table choices for Get Data, without loading any source content into the session.
-pub fn workbook_sources(wb: &Workbook) -> Json {
+/// Sheet and table choices for import, without loading any source content into the session.
+fn workbook_sources(wb: &Workbook) -> Json {
     let sheets: Vec<_> = wb
         .sheets
         .iter()
@@ -314,7 +314,7 @@ fn pivot_fields(wb: &Workbook, source: &Source) -> Json {
     json!({"rows": [first], "values": values})
 }
 
-/// File-based Get Data copies values only, never executing a source workbook's formulas or macros.
+/// Importing a file copies values only, never executing a source workbook's formulas or macros.
 pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     let saved = connections::resolve(&s.doc()?.wb, p)?;
     let p = saved.as_ref().unwrap_or(p);
@@ -474,7 +474,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         result["warnings"] = json!(warnings);
         return Ok(result);
     } else if query {
-        // A PivotTable destination loads the data first, then pivots the
+        // A pivot report destination loads the data first, then pivots the
         // loaded range. The field choice is inferred from the transformed
         // source: first column in Rows, numeric columns in Values.
         let pivot = (p["pivotTable"] == true).then(|| pivot_fields(&wb, &source));
@@ -691,18 +691,20 @@ fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, sou
     edit(s, |cx| {
         for c in src.iter() {
             let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
-            match from.cell(c).filter(|cell| cell.value != Value::Empty) {
-                Some(cell) => {
+            // The displayed saved value, including a spill child's: `cell(c)` alone
+            // is empty under a spill. Formatting still comes from the stored cell.
+            let value = from.value(c);
+            if value.is_empty() {
+                cx.sheet_mut(sheet)?.remove_cell(dest);
+            } else {
+                let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+                if let Some(cell) = from.cell(c) {
                     let format = &read.styles.get(cell.style).num_fmt;
-                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
                 }
-                None => {
-                    cx.sheet_mut(sheet)?.remove_cell(dest);
-                }
+                cx.sheet_mut(sheet)?.set_cell(dest, Cell { value, formula: None, style, py: None });
             }
             cx.changed.push((sheet, dest));
         }
@@ -734,6 +736,16 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 /// When table creation fails (a generated name already taken, say) the data is still imported:
 /// the caller reports it as a warning and the result says no table was made, instead of
 /// returning ordinary success for a partial import.
+/// Attaches an `as_table` warning to its result and queues it as a message,
+/// for callers with no warnings channel of their own.
+fn warn_partial(s: &mut Session, (mut result, warning): (Json, Option<String>)) -> Json {
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+        result["warnings"] = json!([warning]);
+    }
+    result
+}
+
 fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> (Json, Option<String>) {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
     let warning = match s.execute("insert.table", json!({"range": range.a1(), "header": true})) {
@@ -746,16 +758,6 @@ fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> (Json, Option<
         result["table"] = json!(false);
     }
     (result, warning)
-}
-
-/// Attaches an `as_table` warning to its result and queues it as a message,
-/// for callers with no warnings channel of their own.
-fn warn_partial(s: &mut Session, (mut result, warning): (Json, Option<String>)) -> Json {
-    if let Some(warning) = warning {
-        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
-        result["warnings"] = json!([warning]);
-    }
-    result
 }
 
 pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
@@ -791,42 +793,6 @@ mod tests {
         let mut s = Session::new();
         s.new_workbook();
         s
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn html_under_a_sylk_suffix_is_refused_for_replacement_but_opens_plainly() {
-        use gridcraft_core::{CellRef, Value};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report.slk");
-        std::fs::write(&path, "<html><table><tr><td>Qty</td><td>Price</td></tr><tr><td>3</td><td>4</td></tr></table></html>").unwrap();
-        let mut dest = s();
-        dest.execute("home.insertSheet", json!({"name": "Stock List"})).unwrap();
-        dest.execute("range.setValues", json!({"range": "B2", "values": [[1, 2], [5, 6]]})).unwrap();
-        let before = dest.doc().unwrap().wb.clone();
-        let err = dest
-            .execute("data.getData", json!({"path": path, "replaceRange": "'Stock List'!B2:C3"}))
-            .expect_err("HTML is not a workbook to replace into");
-        assert!(err.to_string().contains("Expected a workbook"), "{err}");
-        assert_eq!(dest.doc().unwrap().wb, before, "the reserved block is untouched");
-        // The same file imported plainly still takes the existing HTML fallback.
-        dest.execute("data.getData", json!({"path": path})).unwrap();
-        let sh = dest.doc().unwrap().wb.active().unwrap();
-        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_genuine_sylk_file_still_imports_with_a_source_selection() {
-        use gridcraft_core::{CellRef, Value};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report.slk");
-        std::fs::write(&path, "ID;PTEST;N;E\r\nC;Y1;X1;K3\r\nC;X2;K4\r\nE\r\n").unwrap();
-        let mut dest = s();
-        dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:B1"})).unwrap();
-        let sh = dest.doc().unwrap().wb.active().unwrap();
-        assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(3.0));
-        assert_eq!(sh.value(CellRef::parse("B1").unwrap()), Value::Number(4.0));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -908,6 +874,100 @@ mod tests {
         for cell in ["B2", "B3", "C2", "C3"] {
             assert_eq!(dest.doc().unwrap().wb.active().unwrap().value(at(cell)), before.active().unwrap().value(at(cell)));
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workbook_macro_rereads_the_report_after_approval() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let write = |values: serde_json::Value| {
+            let mut report = s();
+            report.execute("range.setValues", json!({"range":"A1","values":values})).unwrap();
+            std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        };
+        write(json!([[3], [7]]));
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name":"Inventory"})).unwrap();
+        dest.execute(
+            "macro.save",
+            json!({"macro":{
+                "name":"RefreshStock",
+                "permissions":["data.getData"],
+                "steps":[{"command":"data.getData","params":{"path":path,"sourceSheet":"Sheet1","replaceRange":"Inventory!B2:B3"}}]
+            }}),
+        )
+        .unwrap();
+        assert!(dest.execute("macro.run", json!({"name":"RefreshStock"})).is_err());
+        dest.execute("macro.run", json!({"name":"RefreshStock","approve":true})).unwrap();
+        let at = |a1| CellRef::parse(a1).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.active().unwrap().value(at("B3")), Value::Number(7.));
+        write(json!([[9]]));
+        dest.execute("macro.run", json!({"name":"RefreshStock","overwrite":true})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(at("B2")), Value::Number(9.));
+        assert_eq!(sh.value(at("B3")), Value::Empty);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overwrite_consent_reasks_when_the_workbook_changed_since_the_question() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let mut report = s();
+        report.execute("range.setValues", json!({"range": "A1", "values": [[3], [7]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Inventory"})).unwrap();
+        // Data already sits in the reserved block, so the run asks first.
+        dest.execute("range.setValues", json!({"range": "Inventory!B2", "values": [[1], [2]]})).unwrap();
+        dest.execute(
+            "macro.save",
+            json!({"macro":{
+                "name": "RefreshStock",
+                "permissions": ["data.getData"],
+                "steps": [{"command": "data.getData", "params": {"path": path, "sourceSheet": "Sheet1", "replaceRange": "Inventory!B2:B3"}}]
+            }}),
+        )
+        .unwrap();
+        let ask = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
+        assert!(ask.to_string().contains("confirm:"), "{ask}");
+        // The workbook changes while the question is open: Overwrite re-asks
+        // instead of clearing the new data sight unseen.
+        dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
+        let again =
+            dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap_err();
+        assert!(again.to_string().contains("no longer current"), "{again}");
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(99.0)
+        );
+        // Consent given for the current state runs the refresh.
+        let uid = dest.doc().unwrap().uid;
+        let confirm_id = dest.overwrite_question_id(uid, "RefreshStock").unwrap();
+        dest.execute(
+            "macro.run",
+            json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true, "confirmId": confirm_id}),
+        )
+        .unwrap();
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(3.0)
+        );
     }
 
     #[test]
@@ -1249,6 +1309,78 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_delimited_file_under_a_workbook_suffix_still_imports_as_text() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xls");
+        std::fs::write(&path, "Qty,Price\n3,4\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn html_under_a_sylk_suffix_is_refused_for_replacement_but_opens_plainly() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "<html><table><tr><td>Qty</td><td>Price</td></tr><tr><td>3</td><td>4</td></tr></table></html>").unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Stock List"})).unwrap();
+        dest.execute("range.setValues", json!({"range": "B2", "values": [[1, 2], [5, 6]]})).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        let err = dest
+            .execute("data.getData", json!({"path": path, "replaceRange": "'Stock List'!B2:C3"}))
+            .expect_err("HTML is not a workbook to replace into");
+        assert!(err.to_string().contains("Expected a workbook"), "{err}");
+        assert_eq!(dest.doc().unwrap().wb, before, "the reserved block is untouched");
+        // The same file imported plainly still takes the existing HTML fallback.
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_genuine_sylk_file_still_imports_with_a_source_selection() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "ID;PTEST;N;E\r\nC;Y1;X1;K3\r\nC;X2;K4\r\nE\r\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:B1"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::parse("B1").unwrap()), Value::Number(4.0));
+    }
+
+    #[test]
+    fn write_parsed_copies_spill_values_as_plain_values() {
+        use super::write_parsed;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::{Cell, Formula, Workbook};
+        // A source whose B2 holds only a spill from the B1 formula.
+        let mut read = Workbook::new();
+        {
+            let sh = read.sheet_mut(0).unwrap();
+            let mut anchor = Cell::formula(Formula::new("SEQUENCE(2)"));
+            anchor.value = Value::Number(1.0);
+            sh.cells.set(CellRef::new(0, 1), anchor);
+            sh.spill.insert(CellRef::new(1, 1), Value::Number(2.0));
+            sh.spill_ranges.insert(CellRef::new(0, 1), RangeRef::new(CellRef::new(0, 1), CellRef::new(1, 1)));
+        }
+        let mut dest = s();
+        let range = write_parsed(&mut dest, 0, CellRef::new(0, 0), &read, 0, RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1))).unwrap();
+        assert_eq!(range.a1(), "A1:B2");
+        let sh = dest.doc().unwrap().wb.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 1)), Value::Number(2.0));
+        assert!(sh.cell(CellRef::new(0, 1)).unwrap().formula.is_none(), "imports stay values only");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn uncached_python_cell_warns_like_a_formula() {
         use gridcraft_core::{CellRef, Value};
         use gridcraft_model::{Cell, PyCode, StyleId};
@@ -1268,19 +1400,6 @@ mod tests {
         let mut dest = s();
         let out = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:A2"})).unwrap();
         assert!(out["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|t| t.contains("Python"))), "{out}");
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_delimited_file_under_a_workbook_suffix_still_imports_as_text() {
-        use gridcraft_core::{CellRef, Value};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report.xls");
-        std::fs::write(&path, "Qty,Price\n3,4\n").unwrap();
-        let mut dest = s();
-        dest.execute("data.getData", json!({"path": path})).unwrap();
-        let sh = dest.doc().unwrap().wb.active().unwrap();
-        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
