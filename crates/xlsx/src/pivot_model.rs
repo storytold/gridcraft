@@ -1612,6 +1612,52 @@ fn kept_part_mut<'a>(wb: &'a mut Workbook, name: &str) -> Option<&'a mut Preserv
 }
 
 /// Keeps the workbook's `x15:dataModel` declaration in step with `spec` (tables and relationships).
+fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
+    let Some(new_xml) = data_model_ext(spec) else { return };
+    let Some(element) = p.elements.iter_mut().find(|e| e.slot == "ext" && e.xml.contains("x15:dataModel")) else {
+        p.elements.push(PreservedXml { slot: "ext".to_string(), xml: new_xml });
+        return;
+    };
+    let tags = |xml: &str, name: &str| -> Vec<String> {
+        let needle = format!("<x15:{name}");
+        let mut out = Vec::new();
+        let mut rest = xml;
+        while let Some(at) = rest.find(&needle) {
+            let tail = &rest[at..];
+            let Some(end) = tail.find("/>") else { break };
+            out.push(tail[..end + 2].to_string());
+            rest = &tail[end + 2..];
+        }
+        out
+    };
+    let mut tables = tags(&element.xml, "modelTable");
+    for tag in tags(&new_xml, "modelTable") {
+        if !tables.contains(&tag) {
+            tables.push(tag);
+        }
+    }
+    let mut rels = tags(&element.xml, "modelRelationship");
+    for tag in tags(&new_xml, "modelRelationship") {
+        if !rels.contains(&tag) {
+            rels.push(tag);
+        }
+    }
+    let mut xml = format!("<ext uri=\"{EXT_DATA_MODEL}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel><x15:modelTables>");
+    for tag in tables {
+        xml.push_str(&tag);
+    }
+    xml.push_str("</x15:modelTables>");
+    if !rels.is_empty() {
+        xml.push_str("<x15:modelRelationships>");
+        for tag in rels {
+            xml.push_str(&tag);
+        }
+        xml.push_str("</x15:modelRelationships>");
+    }
+    xml.push_str("</x15:dataModel></ext>");
+    element.xml = xml;
+}
+
 fn set_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
     // No table names a connection: leave whatever the file already declares alone and write none
     // of our own (an extension with empty connection attributes is refused by Excel).
@@ -2090,6 +2136,8 @@ fn stage_model_pivot(
     let has_model_ext = p.elements.iter().any(|element| element.slot == "ext" && element.xml.contains("x15:dataModel"));
     if model_data.is_some() || !has_model_ext {
         set_data_model_ext(p, &resolved);
+    } else {
+        merge_data_model_ext(p, &resolved);
     }
     if updating {
         // A definition kept with the old sheet must move with the relationship; otherwise the

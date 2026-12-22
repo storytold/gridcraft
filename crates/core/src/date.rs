@@ -201,7 +201,7 @@ pub fn serial_from_iso_ymd(sys: DateSystem, year: i64, month: i64, day: i64) -> 
 
 /// Date/time from a serial. `None` for negative or too-large serials.
 pub fn datetime_from_serial(sys: DateSystem, serial: f64) -> Option<DateTime> {
-    if !serial.is_finite() || !(0.0..max_serial(sys) as f64 + 1.0).contains(&serial) {
+    if !serial.is_finite() || !(-2.0..max_serial(sys) as f64 + 1.0).contains(&serial) {
         return None;
     }
     let mut day = serial.floor() as i64;

@@ -98,7 +98,7 @@ pub(crate) fn render_general(sec: &Section, general: &str) -> Out {
 /// Renders a date/time whose calendar fields use `v` and whose elapsed totals use `elapsed`
 /// (the unshifted serial when a calendar-only correction moved `v`).
 pub(crate) fn render_date_parts(sec: &Section, v: f64, elapsed: f64, sys: DateSystem) -> Option<Out> {
-    if !v.is_finite() || !(0.0..max_serial(sys) as f64 + 1.0).contains(&v) {
+    if !v.is_finite() || !(-2.0..max_serial(sys) as f64 + 1.0).contains(&v) {
         return None;
     }
     let unit: i64 = 10i64.pow(3 - u32::from(sec.sub_digits.min(3)));

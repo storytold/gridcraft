@@ -293,6 +293,8 @@ fn serial_selection_and_calendar_shift_are_independent() {
     assert_eq!(out.text, "1900-01-01");
     let mixed = NumberFormat::parse("yyyy-mm-dd [h]:mm");
     assert_eq!(mixed.format_serial(2.0, 1.0, 2.0, DateSystem::D1900, false).0.text, "1900-01-01 48:00");
+    let plain = NumberFormat::parse("yyyy-mm-dd");
+    assert_eq!(plain.format_serial(0.0, -1.0, 0.0, DateSystem::D1900, false).0.text, "1899-12-30");
 }
 
 #[test]

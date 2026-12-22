@@ -336,7 +336,7 @@ impl NumberFormat {
                 if minus {
                     None
                 } else {
-                    render::render_date_parts(sec, date.abs(), elapsed.abs(), sys)
+                    render::render_date_parts(sec, date, elapsed.abs(), sys)
                 }
             }
             SecKind::Number => Some(render::render_number(sec, select.abs())),
