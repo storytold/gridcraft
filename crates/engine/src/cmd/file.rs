@@ -20,6 +20,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
         cmd!(
+            "file.removePersonalInformation",
+            "Remove Personal Information on Save",
+            ["File"],
+            None,
+            "{on?: bool} (toggles without it) → {on}: kept with the workbook; while on, .xlsx and .xlsm files are saved without the author and company, and the open workbook keeps them (names on notes and comments are still saved)",
+            has_doc,
+            remove_personal_information
+        ),
+        cmd!(
             query "file.options",
             "Options",
             ["File"],
@@ -303,6 +312,24 @@ fn properties(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(Json::Object(fields))
     })
+}
+
+/// The workbook's setting to save files without its author and company (#3089).
+fn remove_personal_information(s: &mut Session, p: &Json) -> Result<Json> {
+    let now = s.doc()?.wb.remove_personal_info;
+    let on = match p.get("on") {
+        None => !now,
+        Some(Json::Bool(on)) => *on,
+        // Toggling on anything else, null included, could switch the setting off unnoticed.
+        Some(_) => return Err(bad("file.removePersonalInformation", "`on` must be true or false")),
+    };
+    if on != now {
+        edit(s, |cx| {
+            cx.wb.remove_personal_info = on;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"on": on}))
 }
 
 /// File › Options: reports the workbook-level settings and asks the interface to show its Options

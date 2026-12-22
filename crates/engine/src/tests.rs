@@ -8595,6 +8595,60 @@ fn file_properties_returns_only_builtin_fields_with_any_custom_properties() {
     }
 }
 
+/// #3089: the setting changes in one undo step, and a value that isn't a boolean leaves it alone.
+#[test]
+fn remove_personal_information_is_set_toggled_and_undone() {
+    const ID: &str = "file.removePersonalInformation";
+    let mut s = s();
+    reopen(&mut s);
+    let setting = |s: &mut Session| s.execute("document.inspect", json!({})).unwrap()["removePersonalInformation"].clone();
+    assert_eq!((setting(&mut s), s.doc().unwrap().is_dirty()), (json!(false), false));
+
+    assert_eq!(s.execute(ID, json!({})).unwrap(), json!({"on": true}), "without `on` it toggles");
+    assert_eq!((setting(&mut s), s.doc().unwrap().is_dirty(), s.doc().unwrap().undo.len()), (json!(true), true, 1));
+    for wrong in [json!("false"), json!(0), json!(null)] {
+        assert!(s.execute(ID, json!({"on": wrong.clone()})).is_err(), "{wrong}");
+        assert_eq!(setting(&mut s), true, "{wrong}");
+    }
+    assert_eq!(s.execute(ID, json!({"on": true})).unwrap(), json!({"on": true}), "`on` sets, it doesn't toggle");
+    assert_eq!(s.execute(ID, json!({})).unwrap(), json!({"on": false}));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(setting(&mut s), true);
+    s.execute(ID, json!({"on": false})).unwrap();
+    assert_eq!(setting(&mut s), false);
+
+    // Setting what is already set is no edit: the undone step can still be redone.
+    s.execute("edit.undo", json!({})).unwrap();
+    let history = s.execute("history.list", json!({})).unwrap();
+    assert_eq!(s.execute(ID, json!({"on": true})).unwrap(), json!({"on": true}));
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(setting(&mut s), false);
+}
+
+#[test]
+fn a_save_leaves_out_the_author_only_while_personal_information_is_removed() {
+    let mut s = s();
+    let filled = json!({"title": "Budget", "subject": "", "author": "Jane Example", "company": "Example Co", "keywords": "", "description": ""});
+    s.execute("file.properties", filled.clone()).unwrap();
+    let saved_properties = |s: &mut Session| {
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut other = Session::new();
+        other.execute("file.open", json!({"name": "saved.xlsx", "base64": saved["base64"]})).unwrap();
+        let on = other.doc().unwrap().wb.remove_personal_info;
+        (on, other.execute("file.properties", json!({})).unwrap())
+    };
+
+    s.execute("file.removePersonalInformation", json!({"on": true})).unwrap();
+    let (on, saved) = saved_properties(&mut s);
+    assert!(on, "the file carries the setting");
+    assert_eq!((&saved["author"], &saved["company"], &saved["title"]), (&json!(""), &json!(""), &json!("Budget")));
+    assert_eq!(s.execute("file.properties", json!({})).unwrap(), filled, "the open workbook keeps its own");
+
+    s.execute("file.removePersonalInformation", json!({"on": false})).unwrap();
+    assert_eq!(saved_properties(&mut s), (false, filled));
+}
+
 /// Open a workbook by path, and `CELL("filename")` names the file it came from, as Excel does;
 /// Save As makes the new file the one it names. The sheet-name formula of #1489 depends on it.
 #[test]
