@@ -1,5 +1,8 @@
-//! Whole-row and whole-column formatting must re-fit row heights (issue #833).
+//! Whole-row and whole-column formatting must re-fit row heights (issue #833), and opening a file keeps the heights that
+//! hold their text.
 
+use gridcraft_engine::core::{CellRef, Value};
+use gridcraft_engine::model::{StyleId, StyleTable};
 use serde_json::json;
 
 fn sheet_mut(s: &mut gridcraft_engine::Session) -> &mut gridcraft_engine::model::Sheet {
@@ -86,4 +89,47 @@ fn many_merges_fit_rows_the_same_and_skip_merged_cells() {
     assert_eq!(sh.row_height(2), default, "a merged cell does not grow its row");
     assert_eq!(sh.row_height(3), default, "nor any row of the merge");
     assert!(sh.row_height(4) > 30.0 && sh.row_height(1_000) > 30.0, "rows beside other merges grow");
+}
+
+/// Points as the pixels the model keeps.
+fn px(points: f32) -> f32 {
+    points * 96.0 / 72.0
+}
+
+/// Saves a workbook whose Normal font is 12 points and opens it again. Its sheet states `default` points as its default
+/// row height; each row holds a short text of the given font size, in points, and states the given height, if any.
+fn opened(default: f32, rows: &[(f32, Option<f32>)]) -> gridcraft_engine::model::Sheet {
+    let mut wb = gridcraft_engine::model::Workbook::new();
+    let mut normal = wb.styles.get(StyleId::DEFAULT).clone();
+    normal.font.size = 12.0;
+    wb.styles = StyleTable::with_default(normal);
+    wb.sheet_mut(0).unwrap().default_row_height = px(default);
+    for (row, &(size, height)) in (0..).zip(rows) {
+        let style = wb.styles.derive(StyleId::DEFAULT, |s| s.font.size = size);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(row, 0), Value::text("Kale"));
+        sh.set_style(CellRef::new(row, 0), style);
+        if height.is_some() {
+            sh.rows.entry(row).or_default().size = height.map(px);
+        }
+    }
+    let (wb, _) = gridcraft_engine::io::open_bytes("rows.xlsx", &gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+    wb.sheet(0).unwrap().clone()
+}
+
+#[test]
+fn a_row_opens_at_the_sheet_default_height_when_that_holds_its_text() {
+    // By ECMA-376 Part 1, 18.3.1.81, a row that states no height has the sheet's default.
+    let sh = opened(16.0, &[(12.0, None), (16.0, None)]);
+    assert_eq!(sh.row_height(0), sh.default_row_height, "16 points hold 12 point text");
+    assert!(sh.row_height(1) > sh.default_row_height, "16 point text still grows its row");
+    let sh = opened(15.0, &[(12.0, None)]);
+    assert!(sh.row_height(0) > sh.default_row_height, "15 points are too low for 12 point text");
+}
+
+#[test]
+fn a_row_opens_at_the_height_it_states_when_that_holds_its_text() {
+    let sh = opened(16.0, &[(16.0, Some(21.0)), (16.0, Some(18.0))]);
+    assert!((sh.row_height(0) - px(21.0)).abs() < 0.01, "21 points hold 16 point text, the row opened at {} px", sh.row_height(0));
+    assert!(sh.row_height(1) > px(18.0) + 1.0, "18 points are too low for 16 point text");
 }
