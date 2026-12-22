@@ -235,10 +235,12 @@ fn span(attrs: &str, name: &str, max: usize) -> usize {
 /// most the sheet's height.
 fn xl_row_span(attrs: &str) -> usize {
     const KEY: &str = "mso-xlrowspan";
-    let Some(style) = attr(attrs, "style") else { return 1 };
+    // The browser decodes character references in the attribute before it reads the CSS, so
+    // `&quot;` is a quote and `&#59;` is a `;`: decode first, then split.
+    let Some(style) = attr(attrs, "style").map(decode) else { return 1 };
     // Only a declaration whose whole name is `mso-xlrowspan` counts: `--x-mso-xlrowspan: 5` does not.
     // A `;` or `:` inside a quoted value (`font-family:'a;b'`) does not end a declaration or name one.
-    let Some(value) = unquoted_pieces(style, ';').find_map(|decl| {
+    let Some(value) = unquoted_pieces(&style, ';').find_map(|decl| {
         let (name, value) = unquoted_split_once(decl, ':')?;
         name.trim().eq_ignore_ascii_case(KEY).then_some(value)
     }) else {
@@ -253,13 +255,19 @@ fn xl_row_span(attrs: &str) -> usize {
     count.parse::<usize>().unwrap_or(MAX_ROW_SPAN).clamp(1, MAX_ROW_SPAN)
 }
 
-/// The pieces of `s` cut at each `sep` that is outside a quoted value.
+/// The pieces of `s` cut at each `sep` that is outside a quoted value. A backslash escapes the
+/// next character, so an escaped quote (`"a\";b"`) does not close its string.
 fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
     let mut pieces = Vec::new();
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     let mut start = 0;
     for (i, c) in s.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match (quote, c) {
+            (_, '\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
@@ -274,11 +282,17 @@ fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
     pieces.into_iter()
 }
 
-/// Splits `s` at its first `sep` that is outside a quoted value.
+/// Splits `s` at its first `sep` that is outside a quoted value (a backslash escapes the next
+/// character, as in [`unquoted_pieces`]).
 fn unquoted_split_once(s: &str, sep: char) -> Option<(&str, &str)> {
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
         match (quote, c) {
+            (_, '\\') => escaped = true,
             (Some(q), c) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
@@ -755,6 +769,19 @@ mod tests {
         // The `;` inside `'a;mso-xlrowspan:7'` is part of one value; the real declaration after it counts.
         let html = "<table><tr style=\"content:'a;mso-xlrowspan:7'; mso-xlrowspan:3\"><td>a</td></tr><tr><td>b</td></tr></table>";
         assert_eq!(table_cells(html, 10, 1).len(), 4);
+    }
+
+    #[test]
+    fn a_style_value_is_read_as_the_browser_reads_it() {
+        // `&quot;` is a quote in the CSS, so the `;` inside it is not a declaration end.
+        let html = "<table><tr style='content:&quot;a;mso-xlrowspan:7;b&quot;'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
+        // A double quote inside a single-quoted value opens a string, so its `;` is not a declaration end.
+        let html = "<table><tr style='content:\"a;mso-xlrowspan:3;b\"'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
+        // A backslash-escaped quote does not close a CSS string, so the `;` after it stays inside.
+        let html = "<table><tr style='font-family:\"a\\\";mso-xlrowspan:3;b\"'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
     }
 
     #[test]
