@@ -657,8 +657,30 @@ fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)
                 return Err(EngineError::Other(m));
             }
         }
+        if unlocks_empty_cells((old, sh), (new, after)) {
+            return Err(EngineError::Other(PROTECTED.into()));
+        }
     }
     Ok(())
+}
+
+/// Whether an edit unlocked an empty cell, whose lock comes from the format of its row or column.
+/// The lines are compared by the lock they had and have, not every cell where two of them cross.
+fn unlocks_empty_cells(old: (&Workbook, &gridcraft_model::Sheet), new: (&Workbook, &gridcraft_model::Sheet)) -> bool {
+    type Lines = std::collections::BTreeMap<u32, gridcraft_model::LineInfo>;
+    if old.1.rows == new.1.rows && old.1.cols == new.1.cols {
+        return false;
+    }
+    // Whether the format of line `n` is locked; `None` when it has no format.
+    let lock = |wb: &Workbook, lines: &Lines, n: &u32| Some(wb.styles.get(lines.get(n)?.style?).protection.locked);
+    let locks = |a: &Lines, b: &Lines, all: u32| -> std::collections::HashSet<_> {
+        let unformatted = (b.len() < all as usize).then_some((None, None));
+        a.keys().chain(b.keys()).map(|n| (lock(old.0, a, n), lock(new.0, b, n))).chain(unformatted).collect()
+    };
+    let rows = locks(&old.1.rows, &new.1.rows, gridcraft_core::MAX_ROWS);
+    let cols = locks(&old.1.cols, &new.1.cols, gridcraft_core::MAX_COLS);
+    // A row's format outranks its column's, and a cell with neither is locked.
+    rows.iter().any(|r| cols.iter().any(|c| r.0.or(c.0) != Some(false) && r.1.or(c.1) == Some(false)))
 }
 
 /// Refuses an action a protected sheet does not allow, by the tick box for it in Review ▸ Protect
