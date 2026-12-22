@@ -106,7 +106,7 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
     {
         let d = s.doc()?;
         let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
-        // A PivotTable report has its own filters: Excel turns AutoFilter off inside one.
+        // A PivotTable report has its own filters, so AutoFilter stays off inside one.
         if p.get("range").is_none() && sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|lr| lr.contains(d.selection.active))) {
             return Err(bad(
                 "data.filter",
@@ -160,7 +160,7 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// A region that takes in a PivotTable report starts at the report's last header row, the one
-/// with its column labels, as in Excel: the report filters, the blank row and the caption rows
+/// with its column labels: the report filters, the blank row and the caption rows
 /// above it are not the filter's header.
 ///
 /// An error when that row can't be told: the report can't be computed, no longer has the height
