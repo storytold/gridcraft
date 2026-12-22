@@ -506,12 +506,12 @@ fn paint_merges(cx: &mut super::Ctx<'_>, src_sheet: &gridcraft_model::Sheet, src
         let to = |x: CellRef| CellRef::new(dest.start.row + r + (x.row - src.start.row), dest.start.col + c + (x.col - src.start.col));
         RangeRef::new(to(m.start), to(m.end))
     };
-    // Merges that don't overlap hold at most the cells of one copy. A damaged file can list more, and
-    // the ones past that are dropped, so repeating them stays within the cells painted.
-    let mut left = u64::from(rows.min(src.height())) * u64::from(dest.width().min(src.width()));
-    let mut fits = |m: &RangeRef| left.checked_sub(m.count()).inspect(|n| left = *n).is_some();
+    // Merges that don't overlap hold at most the cells of the area they are in. A damaged file can
+    // list more, and the ones past that are dropped, so the work stays within the cells painted.
+    let cells = |mut left: u64| move |m: RangeRef| left.checked_sub(m.count()).inspect(|n| left = *n).is_some();
+    let mut fits = cells(u64::from(rows.min(src.height())) * u64::from(dest.width().min(src.width())));
     let merges: Vec<&RangeRef> =
-        src_sheet.merges.iter().filter(|m| src.contains_range(m) && painted.contains_range(&moved(m, 0, 0)) && fits(m)).collect();
+        src_sheet.merges.iter().filter(|m| src.contains_range(m) && painted.contains_range(&moved(m, 0, 0)) && fits(**m)).collect();
     let tables: Vec<RangeRef> = sh.tables.iter().map(|t| t.range).filter(|t| t.intersects(&painted)).collect();
     let mut new = Vec::new();
     for r in (0..rows).step_by(src.height() as usize) {
@@ -520,21 +520,20 @@ fn paint_merges(cx: &mut super::Ctx<'_>, src_sheet: &gridcraft_model::Sheet, src
             new.extend(tile.filter(|m| painted.contains_range(m) && !tables.iter().any(|t| t.intersects(m))));
         }
     }
+    // What changes, with the merges replaced: these may reach past `dest`.
+    let Some(mut changed) = new.iter().copied().reduce(|a, b| a.union(&b)) else { return Ok(()) };
     let covered: std::collections::HashSet<CellRef> = new.iter().flat_map(RangeRef::iter).collect();
-    let mut replaced = Vec::new();
+    let mut fits = cells(painted.count());
     let sh = cx.sheet_mut(dest_sheet)?;
     sh.merges.retain(|m| {
-        let keep = !m.intersection(&painted).is_some_and(|x| x.iter().any(|c| covered.contains(&c)));
+        let keep = m.intersection(&painted).is_none_or(|x| fits(x) && !x.iter().any(|c| covered.contains(&c)));
         if !keep {
-            replaced.push(m.end);
+            changed = changed.union(m);
         }
         keep
     });
     sh.merges.extend(new);
-    // A replaced merge may reach past `dest`, where it no longer blocks an array.
-    for c in replaced {
-        cx.touch(dest_sheet, c);
-    }
+    super::format::merging_changed(cx, dest_sheet, &[changed]);
     Ok(())
 }
 

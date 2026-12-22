@@ -1165,17 +1165,30 @@ fn painted_merges_replace_the_ones_they_meet() {
     for range in ["C3:F3", "H3:I3", "A8:D8"] {
         s.execute("home.mergeCells", json!({"range": range})).unwrap();
     }
-    // Blocked by the merge over F3, outside the painted cells.
-    s.execute("cell.set", json!({"cell": "F2", "input": "=SEQUENCE(3)"})).unwrap();
-    assert!(values_of(&s, "F2").is_error());
     s.execute("edit.formatPainter", json!({"apply": "A3"})).unwrap();
     assert_eq!(painted_merges(&s), ["A3:D3", "H3:I3", "A8:D8"]);
-    assert_eq!(values_of(&s, "F4"), Value::number(3.0));
     // Painting from cells without a merge leaves the merges there, as Paste Special > Formats does.
     s.execute("selection.set", json!({"range": "K1"})).unwrap();
     s.execute("edit.formatPainter", json!({})).unwrap();
     s.execute("edit.formatPainter", json!({"apply": "A8:D8"})).unwrap();
     assert_eq!(painted_merges(&s), ["A3:D3", "H3:I3", "A8:D8"]);
+}
+
+#[test]
+fn painted_merges_block_and_free_arrays() {
+    // Under manual calculation too, as merging the cells does.
+    for mode in ["automatic", "manual"] {
+        let mut s = heading_picked_up();
+        s.execute("cell.set", json!({"cell": "F2", "input": "=SEQUENCE(3)"})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"mode": mode})).unwrap();
+        s.execute("edit.formatPainter", json!({"apply": "E3"})).unwrap();
+        assert_eq!(painted_merges(&s), ["E3:H3"]);
+        assert_eq!(values_of(&s, "F2"), Value::Error(gridcraft_core::CellError::Spill), "{mode}");
+        // The merge that blocks the array is replaced by one that stops short of it.
+        s.execute("edit.formatPainter", json!({"apply": "B3"})).unwrap();
+        assert_eq!(painted_merges(&s), ["B3:E3"]);
+        assert_eq!(values_of(&s, "F4"), Value::number(3.0), "{mode}");
+    }
 }
 
 #[test]
