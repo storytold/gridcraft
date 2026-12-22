@@ -298,8 +298,13 @@ fn has_main(body: &str) -> bool {
             }
             // A regex literal is not a string: keep it whole so a quote inside it does not hide
             // the function after it.
-            '/' if regex_starts(previous, before_previous, &word, word_property, word == "of" && for_paren.is_some() && !word_after_equals)
-                || (previous == Some('/') && !after_regex) =>
+            '/' if regex_starts(
+                previous,
+                before_previous,
+                &word,
+                word_property,
+                word == "of" && for_paren.is_some() && !word_after_equals && for_semis == 0,
+            ) || (previous == Some('/') && !after_regex) =>
             {
                 compact.push('/');
                 let mut class = false;
@@ -408,7 +413,11 @@ fn has_main(body: &str) -> bool {
         compact.match_indices(needle).any(|(i, _)| {
             top_level(i)
                 && ((compact[..i].ends_with("async")
-                    && compact[..i].trim_end_matches("async").chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$'))))
+                    && compact[..i]
+                        .trim_end_matches("async")
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| (allow_digit && c.is_ascii_digit()) || !(c.is_alphanumeric() || matches!(c, '_' | '$'))))
                     || compact[..i]
                         .chars()
                         .next_back()
@@ -527,6 +536,7 @@ mod tests {
         assert!(!has_main("const obj = { main: () => 1 };"));
         assert!(!has_main("const helper = () => { function main() {} };"));
         assert!(has_main("async function main(workbook) {}"));
+        assert!(has_main("const x = 1\nasync function main() {}"));
         assert!(has_main("const x = 1\nfunction main() {}"));
         assert!(!has_main("const sub1main = function () {};"));
         assert!(!has_main("const myasyncmain = () => {};"));
@@ -550,7 +560,7 @@ mod tests {
         assert!(has_main("const of = 4; const n = of / 2; function main() {}"));
         assert!(has_main("const of = 4; for (let i = of / 2; i < 3; i++) {} function main() {}"));
         assert!(has_main("const obj = {const: 1}; obj.const; for (const s of /\"/.exec('x') || []) {} function main() {}"));
-        assert!(!has_main("const of = 4; for (let i = 0; i < of / 2; i++) {} function main() {}"));
+        assert!(has_main("const of = 4; for (let i = 0; i < of / 2; i++) {} function main() {}"));
     }
 
     #[test]
