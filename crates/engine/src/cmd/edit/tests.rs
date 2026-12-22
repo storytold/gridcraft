@@ -955,6 +955,13 @@ fn the_value_in_the_way_of_a_legacy_array_can_be_cut() {
     s.add_document(crate::DocState::new(wb, None, "Blocked".into(), crate::Trust::FromFile));
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(at("C1")), Value::Error(gridcraft_core::CellError::Spill));
 
+    // Column C holds the whole array, though its last used cell is C2.
+    for (command, moved) in [("edit.paste", "H2"), ("home.insertCopiedCells", "G2")] {
+        s.execute("edit.cut", json!({"range": "C:C"})).unwrap();
+        s.execute(command, json!({"at": "H1"})).unwrap();
+        assert_eq!(values(&mut s, moved), json!([[5.0]]), "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
     // Moving the formula alone would still carry the array over to cells nobody picked.
     s.execute("edit.cut", json!({"range": "C1"})).unwrap();
     refused_as_part_of_an_array(&mut s, "the formula cell", |s| s.execute("edit.paste", json!({"at": "H1"})));
