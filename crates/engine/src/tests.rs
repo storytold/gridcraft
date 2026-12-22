@@ -2660,8 +2660,7 @@ fn sorting_refilters_a_table_beside_a_sheet_autofilter() {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         let note = FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: Vec::new() };
         sh.autofilter = Some(AutoFilter { range: RangeRef::parse("E1:E4").unwrap(), criteria: vec![(0, note)] });
-        sh.tables[0].filter =
-            vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
+        sh.tables[0].filter = vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new() })];
         for r in 1..=3u32 {
             sh.rows.entry(r).or_default().hidden = sh.value(CellRef::new(r, 1)) != Value::from("Keep");
         }
