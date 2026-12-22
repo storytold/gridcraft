@@ -108,8 +108,9 @@ Notes and honest limits:
 - Shadow `align` maps to the eight compass angles; `ctr`/unknown falls back to `direction`.
   Shaped chart elements have no transform, so `rotateWithShape` only changes text shadows (the
   text's own rotation).
-- Reflection `direction` and `size_x` are not modelled; reflections mirror downward at full
-  width. Reflection `start_pos`/`end_pos` are not modelled.
+- Model: reflection `start_pos`/`end_pos` are persisted and clamped to 0–100; `direction` and
+  `size_x` are not modelled. Rendering: reflections mirror downward at full width, with the
+  persisted alpha bounds applied.
 - Series effects cover column/bar shapes, area strips and pie/doughnut wedges. Line series,
   point markers, funnel/treemap shapes and legend swatches have no effect draw site.
 - Text effects apply to the whole run: per-character effect ranges are not modelled.

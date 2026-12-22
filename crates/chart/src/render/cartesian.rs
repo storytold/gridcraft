@@ -849,7 +849,8 @@ fn draw_line_series(
     // A smoothed curve has no straight segment to recolour, so its points keep the series line.
     let width = spec.and_then(|s| s.line_width).unwrap_or(opts.width);
     if !opts.smooth && !spec.is_some_and(|s| s.no_line) {
-        draw_point_segments(ctx, chart, opts.series, &pts, width, s.color, Some(g.plot), spec.is_some_and(|s| s.dashed));
+        let base_color = spec.and_then(|s| s.line_color).unwrap_or(s.color);
+        draw_point_segments(ctx, chart, opts.series, &pts, width, base_color, Some(g.plot), spec.is_some_and(|s| s.dashed));
     }
     if g.cw >= 3.0 {
         draw_point_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot));

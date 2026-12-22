@@ -287,7 +287,10 @@ fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, p
 
 /// Paints a vertical chart's category labels, group separators and category gridlines.
 fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String], &[Vec<String>]), reverse_categories: bool) {
+    let style = ctx.format.text_style("x_axis");
     let lsx = ctx.font_size("x_axis", LABEL_SIZE);
+    let bold = style.bold.unwrap_or(false);
+    let family = style.name.clone();
     let lh = lsx * 1.4;
     let gx = chart.format.vertical_gridline.color.unwrap_or(GRID);
     let gwx = chart.format.vertical_gridline.width.unwrap_or(0.75);
@@ -301,7 +304,7 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
     let lw = l.iter().take(2000).map(|t| ctx.tw(t, lsx)).fold(0.0f32, f32::max);
     let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in l.iter().enumerate().step_by(k) {
-        let t = ctx.fit(t, lsx, cw * k as f32 - 2.0);
+        let t = ctx.fit_weight_font(t, lsx, cw * k as f32 - 2.0, bold, family.as_deref());
         let j = if reverse_categories { n - 1 - j } else { j };
         tick(ctx, plot.x + (j as f32 + 0.5) * cw, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
         ctx.text_role("x_axis", plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, lsx, TEXT, HAlign::Center, VAlign::Top);
