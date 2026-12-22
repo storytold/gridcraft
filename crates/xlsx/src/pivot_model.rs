@@ -2096,6 +2096,17 @@ fn stage_model_pivot(
     if cache_xml.len() as u64 > MAX_PRESERVED_PART || table_xml.len() as u64 > MAX_PRESERVED_PART {
         return Err(IoError::TooLarge("a generated PivotTable part is larger than 64 MB".into()));
     }
+    let replaced = |name: &str| name.eq_ignore_ascii_case(&cache_part) || name.eq_ignore_ascii_case(&table_part);
+    let mut kept_total: u64 = 0;
+    for preserved in wb.preserved.iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_ref())) {
+        for part in preserved.parts.iter().filter(|part| !replaced(&part.name)) {
+            kept_total = kept_total.saturating_add(part.data.len() as u64);
+        }
+    }
+    kept_total = kept_total.saturating_add(cache_xml.len() as u64).saturating_add(table_xml.len() as u64);
+    if kept_total > crate::passthrough::MAX_KEPT_TOTAL as u64 {
+        return Err(IoError::TooLarge("the workbook's preserved content would exceed the 256 MB limit".into()));
+    }
     write_report(wb, sheet_index, location, report)?;
 
     match kept_part_mut(wb, &cache_part) {
@@ -2371,6 +2382,8 @@ fn connections_of(x: &El) -> WorkbookConnections {
 
 struct CacheRead {
     connection_id: u32,
+    /// Table names the cache declares as dimensions, including columnless tables.
+    dimensions: Vec<String>,
     fields: Vec<CacheFieldRead>,
     /// One entry per `cacheHierarchy` element, `None` for the ones a spec cannot name: the
     /// `cacheField/@hierarchy` indices point into this list as written, so holes stay.
@@ -2488,7 +2501,9 @@ fn read_cache_xml(x: &El, part: &str, connections: &WorkbookConnections, report:
             fields.push(CacheFieldRead { caption, hierarchy, items });
         }
     }
-    Some(CacheRead { connection_id, fields, hierarchies })
+    let dimensions =
+        x.child("dimensions").map(|list| list.kids("dimension").filter_map(|d| d.attr("name").map(str::to_string)).collect()).unwrap_or_default();
+    Some(CacheRead { connection_id, dimensions, fields, hierarchies })
 }
 
 fn parse_unique_name(name: &str) -> Option<(String, String)> {
@@ -2636,6 +2651,11 @@ fn read_table(
 
     // Columns from the cache hierarchies, grouped into tables.
     let mut tables: Vec<ModelPivotTable> = model_tables.to_vec();
+    for name in &cache.dimensions {
+        if !tables.iter().any(|table| table.name == *name) {
+            tables.push(ModelPivotTable { name: name.clone(), connection: String::new(), columns: Vec::new() });
+        }
+    }
     for h in cache.hierarchies.iter().flatten() {
         if h.measure {
             if !h.table.is_empty() && !tables.iter().any(|table| table.name == h.table) {
