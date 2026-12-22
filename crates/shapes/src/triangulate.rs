@@ -12,6 +12,16 @@
 /// degenerate, or otherwise not ear-clippable, a fan from the first vertex is returned so that the
 /// painter still fills something.
 pub fn triangles(points: &[[f32; 2]]) -> Vec<[[f32; 2]; 3]> {
+    // A dense soft-edge fallback outline can have thousands of vertices; ear clipping is O(n^2)
+    // per ear, so decimate before triangulating and map the corners back to the original points.
+    let stride = (points.len() / 512).max(1);
+    if stride > 1 {
+        let sampled: Vec<[f32; 2]> = points.iter().step_by(stride).copied().collect();
+        return triangle_indices(&sampled)
+            .into_iter()
+            .map(|[a, b, c]| [points[a as usize * stride], points[b as usize * stride], points[c as usize * stride]])
+            .collect();
+    }
     triangle_indices(points).into_iter().map(|[a, b, c]| [points[a as usize], points[b as usize], points[c as usize]]).collect()
 }
 
