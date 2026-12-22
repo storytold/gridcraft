@@ -28,6 +28,10 @@ impl KeptOut {
         self.used.insert(name.to_ascii_lowercase())
     }
 
+    /// Drops a package-root relationship the caller is replacing (a generated ribbon).
+    pub fn drop_root_rel(&mut self, ty: &str) {
+        self.root.retain(|(t, _, _)| t != ty);
+    }
     /// Reserves the VML shape blocks the kept header and footer drawings of `wb` use, so that the
     /// notes drawings GridCraft writes don't reuse their shape ids.
     pub fn reserve_vml_blocks(&mut self, wb: &Workbook) {
