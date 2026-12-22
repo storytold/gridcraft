@@ -297,12 +297,14 @@ pub(crate) fn sort_changes_filter(wb: &Workbook, sheet: usize, body: RangeRef) -
     let Some(sh) = wb.sheet(sheet) else { return false };
     let Some((range, criteria)) = filter_target(sh, body) else { return false };
     let first_data_row = range.start.row + 1;
-    if range.start.row >= range.end.row || body.start.row > range.end.row || body.end.row < first_data_row {
+    if range.start.row >= range.end.row {
         return false;
     }
+    // Only a body over the data rows can move a criteria cell; formulas can read the body from anywhere.
+    let over_data_rows = body.start.row <= range.end.row && body.end.row >= first_data_row;
     criteria.iter().any(|(off, _)| {
         let col = range.start.col + off;
-        if body.start.col <= col && col <= body.end.col {
+        if over_data_rows && body.start.col <= col && col <= body.end.col {
             return true;
         }
         (first_data_row..=range.end.row).any(|row| {
