@@ -548,7 +548,9 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
                 }
             }
         }
-        ChartKind::Treemap | ChartKind::Sunburst if ser.color.is_none() => {
+        ChartKind::Treemap | ChartKind::Sunburst
+            if ser.color.is_none() && ch.format.series.get(&i).is_none_or(|style| style.fill_color.is_none() && style.points.is_empty()) =>
+        {
             for (j, _) in points() {
                 let _ = write!(s, "<cx:dataPt idx=\"{j}\">{}</cx:dataPt>", fill_xml(&accent(j), false));
             }

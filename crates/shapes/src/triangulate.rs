@@ -220,7 +220,8 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
             let prev = points[poly[(i + poly.len() - 1) % poly.len()]];
             let cur = points[poly[i]];
             let next = points[poly[(i + 1) % poly.len()]];
-            if cross(prev, cur, next).abs() <= area_eps {
+            let edge = ((next[0] - prev[0]).powi(2) + (next[1] - prev[1]).powi(2)).max(f32::EPSILON);
+            if cross(prev, cur, next).abs() <= area_eps.min(1e-6 * edge) {
                 poly.remove(i);
                 removed = true;
             } else {

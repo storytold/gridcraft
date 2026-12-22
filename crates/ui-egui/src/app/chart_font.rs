@@ -102,6 +102,9 @@ impl SheetApp {
                 let Some(color) = parsed else { return Some(Err("Invalid chart font color".into())) };
                 style.color = if let Some(color) = color {
                     let Some(rgb) = color.resolve(&theme) else { return Some(Err("Invalid chart font color".into())) };
+                    style.gradient = None;
+                    style.pattern = None;
+                    style.picture = None;
                     Some([rgb[0], rgb[1], rgb[2], 255])
                 } else {
                     clear_label_role_color = data_labels;
