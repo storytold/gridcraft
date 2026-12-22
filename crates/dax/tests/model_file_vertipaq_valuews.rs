@@ -215,6 +215,7 @@ fn blank_and_non_blank_transitions_round_trip() {
 
     let written = write_model(&base, &model).expect("write blank");
     let back = read_model(&written).expect("read blank");
+    assert_models_equal(&model, &back);
     assert_eq!(column(&back, &table_name, &column_name).values[row], Scalar::Blank);
 
     // Restore a value from the blank state; the writer must add the id back to the hierarchy.

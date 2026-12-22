@@ -27,7 +27,7 @@ pub fn column_ref(name: &str) -> String {
 /// `aggregate` is not one of Excel's five summarizations.
 ///
 /// `Count` is `COUNTA`, not `COUNT`: Excel counts the column's non-blank values whatever their
-/// type, and `COUNT` ignores text and booleans — a `TRUE`/`FALSE` column would answer BLANK —
+/// type, and `COUNT` ignores booleans — a `TRUE`/`FALSE` column would answer BLANK —
 /// while `COUNTROWS` would count blanks too. `COUNTA` is the "non-blank values" rule the model
 /// window and a model PivotTable show under `Count of <column>`.
 pub fn implicit_measure_formula(aggregate: &str, table: &str, column: &str) -> Option<String> {

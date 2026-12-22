@@ -361,10 +361,31 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
-            let mean = numbers.iter().sum::<f64>() / count;
-            let sum_squares: f64 = numbers.iter().map(|number| (number - mean) * (number - mean)).sum();
-            let variance = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
-            let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
+            let scale = numbers.iter().fold(0.0f64, |maximum, number| maximum.max(number.abs()));
+            let mean = if scale == 0.0 {
+                0.0
+            } else {
+                let scaled_sum = numbers.iter().map(|number| number / scale).sum::<f64>();
+                (scaled_sum / count) * scale
+            };
+            let max_deviation = numbers.iter().fold(0.0f64, |maximum, number| maximum.max((number - mean).abs()));
+            if !mean.is_finite() || !max_deviation.is_finite() {
+                return Err(EvalError::new(format!("{name} result is not a finite number")));
+            }
+            let denominator = if statistic.sample() { count - 1.0 } else { count };
+            let scaled_squares = if max_deviation == 0.0 {
+                0.0
+            } else {
+                numbers
+                    .iter()
+                    .map(|number| {
+                        let deviation = (number - mean) / max_deviation;
+                        deviation * deviation
+                    })
+                    .sum::<f64>()
+            };
+            let standard_deviation = (scaled_squares / denominator).sqrt() * max_deviation;
+            let result = if statistic.standard_deviation() { standard_deviation } else { standard_deviation * standard_deviation };
             if !result.is_finite() {
                 return Err(EvalError::new(format!("{name} result is not a finite number")));
             }
@@ -723,6 +744,6 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
             }
         }
     }
-    let sampled = TableValue::from_rows(table.columns.clone(), rows, table.lineage);
+    let sampled = TableValue::from_rows(table.columns.clone(), rows, table.lineage).with_column_identities_if(table.column_identities.clone());
     Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(origins) } else { sampled })
 }

@@ -363,6 +363,30 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
         }
     }
     if !clause.match_by.is_empty() {
+        let mut seen: Vec<(Vec<ScalarKey>, Vec<Scalar>)> = Vec::with_capacity(relation.rows.len());
+        for (row_index, row) in relation.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(ev, relation, row, row_index));
+            let computed = (|| -> Result<(Vec<ScalarKey>, Vec<Scalar>), EvalError> {
+                let mut partition = Vec::with_capacity(clause.partitions.len());
+                for (table, column) in &clause.partitions {
+                    let value = ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?;
+                    partition.push(folded_key(&ScalarKey::from(&value)));
+                }
+                let mut key = Vec::with_capacity(clause.match_by.len());
+                for (table, column) in &clause.match_by {
+                    key.push(ev.eval(&BoundExpr::Column { table: *table, column: *column }, ctx)?);
+                }
+                Ok((partition, key))
+            })();
+            ctx.rows.pop();
+            let (partition, key) = computed?;
+            if seen.iter().any(|(existing_partition, previous)| {
+                existing_partition == &partition && previous.iter().zip(&key).all(|(left, right)| same_window_member(left, right))
+            }) {
+                return Err(EvalError::new("MATCHBY columns must uniquely identify each row within its partition"));
+            }
+            seen.push((partition, key));
+        }
         return Ok(());
     }
     let mut keyed: Vec<(Vec<ScalarKey>, Vec<Scalar>)> = Vec::with_capacity(relation.rows.len());
@@ -405,19 +429,9 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
     let pair_count =
         groups.iter().try_fold(0usize, |total, group| total.checked_add(group.len().saturating_mul(group.len() - 1) / 2)).unwrap_or(usize::MAX);
     if pair_count > MAX_TIE_PAIRS {
-        // Bound intermediate work on a pathologically large tied group: append all eligible
-        // columns (preserving uniqueness when no exact duplicate row exists) instead of building
-        // every tied pair.
-        let mut seen = BTreeSet::new();
-        for row in &relation.rows {
-            if !seen.insert(row.iter().map(ScalarKey::from).collect::<Vec<_>>()) {
-                return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
-            }
-        }
-        for position in candidates {
-            if !clause.order.iter().any(|key| matches!(key.source, OrderSource::Position(existing) if existing == position)) {
-                clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
-            }
+        let selected = greedy_tie_columns(&candidates, &relation.rows, &groups, clause.blanks)?;
+        for position in selected {
+            clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
         }
         return Ok(());
     }
@@ -436,6 +450,64 @@ fn complete_window_ordering(ev: &Evaluator<'_>, relation: &TableValue, clause: &
         clause.order.push(OrderKey { source: OrderSource::Position(position), desc: false });
     }
     Ok(())
+}
+
+fn greedy_tie_columns(
+    candidates: &[usize],
+    rows: &[Vec<Scalar>],
+    initial_groups: &[Vec<usize>],
+    blanks: BlankPlacement,
+) -> Result<Vec<usize>, EvalError> {
+    const MAX_GREEDY_WORK: usize = 5_000_000;
+    let tied_pairs = |groups: &[Vec<usize>]| {
+        groups.iter().fold(0usize, |total, group| total.saturating_add(group.len().saturating_mul(group.len().saturating_sub(1)) / 2))
+    };
+    let value = |row: usize, position: usize| rows.get(row).and_then(|row| row.get(position)).unwrap_or(&Scalar::Blank);
+    let mut groups: Vec<Vec<usize>> = initial_groups.to_vec();
+    let mut remaining: Vec<usize> = candidates.to_vec();
+    let mut selected = Vec::new();
+    let mut work = 0usize;
+    while groups.iter().any(|group| group.len() > 1) {
+        let current_pairs = tied_pairs(&groups);
+        let mut best: Option<(usize, Vec<Vec<usize>>)> = None;
+        for &position in &remaining {
+            let mut refined: Vec<Vec<usize>> = Vec::new();
+            for group in &groups {
+                if group.len() <= 1 {
+                    refined.push(group.clone());
+                    continue;
+                }
+                work = work.saturating_add(group.len());
+                if work > MAX_GREEDY_WORK {
+                    return Err(EvalError::new("window tie ordering search exceeded its work budget; add MATCHBY to disambiguate the ordering"));
+                }
+                let mut sorted = group.clone();
+                sorted.sort_by(|&left, &right| compare_window_values(Some(value(left, position)), Some(value(right, position)), false, blanks));
+                let mut start = 0;
+                for index in 1..=sorted.len() {
+                    let boundary = index == sorted.len()
+                        || compare_window_values(Some(value(sorted[start], position)), Some(value(sorted[index], position)), false, blanks)
+                            != Ordering::Equal;
+                    if boundary {
+                        refined.push(sorted[start..index].to_vec());
+                        start = index;
+                    }
+                }
+            }
+            let pairs = tied_pairs(&refined);
+            if pairs < current_pairs && best.as_ref().is_none_or(|(_, best_groups)| pairs < tied_pairs(best_groups)) {
+                best = Some((position, refined));
+            }
+        }
+        let Some((position, refined)) = best else {
+            return Err(EvalError::new("window relation contains duplicate rows that cannot be uniquely ordered; add MATCHBY"));
+        };
+        selected.push(position);
+        remaining.retain(|&candidate| candidate != position);
+        groups = refined;
+    }
+    selected.sort_unstable();
+    Ok(selected)
 }
 
 fn smallest_tie_columns(
@@ -785,7 +857,7 @@ fn compare_window_values(left: Option<&Scalar>, right: Option<&Scalar>, desc: bo
                 let other = if left_blank { right } else { left };
                 let blank_first = other.is_none_or(|value| match value {
                     Scalar::String(_) => true,
-                    _ => value.to_number().is_none_or(|number| number >= 0.0),
+                    _ => value.to_number().is_none_or(|number| number.is_nan() || number >= 0.0),
                 });
                 let ordering = if left_blank {
                     if blank_first { Ordering::Less } else { Ordering::Greater }
@@ -842,22 +914,33 @@ fn current_entry(
     }
     let mut needle: Vec<Scalar> = Vec::new();
     if clause.match_by.is_empty() {
-        // The relation's own row is the innermost frame of the relation's table; a frame from an
-        // outer iterator (e.g. `Products` around a window over `Sales`) resolves model column
-        // indexes against the wrong table. Relations without lineage can only use the innermost.
-        let frame = match relation.lineage {
-            Some(lineage) => ctx.rows.iter().rev().find(|frame| frame.lineage == Some(lineage)),
-            None => ctx.rows.last(),
-        };
-        let Some(frame) = frame else { return Ok(WindowAnchor::Unknown) };
-        for column in &relation.columns {
-            let value = if let Some(lineage) = relation.lineage
-                && frame.lineage == Some(lineage)
-                && let Some(model_column) = ev.model().column_index(lineage, &column.name)
-            {
-                frame.get(model_column).cloned()
+        if ctx.rows.is_empty() {
+            return Ok(WindowAnchor::Unknown);
+        }
+        if let Some(lineage) = relation.lineage {
+            let has_lineage_frame = ctx.rows.iter().any(|frame| frame.lineage == Some(lineage));
+            let has_identity_frame = relation.columns.iter().enumerate().any(|(position, _)| {
+                column_model_identity(ev, relation, position)
+                    .is_some_and(|(table, column)| ctx.rows.iter().any(|frame| frame.get_in(table, column).is_some()))
+            });
+            if !has_lineage_frame && !has_identity_frame {
+                return Ok(WindowAnchor::Unknown);
+            }
+        }
+        // Resolve each relation column through its model identity, including mixed-table frames
+        // that have no single lineage. Unidentified computed columns fall back to the innermost
+        // frame (or the innermost frame of the relation's lineage).
+        for (position, column) in relation.columns.iter().enumerate() {
+            let identity = column_model_identity(ev, relation, position)
+                .or_else(|| relation.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|column| (lineage, column))));
+            let value = if let Some((table, model_column)) = identity {
+                ctx.rows.iter().rev().find_map(|frame| frame.get_in(table, model_column)).cloned()
             } else {
-                frame.get_name(&column.name)
+                let frame = match relation.lineage {
+                    Some(lineage) => ctx.rows.iter().rev().find(|frame| frame.lineage == Some(lineage)),
+                    None => ctx.rows.last(),
+                };
+                frame.and_then(|frame| frame.get_name(&column.name))
             };
             let Some(value) = value else {
                 return Err(EvalError::new("window function could not identify the current row; add a MATCHBY clause"));
@@ -889,7 +972,7 @@ fn current_entry(
         // current `[1, 10]`. Normalize missing cells to BLANK across the relation's width.
         let matches = |row: &[Scalar]| {
             let width = row.len().max(needle.len());
-            (0..width).all(|index| row.get(index).unwrap_or(&Scalar::Blank).strict_eq(needle.get(index).unwrap_or(&Scalar::Blank)))
+            (0..width).all(|index| same_window_member(row.get(index).unwrap_or(&Scalar::Blank), needle.get(index).unwrap_or(&Scalar::Blank)))
         };
         return Ok(entries.iter().position(|entry| in_partition(entry) && matches(&entry.row)).map_or(WindowAnchor::Absent, WindowAnchor::At));
     }
@@ -902,9 +985,13 @@ fn current_entry(
                 && needle
                     .iter()
                     .enumerate()
-                    .all(|(needle_index, value)| entry.row.get(positions[needle_index]).is_some_and(|candidate| candidate.strict_eq(value)))
+                    .all(|(needle_index, value)| entry.row.get(positions[needle_index]).is_some_and(|candidate| same_window_member(candidate, value)))
         })
         .map_or(WindowAnchor::Absent, WindowAnchor::At))
+}
+
+fn same_window_member(left: &Scalar, right: &Scalar) -> bool {
+    folded_key(&ScalarKey::from(left)) == folded_key(&ScalarKey::from(right))
 }
 
 fn relation_position(ev: &Evaluator<'_>, relation: &TableValue, table: usize, column: usize) -> Result<usize, EvalError> {
@@ -1056,11 +1143,33 @@ fn eval_lookup_expression(
 ) -> Result<Scalar, EvalError> {
     let saved_filters = std::mem::replace(&mut ctx.filters, filters);
     let saved_rows = std::mem::take(&mut ctx.rows);
-    ctx.rows = saved_rows.iter().filter(|frame| frame.lineage != Some(search_table)).cloned().collect();
+    ctx.rows = saved_rows.iter().filter_map(|frame| remove_table_coordinates(frame, search_table)).collect();
     let result = ev.eval(expr, ctx);
     ctx.rows = saved_rows;
     ctx.filters = saved_filters;
     result
+}
+
+/// Removes one table's coordinates from a frame while preserving unrelated coordinates in a
+/// mixed-table frame. A frame left empty is dropped.
+fn remove_table_coordinates(frame: &RowFrame, table: usize) -> Option<RowFrame> {
+    let keep: Vec<usize> = (0..frame.values.len()).filter(|&index| frame.model_tables.get(index) != Some(&Some(table))).collect();
+    if keep.len() == frame.values.len() {
+        return Some(frame.clone());
+    }
+    if keep.is_empty() {
+        return None;
+    }
+    let mut filtered = frame.clone();
+    filtered.names = keep.iter().map(|&index| frame.names[index].clone()).collect();
+    filtered.values = keep.iter().map(|&index| frame.values[index].clone()).collect();
+    filtered.model_columns = keep.iter().map(|&index| frame.model_columns[index]).collect();
+    filtered.model_tables = keep.iter().map(|&index| frame.model_tables[index]).collect();
+    if filtered.lineage == Some(table) {
+        filtered.lineage = None;
+    }
+    filtered.model_index = None;
+    Some(filtered)
 }
 
 /// Evaluates a result column that lives in a table related to the search table, using the same
@@ -1171,6 +1280,17 @@ fn installs_filter(expr: &BoundExpr) -> bool {
     !matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("NONFILTER"))
 }
 
+fn is_allselected_apply(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY"))
+}
+
+fn hidden_filters_for(ev: &Evaluator<'_>, tables: &[TableValue]) -> FilterContext {
+    let applied = applied_filter_keys(ev, tables);
+    let mut hidden = FilterContext::default();
+    install_applied_filters(&mut hidden, applied);
+    hidden
+}
+
 /// Splits a `GROUPCROSSAPPLY`/`FILTERCLUSTER` argument list into group-by columns, filter tables,
 /// and the optional separator/scan tail.
 struct ApplyArgs<'a> {
@@ -1210,8 +1330,14 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         return Err(EvalError::new(format!("{name} group-by columns must belong to one table")));
     }
     let mut filter_tables = Vec::with_capacity(split.filters.len());
+    let mut hidden_tables = Vec::new();
     for expr in split.filters.iter().filter(|expr| installs_filter(expr)) {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
+        let table = support_eval_table(ev, expr, ctx)?;
+        if is_allselected_apply(expr) {
+            hidden_tables.push(table);
+        } else {
+            filter_tables.push(table);
+        }
     }
 
     // Tail: either name/expression pairs (GROUPCROSSAPPLY) or a separator followed by table
@@ -1262,70 +1388,82 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let mut filters = ctx.filters.clone();
     install_applied_filters(&mut filters, applied);
     let group_bases = group_filter_bases(&filters, &split.groups);
-
-    let mut columns = group_columns;
-    let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
-    let mut rows: Vec<Vec<Scalar>> = Vec::new();
-    for group in &groups {
-        // The filter tables are cross-joined first; the group-by filter then intersects with the
-        // group's own columns, so `ALL(Sales)` in a filter table cannot undo the grouping and an
-        // ALWAYSAPPLY filter that allows no member stays empty.
-        apply_group_filters(&mut filters, &split.groups, &group_bases, group);
-
-        if table_mode {
-            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+    let previous_hidden = std::mem::replace(&mut ctx.hidden_apply, hidden_filters_for(ev, &hidden_tables));
+    let outcome = (|| -> Result<TableValue, EvalError> {
+        let mut columns = group_columns;
+        let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
+        let mut rows: Vec<Vec<Scalar>> = Vec::new();
+        if groups.is_empty() && table_mode {
             for expression in &scans {
                 let table = eval_table_with(ev, expression, ctx, &mut filters)?;
-                // Every scan table is cross-joined into the row, so every scan contributes its
-                // columns to the header (not just the first one).
                 if scan_columns.len() < scans.len() {
                     scan_columns.push(table.columns.clone());
                 }
-                let size = combinations.len().saturating_mul(table.rows.len());
-                if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
-                    return Err(EvalError::new(format!("{name} result is too large")));
-                }
-                let mut next = Vec::with_capacity(size);
-                for prefix in &combinations {
-                    for row in &table.rows {
-                        let mut combined = prefix.clone();
-                        combined.extend(row.clone());
-                        next.push(combined);
-                    }
-                }
-                combinations = next;
             }
-            for combination in combinations {
+        }
+        for group in &groups {
+            // The filter tables are cross-joined first; the group-by filter then intersects with the
+            // group's own columns, so `ALL(Sales)` in a filter table cannot undo the grouping and an
+            // ALWAYSAPPLY filter that allows no member stays empty.
+            apply_group_filters(&mut filters, &split.groups, &group_bases, group);
+
+            if table_mode {
+                let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+                for expression in &scans {
+                    let table = eval_table_with(ev, expression, ctx, &mut filters)?;
+                    // Every scan table is cross-joined into the row, so every scan contributes its
+                    // columns to the header (not just the first one).
+                    if scan_columns.len() < scans.len() {
+                        scan_columns.push(table.columns.clone());
+                    }
+                    let size = combinations.len().saturating_mul(table.rows.len());
+                    if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
+                        return Err(EvalError::new(format!("{name} result is too large")));
+                    }
+                    let mut next = Vec::with_capacity(size);
+                    for prefix in &combinations {
+                        for row in &table.rows {
+                            let mut combined = prefix.clone();
+                            combined.extend(row.clone());
+                            next.push(combined);
+                        }
+                    }
+                    combinations = next;
+                }
+                for combination in combinations {
+                    let mut row = group.clone();
+                    row.extend(combination);
+                    rows.push(row);
+                }
+            } else {
+                let mut values = Vec::with_capacity(expressions.len());
+                let mut all_blank = true;
+                for (_, expression) in &expressions {
+                    let value = eval_with(ev, expression, ctx, &mut filters)?;
+                    all_blank &= value.is_blank();
+                    values.push(value);
+                }
+                // Only rows where every supplied expression is blank are dropped; a call without
+                // expressions simply lists the groups.
+                if !expressions.is_empty() && all_blank {
+                    continue;
+                }
                 let mut row = group.clone();
-                row.extend(combination);
+                row.extend(values);
                 rows.push(row);
             }
+        }
+        if table_mode {
+            for group in scan_columns {
+                columns.extend(group);
+            }
         } else {
-            let mut values = Vec::with_capacity(expressions.len());
-            let mut all_blank = true;
-            for (_, expression) in &expressions {
-                let value = eval_with(ev, expression, ctx, &mut filters)?;
-                all_blank &= value.is_blank();
-                values.push(value);
-            }
-            // Only rows where every supplied expression is blank are dropped; a call without
-            // expressions simply lists the groups.
-            if !expressions.is_empty() && all_blank {
-                continue;
-            }
-            let mut row = group.clone();
-            row.extend(values);
-            rows.push(row);
+            columns.extend(expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }));
         }
-    }
-    if table_mode {
-        for group in scan_columns {
-            columns.extend(group);
-        }
-    } else {
-        columns.extend(expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }));
-    }
-    Ok(TableValue::new(columns, rows))
+        Ok(TableValue::new(columns, rows))
+    })();
+    ctx.hidden_apply = previous_hidden;
+    outcome
 }
 
 fn distinct_group_values(ev: &Evaluator<'_>, table: usize, groups: &[(usize, usize)]) -> Result<Vec<Vec<Scalar>>, EvalError> {
@@ -1360,8 +1498,14 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         return Err(EvalError::new("FILTERCLUSTER group-by columns must belong to one table"));
     }
     let mut filter_tables = Vec::with_capacity(split.filters.len());
+    let mut hidden_tables = Vec::new();
     for expr in split.filters.iter().filter(|expr| installs_filter(expr)) {
-        filter_tables.push(support_eval_table(ev, expr, ctx)?);
+        let table = support_eval_table(ev, expr, ctx)?;
+        if is_allselected_apply(expr) {
+            hidden_tables.push(table);
+        } else {
+            filter_tables.push(table);
+        }
     }
     let scans: Vec<BoundExpr> = args[separator + 1..].to_vec();
     if scans.iter().any(|scan| matches!(scan, BoundExpr::Literal(Literal::String(_)))) {
@@ -1386,47 +1530,64 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let mut filters = ctx.filters.clone();
     install_applied_filters(&mut filters, applied);
     let group_bases = group_filter_bases(&filters, &split.groups);
-
-    let mut columns = group_columns;
-    let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
-    let mut rows = Vec::new();
-    for group in &groups {
-        apply_group_filters(&mut filters, &split.groups, &group_bases, group);
-        let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
-        for scan in &scans {
-            let table = eval_table_with(ev, scan, ctx, &mut filters)?;
-            if let Some(first) = scan_columns.first()
-                && *first != table.columns
-            {
-                return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
-            }
-            if scan_columns.len() < scans.len() {
-                scan_columns.push(table.columns.clone());
-            }
-            let size = combinations.len().saturating_mul(table.rows.len());
-            if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
-                return Err(EvalError::new("FILTERCLUSTER result is too large"));
-            }
-            let mut next = Vec::with_capacity(size);
-            for prefix in &combinations {
-                for row in &table.rows {
-                    let mut combined = prefix.clone();
-                    combined.extend(row.clone());
-                    next.push(combined);
+    let previous_hidden = std::mem::replace(&mut ctx.hidden_apply, hidden_filters_for(ev, &hidden_tables));
+    let outcome = (|| -> Result<TableValue, EvalError> {
+        let mut columns = group_columns;
+        let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
+        let mut rows = Vec::new();
+        if groups.is_empty() {
+            for scan in &scans {
+                let table = eval_table_with(ev, scan, ctx, &mut filters)?;
+                if let Some(first) = scan_columns.first()
+                    && *first != table.columns
+                {
+                    return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
+                }
+                if scan_columns.len() < scans.len() {
+                    scan_columns.push(table.columns.clone());
                 }
             }
-            combinations = next;
         }
-        for combination in combinations {
-            let mut row = group.clone();
-            row.extend(combination);
-            rows.push(row);
+        for group in &groups {
+            apply_group_filters(&mut filters, &split.groups, &group_bases, group);
+            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+            for scan in &scans {
+                let table = eval_table_with(ev, scan, ctx, &mut filters)?;
+                if let Some(first) = scan_columns.first()
+                    && *first != table.columns
+                {
+                    return Err(EvalError::new("FILTERCLUSTER table scans must have the same columns"));
+                }
+                if scan_columns.len() < scans.len() {
+                    scan_columns.push(table.columns.clone());
+                }
+                let size = combinations.len().saturating_mul(table.rows.len());
+                if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
+                    return Err(EvalError::new("FILTERCLUSTER result is too large"));
+                }
+                let mut next = Vec::with_capacity(size);
+                for prefix in &combinations {
+                    for row in &table.rows {
+                        let mut combined = prefix.clone();
+                        combined.extend(row.clone());
+                        next.push(combined);
+                    }
+                }
+                combinations = next;
+            }
+            for combination in combinations {
+                let mut row = group.clone();
+                row.extend(combination);
+                rows.push(row);
+            }
         }
-    }
-    for group in scan_columns {
-        columns.extend(group);
-    }
-    Ok(TableValue::new(columns, rows))
+        for group in scan_columns {
+            columns.extend(group);
+        }
+        Ok(TableValue::new(columns, rows))
+    })();
+    ctx.hidden_apply = previous_hidden;
+    outcome
 }
 
 /// What the apply filter tables restrict together: per-column key sets (for column-filter

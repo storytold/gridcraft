@@ -610,7 +610,14 @@ fn eval_in_group(ev: &Evaluator<'_>, ctx: &Context, expression: &BoundExpr, grou
     // columns (a fully rolled-up row) has no scope.
     let scope: Vec<(usize, usize)> =
         group.columns.iter().zip(group.active).filter(|(_, active)| **active).map(|(column, _)| (column.table, column.column)).collect();
-    let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: (!scope.is_empty()).then_some(scope) };
+    let mut inner = Context {
+        filters,
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: (!scope.is_empty()).then_some(scope),
+        hidden_apply: ctx.hidden_apply.clone(),
+        calculate_depth: ctx.calculate_depth,
+    };
     ev.eval(expression, &mut inner)
 }
 
@@ -705,8 +712,10 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             return Ok(table.distinct_rows());
         }
         let group_rows = table.rows.clone();
-        let current =
-            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_row_origins_if(table.row_origins.clone());
+        let current = TableValue::new(table.columns.clone(), group_rows.clone())
+            .with_lineage_if(table.lineage)
+            .with_column_identities_if(table.column_identities.clone())
+            .with_row_origins_if(table.row_origins.clone());
         let mut row = Vec::with_capacity(parsed.expressions.len());
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -738,8 +747,10 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     for detail in &details {
         let values = &detail.values;
         let group_rows = &detail.rows;
-        let current =
-            TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage).with_row_origins_if(detail.origins.clone());
+        let current = TableValue::new(table.columns.clone(), group_rows.clone())
+            .with_lineage_if(table.lineage)
+            .with_column_identities_if(table.column_identities.clone())
+            .with_row_origins_if(detail.origins.clone());
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -1005,33 +1016,41 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
 fn apply_table_values(ev: &Evaluator<'_>, table: &TableValue, filters: &mut FilterContext) {
     let mut mapped = Vec::with_capacity(table.columns.len());
     for (position, column) in table.columns.iter().enumerate() {
-        let target = match table.lineage {
-            Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
-            None => {
-                let tables = ev.model().tables_with_column(&column.name);
-                if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
+        let target = if table.column_identities.is_some() {
+            column_model_identity(ev, table, position)
+        } else {
+            match table.lineage {
+                Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
+                None => {
+                    let tables = ev.model().tables_with_column(&column.name);
+                    if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
+                }
             }
         };
         if let Some((table_index, column_index)) = target {
             mapped.push((position, table_index, column_index));
         }
     }
-    if let Some(lineage) = table.lineage
-        && mapped.len() > 1
-        && mapped.iter().all(|(_, table_index, _)| *table_index == lineage)
-    {
-        let columns: Vec<usize> = mapped.iter().map(|(_, _, column_index)| *column_index).collect();
+    let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for &(position, table_index, column_index) in &mapped {
+        by_table.entry(table_index).or_default().push((position, column_index));
+    }
+    for (table_index, columns) in by_table {
+        if columns.len() < 2 {
+            continue;
+        }
+        let model_columns: Vec<usize> = columns.iter().map(|(_, column_index)| *column_index).collect();
         let rows: BTreeSet<Vec<ScalarKey>> = table
             .rows
             .iter()
             .map(|row| {
-                mapped
+                columns
                     .iter()
-                    .map(|(position, _, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                    .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
                     .collect()
             })
             .collect();
-        filters.tuples.entry(lineage).or_default().push(super::super::RowFilter { columns, rows });
+        filters.tuples.entry(table_index).or_default().push(super::super::RowFilter { columns: model_columns, rows });
     }
     for (position, table_index, column_index) in mapped {
         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
@@ -1327,7 +1346,14 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 .filter(|(_, value)| value.is_some())
                 .map(|(column, _)| (column.table, column.column))
                 .collect();
-            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: (!scope.is_empty()).then_some(scope) };
+            let mut inner = Context {
+                filters,
+                rows: Vec::new(),
+                vars: ctx.vars.clone(),
+                grouping_scope: (!scope.is_empty()).then_some(scope),
+                hidden_apply: ctx.hidden_apply.clone(),
+                calculate_depth: ctx.calculate_depth,
+            };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
             for (_, expression, _) in &parsed.expressions {
                 if evals >= MAX_EXPRESSION_EVALS {
@@ -1529,7 +1555,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     missing.sort_by(|left, right| compare_values(left, right));
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage).with_column_identities_if(table.column_identities.clone()))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {
@@ -1630,7 +1656,10 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             origins.push(origin);
         }
     }
-    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage).with_row_origins(origins))
+    Ok(TableValue::new(table.columns.clone(), selected)
+        .with_lineage_if(table.lineage)
+        .with_column_identities_if(table.column_identities.clone())
+        .with_row_origins(origins))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -1652,8 +1681,13 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let rows = if rows <= 0.0 { 0 } else { rows as usize };
     let mut columns = table.columns.clone();
     columns.push(TableColumn { name: restart_name });
+    let mut identities = table.column_identities.clone();
+    if let Some(identities) = identities.as_mut() {
+        identities.push(None);
+    }
     if rows == 0 {
-        return Ok(TableValue::new(columns, Vec::new()));
+        let empty = TableValue::new(columns, Vec::new());
+        return Ok(empty.with_column_identities_if(identities));
     }
 
     // LevelsDefinition rows are positional: LevelNumber, TotalColumnName, ColumnName, FlagOrder.
@@ -1765,7 +1799,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             return Err(EvalError::new("TOPNPERLEVEL produced too many rows"));
         }
     }
-    Ok(TableValue::new(columns, output))
+    Ok(TableValue::new(columns, output).with_column_identities_if(identities))
 }
 
 fn within_boundaries(value: Option<&Scalar>, first: &Option<Scalar>, last: &Option<Scalar>) -> bool {

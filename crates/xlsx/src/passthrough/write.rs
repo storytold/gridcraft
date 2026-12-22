@@ -647,7 +647,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .collect();
     let pivot_definition = |q: &PreservedPart| {
         let lower = q.name.to_ascii_lowercase();
-        lower.starts_with("xl/pivottables/") && lower.ends_with(".xml")
+        q.content_type.eq_ignore_ascii_case(CT_PIVOT_TABLE) || (lower.starts_with("xl/pivottables/") && lower.ends_with(".xml"))
     };
     let workbook_parts = || p.parts.iter().filter(|q| !pivot_definition(q) || live_tables.contains(&normalize(&q.name)));
     let sheet_parts = || workbook_parts().chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()));

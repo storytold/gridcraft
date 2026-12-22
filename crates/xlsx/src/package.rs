@@ -20,6 +20,7 @@ pub struct Package<'a> {
     opc: craft_opc::LazyPackage<'a>,
     craft: craft_xlsx::Package<'a>,
     bytes: &'a [u8],
+    sizes: Option<std::collections::HashMap<String, u64>>,
 }
 
 /// A relationship.
@@ -62,7 +63,7 @@ impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Package<'a>, IoError> {
         let opc = craft_opc::LazyPackage::open(bytes, &LIMITS).map_err(error)?;
         let craft = craft_xlsx::Package::open(bytes, &craft_xlsx::Limits::default()).map_err(craft_error)?;
-        Ok(Package { opc, craft, bytes })
+        Ok(Package { opc, craft, bytes, sizes: None })
     }
 
     pub(crate) fn craft_mut(&mut self) -> &mut craft_xlsx::Package<'a> {
@@ -83,11 +84,20 @@ impl<'a> Package<'a> {
     /// the package has no such part.
     pub fn part_size(&mut self, part: &str) -> Option<u64> {
         let name = self.opc.canonical(part)?.to_ascii_lowercase();
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)).ok()?;
-        (0..zip.len()).find_map(|i| {
-            let file = zip.by_index(i).ok()?;
-            (file.name().ok()?.to_ascii_lowercase() == name).then_some(file.size())
-        })
+        if self.sizes.is_none() {
+            let mut sizes = std::collections::HashMap::new();
+            if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)) {
+                for index in 0..zip.len() {
+                    if let Ok(file) = zip.by_index(index)
+                        && let Ok(entry_name) = file.name()
+                    {
+                        sizes.entry(entry_name.to_ascii_lowercase()).or_insert(file.size());
+                    }
+                }
+            }
+            self.sizes = Some(sizes);
+        }
+        self.sizes.as_ref()?.get(&name).copied()
     }
 
     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.

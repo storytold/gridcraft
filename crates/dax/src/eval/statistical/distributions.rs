@@ -135,21 +135,24 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if x < lo || x > hi {
         return Err(domain("BETA.DIST", "X must lie between A and B"));
     }
-    let z = (x - lo) / (hi - lo);
+    let scale = lo.abs().max(hi.abs()).max(1.0);
+    let normalized_span = hi / scale - lo / scale;
+    let z = (x / scale - lo / scale) / normalized_span;
+    let log_span = normalized_span.ln() + scale.ln();
     let value = if cumulative {
         reg_inc_beta(z, alpha, beta)
     } else if z <= 0.0 {
         if alpha < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at A"));
         }
-        if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if alpha > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_span).exp() }
     } else if z >= 1.0 {
         if beta < 1.0 {
             return Err(domain("BETA.DIST", "the density is unbounded at B"));
         }
-        if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta)).exp() / (hi - lo) }
+        if beta > 1.0 { 0.0 } else { (-ln_beta(alpha, beta) - log_span).exp() }
     } else {
-        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp() / (hi - lo)
+        ((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta) - log_span).exp()
     };
     decimal("BETA.DIST", value)
 }
@@ -180,14 +183,21 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         z
     };
-    decimal("BETA.INV", lo + z * (hi - lo))
+    let value = if z <= 0.0 {
+        lo
+    } else if z >= 1.0 {
+        hi
+    } else {
+        lo * (1.0 - z) + hi * z
+    };
+    decimal("BETA.INV", value)
 }
 
 fn chisq_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, args, ctx)?;
     let a = make_args("CHISQ.DIST", &values);
     let x = finite_number(&a, 0)?;
-    let freedom = finite_number(&a, 1)?.trunc();
+    let freedom = finite_number(&a, 1)?.round();
     let cumulative = a.boolean(2)?;
     if x < 0.0 {
         return Err(domain("CHISQ.DIST", "X must be non-negative"));
@@ -212,7 +222,7 @@ fn chisq_dist_rt(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
     let values = eval_all(ev, args, ctx)?;
     let a = make_args("CHISQ.DIST.RT", &values);
     let x = finite_number(&a, 0)?;
-    let freedom = finite_number(&a, 1)?.trunc();
+    let freedom = finite_number(&a, 1)?.round();
     if x < 0.0 {
         return Err(domain("CHISQ.DIST.RT", "X must be non-negative"));
     }
@@ -269,7 +279,7 @@ fn confidence_norm(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let a = make_args("CONFIDENCE.NORM", &values);
     let alpha = finite_number(&a, 0)?;
     let standard_deviation = finite_number(&a, 1)?;
-    let size = finite_number(&a, 2)?.trunc();
+    let size = finite_number(&a, 2)?.round();
     if alpha <= 0.0 || alpha >= 1.0 {
         return Err(domain("CONFIDENCE.NORM", "Alpha must be greater than 0 and less than 1"));
     }
@@ -287,7 +297,7 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let a = make_args("CONFIDENCE.T", &values);
     let alpha = finite_number(&a, 0)?;
     let standard_deviation = finite_number(&a, 1)?;
-    let size = finite_number(&a, 2)?.trunc();
+    let size = finite_number(&a, 2)?.round();
     if alpha <= 0.0 || alpha >= 1.0 {
         return Err(domain("CONFIDENCE.T", "Alpha must be greater than 0 and less than 1"));
     }
@@ -368,7 +378,7 @@ fn norm_s_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
 fn poisson_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let values = eval_all(ev, args, ctx)?;
     let a = make_args("POISSON.DIST", &values);
-    let x = finite_number(&a, 0)?.trunc();
+    let x = finite_number(&a, 0)?.round();
     let mean = finite_number(&a, 1)?;
     let cumulative = a.boolean(2)?;
     if x < 0.0 {

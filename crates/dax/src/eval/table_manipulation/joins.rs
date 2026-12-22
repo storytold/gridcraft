@@ -727,7 +727,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
             None => origins_complete = false,
         }
     }
-    let sampled = TableValue::new(table.columns, rows).with_lineage_if(table.lineage);
+    let sampled = TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_identities_if(table.column_identities.clone());
     Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(origins) } else { sampled })
 }
 

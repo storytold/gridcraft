@@ -647,7 +647,7 @@ fn decrease_decimal(head: &mut String) {
 /// Excel's Increase/Decrease Decimal on a format code: `delta` places more (or fewer), the rest of
 /// the format (currency sign, thousands separator, percent sign) unchanged.
 fn adjust_decimals(format: &str, delta: i32) -> String {
-    let code = preset_code(format).unwrap_or(format).to_string();
+    let code = if format.eq_ignore_ascii_case("general") { "0.00".to_string() } else { preset_code(format).unwrap_or(format).to_string() };
     let first_end = format_tokens(&code)
         .into_iter()
         .find(|token| token.kind == FormatTokenKind::Literal && token.ch == ';')
@@ -1660,7 +1660,7 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
         match format.as_str() {
             Some(text) => {
                 let text = text.trim();
-                if text.is_empty() {
+                if text.is_empty() || text.eq_ignore_ascii_case("General") {
                     None
                 } else {
                     if text.chars().count() > MAX_FORMAT_LEN {

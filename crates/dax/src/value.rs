@@ -333,18 +333,59 @@ impl From<&Scalar> for ScalarKey {
 /// integral, so a value above 2^53 is not rounded into its neighbour; every other pair uses the
 /// `f64` coercion DAX applies.
 fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
-    fn exact(value: &Scalar) -> Option<i128> {
+    fn exact(value: &Scalar) -> Option<(i128, i128)> {
         match value {
-            Scalar::Integer(number) => Some(i128::from(*number)),
-            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
+            Scalar::Blank => Some((0, 1)),
+            Scalar::Integer(number) => Some((i128::from(*number), 1)),
+            Scalar::Currency(number) => Some((i128::from(*number), 10_000)),
             _ => None,
         }
     }
-    let integer_involved = matches!(left, Scalar::Integer(_) | Scalar::Currency(_)) || matches!(right, Scalar::Integer(_) | Scalar::Currency(_));
-    if integer_involved && let (Some(a), Some(b)) = (exact(left), exact(right)) {
-        return Some(a.cmp(&b));
+    fn compare_f64_to_rational(number: f64, numerator: i128, denominator: i128) -> Ordering {
+        if number == 0.0 {
+            return 0.cmp(&numerator);
+        }
+        if numerator == 0 {
+            return number.partial_cmp(&0.0).unwrap_or(Ordering::Equal);
+        }
+        let number_negative = number < 0.0;
+        let numerator_negative = numerator < 0;
+        if number_negative != numerator_negative {
+            return if number_negative { Ordering::Less } else { Ordering::Greater };
+        }
+        let bits = number.abs().to_bits();
+        let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        let (mantissa, exponent) = if exponent_field == 0 { (fraction, -1022 - 52) } else { (fraction | (1u64 << 52), exponent_field - 1023 - 52) };
+        let left = u128::from(mantissa) * denominator.unsigned_abs();
+        let right = numerator.unsigned_abs();
+        let bit_length = |value: u128| 128 - value.leading_zeros() as i64;
+        let left_bits = bit_length(left) + i64::from(exponent);
+        let right_bits = bit_length(right);
+        let magnitude = if left_bits != right_bits {
+            left_bits.cmp(&right_bits)
+        } else if exponent >= 0 {
+            (left << exponent as u32).cmp(&right)
+        } else {
+            left.cmp(&(right << (-exponent) as u32))
+        };
+        if number_negative { magnitude.reverse() } else { magnitude }
     }
-    left.to_number()?.partial_cmp(&right.to_number()?)
+
+    let left_number = left.to_number()?;
+    let right_number = right.to_number()?;
+    if left_number.is_nan() || right_number.is_nan() {
+        return None;
+    }
+    if left_number.is_infinite() || right_number.is_infinite() {
+        return left_number.partial_cmp(&right_number);
+    }
+    match (exact(left), exact(right)) {
+        (Some((left_num, left_den)), Some((right_num, right_den))) => Some((left_num * right_den).cmp(&(right_num * left_den))),
+        (Some((numerator, denominator)), None) => Some(compare_f64_to_rational(right_number, numerator, denominator).reverse()),
+        (None, Some((numerator, denominator))) => Some(compare_f64_to_rational(left_number, numerator, denominator)),
+        (None, None) => left_number.partial_cmp(&right_number),
+    }
 }
 
 /// [`relationship_key_of`] for a value: the key a relationship index stores for it under the

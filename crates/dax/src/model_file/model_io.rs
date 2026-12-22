@@ -991,11 +991,6 @@ fn model_table<'a>(model: &'a ModelData, name: &str) -> Option<&'a ModelTableDat
     model.tables.iter().find(|table| table.name == name).or_else(|| model.tables.iter().find(|table| table.name.eq_ignore_ascii_case(name)))
 }
 
-fn model_column<'a>(table: &'a ModelTableData, names: &BTreeMap<String, String>, storage: &str) -> Option<&'a ModelColumnData> {
-    let display = names.get(storage).map(String::as_str).unwrap_or(storage);
-    table.columns.iter().find(|column| column.name == display).or_else(|| table.columns.iter().find(|column| column.name == storage))
-}
-
 fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()> {
     let expected = column.kind().type_name();
     if !model_column.data_type.eq_ignore_ascii_case(expected) && !(expected == "Double" && model_column.data_type.eq_ignore_ascii_case("Decimal")) {
@@ -1065,15 +1060,50 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
                 table_model.columns.len()
             )));
         }
-        let mut rows: Option<usize> = None;
+        let mut mapping: Vec<usize> = Vec::with_capacity(data_columns.len());
         for column in &data_columns {
-            let Some(model_column) = model_column(table_model, &names, &column.storage) else {
-                return Err(ModelFileError::InvalidModel(format!(
-                    "column {} of table {} is missing from the model",
-                    column.display(&names),
-                    dimension.name
-                )));
+            let display = names.get(&column.storage).map(String::as_str).unwrap_or(&column.storage);
+            let display_matches: Vec<usize> =
+                table_model.columns.iter().enumerate().filter(|(_, candidate)| candidate.name == display).map(|(index, _)| index).collect();
+            let candidates = if display_matches.is_empty() {
+                table_model
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, candidate)| candidate.name == column.storage)
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>()
+            } else {
+                display_matches
             };
+            let index = match candidates.as_slice() {
+                [] => {
+                    return Err(ModelFileError::InvalidModel(format!(
+                        "column {} of table {} is missing from the model",
+                        column.display(&names),
+                        dimension.name
+                    )));
+                }
+                [index] => *index,
+                _ => {
+                    return Err(ModelFileError::InvalidModel(format!(
+                        "column {} of table {} has ambiguous supplied column aliases",
+                        column.display(&names),
+                        dimension.name
+                    )));
+                }
+            };
+            if mapping.contains(&index) {
+                return Err(ModelFileError::InvalidModel(format!(
+                    "supplied column {} matches more than one base column of table {}",
+                    table_model.columns[index].name, dimension.name
+                )));
+            }
+            mapping.push(index);
+        }
+        let mut rows: Option<usize> = None;
+        for (column, &model_index) in data_columns.iter().zip(&mapping) {
+            let model_column = &table_model.columns[model_index];
             check_type(column, model_column)?;
             match rows {
                 Some(expected) if expected != model_column.values.len() => {
@@ -1090,9 +1120,8 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         }
         let rows = rows.unwrap_or_else(|| row_count_of(&table.columns));
         let mut columns = Vec::new();
-        for column in &data_columns {
-            let model_column = model_column(table_model, &names, &column.storage)
-                .ok_or_else(|| ModelFileError::InvalidModel(format!("column {} is missing from the model", column.display(&names))))?;
+        for (column, &model_index) in data_columns.iter().zip(&mapping) {
+            let model_column = &table_model.columns[model_index];
             let unchanged = previous_table.is_some_and(|previous_table| {
                 previous_table.columns.iter().any(|previous_column| {
                     previous_column.name == model_column.name
@@ -1439,6 +1468,9 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
             }
             if (number - rounded).abs() > 1.0e-6 {
                 return Err(ModelFileError::InvalidModel("a fractional value cannot be stored in a long dictionary".into()));
+            }
+            if rounded as f64 != *number {
+                return Err(ModelFileError::InvalidModel("a decimal value does not survive long dictionary encoding".into()));
             }
             Ok(rounded as i64)
         }

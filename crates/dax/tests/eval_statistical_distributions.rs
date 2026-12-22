@@ -132,8 +132,10 @@ fn chi_squared_distribution_and_inverse() {
     close(number("CHISQ.INV.RT(1, 10)"), 0.0);
     close(number("CHISQ.INV.RT(1e-300, 2)"), 1_381.551_055_796_427_4);
 
-    // The distribution forms truncate degrees of freedom; the inverse forms round them.
-    close(number("CHISQ.DIST(2.5, 10.9, TRUE)"), 0.009_124_279_218_395_273);
+    // The distribution and inverse forms round degrees of freedom.
+    close(number("CHISQ.DIST(2.5, 10.9, TRUE)"), 0.004_175_834_600_147_772);
+    close(number("CHISQ.DIST(CHISQ.INV(0.5, 2.9), 2.9, TRUE)"), 0.5);
+    close(number("CHISQ.DIST.RT(CHISQ.INV.RT(0.5, 2.9), 2.9)"), 0.5);
     close(number("CHISQ.INV(0.95, 10.4)"), 18.307_038_053_275_146);
     close(number("CHISQ.INV(0.95, 2.9)"), 7.814_727_903_251_178);
     close(number("CHISQ.INV.RT(0.05, 2.9)"), 7.814_727_903_251_178);
@@ -174,6 +176,7 @@ fn confidence_intervals_exponential_and_poisson() {
     close(number("CONFIDENCE.NORM(0.05, 2.5, 50)"), 0.692_951_912_174_838_9);
     close(number("CONFIDENCE.T(0.05, 2.5, 50)"), 0.710_492_138_739_324_6);
     close(number("CONFIDENCE.T(0.05, 1, 50)"), 0.284_196_855_495_729_87);
+    close(number("CONFIDENCE.T(0.05, 1, 1.9)"), number("CONFIDENCE.T(0.05, 1, 2)"));
 
     close(number("EXPON.DIST(0.2, 10, TRUE)"), 0.864_664_716_763_387_3);
     close(number("EXPON.DIST(0.2, 10, FALSE)"), 1.353_352_832_366_127);
@@ -182,7 +185,8 @@ fn confidence_intervals_exponential_and_poisson() {
     close(number("POISSON.DIST(2, 5, TRUE)"), 0.124_652_019_483_081_08);
     close(number("POISSON.DIST(2, 5, FALSE)"), 0.084_224_337_488_568_32);
     close(number("POISSON.DIST(0, 0, TRUE)"), 1.0);
-    close(number("POISSON.DIST(2.9, 5, TRUE)"), 0.124_652_019_483_081_08);
+    close(number("POISSON.DIST(2.9, 5, TRUE)"), number("POISSON.DIST(3, 5, TRUE)"));
+    close(number("POISSON.DIST(1.9, 1, FALSE)"), 0.183_939_720_585_721_17);
 }
 
 #[test]

@@ -208,14 +208,18 @@ fn eval(args: &[String]) -> Result<(), String> {
 
 /// Reads or rewrites Power Pivot measures in `xl/model/item.data` inside an `.xlsx` package.
 fn measures(args: &[String]) -> Result<(), String> {
-    let parsed = Args::parse(args, &["file", "write", "out"], &[])?;
+    let parsed = Args::parse(args, &["file", "write", "out"], &["cleanup-retained"])?;
     // Every input is an option, so a positional would be silently ignored.
     parsed.no_extra(0)?;
     let path = parsed.opt("file").ok_or("dax measures needs --file PATH")?;
+    let cleanup_retained = parsed.has("cleanup-retained");
     // Without `--write` the command only prints the current measures, so `--out` would be silently
-    // ignored and the command could report success without creating or updating that file.
-    if parsed.opt("write").is_none() && parsed.opt("out").is_some() {
+    // ignored except when it names the directory whose retained backups are explicitly released.
+    if parsed.opt("write").is_none() && parsed.opt("out").is_some() && !cleanup_retained {
         return Err("dax measures --out needs --write".into());
+    }
+    if cleanup_retained && parsed.opt("out").is_none() {
+        return Err("dax measures --cleanup-retained needs --out PATH".into());
     }
     // Decide before reading whether `--out` names the same directory entry as `--file` (including
     // aliases such as `book.xlsx` and `./book.xlsx`), so publication can require the source inode.
@@ -235,6 +239,10 @@ fn measures(args: &[String]) -> Result<(), String> {
     let current = read_measures(&item_data).map_err(|e| e.to_string())?;
 
     let Some(write_path) = parsed.opt("write") else {
+        if cleanup_retained {
+            let out = parsed.opt("out").ok_or("dax measures --cleanup-retained needs --out PATH")?;
+            cleanup_retained_directory(out)?;
+        }
         outln!("{}", serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?);
         return Ok(());
     };
@@ -256,6 +264,9 @@ fn measures(args: &[String]) -> Result<(), String> {
     // preserved content over them. Check the exact output bytes before replacing any copy.
     gridcraft_xlsx::check_rewrite_preservation(&bytes, &package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
     write_atomically_bound(out, &package, in_place.then_some(identity))?;
+    if cleanup_retained {
+        cleanup_retained_directory(out)?;
+    }
     outln!("{}", serde_json::to_string_pretty(&measures).map_err(|e| e.to_string())?);
     Ok(())
 }
@@ -735,9 +746,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     match published {
         Ok(displaced_retained) => {
             if displaced_retained {
-                if mark_retained_staging(&staging) {
-                    prune_retained_staging(&parent, MAX_RETAINED_WORKBOOK_BACKUPS);
-                }
+                let _ = mark_retained_staging(&staging);
                 let where_ = staging_recovery_location(&staging)
                     .map(|retained| retained.display().to_string())
                     .unwrap_or_else(|| "the private staging directory (pathname could not be verified)".into());
@@ -773,8 +782,6 @@ struct PublishRejection {
     cleanup_staging: bool,
 }
 
-const MAX_RETAINED_WORKBOOK_BACKUPS: usize = 4;
-
 #[cfg(target_os = "linux")]
 fn mark_retained_staging(staging: &std::os::fd::OwnedFd) -> bool {
     use rustix::fs::{Mode, OFlags, openat};
@@ -782,15 +789,16 @@ fn mark_retained_staging(staging: &std::os::fd::OwnedFd) -> bool {
         .is_ok()
 }
 
-/// Keeps the newest retained workbook backups per output directory and removes older completed
-/// staging entries. Active staging directories have no `retained` marker and are left untouched.
+/// Removes completed retained workbook backups only when the caller explicitly asks to
+/// release them. Each directory is scanned through its pinned descriptor and removed through
+/// the descriptor and parent name only when both still identify the validated directory.
 #[cfg(target_os = "linux")]
-fn prune_retained_staging(parent: &std::os::fd::OwnedFd, keep: usize) {
-    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat, unlinkat};
+fn cleanup_retained_staging(parent: &std::os::fd::OwnedFd) -> usize {
+    use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat, unlinkat};
     use std::os::fd::AsRawFd;
     let root = format!("/proc/self/fd/{}", parent.as_raw_fd());
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    let mut retained: Vec<(std::time::SystemTime, String)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut retained: Vec<(std::os::fd::OwnedFd, String)> = Vec::new();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if !(name.starts_with(".gridcraft.") && name.ends_with(".staging")) {
@@ -803,19 +811,40 @@ fn prune_retained_staging(parent: &std::os::fd::OwnedFd, keep: usize) {
         if statat(&directory, "retained", AtFlags::SYMLINK_NOFOLLOW).is_err() {
             continue;
         }
-        let modified = std::fs::metadata(entry.path()).and_then(|metadata| metadata.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        retained.push((modified, name));
-    }
-    retained.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    for (_, name) in retained.into_iter().skip(keep) {
-        let Ok(directory) = openat(parent, name.as_str(), OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
-        else {
+        if fstat(&directory).is_err() {
             continue;
-        };
+        }
+        retained.push((directory, name));
+    }
+    let mut removed = 0usize;
+    for (directory, name) in retained {
+        let Ok(opened) = fstat(&directory) else { continue };
+        let Ok(named) = statat(parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) else { continue };
+        if named.st_dev != opened.st_dev || named.st_ino != opened.st_ino || named.st_mode & 0o170000 != 0o040000 {
+            continue;
+        }
         let _ = unlinkat(&directory, "out.tmp", AtFlags::empty());
         let _ = unlinkat(&directory, "retained", AtFlags::empty());
-        let _ = unlinkat(parent, name.as_str(), AtFlags::REMOVEDIR);
+        remove_private_staging(parent, &name, &directory);
+        if statat(parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).is_err() {
+            removed += 1;
+        }
     }
+    removed
+}
+
+#[cfg(target_os = "linux")]
+fn cleanup_retained_directory(path: &str) -> Result<(), String> {
+    let target = std::path::Path::new(path);
+    let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let parent = open_output_parent(directory).map_err(|error| format!("can't clean retained backups for {path}: {error}"))?;
+    cleanup_retained_staging(&parent);
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cleanup_retained_directory(_path: &str) -> Result<(), String> {
+    Ok(())
 }
 
 /// Resolves the retained entry through the open staging descriptor, so a moved parent path does
@@ -1184,13 +1213,14 @@ fn output_directory_differs(input: &str, output: &str) -> bool {
         if let (Ok(left_meta), Ok(right_meta)) = (std::fs::metadata(&left), std::fs::metadata(&right)) {
             return !(left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino());
         }
+        let (Ok(left), Ok(right)) = (std::fs::canonicalize(&left), std::fs::canonicalize(&right)) else { return true };
+        left != right
     }
     #[cfg(not(unix))]
     {
         let (Ok(left), Ok(right)) = (std::fs::canonicalize(&left), std::fs::canonicalize(&right)) else { return true };
-        return left != right;
+        left != right
     }
-    true
 }
 
 /// Whether an external target is relative (not an absolute path or URI scheme).
@@ -1817,7 +1847,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn successful_in_place_saves_bound_retained_backups() -> Result<(), Box<dyn std::error::Error>> {
+    fn retained_backups_require_explicit_cleanup() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("gridcraft-dax-retained-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1830,18 +1860,24 @@ mod tests {
             write_atomically_bound(path.to_str().ok_or("path is not UTF-8")?, format!("v{index}").as_bytes(), Some(identity))?;
         }
         assert_eq!(std::fs::read(&path)?, b"v6");
-        let retained = std::fs::read_dir(&root)?
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with(".gridcraft.") && name.ends_with(".staging"))
-                    && entry.path().join("retained").exists()
-            })
-            .count();
-        assert!(retained <= MAX_RETAINED_WORKBOOK_BACKUPS, "retained backups stay bounded: {retained}");
+        let retained_count = || -> Result<usize, Box<dyn std::error::Error>> {
+            Ok(std::fs::read_dir(&root)?
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with(".gridcraft.") && name.ends_with(".staging"))
+                        && entry.path().join("retained").exists()
+                })
+                .count())
+        };
+        assert_eq!(retained_count()?, 6, "saves preserve displaced backups until cleanup is requested");
+        let parent = open_output_parent(&root)?;
+        assert_eq!(cleanup_retained_staging(&parent), 6);
+        assert_eq!(retained_count()?, 0);
+        assert_eq!(std::fs::read(&path)?, b"v6", "explicit cleanup leaves the published workbook intact");
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

@@ -1060,7 +1060,14 @@ mod tests {
         let expr = crate::parse_expression(&format!("ISINSCOPE(Product[{column}])")).expect("parse");
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         let BoundExpr::Call { args, .. } = bound else { panic!("ISINSCOPE is not a call") };
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: columns };
+        let mut ctx = Context {
+            filters: FilterContext::default(),
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: columns,
+            hidden_apply: FilterContext::default(),
+            calculate_depth: 0,
+        };
         match is_in_scope(&evaluator, &args, &mut ctx).expect("in scope") {
             Scalar::Boolean(value) => value,
             other => panic!("ISINSCOPE answered {other:?}"),

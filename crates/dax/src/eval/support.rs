@@ -195,8 +195,64 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
     // BLANK counts as zero, as in DAX's default comparison; every other number-class variant has
     // a numeric value, so the NaN fallback is unreachable but keeps the function total.
     fn number(value: &Scalar) -> f64 {
-        value.to_number().unwrap_or(f64::NAN)
+        let value = value.to_number().unwrap_or(f64::NAN);
+        if value.is_nan() { f64::NAN } else { value }
     }
+
+    fn compare_f64_to_scaled(number: f64, scaled: i128) -> Ordering {
+        if number == 0.0 {
+            return 0.cmp(&scaled);
+        }
+        if scaled == 0 {
+            return number.partial_cmp(&0.0).unwrap_or(Ordering::Equal);
+        }
+        let number_negative = number < 0.0;
+        let scaled_negative = scaled < 0;
+        if number_negative != scaled_negative {
+            return if number_negative { Ordering::Less } else { Ordering::Greater };
+        }
+        let bits = number.abs().to_bits();
+        let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        let (mantissa, exponent) = if exponent_field == 0 { (fraction, -1022 - 52) } else { (fraction | (1u64 << 52), exponent_field - 1023 - 52) };
+        // Compare `number * 10000` with the scaled integer exactly: both magnitudes are
+        // integers times a power of two, so their bit lengths decide unless they overlap.
+        let left = u128::from(mantissa) * 10_000u128;
+        let right = scaled.unsigned_abs();
+        let bit_length = |value: u128| 128 - value.leading_zeros() as i64;
+        let left_bits = bit_length(left) + i64::from(exponent);
+        let right_bits = bit_length(right);
+        let magnitude = if left_bits != right_bits {
+            left_bits.cmp(&right_bits)
+        } else if exponent >= 0 {
+            (left << exponent as u32).cmp(&right)
+        } else {
+            left.cmp(&(right << (-exponent) as u32))
+        };
+        if number_negative { magnitude.reverse() } else { magnitude }
+    }
+
+    let numeric_order = || {
+        let left_number = number(left);
+        let right_number = number(right);
+        if left_number.is_nan() || right_number.is_nan() {
+            return match (left_number.is_nan(), right_number.is_nan()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => Ordering::Equal,
+            };
+        }
+        if left_number.is_infinite() || right_number.is_infinite() {
+            return left_number.partial_cmp(&right_number).unwrap_or(Ordering::Equal);
+        }
+        match (exact_scaled(left), exact_scaled(right)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(a), None) => compare_f64_to_scaled(right_number, a).reverse(),
+            (None, Some(b)) => compare_f64_to_scaled(left_number, b),
+            (None, None) => left_number.partial_cmp(&right_number).unwrap_or(Ordering::Equal),
+        }
+    };
 
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
@@ -204,10 +260,7 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
             (Scalar::Integer(a), Scalar::Integer(b)) => a.cmp(b),
             (Scalar::Currency(a), Scalar::Currency(b)) => a.cmp(b),
-            _ => match (exact_scaled(left), exact_scaled(right)) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                _ => number(left).total_cmp(&number(right)),
-            },
+            _ => numeric_order(),
         },
         ordering => ordering,
     }

@@ -180,7 +180,15 @@ fn data_model_extension(ext: &El) -> Option<String> {
     if model.name != "dataModel" || !model.text.trim().is_empty() {
         return None;
     }
-    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel>");
+    let min_version = model
+        .attr("minVersionLoad")
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit()));
+    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel");
+    if let Some(value) = min_version {
+        let _ = write!(x, " minVersionLoad=\"{}\"", esc_attr(value));
+    }
+    x.push('>');
     for child in &model.children {
         if !child.text.trim().is_empty() {
             return None;

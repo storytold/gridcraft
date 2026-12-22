@@ -931,7 +931,7 @@ fn total_prefix(label: &str) -> Option<&str> {
     if prefix == 0 || !label.get(prefix..)?.eq_ignore_ascii_case(SUFFIX) {
         return None;
     }
-    let prefix = label[..prefix].trim();
+    let prefix = &label[..prefix];
     (!prefix.is_empty()).then_some(prefix)
 }
 
@@ -1187,7 +1187,7 @@ fn strip_measure_suffix(label: &str, value: Option<&ModelPivotValue>) -> String 
             label.strip_suffix(&suffix).map(|prefix| (suffix.len(), prefix))
         })
         .max_by_key(|(length, _)| *length);
-    best.map_or_else(|| label.to_string(), |(_, prefix)| prefix.trim_end().to_string())
+    best.map_or_else(|| label.to_string(), |(_, prefix)| prefix.to_string())
 }
 
 /// Data-field index of each physical column header when the values pseudo-field is on the axis.
@@ -1264,7 +1264,14 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
             .iter()
             .enumerate()
             .position(|(index, cells)| {
-                let Some(label) = field_labels(index, cells).into_iter().next().flatten() else { return false };
+                let labels = field_labels(index, cells);
+                let declared_blank_leaf = labels.first().is_some_and(Option::is_none)
+                    && cells.first().is_some_and(|value| matches!(value, Value::Empty))
+                    && first_members.iter().any(|member| matches!(member, ModelPivotScalar::Blank));
+                if declared_blank_leaf {
+                    return true;
+                }
+                let Some(label) = labels.into_iter().next().flatten() else { return false };
                 if label.eq_ignore_ascii_case("Grand Total") {
                     return true;
                 }

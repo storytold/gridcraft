@@ -514,18 +514,27 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx =
+            Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, hidden_apply: FilterContext::default(), calculate_depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context {
+            filters: FilterContext::default(),
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: None,
+            hidden_apply: FilterContext::default(),
+            calculate_depth: 0,
+        };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx =
+            Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, hidden_apply: FilterContext::default(), calculate_depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -592,7 +601,14 @@ impl<'a> Evaluator<'a> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
         let filters = self.transitioned_filters(ctx);
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
+        let mut inner = Context {
+            filters,
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: ctx.grouping_scope.clone(),
+            hidden_apply: ctx.hidden_apply.clone(),
+            calculate_depth: ctx.calculate_depth,
+        };
         self.eval(expr, &mut inner)
     }
 
@@ -1047,7 +1063,14 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    hidden_apply: ctx.hidden_apply.clone(),
+                    calculate_depth: ctx.calculate_depth + 1,
+                };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1166,7 +1189,14 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    hidden_apply: ctx.hidden_apply.clone(),
+                    calculate_depth: ctx.calculate_depth + 1,
+                };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => self.eval_relatedtable(args, ctx),
@@ -1196,8 +1226,19 @@ impl<'a> Evaluator<'a> {
                 }
             }
             "ALLSELECTED" => {
-                let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("ALLSELECTED needs a table"))?, ctx)?;
-                Ok(table)
+                let hidden_active = ctx.calculate_depth > 0 && (!ctx.hidden_apply.filters.is_empty() || !ctx.hidden_apply.tuples.is_empty());
+                let saved_filters = if hidden_active {
+                    let saved = ctx.filters.clone();
+                    merge_hidden_apply(&mut ctx.filters, &ctx.hidden_apply);
+                    Some(saved)
+                } else {
+                    None
+                };
+                let result = self.eval_table(args.first().ok_or_else(|| EvalError::new("ALLSELECTED needs a table"))?, ctx);
+                if let Some(saved) = saved_filters {
+                    ctx.filters = saved;
+                }
+                result
             }
             "ALLEXCEPT" => {
                 // ALLEXCEPT keeps only the filters on the columns it names and drops every other
@@ -1857,7 +1898,20 @@ impl<'a> Evaluator<'a> {
                 // A table expression filter replaces the existing filters on its table (that is
                 // what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
                 // slicer); filters on other tables keep applying.
-                let table = self.eval_table(expr, ctx)?;
+                let allselected = matches!(expr, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTED"));
+                let hidden_active = allselected && (!ctx.hidden_apply.filters.is_empty() || !ctx.hidden_apply.tuples.is_empty());
+                let saved_filters = if hidden_active {
+                    let saved = ctx.filters.clone();
+                    merge_hidden_apply(&mut ctx.filters, &ctx.hidden_apply);
+                    Some(saved)
+                } else {
+                    None
+                };
+                let evaluated = self.eval_table(expr, ctx);
+                if let Some(saved) = saved_filters {
+                    ctx.filters = saved;
+                }
+                let table = evaluated?;
                 let Some(table_index) = table.lineage else {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
@@ -2170,10 +2224,31 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+fn merge_hidden_apply(filters: &mut FilterContext, hidden: &FilterContext) {
+    for ((table, column), keys) in &hidden.filters {
+        match filters.filters.get(&(*table, *column)) {
+            Some(existing) => {
+                let merged = crate::value::fold_intersect(existing, keys);
+                filters.set(*table, *column, merged);
+            }
+            None => filters.set(*table, *column, keys.iter().cloned()),
+        }
+    }
+    for (table, restrictions) in &hidden.tuples {
+        filters.tuples.entry(*table).or_default().extend(restrictions.iter().cloned());
+    }
+}
+
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
     pub(crate) vars: Vec<Scalar>,
+    /// Filters collected from `ALLSELECTEDAPPLY` wrapper tables; they remain hidden until an
+    /// `ALLSELECTED` runs inside `CALCULATE`.
+    pub(crate) hidden_apply: FilterContext,
+    /// Nesting depth of `CALCULATE`/`CALCULATETABLE`; `ALLSELECTED` only activates hidden apply
+    /// filters inside one of these functions.
+    pub(crate) calculate_depth: usize,
     /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
     /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`

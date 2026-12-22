@@ -65,7 +65,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[overload(&[ParamKind::Number, ParamKind::Number, ParamKind::Logical])],
         ReturnType::Decimal,
         standard(false),
-        "Chi-squared distribution with Deg_freedom degrees of freedom. Cumulative TRUE returns the left-tailed cumulative distribution, FALSE the probability density. Negative X is an error and a non-integer Deg_freedom is truncated.",
+        "Chi-squared distribution with Deg_freedom degrees of freedom. Cumulative TRUE returns the left-tailed cumulative distribution, FALSE the probability density. Negative X is an error and a non-integer Deg_freedom is rounded.",
         &["CHISQ.DIST ( 2.5, 10, TRUE )", "CHISQ.DIST ( 2.5, 10, FALSE )"],
     ),
     spec(
@@ -77,7 +77,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[overload(&[ParamKind::Number, ParamKind::Number])],
         ReturnType::Decimal,
         standard(false),
-        "Probability in the right tail of the chi-squared distribution with Deg_freedom degrees of freedom, used to compare observed and expected values in a chi-squared test. A non-integer Deg_freedom is truncated.",
+        "Probability in the right tail of the chi-squared distribution with Deg_freedom degrees of freedom, used to compare observed and expected values in a chi-squared test. A non-integer Deg_freedom is rounded.",
         &["CHISQ.DIST.RT ( 2.5, 10 )"],
     ),
     spec(
@@ -139,7 +139,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         standard(false),
         "Half-width around the sample mean for a normal-distribution confidence interval. Alpha \
          is the significance level (0.05 gives a 95% interval), Standard_dev is the known \
-         population standard deviation and Size is the sample size.",
+         population standard deviation and Size is the sample size; a non-integer Size is rounded.",
         &["CONFIDENCE.NORM ( 0.05, 2.5, 50 )"],
     ),
     spec(
@@ -370,7 +370,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         &[overload(&[ParamKind::Number, ParamKind::Number, ParamKind::Logical])],
         ReturnType::Decimal,
         standard(false),
-        "Poisson distribution with the given Mean. Cumulative TRUE returns the probability of at most X events, FALSE the probability mass of exactly X events; a non-integer X is truncated and X must be non-negative.",
+        "Poisson distribution with the given Mean. Cumulative TRUE returns the probability of at most X events, FALSE the probability mass of exactly X events; a non-integer X is rounded and X must be non-negative.",
         &["POISSON.DIST ( 2, 5, TRUE )", "POISSON.DIST ( 2, 5, FALSE )"],
     ),
     spec(

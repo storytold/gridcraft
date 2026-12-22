@@ -130,7 +130,11 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
 
     // Frames of this column's table, ordered outermost to innermost. The innermost one is the
     // current row context; one step further out is level 1.
-    let frames: Vec<&RowFrame> = ctx.rows.iter().filter(|frame| frame.lineage == Some(table)).collect();
+    let frames: Vec<&RowFrame> = ctx
+        .rows
+        .iter()
+        .filter(|frame| frame.lineage == Some(table) || frame.model_tables.iter().any(|candidate| *candidate == Some(table)))
+        .collect();
     let target = match level {
         Some(level) => {
             let Ok(level) = usize::try_from(level) else {
@@ -152,7 +156,7 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
         }
     };
     let frame = frames.get(target).ok_or_else(|| no_outer_row_context(name, ev, table, column))?;
-    frame.get(column).cloned().ok_or_else(|| EvalError::new(format!("{name} cannot read the column in the outer row context")))
+    frame.get_in(table, column).cloned().ok_or_else(|| EvalError::new(format!("{name} cannot read the column in the outer row context")))
 }
 
 fn no_outer_row_context(name: &str, ev: &Evaluator<'_>, table: usize, column: usize) -> EvalError {
@@ -167,6 +171,26 @@ fn resolve_column_reference(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &Context,
         BoundExpr::Column { table, column } => Ok((*table, *column)),
         BoundExpr::UnqualifiedColumn { name: column_name } => {
             for frame in ctx.rows.iter().rev() {
+                let mut matches: Vec<(usize, usize)> = Vec::new();
+                for (index, table) in frame.model_tables.iter().enumerate() {
+                    let Some(table) = table else { continue };
+                    let Some(column) = frame.model_columns.get(index).copied().flatten() else { continue };
+                    let name_matches = ev
+                        .model()
+                        .tables
+                        .get(*table)
+                        .and_then(|model| model.columns.get(column))
+                        .is_some_and(|column| column.name.eq_ignore_ascii_case(column_name));
+                    if name_matches && !matches.contains(&(*table, column)) {
+                        matches.push((*table, column));
+                    }
+                }
+                if matches.len() == 1 {
+                    return Ok(matches[0]);
+                }
+                if matches.len() > 1 {
+                    return Err(EvalError::new(format!("{name} could not resolve column `[{column_name}]` uniquely")));
+                }
                 if let Some(table) = frame.lineage
                     && let Some(column) = ev.model().column_index(table, column_name)
                 {
@@ -749,7 +773,11 @@ fn current_row_indexes(
     match_by: &[&BoundExpr],
     ctx: &Context,
 ) -> Result<Vec<usize>, EvalError> {
-    let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
+    let frame = ctx
+        .rows
+        .iter()
+        .rev()
+        .find(|frame| frame.lineage == Some(relation_table) || frame.model_tables.iter().any(|candidate| *candidate == Some(relation_table)));
     if match_by.is_empty()
         && let Some(frame) = frame
         && let Some(origin) = frame.model_index
@@ -770,8 +798,8 @@ fn current_row_indexes(
             }
         } else {
             for expr in match_by {
-                let (_, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
-                let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+                let (table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
+                let value = frame.get_in(table, column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
                 wanted.push((column, value));
             }
         }

@@ -625,10 +625,36 @@ pub fn value_encoded_ids(column: &ModelColumnData, magnitude: f64) -> Result<(Ve
             // Value-encoded columns store `value / magnitude`; an Integer cell must scale too,
             // or a Real column with magnitude 0.01 stores 10 and decodes as 0.1.
             crate::value::Scalar::Integer(number) if (magnitude - 1.0).abs() < 1.0e-9 => Some(*number),
-            crate::value::Scalar::Integer(number) => Some(round_scaled(*number as f64 / magnitude)?),
-            crate::value::Scalar::Currency(scaled) => Some(round_scaled(*scaled as f64 / 10_000.0 / magnitude)?),
-            crate::value::Scalar::Decimal(number) => Some(round_scaled(*number / magnitude)?),
-            crate::value::Scalar::DateTime(serial) => Some(round_scaled(*serial / magnitude)?),
+            crate::value::Scalar::Integer(number) => {
+                let rounded = round_scaled(*number as f64 / magnitude)?;
+                let decoded = (rounded as f64 * magnitude).round();
+                if !decoded.is_finite() || decoded < i64::MIN as f64 || decoded >= 9_223_372_036_854_775_808.0 || decoded as i64 != *number {
+                    return Err(ModelFileError::InvalidModel("an integer value does not survive numeric encoding".into()));
+                }
+                Some(rounded)
+            }
+            crate::value::Scalar::Currency(scaled) => {
+                let rounded = round_scaled(*scaled as f64 / 10_000.0 / magnitude)?;
+                let decoded = (rounded as f64 * magnitude * 10_000.0).round();
+                if !decoded.is_finite() || decoded != *scaled as f64 {
+                    return Err(ModelFileError::InvalidModel("a currency value does not survive numeric encoding".into()));
+                }
+                Some(rounded)
+            }
+            crate::value::Scalar::Decimal(number) => {
+                let rounded = round_scaled(*number / magnitude)?;
+                if rounded as f64 * magnitude != *number {
+                    return Err(ModelFileError::InvalidModel("a decimal value does not survive numeric encoding".into()));
+                }
+                Some(rounded)
+            }
+            crate::value::Scalar::DateTime(serial) => {
+                let rounded = round_scaled(*serial / magnitude)?;
+                if rounded as f64 * magnitude != *serial {
+                    return Err(ModelFileError::InvalidModel("a date value does not survive numeric encoding".into()));
+                }
+                Some(rounded)
+            }
             crate::value::Scalar::String(_) => {
                 return Err(ModelFileError::InvalidModel(format!("text value in value-encoded column {}", column.name)));
             }
