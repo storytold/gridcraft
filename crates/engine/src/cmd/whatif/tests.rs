@@ -64,6 +64,34 @@ fn goal_seek_reports_the_value_stored_with_precision_as_displayed() {
 }
 
 #[test]
+fn goal_seek_converges_only_if_the_value_stored_with_precision_as_displayed_reaches_the_goal() {
+    // B1 is twice A1. (precision as displayed, A1's format, goal, Maximum Change, converged)
+    let cases = [
+        // 0.5 reaches the goal, but the cell stores 1, which gives 2.
+        (true, "0", 1.0, 0.001, false),
+        (true, "0.0", 1.0, 0.001, true),
+        (true, "0", 2.0, 0.001, true),
+        (false, "0", 1.0, 0.001, true),
+        // The stored value misses the goal by 1: within a Maximum Change of 1.5.
+        (true, "0", 101.0, 1.5, true),
+    ];
+    for (precision, format, goal, max_change, converged) in cases {
+        let case = format!("{precision} {format} {goal} {max_change}");
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "A1", "input": "0"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "=A1*2"})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": format})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": precision, "maxChange": max_change})).unwrap();
+        let r = s.execute("data.goalSeek", json!({"set": "B1", "to": goal, "changing": "A1"})).unwrap();
+        assert_eq!(r["converged"], converged, "{case}: {r}");
+        assert_eq!((n(&s, "B1") - goal).abs() <= max_change, converged, "{case}: the sheet agrees: {r}");
+        // The value and the result are what the sheet holds.
+        assert_eq!(r["value"].as_f64(), Some(n(&s, "A1")), "{case}: {r}");
+        assert_eq!(r["result"].as_f64(), Some(n(&s, "B1")), "{case}: {r}");
+    }
+}
+
+#[test]
 fn goal_seek_leaves_a_locked_editable_cell_unrounded_with_precision_as_displayed() {
     // A locked cell inside a passwordless Allow Edit Range is editable, and the commit keeps
     // its digits, so Goal Seek stores and reports the found value as it is.
