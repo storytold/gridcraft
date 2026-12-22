@@ -570,6 +570,8 @@ pub struct Session {
     pub(crate) script_recording_dropped: u64,
     /// Captured entries actually evicted by journal trimming since this capture started.
     pub(crate) script_recording_lost: u64,
+    /// Loss count frozen when the failed-Stop snapshot was taken.
+    pub(crate) script_recording_pending_dropped: u64,
     /// The document each journal entry ran in, aligned with the journal.
     pub(crate) journal_docs: Vec<u64>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a

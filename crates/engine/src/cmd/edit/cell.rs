@@ -157,7 +157,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let array = bool_param(p, "array").unwrap_or(false);
     let decode_marker = bool_param(p, "decode").unwrap_or(false);
-    let verbatim = bool_param(p, "verbatim").unwrap_or(false) || decode_marker;
+    let verbatim = bool_param(p, "verbatim").unwrap_or(false);
 
     if array && verbatim {
         return Err(bad("cell.set", "verbatim applies to a single cell"));
@@ -372,7 +372,11 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         } else if decode_marker && let Some(rest) = text.strip_prefix('\'') {
                             // A replay marker strips only before formula-like or signed text
                             // (`'=1+1` → `=1+1`); ordinary callers keep the text as written.
-                            if is_formula_input(rest) || is_signed_number_text(rest) { rest } else { text.as_str() }
+                            if is_formula_input(rest) || is_signed_number_text(rest) || rest.starts_with('+') || rest.starts_with('-') {
+                                rest
+                            } else {
+                                text.as_str()
+                            }
                         } else {
                             text.as_str()
                         };

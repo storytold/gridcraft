@@ -317,7 +317,9 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         s.script_recording_end = None;
         s.script_recording_doc = None;
         s.script_recording_pending = None;
+        s.script_recording_pending_dropped = 0;
         s.script_recording_dropped = 0;
+        s.script_recording_lost = 0;
         return Ok(json!({"recording": false, "discarded": true}));
     }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
@@ -336,8 +338,10 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             s.script_recording_end = None;
             s.script_recording_doc = None;
             s.script_recording_pending = None;
+            s.script_recording_pending_dropped = 0;
             s.script_recording_doc = s.doc().ok().map(|d| d.uid);
             s.script_recording_dropped = s.journal_dropped;
+            s.script_recording_lost = 0;
         }
         return Ok(json!({"recording": true}));
     }
@@ -355,7 +359,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
 
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
     // A retry publishes the retained snapshot, which still holds the captured steps.
-    let dropped = if s.script_recording_pending.is_some() { 0 } else { s.script_recording_lost };
+    let dropped = if s.script_recording_pending.is_some() { s.script_recording_pending_dropped } else { s.script_recording_lost };
     let start = start.min(s.journal.len());
     // A recorded `cell.set` replays what its own command stored, not the typed text: each step
     // carries the value its command read back when it ran (like `range.setValues`' capture), so
@@ -428,6 +432,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(store) => store,
         Err(e) => {
             s.script_recording_pending = Some(steps.clone());
+            s.script_recording_pending_dropped = s.script_recording_lost;
             return Err(e);
         }
     };
@@ -436,6 +441,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let saved = loop {
         let name = store.free_name(&base).map_err(|e| {
             s.script_recording_pending = Some(steps.clone());
+            s.script_recording_pending_dropped = s.script_recording_lost;
             store_error("script.record", e)
         })?;
         match store.save_checked(&name, &recording.code, Some("")) {
@@ -448,6 +454,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             }
             Err(e) => {
                 s.script_recording_pending = Some(steps.clone());
+                s.script_recording_pending_dropped = s.script_recording_lost;
                 return Err(store_error("script.record", e));
             }
         }
@@ -457,6 +464,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     s.script_recording_end = None;
     s.script_recording_doc = None;
     s.script_recording_pending = None;
+    s.script_recording_pending_dropped = 0;
     s.script_recording_dropped = 0;
     s.script_recording_lost = 0;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
