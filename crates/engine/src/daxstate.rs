@@ -974,6 +974,21 @@ impl Writes {
                 self.finish_reverted(&change, &mut done, &mut queue);
                 continue;
             }
+            // A whole-measure inverse after a case-only rename: the newer explicit formula/format
+            // inverses already restored those fields, so only the old spelling remains to restore.
+            let explicit_restored = match (&change.before, &change.after, read(model, metadata, view, &change.key)) {
+                (Entity::Measure(Some(before)), Entity::Measure(Some(_)), Some(Entity::Measure(Some(current)))) => {
+                    current.name.eq_ignore_ascii_case(&before.name) && current.formula == before.formula && current.format == before.format
+                }
+                _ => false,
+            };
+            if explicit_restored {
+                write(model, metadata, view, &change.key, change.before.clone(), change.at);
+                if entity_is(&read(model, metadata, view, &change.key), &change.before) {
+                    self.finish_reverted(&change, &mut done, &mut queue);
+                    continue;
+                }
+            }
             if !entity_is(&read(model, metadata, view, &change.key), &change.after) {
                 // A whole-model write whose value a child edit since replaced, or a target a
                 // later write removed, stays pending: retry it when that write is taken back
