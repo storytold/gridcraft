@@ -334,3 +334,14 @@ fn export_refuses_column_names_its_own_reader_could_not_open() {
     }
     assert!(write(&s).unwrap_err().to_string().contains("column names"));
 }
+
+#[test]
+fn delta_pages_cannot_hold_more_values_than_their_column() {
+    let properties =
+        WriterProperties::builder().set_dictionary_enabled(false).set_encoding(parquet::basic::Encoding::DELTA_LENGTH_BYTE_ARRAY).build();
+    let mut bytes = texts(&["ab"; 100], properties);
+    // The page header's value count, 101 with the leading null, as a compact-Thrift field.
+    let at = bytes.windows(3).position(|w| w == [0x15, 0xca, 0x01]).unwrap();
+    bytes[at + 1] = 0xcc;
+    assert!(read(&bytes).unwrap_err().to_string().contains("more values than their column"));
+}

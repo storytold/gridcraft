@@ -1473,3 +1473,24 @@ fn get_data_keeps_the_import_options_when_the_picker_supplies_the_file() {
     assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(36.0), "the delimiter option survives the picker");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_export_does_not_replace_a_file_the_picker_did_not_name() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-export-name-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let existing = dir.join("report.parquet");
+    std::fs::write(&existing, "keep").unwrap();
+    let picked = Arc::new(Mutex::new(dir.join("report.xlsx")));
+    let pick = picked.clone();
+    let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(pick.lock().unwrap().display().to_string()))), ..Default::default() });
+    let app = h.state_mut();
+    app.run("cell.set", serde_json::json!({"cell": "A1", "input": "Item"})).unwrap();
+    assert!(!gridcraft_ui_egui::backstage::export_as(app, "parquet", serde_json::json!({})));
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    assert!(app.message.as_ref().is_some_and(|(_, text)| text.contains("report.parquet")));
+    // Naming the file itself is the picker's own question, already answered.
+    picked.lock().unwrap().clone_from(&existing);
+    assert!(gridcraft_ui_egui::backstage::export_as(app, "parquet", serde_json::json!({})));
+    assert_ne!(std::fs::read(&existing).unwrap(), b"keep");
+    std::fs::remove_dir_all(dir).unwrap();
+}
