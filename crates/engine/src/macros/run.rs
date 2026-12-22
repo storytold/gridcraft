@@ -1141,6 +1141,8 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     s.set_active(i);
     let before = s.doc()?.wb.clone();
     let model_before = s.dax_model.clone();
+    let metadata_before = s.dax_metadata.clone();
+    let view_before = s.dax_view.clone();
     let token = s.group_begin("Check Macro")?;
     // After the calls that can fail, so nothing returns between taking and putting back.
     let saved = Saved::take(s, p.doc);
@@ -1150,7 +1152,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
     let outcome = m.run_to_end(s);
-    let model_changed = s.dax_model != model_before;
+    let model_changed = s.dax_model != model_before || s.dax_metadata != metadata_before || s.dax_view != view_before;
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),

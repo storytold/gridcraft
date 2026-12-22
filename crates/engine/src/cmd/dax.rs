@@ -521,7 +521,7 @@ fn iso_date_serial(text: &str) -> Option<f64> {
         return None;
     }
     if let Some(rest) = text.get(10..) {
-        let rest = rest.trim_start_matches(['T', ' ']);
+        let rest = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' ')).unwrap_or(rest);
         if !matches!(rest, "" | "00:00" | "00:00:00") {
             return None;
         }
