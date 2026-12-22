@@ -950,7 +950,7 @@ fn publish_existing_bound(
     };
     if identity_same && policy_same && content_same {
         // Apply the sampled policy only after the exchange and its verification: until here the
-        // published inode stays mode 0600, so a policy tightened during publication cannot expose
+        // published inode stays mode 0000, so a policy tightened during publication cannot expose
         // the new workbook under the old permissions.
         let applied = match expected_access {
             Some(access) => apply_existing_access(file, Some(access)),
@@ -961,6 +961,11 @@ fn publish_existing_bound(
             let target_is_ours =
                 statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
             let restored = target_is_ours && renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE).is_ok();
+            if restored
+                && statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino)
+            {
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
             let consequence = if restored {
                 "destination restored; the staged file may be a concurrent save, preserved for manual reconciliation"
             } else {
@@ -998,6 +1003,7 @@ fn publish_existing_bound(
                 // A same-user writer can open the published inode and modify it in place before
                 // rollback; even an inode match cannot prove our staged content is untouched, so
                 // preserve the staged file for reconciliation instead of unlinking it.
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
                 return Err(PublishRejection {
                     message: format!("{conflict}; the newest concurrent save may be in staging; reconcile manually"),
                     cleanup_staging: false,
