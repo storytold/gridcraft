@@ -293,7 +293,7 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     let rotation = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref());
     // The same effective-frame rule as export: an absent txBox is true for text shapes, so a
     // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
-    let text_box_frame = sp.format.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
+    let text_box_frame = sp.format.text_box_frame(sp.kind);
     if fill != Color32::TRANSPARENT || !text_box_frame {
         // Artwork drawn on the sheet keeps its light values whatever the UI theme.
         let base = if fill == Color32::TRANSPARENT { Tokens::light().wordart_card } else { fill };
@@ -442,7 +442,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     let hollow = (sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some()).then(|| {
         // The same effective-frame rule as the extrusion above: an absent txBox is Excel's text
         // frame, so only Some(false) or a fill makes a card behind the hollow letters.
-        let text_box_frame = f.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
+        let text_box_frame = f.text_box_frame(sp.kind);
         !text_box_frame || sp.fill.resolve(&wb.theme).is_some()
     });
     if let Some((oc, w)) = outline {

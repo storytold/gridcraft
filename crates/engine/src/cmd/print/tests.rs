@@ -2446,6 +2446,8 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
             format: ShapeFormat {
                 text_outline: Some((Color::Rgb(0x000000), 1.5)),
                 three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                // An explicit text-box frame, not the card an omitted flag gives a WordArt.
+                tx_box: Some(true),
                 ..ShapeFormat::default()
             },
             rotation: 0.0,
@@ -2455,6 +2457,66 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     let page = pdf_pages(&mut s).remove(0);
     assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
     assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
+}
+
+#[test]
+fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "CARD".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "CARD"), "the WordArt still prints: {page}");
+    assert!(contains(page.as_bytes(), "0.784 0.784 0.784 rg"), "an omitted flag means a card behind the letters: {page}");
+}
+
+#[test]
+fn right_to_left_paginates_a_rotated_unwrapped_text_box_above_its_anchor() {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, ShapeTextAlign, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.right_to_left = true;
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: CellRef::new(10, 1), dx: 36.0, dy: 0.0, width: 40.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "A".repeat(30),
+            format: ShapeFormat {
+                align: Some(ShapeTextAlign::Right),
+                no_wrap: true,
+                tx_box: Some(true),
+                // Three-D is what puts a text box's overflow into the paginated extent.
+                three_d: Some(Shape3d {
+                    format: Sp3d::default(),
+                    scene: Some(Scene3d { camera: Camera3d { rotation: Some(Rotation3d::default()), ..Camera3d::default() }, ..Scene3d::default() }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 90.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.start.row < 8, "the rotated text paints above its anchor row: {r:?}");
 }
 
 /// A card at zero depth with a rotated camera still has to sit under its front text.

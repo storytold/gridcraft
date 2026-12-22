@@ -1374,6 +1374,12 @@ pub struct ShapeFormat {
 }
 
 impl ShapeFormat {
+    /// Effective drawing-frame form: an explicit `txBox` wins; an omitted flag is a text frame
+    /// for text boxes and equations, and Excel's 3-D card frame for WordArt and plain shapes.
+    pub fn text_box_frame(&self, kind: ShapeKind) -> bool {
+        self.tx_box.unwrap_or(matches!(kind, ShapeKind::TextBox | ShapeKind::Equation))
+    }
+
     /// The authored outline width, clamped to DrawingML's range; `None` is the default width.
     pub fn stroke_width_pt(&self) -> Option<f64> {
         self.line_width_pt.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, 1584.0))

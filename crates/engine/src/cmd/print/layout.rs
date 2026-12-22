@@ -199,11 +199,14 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let rot = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref());
+        // The renderer mirrors a right-to-left anchor and then rotates in page coordinates: the
+        // conjugate in sheet coordinates is the opposite spin, and the camera's y/z axes flip.
         let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+        let angle = if sh.right_to_left { -angle } else { angle };
         let (sn, cs) = angle.sin_cos();
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
-        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false));
+        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
         // The renderer paints the flat face with the shape rotation alone, even for empty shapes.
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let (dx, dy) = (px - cx, py - cy);
@@ -221,7 +224,10 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         }
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let [qx, qy] = match rot {
-                Some(r) => super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                Some(r) => {
+                    let (rx, ry, rz) = if sh.right_to_left { (r.x, -r.y, -r.z) } else { (r.x, r.y, r.z) };
+                    super::objects::rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rx, ry, rz)).map(f64::from)
+                }
                 None => [px, py],
             };
             let (dx, dy) = (qx - cx, qy - cy);

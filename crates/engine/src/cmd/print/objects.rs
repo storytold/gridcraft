@@ -385,7 +385,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
     // A projected zero-depth card paints its own face: the flat fill would double it.
-    let pre_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
+    let pre_frame = shp.format.text_box_frame(shp.kind);
     let pre_card = shp.format.three_d.is_some() && (fill.is_some() || !pre_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
     let pre_camera = shp
         .format
@@ -434,7 +434,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
     // chart3d renderer, under the (hollow, for a 3-D WordArt) text. The camera rotation is
     // applied to the card outline here; the shared extruder has no projection of its own.
-    let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
+    let text_box_frame = shp.format.text_box_frame(shp.kind);
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
     // This shape's own required text is drawn below: release its whole reserve now, then hold
@@ -687,12 +687,18 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
     let camera = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
     let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
+    // The renderer mirrors a right-to-left anchor and then rotates in page coordinates: the
+    // conjugate in sheet coordinates is the opposite spin, and the camera's y/z axes flip.
+    let angle = if rtl { -angle } else { angle };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     if camera.is_some() || angle != 0.0 {
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let [qx, qy] = match camera {
-                Some(r) => rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (r.x, r.y, r.z)).map(f64::from),
+                Some(r) => {
+                    let (rx, ry, rz) = if rtl { (r.x, -r.y, -r.z) } else { (r.x, r.y, r.z) };
+                    rotate_card([px as f32, py as f32], [cx as f32, cy as f32], (rx, ry, rz)).map(f64::from)
+                }
                 None => [px, py],
             };
             let (dx, dy) = (qx - cx, qy - cy);
