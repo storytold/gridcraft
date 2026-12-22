@@ -466,7 +466,11 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
 /// the sheet behind it, even though it is outside the parent menu's own rect.
 fn pointer_over_child_popup(ui: &egui::Ui, parent: egui::LayerId) -> bool {
     let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else { return false };
-    ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != parent && matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip))
+    ui.ctx().layer_id_at(pos).is_some_and(|layer| is_child_popup_layer(layer, parent))
+}
+
+fn is_child_popup_layer(layer: egui::LayerId, parent: egui::LayerId) -> bool {
+    layer != parent && matches!(layer.order, egui::Order::Foreground | egui::Order::Tooltip)
 }
 
 /// A press outside `response` (not over it and not merely hovered).
@@ -627,4 +631,21 @@ fn insert_copied_item(app: &SheetApp) -> Option<(&'static str, &'static str)> {
 pub(super) fn is_checkbox(sh: &Sheet, app: &SheetApp) -> bool {
     let Some(d) = app.session.active() else { return false };
     d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str() == "checkbox"
+}
+
+#[cfg(test)]
+mod popup_layer_tests {
+    use super::is_child_popup_layer;
+
+    #[test]
+    fn a_child_popup_layer_is_not_an_outside_press() {
+        let parent = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("object_context"));
+        let submenu = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("chart_submenu"));
+        let tooltip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("chart_tip"));
+        let sheet = egui::LayerId::new(egui::Order::Middle, egui::Id::new("sheet"));
+        assert!(is_child_popup_layer(submenu, parent));
+        assert!(is_child_popup_layer(tooltip, parent));
+        assert!(!is_child_popup_layer(parent, parent));
+        assert!(!is_child_popup_layer(sheet, parent));
+    }
 }
