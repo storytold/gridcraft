@@ -5959,6 +5959,30 @@ fn sparklines_go_with_their_cells() {
     }
 }
 
+/// Inserting and deleting cells leaves the sparkline of a locked cell alone, and pushes none off
+/// the sheet.
+#[test]
+fn shifting_cells_loses_no_sparkline() {
+    for (command, params, done) in [
+        ("home.deleteCells", json!({"range": "E6", "shift": "up"}), false),
+        ("home.deleteCells", json!({"range": "E7", "shift": "up"}), true),
+        ("home.insertCells", json!({"range": "E6", "shift": "down"}), false),
+        ("home.insertCells", json!({"range": "G1", "shift": "down"}), false),
+    ] {
+        let mut s = s();
+        for cell in ["E6", "E7", "G1048576"] {
+            s.execute("insert.sparkline", json!({"range": "B6:D6", "location": cell})).unwrap();
+        }
+        for cell in ["E7", "G1048576"] {
+            s.execute("home.lockCell", json!({"range": cell, "on": false})).unwrap();
+        }
+        s.execute("review.protectSheet", json!({})).unwrap();
+        assert_eq!(s.execute(command, params.clone()).is_ok(), done, "{command} {params}");
+        let left = s.doc().unwrap().wb.active().unwrap().sparklines.len();
+        assert_eq!(left, if done { 2 } else { 3 }, "{command} {params}");
+    }
+}
+
 /// The locked cells of a protected sheet keep their sparklines: cutting an empty one away, or
 /// putting another empty cell in its place, changes no contents, and is refused all the same.
 #[test]
