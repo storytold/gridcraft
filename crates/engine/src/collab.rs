@@ -1174,7 +1174,7 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
                 let room = msg.get("params").and_then(|q| q.get("room")).and_then(Json::as_str).unwrap_or_default().to_string();
                 let why =
                     msg.get("params").and_then(|q| q.get("reason")).and_then(Json::as_str).unwrap_or("the transport closed the room").to_string();
-                if !room.is_empty() {
+                if !room.is_empty() && s.collab.rooms.iter().any(|r| r.room == room && r.plugin == p.plugin) {
                     leave_room(s, &room, Some(&why), false);
                 }
             }

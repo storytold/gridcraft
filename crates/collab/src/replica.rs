@@ -2165,6 +2165,15 @@ fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
         if out.get(i).copied().flatten().is_some() {
             continue;
         }
+        if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.uid == s.uid) {
+            out[i] = Some(j);
+            used[j] = true;
+        }
+    }
+    for (i, s) in cur.sheets.iter().enumerate() {
+        if out.get(i).copied().flatten().is_some() {
+            continue;
+        }
         if let Some(j) = base.sheets.iter().enumerate().position(|(j, b)| !used[j] && b.name.eq_ignore_ascii_case(&s.name)) {
             out[i] = Some(j);
             used[j] = true;
