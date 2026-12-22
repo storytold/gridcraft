@@ -211,7 +211,6 @@ fn measures(args: &[String]) -> Result<(), String> {
     let parsed = Args::parse(args, &["file", "write", "out"], &["cleanup-retained"])?;
     // Every input is an option, so a positional would be silently ignored.
     parsed.no_extra(0)?;
-    let path = parsed.opt("file").ok_or("dax measures needs --file PATH")?;
     let cleanup_retained = parsed.has("cleanup-retained");
     // Without `--write` the command only prints the current measures, so `--out` would be silently
     // ignored except when it names the directory whose retained backups are explicitly released.
@@ -221,6 +220,12 @@ fn measures(args: &[String]) -> Result<(), String> {
     if cleanup_retained && parsed.opt("out").is_none() {
         return Err("dax measures --cleanup-retained needs --out PATH".into());
     }
+    if cleanup_retained && parsed.opt("write").is_none() {
+        let out = parsed.opt("out").ok_or("dax measures --cleanup-retained needs --out PATH")?;
+        cleanup_retained_directory(out)?;
+        return Ok(());
+    }
+    let path = parsed.opt("file").ok_or("dax measures needs --file PATH")?;
     // Decide before reading whether `--out` names the same directory entry as `--file` (including
     // aliases such as `book.xlsx` and `./book.xlsx`), so publication can require the source inode.
     let in_place = parsed.opt("out").is_some_and(|out| same_directory_entry(path, out));
@@ -239,10 +244,6 @@ fn measures(args: &[String]) -> Result<(), String> {
     let current = read_measures(&item_data).map_err(|e| e.to_string())?;
 
     let Some(write_path) = parsed.opt("write") else {
-        if cleanup_retained {
-            let out = parsed.opt("out").ok_or("dax measures --cleanup-retained needs --out PATH")?;
-            cleanup_retained_directory(out)?;
-        }
         outln!("{}", serde_json::to_string_pretty(&current).map_err(|e| e.to_string())?);
         return Ok(());
     };
@@ -892,12 +893,16 @@ fn publish_existing_bound(
     // mode before the exchange: known incompatibilities fail without changing the live path and
     // the replacement stays inaccessible until the post-exchange policy check succeeds.
     if let Some(access) = expected_access {
-        let prepared = apply_existing_access(file, Some(access))
-            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)))
-            .and_then(|()| file.sync_all());
+        let prepared = apply_existing_access(file, Some(access)).and_then(|()| file.sync_all());
         if let Err(error) = prepared {
             return Err(PublishRejection { message: format!("cannot preserve the destination's access policy: {error}"), cleanup_staging: true });
         }
+    }
+    // Keep the exchanged-in file unreadable even to its owner until the displaced destination
+    // has passed identity, content and policy checks; the final access policy is applied only
+    // after those checks succeed.
+    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o000)) {
+        return Err(PublishRejection { message: format!("cannot hide the staged workbook before publication: {error}"), cleanup_staging: true });
     }
     let ours = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })?;
@@ -947,7 +952,11 @@ fn publish_existing_bound(
         // Apply the sampled policy only after the exchange and its verification: until here the
         // published inode stays mode 0600, so a policy tightened during publication cannot expose
         // the new workbook under the old permissions.
-        let applied = apply_existing_access(file, expected_access).and_then(|()| file.sync_all());
+        let applied = match expected_access {
+            Some(access) => apply_existing_access(file, Some(access)),
+            None => file.set_permissions(std::fs::Permissions::from_mode(0o600)),
+        }
+        .and_then(|()| file.sync_all());
         if let Err(error) = applied {
             let target_is_ours =
                 statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
