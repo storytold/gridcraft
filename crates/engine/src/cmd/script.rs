@@ -223,6 +223,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let code = str_param(p, "code").ok_or_else(|| bad("script.save", "missing `code`"))?;
     let expected = str_param(p, "id");
     let modified = revision_param(p, "script.save")?;
+    if modified.is_some() && expected.is_none() {
+        return Err(bad("script.save", "a revision check needs the script `id`"));
+    }
     let store = write_store(s)?;
     let record = match modified {
         Some(modified) => store.save_checked_revision(name, code, expected, modified),

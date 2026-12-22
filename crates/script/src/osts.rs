@@ -397,7 +397,7 @@ fn has_main(body: &str) -> bool {
         compact.match_indices(needle).any(|(i, _)| {
             top_level(i)
                 && (compact[..i].ends_with("async")
-                    || compact[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))))
+                    || compact[..i].chars().next_back().is_none_or(|c| c.is_ascii_digit() || !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))))
         })
     };
     token("functionmain(") || token("main=(") || token("main=function")
@@ -512,6 +512,7 @@ mod tests {
         assert!(!has_main("const obj = { main: () => 1 };"));
         assert!(!has_main("const helper = () => { function main() {} };"));
         assert!(has_main("async function main(workbook) {}"));
+        assert!(has_main("const x = 1\nfunction main() {}"));
     }
 
     #[test]
