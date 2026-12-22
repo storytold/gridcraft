@@ -266,7 +266,14 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 for &(i, iw) in row {
                     if let Some(e) = entries.get(i) {
                         let start = ctx.out.len();
-                        draw_swatch(ctx, e.2, x, yc, s, if i < series_count { series_swatch_color(chart, i, e.1) } else { e.1 });
+                        draw_swatch(
+                            ctx,
+                            e.2,
+                            x,
+                            yc,
+                            s,
+                            if i < series_count && matches!(e.2, Swatch::Box) { series_swatch_color(chart, i, e.1) } else { e.1 },
+                        );
                         if i < series_count {
                             style_series(ctx, start, chart.format.series.get(&i), e.1);
                         }

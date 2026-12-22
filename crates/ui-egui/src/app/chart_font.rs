@@ -72,7 +72,10 @@ impl SheetApp {
             if data_labels { &mut format.data_label_options.get_or_insert_default().text } else { format.text.entry(role.into()).or_default() };
         let mut clear_label_role_color = false;
         match command {
-            "home.fontName" => style.name = p["name"].as_str().map(str::to_string),
+            "home.fontName" => {
+                let Some(name) = p["name"].as_str() else { return Some(Err("Chart font name must be a string".into())) };
+                style.name = Some(name.to_string());
+            }
             "home.fontSize" => {
                 let Some(n) = p["size"].as_f64() else {
                     return Some(Err("Missing chart font size".into()));

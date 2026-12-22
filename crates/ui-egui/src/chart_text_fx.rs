@@ -268,7 +268,7 @@ pub(crate) fn paint(
         if dx == 0.0 && dy == 0.0 && sigma <= 0.0 {
             return None;
         }
-        let shadow_color = s.color.unwrap_or_else(|| color.to_srgba_unmultiplied());
+        let shadow_color = s.color.unwrap_or([0, 0, 0, 255]);
         let offset = base.inner_shadow((dx * zoom * scale).round() as i64, (dy * zoom * scale).round() as i64, sigma);
         Some((offset, shadow_color, s.alpha.unwrap_or(100)))
     });

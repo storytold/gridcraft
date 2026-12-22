@@ -450,6 +450,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             Prim::Rect { x, y, w, h, fill, .. }
                 if drawing.owner(index).is_none()
+                    && !drawing.is_legend(index)
                     && *fill == chart.format.plot_area.fill
                     && *w < chart.anchor.width
                     && *w > chart.anchor.width * 0.3

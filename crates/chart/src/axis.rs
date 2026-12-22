@@ -33,7 +33,7 @@ impl Scale {
             }
             let count = (i64::from(last) - i64::from(first) + 1).max(1);
             let stride = ((count + 50) / 51).max(1) as i32;
-            let ticks: Vec<_> = (0..count).step_by(stride as usize).map(|i| 10f64.powi(first + i as i32)).collect();
+            let ticks: Vec<_> = (0..count).step_by(stride as usize).map(|i| 10f64.powf((i64::from(first) + i) as f64)).collect();
             return if ticks.is_empty() { vec![self.min, self.max] } else { ticks };
         }
         let span = self.max - self.min;
