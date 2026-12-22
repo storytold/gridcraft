@@ -1966,6 +1966,12 @@ fn group_domain(
                 let key: Vec<ScalarKey> = domain_new.iter().map(|&position| folded_key(&ScalarKey::from(&values[position]))).collect();
                 domain_index.entry(key).or_default().push(index);
             }
+            // A sibling filter can narrow the domain far below the tuple keys; discard absent
+            // keys before every prefix probes the bucket.
+            lookup.retain(|_, keys| {
+                keys.retain(|key| domain_index.contains_key(key));
+                !keys.is_empty()
+            });
             for prefix in &rows {
                 let prior_key: Vec<ScalarKey> =
                     prior_indices.iter().map(|&index| folded_key(&ScalarKey::from(&prefix[constraint.positions[index]]))).collect();

@@ -2426,6 +2426,37 @@ mod inner {
     }
 
     #[test]
+    fn tuple_generator_intersects_the_filtered_domain() {
+        const PAIRS: i64 = 2500;
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=PAIRS).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "C".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: (1..=PAIRS).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value)]).collect(),
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = r#"GROUPCROSSAPPLY(A[K], T[B], FILTER(T, TRUE()), TREATAS({1}, T[B]), "Mark", 1)"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("filtered domain intersects tuple keys");
+        assert_eq!(result.rows.len(), PAIRS as usize);
+    }
+
+    #[test]
     fn correlated_two_column_groups_do_not_enumerate_the_full_product() {
         // 2500 one-to-one pairs: the full A x B product (6.25 million) exceeds the work ceiling,
         // while only the 2500 diagonal groups survive the correlation.
