@@ -1101,8 +1101,10 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
         attrs.push_str(" i=\"1\"");
     }
     let mut body = String::new();
-    let generated_outline = wordart_3d && f.text_outline.is_none();
-    if generated_outline {
+    let generating_outline = wordart_3d && f.text_outline.is_none();
+    // The provenance marker travels with an existing generated outline on later saves too.
+    let marks_generated = wordart_3d && (generating_outline || f.generated_outline);
+    if generating_outline {
         // Excel draws WordArt's 3-D form from the text outline: without one the shape's
         // `a:sp3d` has no letters to extrude and the text stays flat.
         body.push_str("<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"1F3864\"/></a:solidFill></a:ln>");
@@ -1135,7 +1137,7 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
     if let Some(font) = &f.font {
         let _ = write!(body, "<a:latin typeface=\"{}\"/>", esc_attr(font));
     }
-    if generated_outline {
+    if marks_generated {
         // Provenance marker in a schema-valid extension slot, so a reopen can tell the
         // generated stroke from an authored outline of the same colour and width.
         let _ = write!(

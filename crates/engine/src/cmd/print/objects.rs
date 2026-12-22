@@ -272,13 +272,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
         });
         if let Some(prims) = prims {
-            reserve += prims
-                .iter()
-                .filter_map(|p| match p {
-                    gridcraft_chart::Prim::Text { text, .. } => Some(text_room(text)),
-                    _ => None,
-                })
-                .sum::<usize>();
+            // Both chart text and chart geometry share the page stream: reserve the geometry too.
+            reserve += prims.iter().map(prim_room).sum::<usize>();
         }
     }
     for shp in &sh.shapes {
@@ -652,6 +647,15 @@ fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
     }
 }
 
+/// Upper bound on the stream bytes one chart primitive adds: labels plus geometry points.
+fn prim_room(p: &gridcraft_chart::Prim) -> usize {
+    match p {
+        gridcraft_chart::Prim::Text { text, .. } => text_room(text),
+        gridcraft_chart::Prim::Line { pts, .. } | gridcraft_chart::Prim::Polygon { pts, .. } => 256usize.saturating_add(pts.len().saturating_mul(24)),
+        _ => 512,
+    }
+}
+
 /// Upper bound on the content-stream bytes a text run can add: every character may start its own
 /// font run (font selection, text matrix, string and `Tj`), plus the fill colour and `BT`/`ET`.
 pub(super) fn text_room(text: &str) -> usize {
@@ -755,7 +759,7 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     }
     // Unwrapped text paints past its anchor: measure it as the renderer does and include the
     // aligned box, projected like the card.
-    if !shp.text.is_empty() && shp.format.three_d.is_some() {
+    if !shp.text.is_empty() && (shp.format.three_d.is_some() || matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox)) {
         let fm = &shp.format;
         // Measure in the renderer's page points (font_size * scale, a 1,000,000-point wrap
         // limit), then convert back to sheet pixels.
@@ -811,7 +815,8 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         // Depth reaches around the painted text too, not only the anchor; a fill-less glyph
         // extrusion also draws a top-bevel fringe up and left, up to 4 page points regardless
         // of depth (the same rim term pagination reserves).
-        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
+        // Decorative depth beyond the edit command's 400 pt limit must not blow a page band up.
+        let depth = (shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0)).clamp(-400.0, 400.0) * scale / k.max(1e-6);
         let mut reach = f64::from(depth.abs() * 1.1);
         let bevel = shp.format.three_d.as_ref().is_some_and(|td| td.format.bevel_top.is_some());
         if bevel && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) && !shp.text.is_empty() {

@@ -280,7 +280,9 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let card = filled_card;
         // The renderer draws the extrusion in page units (`height * scale`); sheet pixels are
         // that divided by k, and only the kinds it extrudes reserve it.
-        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
+        // An imported depth beyond the edit command's 400 pt limit is still drawn, but its
+        // pagination reach is capped so one object cannot consume the whole page allowance.
+        let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).clamp(0.0, 400.0)) * f64::from(scale) / k } else { 0.0 };
         let reach = depth * 1.1;
         let (bx0, by0, bx1, by1) = (x0, y0, x1, y1);
         let (gx, gy, gw, gh);

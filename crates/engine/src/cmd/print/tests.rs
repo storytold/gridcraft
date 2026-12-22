@@ -2488,6 +2488,32 @@ fn a_wordart_without_a_tx_box_flag_gets_its_card_face() {
 }
 
 #[test]
+fn an_imported_huge_extrusion_depth_is_capped_for_pagination() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Number(1.0));
+        sh.shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: CellRef::new(1, 1), width: 60.0, height: 20.0, ..Anchor::default() },
+            fill: Color::Rgb(0x336699),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(100_000.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let r = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(r.end.row < 40, "a 100000 pt imported depth does not expand to thousands of rows: {r:?}");
+}
+
+#[test]
 fn a_rotated_flat_face_paginates_its_shape_rotation_not_the_camera() {
     use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
     let mut wb = Workbook::new();

@@ -361,6 +361,20 @@ fn an_authored_outline_of_the_generated_colour_is_not_marked_generated() {
 }
 
 #[test]
+fn the_generated_outline_marker_survives_a_second_round_trip() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(Some(Shape3d::default()));
+    shape.format.text_outline = None;
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let once = crate::write_xlsx(&wb).unwrap();
+    let (wb2, _) = crate::read_xlsx(&once).unwrap();
+    let twice = crate::write_xlsx(&wb2).unwrap();
+    let (wb3, _) = crate::read_xlsx(&twice).unwrap();
+    let fmt = &wb3.sheet(0).unwrap().shapes[0].format;
+    assert!(fmt.generated_outline, "the second save keeps the provenance marker");
+}
+
+#[test]
 fn an_omitted_bevel_dimension_uses_the_six_point_default() {
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
 <xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr/></xdr:nvSpPr>
