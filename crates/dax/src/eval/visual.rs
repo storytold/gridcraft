@@ -43,8 +43,13 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
     let Some(table) = frame.lineage else { return Err(EvalError::new(NO_FRAME)) };
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
-    let key: Vec<(usize, Scalar)> =
-        frame.model_columns.iter().zip(frame.values.iter()).filter_map(|(column, value)| (*column).map(|column| (column, value.clone()))).collect();
+    let key: Vec<(usize, Scalar)> = frame
+        .model_columns
+        .iter()
+        .zip(frame.model_tables.iter())
+        .zip(frame.values.iter())
+        .filter_map(|((column, owner), value)| (*column).filter(|_| *owner == Some(table)).map(|column| (column, value.clone())))
+        .collect();
     if key.is_empty() {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }

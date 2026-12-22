@@ -250,6 +250,16 @@ fn filters_returns_direct_filter_values() {
 }
 
 #[test]
+fn filters_deduplicates_values_with_model_string_equality() {
+    let mut model = model();
+    model.tables[0].rows.push(vec![Scalar::String("east".into()), Scalar::Integer(0), Scalar::Integer(0)]);
+    let evaluator = Evaluator::new(&model).expect("model");
+    let expr = parse_expression("COUNTROWS ( FILTERS ( Sales[Region] ) )").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Integer(3), "East and east count once");
+}
+
+#[test]
 fn filters_ignores_cross_filters() {
     // Filtering Amount does not directly filter Region, so FILTERS still sees every region.
     assert_eq!(eval("CALCULATE ( COUNTROWS ( FILTERS ( Sales[Region] ) ), Sales[Amount] <> 15 )"), Ok(Scalar::Integer(3)));
@@ -342,6 +352,31 @@ fn sample_axis_drops_points_with_a_blank_measure() {
         })
         .collect();
     assert_eq!(axis, vec![1, 3, 4], "a blank measure cannot be a local min or max");
+}
+
+#[test]
+fn generated_rows_keep_model_column_identity_while_computed_columns_stay_separate() {
+    let total = eval("SUMX ( GENERATE ( Sales, ROW ( \"Extra\", 1 ) ), Sales[Amount] )").expect("generated rows resolve Sales[Amount]");
+    assert_eq!(total, Scalar::Decimal(100.0));
+    let extra = eval("SUMX ( GENERATE ( Sales, ROW ( \"Extra\", 1 ) ), [Extra] )").expect("computed column resolves unqualified");
+    assert_eq!(extra, Scalar::Decimal(4.0));
+    let wrong = error("SUMX ( GENERATE ( Sales, ROW ( \"Category\", \"x\" ) ), Product[Category] )");
+    assert!(!wrong.is_empty(), "a computed column is not Product[Category]");
+}
+
+#[test]
+fn natural_join_rows_keep_model_column_identity() {
+    let total = eval("SUMX ( NATURALINNERJOIN ( FILTER ( Sales, Sales[Amount] > 10 ), Sales ), Sales[Amount] )").expect("left model column resolves");
+    assert_eq!(total, Scalar::Decimal(90.0));
+    let rows = eval_table("NATURALINNERJOIN ( FILTER ( Sales, Sales[Amount] > 10 ), Sales )").expect("joined rows");
+    assert_eq!(rows.rows.len(), 3);
+}
+
+#[test]
+fn substitute_with_index_keeps_remaining_model_column_identity() {
+    let total = eval("SUMX ( SUBSTITUTEWITHINDEX ( Sales, \"Idx\", VALUES ( Sales[ProductKey] ), Sales[ProductKey], 1 ), Sales[Amount] )")
+        .expect("retained Sales columns resolve");
+    assert_eq!(total, Scalar::Decimal(100.0));
 }
 
 #[test]

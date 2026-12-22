@@ -618,7 +618,12 @@ fn read_column_ids(base: &Base<'_>, idf_name: &str, column: &ColumnMeta, row_cou
     Ok((ids, idf.len()))
 }
 
-fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
+fn read_column_values(
+    base: &Base<'_>,
+    column: &ColumnMeta,
+    row_count: usize,
+    materialized_string_bytes: &mut usize,
+) -> Result<(Vec<Scalar>, Vec<u32>, usize, usize)> {
     let kind = column.kind();
     let Some(idf_name) = &column.idf else {
         return Ok((blank_column_values(row_count)?, Vec::new(), 0, 0));
@@ -668,6 +673,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|values| values.get(index))
                     .ok_or_else(|| ModelFileError::Corrupt(format!("string id {id} is outside the dictionary")))?;
+                charge_materialized_string(materialized_string_bytes, text.len())?;
                 Scalar::String(text.clone())
             }
             ColumnEncoding::HashNumeric { real, .. } => {
@@ -683,6 +689,15 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
         values.push(value);
     }
     Ok((values, ids, encoded_bytes, dictionary_size))
+}
+
+fn charge_materialized_string(used: &mut usize, bytes: usize) -> Result<()> {
+    let next = used.checked_add(bytes).ok_or(ModelFileError::TooLarge)?;
+    if next > super::MAX_FILE_CONTENT {
+        return Err(ModelFileError::TooLarge);
+    }
+    *used = next;
+    Ok(())
 }
 
 fn value_data_id(storage: &str, id: u32, base_id: i64) -> Result<i64> {
@@ -772,6 +787,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
     let layout = ModelLayout::load(&base)?;
     let order = layout.dimensions_in_order()?;
     let mut tables = Vec::new();
+    let mut materialized_string_bytes = 0usize;
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
             return Err(ModelFileError::Corrupt(format!("cube dimension {} has no table metadata", dimension.id)));
@@ -786,7 +802,7 @@ pub fn read_model(data: &[u8]) -> Result<ModelData> {
             if column.row_number {
                 continue;
             }
-            let (values, ids, _, _) = read_column_values(&base, column, row_count)?;
+            let (values, ids, _, _) = read_column_values(&base, column, row_count, &mut materialized_string_bytes)?;
             if column.stats.distinct_states > 0 {
                 let distinct: BTreeSet<u32> = ids.iter().copied().collect();
                 if distinct.len() > usize::try_from(column.stats.distinct_states).unwrap_or(usize::MAX) {
@@ -1366,7 +1382,12 @@ fn numeric_raw(value: &Scalar, real: bool) -> Result<i64> {
         (Scalar::Integer(number), true) => Ok((*number as f64).to_bits() as i64),
         (Scalar::Decimal(number), true) => Ok(number.to_bits() as i64),
         (Scalar::Decimal(number), false) => {
+            const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0;
+            const I64_MAX_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
             let rounded = number.round();
+            if !number.is_finite() || *number < I64_MIN_F64 || *number >= I64_MAX_EXCLUSIVE_F64 {
+                return Err(ModelFileError::InvalidModel("a decimal value is out of range for a long dictionary".into()));
+            }
             if (number - rounded).abs() > 1.0e-6 {
                 return Err(ModelFileError::InvalidModel("a fractional value cannot be stored in a long dictionary".into()));
             }
@@ -1928,6 +1949,12 @@ mod tests {
 
     #[test]
     fn model_io_helpers_handle_non_ascii_and_integer_limits() {
+        let mut budget = super::super::MAX_FILE_CONTENT - 3;
+        charge_materialized_string(&mut budget, 3).expect("within budget");
+        assert!(matches!(charge_materialized_string(&mut budget, 1), Err(ModelFileError::TooLarge)));
+        assert!(matches!(numeric_raw(&Scalar::Decimal(1.0e20), false), Err(ModelFileError::InvalidModel(_))));
+        assert!(matches!(numeric_raw(&Scalar::Decimal(f64::NAN), false), Err(ModelFileError::InvalidModel(_))));
+        assert_eq!(numeric_raw(&Scalar::Decimal(9.0), false).expect("in range"), 9);
         assert!(!ends_with_ci("€€€", ".tbl.xml"));
         assert!(ends_with_ci("€€€.TBL.XML", ".tbl.xml"));
         assert!(matches!(blank_column_values(MAX_COLUMN_RECORDS + 1), Err(ModelFileError::TooLarge)));

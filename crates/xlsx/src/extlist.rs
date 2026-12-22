@@ -4,8 +4,10 @@
 //! holding attributes and nothing else: no children, no text, no relationship ids, no references
 //! to cells, names or parts GridCraft renumbers. They are rebuilt from the parsed element with the
 //! schema's attributes only, in source order. Extensions that point at other content (slicer
-//! caches and lists, timelines, the data model, PivotTable caches, Google Sheets custom data with
-//! its `r:id`) are left out: GridCraft rewrites or drops what they point at. Extensions GridCraft
+//! caches and lists, timelines, PivotTable caches, Google Sheets custom data with its `r:id`)
+//! are left out: GridCraft rewrites or drops what they point at. The workbook's `x15:dataModel`
+//! declaration is kept and rebuilt from its tables and relationships, since the model reader and
+//! PivotTable writer update it in place. Extensions GridCraft
 //! models itself (x14 conditional formats, data validations, sparklines) are read into the model
 //! and written by the sheet writer, never kept here. Every other extension is dropped and counted
 //! in a read warning.
@@ -43,6 +45,8 @@ pub(crate) const CALC_FEATURES_URI: &str = "{B58B0392-4F1F-4190-BB64-5DF3571DCE5
 const NS_CALC_FEATURES: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures";
 pub(crate) const LIBREOFFICE_CALC_URI: &str = "{7626C862-2A13-11E5-B345-FEFF819CDC9F}";
 const NS_LIBREOFFICE: &str = "http://schemas.libreoffice.org/";
+/// The workbook extension declaring the Data Model's tables and relationships (x15:dataModel).
+const DATA_MODEL_URI: &str = "{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}";
 
 /// Kept workbook extensions.
 const WORKBOOK: &[Allowed] = &[
@@ -166,6 +170,64 @@ fn calc_features(ext: &El) -> Option<String> {
     Some(x)
 }
 
+/// Rebuilds the workbook's `x15:dataModel` declaration when it has the model table/relationship
+/// structure GridCraft understands; anything unexpected is dropped rather than copied.
+fn data_model_extension(ext: &El) -> Option<String> {
+    if !ext.text.trim().is_empty() {
+        return None;
+    }
+    let [model] = ext.children.as_slice() else { return None };
+    if model.name != "dataModel" || !model.text.trim().is_empty() {
+        return None;
+    }
+    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel>");
+    for child in &model.children {
+        if !child.text.trim().is_empty() {
+            return None;
+        }
+        match child.name.as_str() {
+            "modelTables" => {
+                if child.children.iter().any(|table| table.name != "modelTable" || !table.children.is_empty() || !table.text.trim().is_empty()) {
+                    return None;
+                }
+                x.push_str("<x15:modelTables>");
+                for table in &child.children {
+                    let mut attrs = String::new();
+                    for name in ["id", "name", "connection"] {
+                        if let Some(value) = table.attr(name).map(str::trim).filter(|value| !value.is_empty()) {
+                            let _ = write!(attrs, " {name}=\"{}\"", esc_attr(value));
+                        }
+                    }
+                    x.push_str("<x15:modelTable");
+                    x.push_str(&attrs);
+                    x.push_str("/>");
+                }
+                x.push_str("</x15:modelTables>");
+            }
+            "modelRelationships" => {
+                if child.children.iter().any(|rel| rel.name != "modelRelationship" || !rel.children.is_empty() || !rel.text.trim().is_empty()) {
+                    return None;
+                }
+                x.push_str("<x15:modelRelationships>");
+                for rel in &child.children {
+                    let mut attrs = String::new();
+                    for name in ["fromTable", "fromColumn", "toTable", "toColumn"] {
+                        let value = rel.attr(name).map(str::trim).filter(|value| !value.is_empty())?;
+                        let _ = write!(attrs, " {name}=\"{}\"", esc_attr(value));
+                    }
+                    x.push_str("<x15:modelRelationship");
+                    x.push_str(&attrs);
+                    x.push_str("/>");
+                }
+                x.push_str("</x15:modelRelationships>");
+            }
+            _ => return None,
+        }
+    }
+    x.push_str("</x15:dataModel></ext>");
+    Some(x)
+}
+
 /// Adds `uri` to the dropped list once.
 fn dropped(list: &mut Vec<String>, uri: &str) {
     let u = if uri.is_empty() { "(no URI)".to_string() } else { uri.to_string() };
@@ -209,6 +271,8 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, ext_lst: Option<&El>, has_referenc
                 dropped(&mut lost, u);
             }
             continue;
+        } else if u.eq_ignore_ascii_case(DATA_MODEL_URI) {
+            data_model_extension(ext)
         } else {
             rebuild(ext, WORKBOOK)
         };

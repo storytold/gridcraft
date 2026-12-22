@@ -2540,6 +2540,30 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_live_group_cuts_only_steps_entered_after_resuming_a_buffer() {
+        let (path, dir) = write_model("live-resumed-buffer-bound", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        s.execute("dataModel.addMeasure", json!({"name": "Earlier", "formula": "1", "table": "Sales"})).expect("pre-group model edit");
+        let recorder_b = s.recorder.take().expect("recorder B");
+        s.start_recording();
+        let token = s.group_begin("Action").expect("group with recorder A");
+        s.recorder = Some(recorder_b);
+        s.execute("dataModel.addMeasure", json!({"name": "Action", "formula": "2", "table": "Sales"})).expect("group edit in resumed B");
+        s.group_rollback(token).expect("rollback live group");
+        let recording = s.stop_recording().expect("recorder B");
+        let names: Vec<&str> = recording.steps.iter().filter_map(|step| step.params.get("name").and_then(Json::as_str)).collect();
+        assert_eq!(names, vec!["Earlier"], "only the group's step is removed from the resumed buffer: {names:?}");
+        assert!(
+            s.dax_model.as_ref().is_some_and(|model| model.measure_index("Earlier").is_some() && model.measure_index("Action").is_none()),
+            "the model retains Earlier and removes Action"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_does_not_trim_an_unowned_newer_recorder() {
         let (path, dir) = write_model("closed-doc-unowned-recorder", SALES_MODEL);
         let mut s = Session::new();

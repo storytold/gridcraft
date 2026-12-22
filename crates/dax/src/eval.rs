@@ -286,6 +286,9 @@ pub(crate) struct RowFrame {
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    /// The model table owning each `model_columns` entry; unlike `lineage`, this can name
+    /// different tables for columns of a joined row.
+    pub(crate) model_tables: Vec<Option<usize>>,
     /// The frame's position in the table expression it was iterated from, when it has one. A
     /// visual calculation uses it to tell duplicate rows apart: two equal rows both match the axis
     /// by value, and only the position names the occurrence the expression runs on.
@@ -299,6 +302,12 @@ pub(crate) struct RowFrame {
 impl RowFrame {
     fn get(&self, column: usize) -> Option<&Scalar> {
         self.model_columns.iter().position(|candidate| *candidate == Some(column)).and_then(|index| self.values.get(index))
+    }
+
+    fn get_in(&self, table: usize, column: usize) -> Option<&Scalar> {
+        (0..self.model_columns.len())
+            .find(|index| self.model_tables.get(*index) == Some(&Some(table)) && self.model_columns.get(*index) == Some(&Some(column)))
+            .and_then(|index| self.values.get(index))
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
@@ -567,13 +576,12 @@ impl<'a> Evaluator<'a> {
     /// carry no model column, so they contribute no filter.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
-        if let Some(frame) = ctx.rows.last()
-            && let Some(table) = frame.lineage
-            && self.model.tables.get(table).is_some()
-        {
+        if let Some(frame) = ctx.rows.last() {
             for (index, column) in frame.model_columns.iter().enumerate() {
-                if let (Some(column), Some(value)) = (column, frame.values.get(index)) {
-                    filters.set(table, *column, [ScalarKey::from(value)]);
+                if let (Some(column), Some(Some(table)), Some(value)) = (column, frame.model_tables.get(index), frame.values.get(index))
+                    && self.model.tables.get(*table).is_some()
+                {
+                    filters.set(*table, *column, [ScalarKey::from(value)]);
                 }
             }
         }
@@ -589,8 +597,8 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
-            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.get_in(table, column).is_some()) {
+            return frame.get_in(table, column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -605,10 +613,16 @@ impl<'a> Evaluator<'a> {
             if let Some(value) = frame.get_name(name) {
                 return Ok(value);
             }
-            if let Some(table) = frame.lineage
-                && let Some(column) = self.model.column_index(table, name)
-            {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+            let tables: BTreeSet<usize> = frame.model_tables.iter().flatten().copied().collect();
+            for table in tables {
+                if let Some(column) = self.model.column_index(table, name) {
+                    if let Some(value) = frame.get_in(table, column) {
+                        return Ok(value.clone());
+                    }
+                    if frame.lineage == Some(table) {
+                        return Err(EvalError::new("row is out of range"));
+                    }
+                }
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -1361,7 +1375,10 @@ impl<'a> Evaluator<'a> {
         // which model table these rows came from. Each surviving row also keeps its model row, so
         // a visual calculation over this subset still names its own occurrence among duplicate
         // rows.
-        Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
+        Ok(TableValue::new(table.columns, rows)
+            .with_lineage_if(table.lineage)
+            .with_column_identities_if(table.column_identities)
+            .with_row_origins(origins))
     }
 
     /// TOPN: orders the table by the given `(expression, Order)` pairs and keeps every row tied
@@ -1417,7 +1434,10 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
+        Ok(TableValue::new(table.columns, rows)
+            .with_lineage_if(table.lineage)
+            .with_column_identities_if(table.column_identities)
+            .with_row_origins(origins))
     }
 
     /// RELATEDTABLE: either the index answers a plain model table over a row context directly,

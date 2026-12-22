@@ -761,6 +761,9 @@ fn current_row_indexes(
     if let Some(frame) = frame {
         if match_by.is_empty() {
             for (position, column) in frame.model_columns.iter().enumerate() {
+                if frame.model_tables.get(position) != Some(&Some(relation_table)) {
+                    continue;
+                }
                 if let (Some(column), Some(value)) = (column, frame.values.get(position)) {
                     wanted.push((*column, value.clone()));
                 }
@@ -961,7 +964,9 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         points.push((index, x, y, radius));
     }
     if points.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_identities_if(table.column_identities.clone()));
     }
 
     let x_min = points.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
@@ -1004,7 +1009,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
             }
         }
     }
-    let sampled = TableValue::new(table.columns, kept).with_lineage_if(table.lineage);
+    let sampled = TableValue::new(table.columns, kept).with_lineage_if(table.lineage).with_column_identities_if(table.column_identities.clone());
     Ok(if table.row_origins.is_some() && origins_complete { sampled.with_row_origins(kept_origins) } else { sampled })
 }
 

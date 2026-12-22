@@ -87,15 +87,22 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// rows apart; [`derived_row_frame`] carries no such identity.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], row_index: usize) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
-    let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        None => vec![None; names.len()],
+    let (model_columns, model_tables) = match &table.column_identities {
+        Some(identities) => (
+            identities.iter().map(|identity| identity.map(|(_, column)| column)).collect(),
+            identities.iter().map(|identity| identity.map(|(table, _)| table)).collect(),
+        ),
+        None => match table.lineage {
+            Some(lineage) => (names.iter().map(|name| ev.model().column_index(lineage, name)).collect(), vec![Some(lineage); names.len()]),
+            None => (vec![None; names.len()], vec![None; names.len()]),
+        },
     };
     RowFrame {
         lineage: table.lineage,
         names,
         values: row.to_vec(),
         model_columns,
+        model_tables,
         row_index: Some(row_index),
         model_index: table.model_index(row_index),
     }
@@ -117,12 +124,14 @@ pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scal
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns, row_index: Some(row_index), model_index: origin }
+    let model_tables = vec![Some(table); names.len()];
+    RowFrame { lineage: Some(table), names, values, model_columns, model_tables, row_index: Some(row_index), model_index: origin }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
 pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns, row_index: None, model_index: None }
+    let model_tables = vec![lineage; names.len()];
+    RowFrame { lineage, names, values, model_columns, model_tables, row_index: None, model_index: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.

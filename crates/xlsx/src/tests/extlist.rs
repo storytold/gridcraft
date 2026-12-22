@@ -58,10 +58,8 @@ fn ext_lst(xml: &str) -> &str {
 fn self_contained_extensions_survive_saves_in_source_order() {
     let (wb, report) = read_xlsx(&package()).unwrap();
     let w = report.warnings.iter().find(|w| w.starts_with("the workbook:")).unwrap_or_else(|| panic!("{:?}", report.warnings));
-    assert!(
-        w.contains("2 Excel extensions") && w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"),
-        "{w}"
-    );
+    assert!(w.contains("1 Excel extension ") && w.contains("GOOGLESHEETSCUSTOMDATAVERSION2"), "{w}");
+    assert!(!w.contains("{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}"), "the Data Model extension is kept: {w}");
     let s = report.warnings.iter().find(|w| w.starts_with("sheet \"A\":")).unwrap_or_else(|| panic!("{:?}", report.warnings));
     assert!(s.contains("1 Excel extension ") && s.contains("{F7C9EE02-42E1-4005-9D12-6889AFFD525C}"), "{s}");
     // Twice: what was kept on the first save is read back and kept again.
@@ -70,7 +68,10 @@ fn self_contained_extensions_survive_saves_in_source_order() {
     assert!(!report.warnings.iter().any(|w| w.contains("Excel extension")), "{:?}", report.warnings);
     for saved in [first, write_xlsx(&again).unwrap()] {
         let book = part(&saved, "xl/workbook.xml");
-        assert_eq!(ext_lst(&book), format!("<extLst>{X14_WB}{X15_WB}{CALC}{XLWCV}{ARCH_ID}</extLst>"));
+        let data_model = format!(
+            r#"<ext uri="{{FCE2AD5D-F65C-4FA6-A056-5C36A1767C68}}" xmlns:x15="{NS_X15}"><x15:dataModel><x15:modelTables><x15:modelTable id="T" name="T" connection="C"/></x15:modelTables></x15:dataModel></ext>"#
+        );
+        assert_eq!(ext_lst(&book), format!("<extLst>{X14_WB}{data_model}{X15_WB}{CALC}{XLWCV}{ARCH_ID}</extLst>"));
         assert!(book.ends_with("</extLst></workbook>"), "{book}");
         let sheet = part(&saved, "xl/worksheets/sheet1.xml");
         let list = ext_lst(&sheet);

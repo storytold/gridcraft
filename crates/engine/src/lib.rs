@@ -1302,7 +1302,12 @@ impl Session {
         // its rollback restored the Data Model, so its recorded steps are reverted too.
         if let Some(rec) = self.recorder.as_mut() {
             if !g.closed {
-                rec.cut_back(g.recorded.unwrap_or((0, 0)), None, g.doc, false);
+                let current_generation = rec.mark().0;
+                if let Some((generation, start_seq)) =
+                    g.owned_recordings.iter().rev().find(|(generation, _)| *generation == current_generation).copied()
+                {
+                    rec.cut_back((generation, start_seq), None, g.doc, false);
+                }
             } else if g.dax_changed {
                 // A host may pause the action recording before close and restore the same buffer
                 // before rollback, or a different buffer may have supplied the close mark. Cut

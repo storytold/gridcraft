@@ -502,11 +502,15 @@ pub struct TableValue {
     /// kept as they are). A row iterator uses it to name a row's occurrence in the model table,
     /// which matching by value cannot do when the table holds duplicate rows.
     pub row_origins: Option<Vec<usize>>,
+    /// Per-column model identity `(table, column)`, including computed columns as `None`.
+    /// Row-shaped constructors set this when they retain source columns alongside computed or
+    /// other-table columns; `None` falls back to resolving names in `lineage`.
+    pub column_identities: Option<Vec<Option<(usize, usize)>>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None, row_origins: None }
+        TableValue { columns, rows, lineage: None, row_origins: None, column_identities: None }
     }
 
     /// Records the model row each row came from. Ignored when `origins` does not describe every
@@ -544,9 +548,30 @@ impl TableValue {
         self
     }
 
+    /// Records per-column model identity and derives the single-table lineage when every
+    /// identified column belongs to one model table. Computed columns stay `None`.
+    pub fn with_column_identities_if(self, identities: Option<Vec<Option<(usize, usize)>>>) -> Self {
+        if let Some(identities) = identities {
+            return self.with_column_identities(identities);
+        }
+        self
+    }
+
+    pub fn with_column_identities(mut self, identities: Vec<Option<(usize, usize)>>) -> Self {
+        if identities.len() != self.columns.len() {
+            return self;
+        }
+        let mut tables = identities.iter().flatten().map(|(table, _)| *table);
+        let first = tables.next();
+        let single = first.filter(|table| tables.all(|candidate| candidate == *table));
+        self.lineage = single;
+        self.column_identities = Some(identities);
+        self
+    }
+
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage, row_origins: None }
+        TableValue { columns, rows, lineage, row_origins: None, column_identities: None }
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -567,7 +592,13 @@ impl TableValue {
             }
         }
         // Deduplicating changes which rows survive, so no origin describes the result.
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, row_origins: None }
+        TableValue {
+            columns: self.columns.clone(),
+            rows,
+            lineage: self.lineage,
+            row_origins: None,
+            column_identities: self.column_identities.clone(),
+        }
     }
 }
 

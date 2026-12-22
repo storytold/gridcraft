@@ -111,7 +111,9 @@ fn push_entry_row(rows: &mut Vec<Vec<Scalar>>, origins: &mut Vec<usize>, origins
 }
 
 fn table_with_origins(relation: &TableValue, rows: Vec<Vec<Scalar>>, origins: Vec<usize>, origins_complete: bool) -> TableValue {
-    let table = TableValue::new(relation.columns.clone(), rows).with_lineage_if(relation.lineage);
+    let table = TableValue::new(relation.columns.clone(), rows)
+        .with_lineage_if(relation.lineage)
+        .with_column_identities_if(relation.column_identities.clone());
     if relation.row_origins.is_some() && origins_complete { table.with_row_origins(origins) } else { table }
 }
 

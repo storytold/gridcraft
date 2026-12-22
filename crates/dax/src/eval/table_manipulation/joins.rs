@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::support::{eval_all, frame_for, synthesized_frame_for, total_order};
 use super::*;
 use crate::ast::Literal;
+use crate::value::distinct_key;
 
 /// Hard ceiling for tables produced row-by-row by `GENERATE*`/`GENERATESERIES`. The limit keeps
 /// a pathological argument from exhausting memory; real DAX results never approach it.
@@ -50,6 +51,20 @@ fn column_name(ev: &Evaluator<'_>, expr: &BoundExpr) -> Option<String> {
 fn column_position(ev: &Evaluator<'_>, table: &TableValue, expr: &BoundExpr) -> Result<usize, EvalError> {
     let name = column_name(ev, expr).ok_or_else(|| EvalError::new("expected a column reference"))?;
     table.column_index(&name).ok_or_else(|| EvalError::new(format!("column `{name}` is not part of the table")))
+}
+
+/// The model identity of one source column, or `None` for a computed column.
+fn column_identity(ev: &Evaluator<'_>, table: &TableValue, index: usize) -> Option<(usize, usize)> {
+    if let Some(identities) = &table.column_identities {
+        return identities.get(index).copied().flatten();
+    }
+    let lineage = table.lineage?;
+    let name = &table.columns.get(index)?.name;
+    ev.model().column_index(lineage, name).map(|column| (lineage, column))
+}
+
+fn column_identities(ev: &Evaluator<'_>, table: &TableValue) -> Vec<Option<(usize, usize)>> {
+    (0..table.columns.len()).map(|index| column_identity(ev, table, index)).collect()
 }
 
 /// `DETAILROWS(<Measure>)`: with no DetailRows expression in the model, DAX returns the entire
@@ -95,7 +110,7 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
                 keys.contains(&wanted) || keys.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&wanted))
             })
         })
-        .filter(|value| seen.insert(ScalarKey::from(value)))
+        .filter(|value| seen.insert(distinct_key(value)))
         .map(|value| vec![value])
         .collect();
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
@@ -210,6 +225,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     // The second table's schema is the same for every row. Take it from the first evaluation that
     // produced columns (an empty result still carries its columns).
     let mut schema: Option<Vec<TableColumn>> = None;
+    let mut schema_identities: Option<Vec<Option<(usize, usize)>>> = None;
     for (_, right) in &evaluated {
         if right.columns.is_empty() {
             continue;
@@ -222,6 +238,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
                     }
                 }
                 schema = Some(right.columns.clone());
+                schema_identities = Some(column_identities(ev, right));
             }
             Some(known) => {
                 let same = known.len() == right.columns.len() && known.iter().zip(&right.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name));
@@ -252,8 +269,12 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let left_width = left.columns.len();
     let fill = schema.as_ref().map_or(0, Vec::len);
     let mut columns = left.columns.clone();
+    let mut identities = column_identities(ev, &left);
     if let Some(schema) = &schema {
         columns.extend(schema.iter().cloned());
+        identities.extend(schema_identities.unwrap_or_else(|| vec![None; schema.len()]));
+    } else {
+        identities.resize(columns.len(), None);
     }
     let mut rows = Vec::with_capacity(output_rows);
     for (left_row, right) in evaluated {
@@ -274,7 +295,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
             rows.push(row);
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_identities(identities))
 }
 
 /// `GENERATESERIES(<Start>, <End> [, <Increment>])`: a `Value` column from start to end in
@@ -397,6 +418,8 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
 
     let mut columns = left.columns.clone();
     columns.extend(right_only.iter().map(|index| right.columns[*index].clone()));
+    let mut identities = column_identities(ev, &left);
+    identities.extend(right_only.iter().map(|index| column_identity(ev, &right, *index)));
 
     let mut matches: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
     for (index, row) in right.rows.iter().enumerate() {
@@ -434,7 +457,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             None => {}
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_identities(identities))
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it
@@ -771,6 +794,14 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut columns: Vec<TableColumn> =
         table.columns.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, column)| column.clone()).collect();
     columns.push(TableColumn { name });
+    let mut identities: Vec<Option<(usize, usize)>> = table
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(column, _)| !dropped.contains(column))
+        .map(|(index, _)| column_identity(ev, &table, index))
+        .collect();
+    identities.push(None);
 
     let mut rows = Vec::new();
     for row in &table.rows {
@@ -787,5 +818,5 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_identities(identities))
 }

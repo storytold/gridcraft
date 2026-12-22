@@ -1575,6 +1575,21 @@ fn zip_is_deterministic() {
 }
 
 #[test]
+fn data_model_declaration_survives_reopen_and_save() {
+    let model = b"model bytes";
+    let (baseline, _) = read_model_pivots(&write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec(), &report(), Some(model)).unwrap()).unwrap();
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec(), &report(), Some(model)).unwrap();
+    let (reopened, report) = crate::read_xlsx(&bytes).unwrap();
+    assert!(!report.warnings.iter().any(|w| w.contains("FCE2AD5D")), "{:?}", report.warnings);
+    let saved = crate::write_xlsx(&reopened).unwrap();
+    let (after, report) = read_model_pivots(&saved).unwrap();
+    assert_eq!(after.len(), 1, "warnings={:?} wb={}", report.warnings, text(&entries(&saved), "xl/workbook.xml"));
+    assert!(!report.warnings.iter().any(|w| w.contains("x15:dataModel") || w.contains("model tables")), "{:?}", report.warnings);
+    assert_eq!(after[0].spec.tables, baseline[0].spec.tables, "table connection names survive");
+    assert_eq!(after[0].spec.relationships, baseline[0].spec.relationships, "model relationships survive");
+}
+
+#[test]
 fn empty_table_connections_never_produce_an_empty_attribute() {
     let mut spec = spec();
     for table in &mut spec.tables {
