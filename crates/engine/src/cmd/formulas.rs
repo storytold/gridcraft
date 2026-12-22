@@ -110,9 +110,11 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Whether a cell on the active sheet is empty.
+/// Whether a cell on the active sheet is empty. One that a formula spills over isn't, even without
+/// a value: a total there would block the formula.
 fn blank(sh: &gridcraft_model::sheet::Sheet, row: u32, col: u32) -> bool {
-    sh.value(CellRef::new(row, col)).is_empty()
+    let c = CellRef::new(row, col);
+    sh.value(c).is_empty() && !sh.spill.contains_key(&c)
 }
 
 fn sum_formula(func: &str, from: CellRef, to: CellRef) -> String {
@@ -153,7 +155,7 @@ fn block_totals(sh: &gridcraft_model::sheet::Sheet, mut sel: RangeRef, used: Ran
     let rows_end = sel.end.row.min(used.end.row);
     let right_blank = !sel.is_full_rows() && sel.end.col > sel.start.col && (sel.start.row..=rows_end).all(|r| blank(sh, r, sel.end.col));
     let data_end_col = if right_blank { sel.end.col - 1 } else { last_col };
-    let last_row_blank = (sel.start.col..=last_col).all(|c| blank(sh, sel.end.row, c));
+    let last_row_blank = sel.end.row > sel.start.row && (sel.start.col..=last_col).all(|c| blank(sh, sel.end.row, c));
     let (data_end_row, out_row) = if last_row_blank { (sel.end.row.saturating_sub(1), sel.end.row) } else { (sel.end.row, sel.end.row + 1) };
     // Each column's total, below it: unless only the last column is there to take totals.
     if last_row_blank || !right_blank {
