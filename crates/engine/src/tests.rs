@@ -2832,6 +2832,31 @@ fn disabling_3d_clears_a_generated_outline_but_keeps_a_users() {
 }
 
 #[test]
+fn width_only_edits_keep_generated_outline_provenance() {
+    let mut sess = s();
+    sess.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = sess.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    sess.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 6.0}}})).unwrap();
+    sess.execute("wordArt.set", json!({"id": id, "outlineWidth": 3.0})).unwrap();
+    sess.execute("wordArt.set", json!({"id": id, "outlineWidth": 3.0})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, Some((gridcraft_model::Color::Rgb(0x1F3864), 3.0)));
+    assert!(f.generated_outline, "repeated width-only edits keep the generated provenance");
+    sess.execute("shape.set3D", json!({"id": id, "threeD": null})).unwrap();
+    let f = &sess.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "disabling 3-D removes the generated outline");
+
+    // An explicit removal is not undone by a width parameter.
+    let mut s2 = s();
+    s2.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id2 = s2.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    s2.execute("shape.set3D", json!({"id": id2, "threeD": {"format": {"extrusionHeight": 6.0}}})).unwrap();
+    s2.execute("wordArt.set", json!({"id": id2, "outline": false, "outlineWidth": 3.0})).unwrap();
+    let f = &s2.doc().unwrap().wb.active().unwrap().shapes[0].format;
+    assert_eq!(f.text_outline, None, "outline: false is not recreated by outlineWidth");
+}
+
+#[test]
 fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
     let mut s = s();
     s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();

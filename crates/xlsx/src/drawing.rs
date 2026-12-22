@@ -523,7 +523,10 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
         }
         for attr in attrs {
             let value = child.attr(attr)?;
-            value.trim().parse::<i64>().ok()?;
+            let coord = value.trim().parse::<i64>().ok()?;
+            if !(-27_273_042_329_600..=27_273_042_316_900).contains(&coord) {
+                return None;
+            }
         }
     }
     // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on

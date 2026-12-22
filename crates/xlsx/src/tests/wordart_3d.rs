@@ -398,6 +398,24 @@ fn a_nonfinite_camera_rotation_imports_as_zero() {
     assert_eq!(rot.y, 1.0);
 }
 
+#[test]
+fn a_backdrop_coordinate_outside_the_drawingml_range_is_rejected() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.three_d = Some(Shape3d {
+        scene: Some(Scene3d {
+            backdrop: Some(
+                "<a:anchor x=\"27273042316901\" y=\"0\" z=\"0\"/><a:norm dx=\"0\" dy=\"0\" dz=\"1\"/><a:up dx=\"0\" dy=\"1\" dz=\"0\"/>".into(),
+            ),
+            ..Scene3d::default()
+        }),
+        ..Shape3d::default()
+    });
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
+    assert!(!xml.contains("<a:backdrop"), "an out-of-range coordinate is rejected: {xml}");
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;

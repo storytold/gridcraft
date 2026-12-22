@@ -433,6 +433,21 @@ fn wordart_format_controls(app: &mut SheetApp, ui: &mut Ui, shape: &gridcraft_en
         if ui.checkbox(&mut enabled, lang.tr("Enable 3-D")).changed() {
             state = enabled.then(Shape3d::default);
             changed = true;
+            if !enabled {
+                // Drop abandoned drag drafts so re-enabling starts from the stored values.
+                let top = lang.tr("Top");
+                let bottom = lang.tr("Bottom");
+                ui.data_mut(|d| {
+                    d.remove::<f32>(egui::Id::unique(("wordart_3d_depth", id)));
+                    for label in [top, bottom] {
+                        d.remove::<f32>(egui::Id::unique(("wordart_3d_bevel_w", id, label)));
+                        d.remove::<f32>(egui::Id::unique(("wordart_3d_bevel_h", id, label)));
+                    }
+                    for key in ["wordart_3d_rx", "wordart_3d_ry", "wordart_3d_rz"] {
+                        d.remove::<i32>(egui::Id::unique((key, id)));
+                    }
+                });
+            }
         }
         let Some(td) = state.as_mut() else {
             ui.label(egui::RichText::new(lang.tr("Extrudes the text with the shape's bevel, material and lighting.")).italics());

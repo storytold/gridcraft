@@ -552,7 +552,12 @@ impl SheetApp {
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        match self.run("file.save", json!({"path": path})) {
+                        let params = json!({"path": path});
+                        // Ask about anything XLSX cannot keep before writing the picked path.
+                        if self.hold_save(SaveRequest::Command { id: "file.save".into(), params: params.clone() }) {
+                            return;
+                        }
+                        match self.run("file.save", params) {
                             Ok(result) => self.truncated_notice(&result, "export"),
                             Err(e) => self.alert(e),
                         }

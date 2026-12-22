@@ -132,10 +132,12 @@ fn text_param(command: &str, p: &Json) -> Result<Option<String>> {
 
 /// Applies a preset, then explicit overrides, to a shape's format and fill.
 fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Json) -> Result<()> {
-    // Only a numeric outlineWidth override that `f64_param` accepts changes the outline.
+    // Only a numeric outlineWidth override that `f64_param` accepts changes the outline. A
+    // width-only edit of a generated outline keeps its provenance; colours and styles author it.
     let width_override = f64_param(p, "outlineWidth");
-    let touches_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null()) || width_override.is_some();
-    if touches_outline {
+    let outline_disabled = matches!(p.get("outline"), Some(Json::Bool(false)));
+    let explicit_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null());
+    if explicit_outline {
         shape.format.generated_outline = false;
     }
     if let Some(st) = style {
@@ -162,6 +164,7 @@ fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Jso
     if let (Some(w), Some((c, _))) = (width_override, f.text_outline) {
         f.text_outline = Some((c, w.clamp(0.25, 20.0) as f32));
     } else if let Some(w) = width_override
+        && !outline_disabled
         && f.text_outline.is_none()
         && f.three_d.is_some()
         && shape.kind == gridcraft_model::ShapeKind::WordArt

@@ -157,6 +157,12 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
 /// override the sheet's own setting).
 /// Whether the shape's projected zero-depth card replaces its flat face: the anchor itself is
 /// then not painted.
+/// Render scale factor k for a fitted page: the renderer may shrink to 10%, where point-based
+/// sizes cover the most sheet pixels.
+fn fit_k(k: f64, fit_to_page: bool) -> f64 {
+    if fit_to_page { f64::from(PX_TO_PT) * 0.1 } else { k }
+}
+
 fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
     let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
     // The renderer drops the flat face for a camera-turned card at any depth or bevel.
@@ -292,18 +298,20 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Sheet pixels: the renderer's page-point size divided by k, so scale cancels.
             let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * (4.0 / 3.0);
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-            // Wrapped text breaks at the shape width, unwrapped at the renderer's 1,000,000-point
-            // limit; both in the page points the renderer uses.
-            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
+            // A fitted page may shrink the render scale to 10%: page-point wraps and widths cover
+            // that much more in sheet pixels, so measure with the fitted scale's k.
+            let k_min_early = fit_k(k, fit_to_page);
+            let wrap = if fm.no_wrap { (1_000_000.0 / k_min_early) as f32 } else { (w as f32 - 4.0).max(size) };
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
-            let height = wrapped.len() as f32 * size * 1.2;
+            let widest = widest * (k / k_min_early) as f32;
+            let height = wrapped.len() as f32 * size * 1.2 * (k / k_min_early) as f32;
             // The shadow paints down and right; the outline paints symmetrically. Both are
             // measured in the renderer's page points and converted to sheet pixels. A fitted page
             // may shrink the render scale to 10%, where their minimum point widths cover the most
             // sheet pixels: reserve that worst case.
             let size_page = size * k as f32;
-            let k_min = if fit_to_page { f64::from(PX_TO_PT) * 0.1 } else { k };
+            let k_min = fit_k(k, fit_to_page);
             let shadow = if fm.text_shadow.is_some() { f64::from((size_page * 0.06).max(0.5)) / k_min } else { 0.0 };
             let outline = fm.text_outline.or_else(|| {
                 (s.kind == gridcraft_model::ShapeKind::WordArt && s.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5))
@@ -360,7 +368,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             // Fit-to-page can shrink the render scale to 10%, where a 4 pt rim covers the most
             // sheet pixels; reserve that worst case only when fitting, and the configured scale
             // otherwise. No bevel paints no rim.
-            let rim = if td.format.bevel_top.is_some() { if fit_to_page { 4.0 / f64::from(PX_TO_PT * 0.1) } else { 4.0 / k } } else { 0.0 };
+            let rim = if td.format.bevel_top.is_some() { 4.0 / fit_k(k, fit_to_page) } else { 0.0 };
             let (prx, pry) = rotate(-rim, -1.2 * rim);
             let (rdx, rdy) = if rtl { (-prx, pry) } else { (prx, pry) };
             let (px0, py0) = (x0 + ddx_min(gdx) + ddx_min(rdx), y0 + ddx_min(gdy) + ddx_min(rdy));
