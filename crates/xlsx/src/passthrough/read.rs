@@ -332,16 +332,11 @@ impl KeptReader {
         // A cache names its connection by id in the kept connections part, and a Data Model cache
         // reads the kept model: without them Excel refuses the file or can't refresh it.
         let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
-        let model = p.rels.iter().any(|r| is_kind(r, DATA_MODEL_GRAPH));
-        let (mut no_connections, mut no_model) = (0usize, 0usize);
+        let mut no_connections = 0usize;
         for (cache, source) in &caches {
             match source {
                 KeptSource::Connection | KeptSource::DataModel if !connections => {
                     no_connections += 1;
-                    continue;
-                }
-                KeptSource::DataModel if !model => {
-                    no_model += 1;
                     continue;
                 }
                 _ => {}
@@ -369,11 +364,6 @@ impl KeptReader {
         if no_connections > 0 {
             cx.warn(format!(
                 "{no_connections} PivotTable cache(s) on a data connection or the Data Model were dropped with their PivotTables (kept as plain cells): the workbook's data connections were not kept"
-            ));
-        }
-        if no_model > 0 {
-            cx.warn(format!(
-                "{no_model} PivotTable cache(s) on the workbook's Data Model were dropped with their PivotTables (kept as plain cells): the Data Model was not kept"
             ));
         }
     }

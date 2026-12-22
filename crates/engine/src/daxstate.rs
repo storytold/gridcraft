@@ -163,6 +163,8 @@ pub(crate) struct Writes {
     /// Child stamps a layout-changing load removed, held by that load's marker write so they
     /// become current again only when the load itself is rolled back.
     layout_children: HashMap<u64, Vec<(Key, u64)>>,
+    /// Stamps removed from `current` by a layout load before its marker has parked them.
+    taken_stamps: HashSet<u64>,
 }
 
 /// The table name shared by table, column-type, column-metadata and date-key keys; view state
@@ -295,6 +297,9 @@ impl Writes {
                 true
             }
         });
+        for (_, id) in &out {
+            self.taken_stamps.insert(*id);
+        }
         out
     }
 
@@ -308,6 +313,7 @@ impl Writes {
 
     /// Holds child stamps under the layout-changing load's marker write.
     pub(crate) fn hold_child_stamps(&mut self, marker: u64, stamps: Vec<(Key, u64)>) {
+        self.taken_stamps.clear();
         if !stamps.is_empty() {
             self.layout_children.insert(marker, stamps);
         }
@@ -387,6 +393,10 @@ impl Writes {
     /// do not grow the set the panic snapshot copies (CodeRabbit, #3412).
     fn prune_permanent(&mut self) {
         let mut keep: HashSet<u64> = self.current.values().copied().collect();
+        keep.extend(self.taken_stamps.iter().copied());
+        for (_, id) in self.layout_children.values().flatten() {
+            keep.insert(*id);
+        }
         for change in self.history.values() {
             if !self.permanent.contains(&change.write) {
                 keep.insert(change.previous);
