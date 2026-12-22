@@ -360,6 +360,13 @@ fn axis_scales(
             if let Some(max) = primary_options.maximum.filter(|v| v.is_finite()) {
                 tuned.max = max;
             }
+            if tuned.max <= tuned.min {
+                if primary_options.maximum.is_some() && primary_options.minimum.is_none() {
+                    tuned.min = tuned.max - 1.0;
+                } else {
+                    tuned.max = tuned.min + 1.0;
+                }
+            }
             tuned
         } else {
             scale

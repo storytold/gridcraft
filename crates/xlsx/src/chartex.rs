@@ -232,11 +232,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             for (i, native_series) in native_series.into_iter().enumerate() {
                 let Some(sp) = native_series.child("spPr") else { continue };
                 let surface = crate::chart::read_surface(Some(sp));
-                if sp.path(&["solidFill", "srgbClr"]).is_none()
-                    && sp.child("noFill").is_none()
-                    && surface.gradient.is_none()
-                    && surface.pattern.is_none()
-                {
+                if sp.path(&["solidFill"]).is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
                     continue;
                 }
                 let native_color = sp.child("solidFill").and_then(dml_color);

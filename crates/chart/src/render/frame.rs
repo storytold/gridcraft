@@ -73,7 +73,7 @@ impl AxisUnit {
 /// A tick label, divided by the axis' display unit and formatted with the scaled step.
 fn tick_text(fmt: &Fmt, scale: &Scale, unit: AxisUnit, value: f64) -> String {
     match unit.divisor {
-        Some(_) => fmt.format(unit.scale(value), scale.label_step().map(|step| unit.scale(step))),
+        Some(_) => fmt.format(unit.scale(value), scale.label_step().map(|step| unit.scale(step)).filter(|step| step.is_finite())),
         None => fmt.format(value, scale.label_step()),
     }
 }
