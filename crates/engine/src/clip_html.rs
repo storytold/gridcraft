@@ -331,6 +331,8 @@ impl Grid {
     /// Cells an open cell of `colspan` columns will take when it closes: the columns a `rowspan`
     /// above still covers before it, then its own columns, no more than the row has left.
     fn cells_needed(&self, colspan: usize) -> usize {
+        #[cfg(test)]
+        RESERVE_SCANS.with(|n| n.set(n.get() + 1));
         let start = self.col();
         let r = self.outer_row().unwrap_or(0);
         let covered = self.covered_until.get(start..).unwrap_or_default().iter().take_while(|&&until| until > r).count();
@@ -524,6 +526,12 @@ pub(crate) fn format_for(shown: &str, n: f64) -> Option<String> {
     (normalized(&rendered) == shown).then_some(code)
 }
 
+// How many times this thread counted a host cell's reserve; tests assert it to catch a rescan.
+#[cfg(test)]
+thread_local! {
+    static RESERVE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,7 +687,9 @@ mod tests {
         // only the cached reserve keeps this from rescanning the coverage at every table.
         let html =
             format!("<table><tr><td colspan=16383 rowspan=1048576>W</td></tr><tr><td>H{}</td></tr></table>", "<table><tr></table>".repeat(100_000));
+        RESERVE_SCANS.with(|n| n.set(0));
         let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(RESERVE_SCANS.with(|n| n.get()), 1, "one host cell, one count");
         assert_eq!(rows.len(), 2 + 100_000);
         assert_eq!(rows[1].len(), 16_384);
         assert_eq!(rows[1][16_383].text.trim(), "H");
@@ -692,7 +702,9 @@ mod tests {
         let filler = "<tr><td>x</td></tr>".repeat(70);
         let hosts = "<tr><td>H<table></table></td></tr>".repeat(100_000);
         let html = format!("<table><tr><td>O<table><tr><td colspan=16384 rowspan=1048576>W</td></tr>{filler}{hosts}</table></td></tr></table>");
+        RESERVE_SCANS.with(|n| n.set(0));
         let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(RESERVE_SCANS.with(|n| n.get()), 1, "only the open outer host cell counts a reserve; the full table's host cells count none");
         assert_eq!(rows[0][0].text, "O");
         assert_eq!(rows[1][0].text, "W");
         assert!(rows.iter().map(Vec::len).sum::<usize>() <= MAX_HTML_CELLS);
