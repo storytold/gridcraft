@@ -247,6 +247,17 @@ mod inner {
     }
 
     #[test]
+    fn large_shape_beta_density_near_the_mean() {
+        // Shapes of 1e4 and above take the series form of ln(1+x)-x near the mean, where a wrong
+        // sign in any term is multiplied by the shape. The references come from the exact integer
+        // beta function in high-precision arithmetic.
+        close(number("BETA.DIST(0.0104, 10000, 1000000, FALSE)"), 0.015_623_820_997_062_492);
+        close(number("BETA.DIST(0.0097, 10000, 1000000, FALSE)"), 501.326_141_723_652_65);
+        // Equal shapes cancel the cubic terms, so this one rests on the even terms.
+        close(number("BETA.DIST(0.52, 10000, 10000, FALSE)"), 1.255_649_539_716_645_6e-5);
+    }
+
+    #[test]
     fn t_inverse_handles_a_far_tail_with_one_degree_of_freedom() {
         // The Cauchy quantile is tan(pi*(1/2 - p)); bisection capped at 1e60 cannot reach it.
         let value = number("T.INV(1e-80, 1)");

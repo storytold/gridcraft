@@ -312,6 +312,10 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
 /// the other row-generating table functions use: an input-derived product must not exhaust memory.
 const MAX_APPLY_ROWS: usize = 1_000_000;
 
+/// Ceiling on the cell payload a `GROUPCROSSAPPLYTABLE` result may materialize over all groups. A
+/// row ceiling alone does not stop a wide cell from being copied into every combined row.
+const MAX_APPLY_BYTES: usize = 256 * 1024 * 1024;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoundaryType {
     Abs,
@@ -1675,6 +1679,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             scan_origins.push(table_origins(ev, &schema));
         }
     }
+    let mut output_bytes = 0usize;
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
@@ -1700,17 +1705,28 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             if scan_tables.iter().any(|table| table.rows.is_empty()) {
                 continue;
             }
-            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+            // Size the whole product, in rows and copied bytes, before any of it is allocated.
+            let mut size = 1usize;
             for table in &scan_tables {
-                if table.rows.is_empty() {
-                    combinations.clear();
-                    break;
-                }
-                let size = combinations.len().saturating_mul(table.rows.len());
+                size = size.saturating_mul(table.rows.len());
                 if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
                     return Err(EvalError::new(format!("{name} result is too large")));
                 }
-                let mut next = Vec::with_capacity(size);
+            }
+            // Every row carries the group values, and each scan row repeats once per combination
+            // of the other scans.
+            let mut bytes = size.saturating_mul(row_bytes(group));
+            for table in &scan_tables {
+                let table_bytes = table.rows.iter().fold(0usize, |total, row| total.saturating_add(row_bytes(row)));
+                bytes = bytes.saturating_add(table_bytes.saturating_mul(size / table.rows.len()));
+            }
+            output_bytes = output_bytes.saturating_add(bytes);
+            if output_bytes > MAX_APPLY_BYTES {
+                return Err(EvalError::new(format!("{name} result is too large to materialize")));
+            }
+            let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
+            for table in &scan_tables {
+                let mut next = Vec::with_capacity(combinations.len().saturating_mul(table.rows.len()));
                 for prefix in &combinations {
                     for row in &table.rows {
                         let mut combined = prefix.clone();

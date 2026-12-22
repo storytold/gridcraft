@@ -780,6 +780,28 @@ mod inner {
     }
 
     #[test]
+    fn groupcrossapplytable_bounds_the_bytes_it_copies() {
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: None };
+        let table = |name: &str, columns: Vec<ModelColumn>, rows: Vec<Vec<Scalar>>| ModelTable { name: name.into(), columns, rows };
+        // One 1 MiB cell crossed with 150 rows per group: each of the two groups stays under the
+        // byte ceiling, the two together do not.
+        let mut model = DataModel {
+            tables: vec![
+                table("Ids", vec![column("Group"), column("Id")], (0..300).map(|id| vec![Scalar::Integer(id % 2), Scalar::Integer(id)]).collect()),
+                table("Wide", vec![column("Text")], vec![vec![Scalar::String("x".repeat(1 << 20))]]),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let source = "GROUPCROSSAPPLYTABLE(Ids[Group], \"\", VALUES(Ids[Id]), \"\", VALUES(Wide[Text]))";
+        let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+        // Only the row count of an unexpected result: its cells would flood the failure output.
+        let error = evaluator(&model).evaluate_table(&bound).map(|table| table.rows.len()).expect_err("over the byte ceiling");
+        assert!(error.to_string().contains("too large to materialize"), "{error}");
+    }
+
+    #[test]
     fn filtercluster_correlates_scans_with_groups() {
         // The result is the grouped natural join: one row per group, no scan payload.
         let table = eval_table("FILTERCLUSTER(Sales[Region], ALL(Sales), \"\", VALUES(Sales[ProductKey]))").expect("FILTERCLUSTER");

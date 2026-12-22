@@ -542,7 +542,8 @@ fn direction_literal(expr: &BoundExpr) -> Option<bool> {
 fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context, rank: bool) -> Result<Scalar, EvalError> {
     let spec = parse_window(name, exprs, rank)?;
 
-    // The relation: an explicit table expression, or the table of the first ordering column.
+    // The relation: an explicit table expression, or the table of the first ordering key that is a
+    // column (a computed key names no table).
     let table: TableValue;
     let relation_table: usize;
     if let Some(relation) = spec.relation {
@@ -569,12 +570,12 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     } else {
         let mut candidate = None;
         for key in &spec.order {
-            if let KeySource::Expr(expr) = key.source {
+            if let KeySource::Expr(expr @ (BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. })) = key.source {
                 candidate = Some(resolve_column_reference(ev, expr, ctx, name)?.0);
                 break;
             }
         }
-        let candidate = candidate.ok_or_else(|| EvalError::new(format!("{name} needs a relation or an ORDERBY clause")))?;
+        let candidate = candidate.ok_or_else(|| EvalError::new(format!("{name} needs a relation or an ORDERBY column")))?;
         if ev.model().tables.get(candidate).is_none() {
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }

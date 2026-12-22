@@ -265,6 +265,17 @@ mod inner {
     }
 
     #[test]
+    fn rank_infers_the_relation_past_a_computed_order_key() {
+        // A computed key names no table, so the relation comes from the column key that follows.
+        // The constant key ties every row, so the order of the two keys cannot change a rank.
+        let ranks = |order: &str| {
+            let table = eval_table(&format!("ADDCOLUMNS(Sales, \"R\", RANK(ORDERBY({order})))")).expect("ranks");
+            table.column(table.column_index("R").expect("rank column"))
+        };
+        assert_eq!(ranks("1 + 0, ASC, Sales[Amount]"), ranks("Sales[Amount], ASC, 1 + 0"));
+    }
+
+    #[test]
     fn rank_without_a_relation_reads_the_selection_not_the_transitioned_row() {
         // Inside a measure the context transition pins every column of the current row, and inside
         // SUMMARIZECOLUMNS the filters hold the group's own value; the inferred relation must be the
