@@ -2426,6 +2426,49 @@ mod inner {
     }
 
     #[test]
+    fn correlated_two_column_groups_do_not_enumerate_the_full_product() {
+        // 2500 one-to-one pairs: the full A x B product (6.25 million) exceeds the work ceiling,
+        // while only the 2500 diagonal groups survive the correlation.
+        const PAIRS: i64 = 2500;
+        let key_table = |name: &str| ModelTable {
+            name: name.into(),
+            columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+            rows: (1..=PAIRS).map(|value| vec![Scalar::Integer(value)]).collect(),
+        };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: (1..=PAIRS).map(|value| vec![Scalar::Integer(value), Scalar::Integer(value)]).collect(),
+                },
+                key_table("X"),
+                key_table("Y"),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let treatas = r#"TREATAS(SELECTCOLUMNS(GENERATESERIES(1, 2500), "K", [Value], "J", [Value]), X[K], Y[K])"#;
+        for source in [
+            r#"GROUPCROSSAPPLY(T[A], T[B], FILTER(T, TRUE()), "Mark", 1)"#.to_string(),
+            format!(r#"GROUPCROSSAPPLY(X[K], Y[K], {treatas}, "Mark", 1)"#),
+            format!("GROUPCROSSAPPLYTABLE(X[K], Y[K], {treatas})"),
+            format!(r#"FILTERCLUSTER(X[K], Y[K], {treatas}, "", ROW("J", 1))"#),
+        ] {
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let result = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+            assert_eq!(result.rows.len(), PAIRS as usize, "{source}");
+            assert!(result.rows.iter().all(|row| row[0] == row[1]), "{source}");
+        }
+    }
+
+    #[test]
     fn correlated_columns_stay_together_when_restricting_a_group() {
         let mut model = DataModel {
             tables: vec![
