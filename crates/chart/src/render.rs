@@ -166,7 +166,7 @@ pub(crate) fn point_label<'a>(
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
     let options = chart.format.data_label_options.as_ref();
-    let point_index = u16::try_from(index).ok();
+    let point_index = u32::try_from(index).ok();
     let group = options.and_then(|o| point_index.and_then(|i| o.points.get(&i)));
     let local = point_index.and_then(|i| chart.format.series.get(&series_index).and_then(|s| s.label_points.get(&i)));
     // A series-scoped `c:dLbl` applies to its own series only: a delete entry on one series

@@ -398,7 +398,7 @@ fn a_scatter_point_fill_override_tints_its_marker() {
     c.format.series.insert(
         0,
         ChartSeriesFormat {
-            points: [(0u16, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            points: [(0u32, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
             ..Default::default()
         },
     );
@@ -421,7 +421,7 @@ fn a_plus_point_colour_survives_a_zero_width_explicit_border() {
             marker: Some("plus".into()),
             marker_border_color: Some(red),
             marker_border_width: Some(0.0),
-            points: [(0u16, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            points: [(0u32, ChartPointFormat { fill_color: Some(blue), ..Default::default() })].into_iter().collect(),
             ..Default::default()
         },
     );
@@ -436,7 +436,7 @@ fn a_width_only_point_override_thickens_its_segment() {
     c.format.series.insert(
         0,
         ChartSeriesFormat {
-            points: [(1u16, ChartPointFormat { line_width: Some(5.0), ..Default::default() })].into_iter().collect(),
+            points: [(1u32, ChartPointFormat { line_width: Some(5.0), ..Default::default() })].into_iter().collect(),
             ..Default::default()
         },
     );
@@ -469,7 +469,7 @@ fn an_outside_point_endpoint_keeps_its_styled_visible_segment() {
     c.format.series.insert(
         0,
         ChartSeriesFormat {
-            points: [(1u16, ChartPointFormat { line_color: Some(blue), ..Default::default() })].into_iter().collect(),
+            points: [(1u32, ChartPointFormat { line_color: Some(blue), ..Default::default() })].into_iter().collect(),
             ..Default::default()
         },
     );

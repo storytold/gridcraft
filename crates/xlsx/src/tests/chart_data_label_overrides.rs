@@ -41,7 +41,7 @@ fn read(xml: &str) -> Chart {
     crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).expect("chart XML")).expect("chart").0
 }
 
-fn with_points(index: u16, label: ChartPointLabels) -> ChartDataLabels {
+fn with_points(index: u32, label: ChartPointLabels) -> ChartDataLabels {
     ChartDataLabels { points: std::iter::once((index, label)).collect(), ..Default::default() }
 }
 
@@ -386,4 +386,15 @@ fn an_absent_native_legend_keeps_the_stored_overlay_setting() {
     assert!(!xml.contains("<c:legend>"), "a hidden legend is not written: {xml}");
     let back = read(&xml);
     assert!(back.format.legend_overlay, "the extension keeps the overlay placement for a later show");
+}
+
+#[test]
+fn a_point_label_override_past_u16_limit_roundtrips() {
+    let mut c = chart();
+    c.data_labels = true;
+    c.format.data_label_options = Some(with_points(100_000, ChartPointLabels { show_value: Some(true), ..Default::default() }));
+    let xml = written(&c);
+    assert!(xml.contains("val=\"100000\""), "large point index is written natively: {xml}");
+    let back = read(&xml);
+    assert!(back.format.data_label_options.unwrap().points.contains_key(&100_000));
 }

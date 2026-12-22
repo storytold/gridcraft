@@ -1208,9 +1208,9 @@ struct NativePointLabel {
 
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
 /// own block overlays the chart group's, being the more specific statement for that point.
-fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLabel>, dl: &El, pictures: PictureLookup<'_>) {
+fn read_point_labels(points: &mut std::collections::BTreeMap<u32, NativePointLabel>, dl: &El, pictures: PictureLookup<'_>) {
     for d in dl.children.iter().filter(|e| e.name == "dLbl") {
-        let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
+        let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u32>().ok()) else { continue };
         let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
         let num_fmt = d.child("numFmt");
         let fill_states_effects = d.child("spPr").is_some_and(|sp| sp.child("effectLst").is_some());
@@ -1848,15 +1848,13 @@ fn point_count(ser: &El) -> Option<u32> {
 
 /// The series' `<c:dPt>` overrides by point index: out-of-range indices and repeats are ignored
 /// (the first entry for an index wins) and at most [`MAX_POINT_FORMATS`] are kept.
-fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMap<u32, gridcraft_model::ChartPointFormat> {
     let mut points = std::collections::BTreeMap::new();
     for d in ser.kids("dPt") {
         let Some(index) = d.child("idx").and_then(|idx| idx.attr_u32("val")) else { continue };
         if count.is_some_and(|count| index >= count) {
             continue;
         }
-        // The model keys points by `u16`: an index past that would alias a different point.
-        let Some(index) = u16::try_from(index).ok() else { continue };
         if points.contains_key(&index) || points.len() >= MAX_POINT_FORMATS {
             continue;
         }
@@ -1905,7 +1903,7 @@ fn merge_native_point(
 fn read_series_points(
     ser: &El,
     custom: Option<&gridcraft_model::ChartSeriesFormat>,
-) -> std::collections::BTreeMap<u16, gridcraft_model::ChartPointFormat> {
+) -> std::collections::BTreeMap<u32, gridcraft_model::ChartPointFormat> {
     let mut points = custom.map(|style| style.points.clone()).unwrap_or_default();
     for (index, native) in read_point_formats(ser, point_count(ser)) {
         let merged = merge_native_point(&native, points.get(&index));
@@ -2578,10 +2576,10 @@ pub(crate) enum PictureSlot {
     Legend,
     DataLabelFill,
     DataLabelText,
-    PointLabelFill(u16),
-    PointLabelText(u16),
-    SeriesPointLabelFill(usize, u16),
-    SeriesPointLabelText(usize, u16),
+    PointLabelFill(u32),
+    PointLabelText(u32),
+    SeriesPointLabelFill(usize, u32),
+    SeriesPointLabelText(usize, u32),
     Text(String),
     Series(usize),
 }
@@ -2934,7 +2932,7 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
 }
 
 /// Drops label overrides DrawingML cannot express and normalizes the rest.
-fn sanitize_point_labels(labels: &mut std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>) {
+fn sanitize_point_labels(labels: &mut std::collections::BTreeMap<u32, gridcraft_model::ChartPointLabels>) {
     for label in labels.values_mut() {
         label.position = label.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
         label.number_format = label.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
@@ -3533,7 +3531,7 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
 
 /// `<c:dPt>` with children in schema order: idx, marker, spPr. Only the properties the point
 /// states are emitted.
-fn point_xml(index: u16, point: &gridcraft_model::ChartPointFormat) -> String {
+fn point_xml(index: u32, point: &gridcraft_model::ChartPointFormat) -> String {
     let mut x = format!("<c:dPt><c:idx val=\"{index}\"/>");
     if point.marker.is_some() || point.marker_size.is_some() {
         x.push_str("<c:marker>");
@@ -3979,7 +3977,7 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
 /// One point's `c:dLbl`: its index, then either the delete switch or the explicit content and
 /// look that differ from the chart group. Absent flags are left out so they inherit. `series`
 /// selects the series-local picture slots so they stay distinct from chart-wide point slots.
-fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink: &mut dyn PictureSink, series: Option<usize>) -> String {
+fn point_labels_xml(index: u32, label: &gridcraft_model::ChartPointLabels, sink: &mut dyn PictureSink, series: Option<usize>) -> String {
     let mut s = format!("<c:dLbl><c:idx val=\"{index}\"/>");
     if label.delete == Some(true) {
         s.push_str("<c:delete val=\"1\"/></c:dLbl>");

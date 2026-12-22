@@ -1207,17 +1207,17 @@ pub struct ChartSeriesFormat {
     pub effects: ChartEffects,
     /// Per-point overrides (`c:dPt`), keyed by the point's position in the series data.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub points: std::collections::BTreeMap<u16, ChartPointFormat>,
+    pub points: std::collections::BTreeMap<u32, ChartPointFormat>,
     /// Series-scoped point-label overrides (`c:ser/c:dLbls/c:dLbl`), keyed by the point's
     /// position in the series data. They apply to this series only, overriding the chart-wide
     /// `data_label_options.points` entry for the same point.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub label_points: std::collections::BTreeMap<u16, ChartPointLabels>,
+    pub label_points: std::collections::BTreeMap<u32, ChartPointLabels>,
 }
 
 impl ChartSeriesFormat {
     /// The override for the point at `index`, if any.
-    pub fn point(&self, index: u16) -> Option<&ChartPointFormat> {
+    pub fn point(&self, index: u32) -> Option<&ChartPointFormat> {
         self.points.get(&index)
     }
 
@@ -1279,7 +1279,7 @@ pub struct ChartDataLabels {
     pub text: ChartTextFormat,
     /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub points: std::collections::BTreeMap<u16, ChartPointLabels>,
+    pub points: std::collections::BTreeMap<u32, ChartPointLabels>,
 }
 
 impl Default for ChartDataLabels {
@@ -1355,12 +1355,12 @@ impl ChartFormat {
     }
 
     /// The override for a point of `series`, created (with the series' format) when missing.
-    pub fn point_mut(&mut self, series: usize, index: u16) -> &mut ChartPointFormat {
+    pub fn point_mut(&mut self, series: usize, index: u32) -> &mut ChartPointFormat {
         self.series.entry(series).or_default().points.entry(index).or_default()
     }
 
     /// Drops a point override, then the series' format if nothing else is set.
-    pub fn clear_point(&mut self, series: usize, index: u16) {
+    pub fn clear_point(&mut self, series: usize, index: u32) {
         if let Some(format) = self.series.get_mut(&series) {
             format.points.remove(&index);
             if *format == ChartSeriesFormat::default() {

@@ -791,8 +791,8 @@ fn bar_point_formats_override_fill_and_border() {
         0,
         gridcraft_model::ChartSeriesFormat {
             points: std::collections::BTreeMap::from([
-                (1u16, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() }),
-                (2u16, gridcraft_model::ChartPointFormat { line_color: Some(blue), line_width: Some(2.0), ..Default::default() }),
+                (1u32, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() }),
+                (2u32, gridcraft_model::ChartPointFormat { line_color: Some(blue), line_width: Some(2.0), ..Default::default() }),
             ]),
             ..Default::default()
         },
@@ -822,7 +822,7 @@ fn line_point_format_overrides_its_marker() {
         0,
         gridcraft_model::ChartSeriesFormat {
             points: std::collections::BTreeMap::from([(
-                0u16,
+                0u32,
                 gridcraft_model::ChartPointFormat { marker: Some("square".into()), marker_size: Some(9.0), ..Default::default() },
             )]),
             ..Default::default()
@@ -854,7 +854,7 @@ fn radar_point_format_draws_its_marker() {
         0,
         gridcraft_model::ChartSeriesFormat {
             points: std::collections::BTreeMap::from([(
-                1u16,
+                1u32,
                 gridcraft_model::ChartPointFormat { marker: Some("diamond".into()), marker_size: Some(8.0), ..Default::default() },
             )]),
             ..Default::default()
@@ -3810,7 +3810,7 @@ fn pie_pattern_motifs_are_clipped_to_the_slice() {
     assert_eq!(wedges.len(), 2, "two slices");
     let colors = [[10, 20, 30, 255], [200, 30, 40, 255]];
     for (j, color) in colors.iter().enumerate() {
-        c.format.point_mut(0, j as u16).pattern =
+        c.format.point_mut(0, j as u32).pattern =
             Some(gridcraft_model::ChartPattern { preset: "diagCross".into(), foreground: *color, background: [255, 255, 255, 255] });
     }
     let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
@@ -4073,7 +4073,7 @@ fn data_labels(prims: &[Prim]) -> Vec<&str> {
         .collect()
 }
 
-fn points(map: impl IntoIterator<Item = (u16, ChartPointLabels)>) -> ChartDataLabels {
+fn points(map: impl IntoIterator<Item = (u32, ChartPointLabels)>) -> ChartDataLabels {
     ChartDataLabels { number_format: Some("0".into()), points: map.into_iter().collect(), ..Default::default() }
 }
 
@@ -4330,7 +4330,7 @@ fn line_point_colour_override_keeps_the_inherited_marker() {
     c.format.series.insert(
         0,
         gridcraft_model::ChartSeriesFormat {
-            points: std::collections::BTreeMap::from([(0u16, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() })]),
+            points: std::collections::BTreeMap::from([(0u32, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() })]),
             ..Default::default()
         },
     );

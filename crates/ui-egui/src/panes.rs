@@ -174,7 +174,7 @@ fn chart_series_controls(
 fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::ChartFormat, series: usize, point: usize, lines: bool) -> bool {
     let mut changed = false;
     let clear = {
-        let spec = format.point_mut(series, (point - 1) as u16);
+        let spec = format.point_mut(series, (point - 1) as u32);
         if lines {
             chart_section(ui, "Chart Fill|Fill", |ui| {
                 changed |= chart_fill(ui, &mut spec.fill_color);
@@ -201,7 +201,7 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
         ui.button(crate::widgets::tr(ui, "Clear point formatting")).clicked()
     };
     if clear {
-        format.clear_point(series, (point - 1) as u16);
+        format.clear_point(series, (point - 1) as u32);
         changed = true;
     }
     changed
@@ -255,7 +255,7 @@ fn chart_data_label_point_controls(
     series: &mut std::collections::BTreeMap<usize, gridcraft_engine::model::ChartSeriesFormat>,
     point: usize,
 ) -> bool {
-    let index = (point - 1) as u16;
+    let index = (point - 1) as u32;
     let inherited = (
         options.show_value,
         options.show_series_name,
@@ -1004,7 +1004,7 @@ fn chart_element_text(
     if element == crate::chartview::ChartElement::DataLabels {
         let options = format.data_label_options.get_or_insert_default();
         if point > 0 {
-            return Some(&mut options.points.entry((point - 1) as u16).or_default().text);
+            return Some(&mut options.points.entry((point - 1) as u32).or_default().text);
         }
         return Some(&mut options.text);
     }
@@ -1023,7 +1023,7 @@ fn chart_element_box_effects(
         crate::chartview::ChartElement::Legend => Some(&mut format.legend.effects),
         crate::chartview::ChartElement::DataLabels => {
             let options = format.data_label_options.get_or_insert_default();
-            if point > 0 { Some(&mut options.points.entry((point - 1) as u16).or_default().fill.effects) } else { Some(&mut options.fill.effects) }
+            if point > 0 { Some(&mut options.points.entry((point - 1) as u32).or_default().fill.effects) } else { Some(&mut options.fill.effects) }
         }
         _ => None,
     }
@@ -1299,7 +1299,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     ChartElement::DataLabels => {
                         let options = format.data_label_options.get_or_insert_default();
                         if label_point > 0 {
-                            options.points.entry((label_point - 1) as u16).or_default().fill.effects_explicit = true;
+                            options.points.entry((label_point - 1) as u32).or_default().fill.effects_explicit = true;
                         } else {
                             options.fill.effects_explicit = true;
                         }
@@ -1472,7 +1472,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::DataLabels if page == 0 => {
                     let options = format.data_label_options.get_or_insert_default();
                     if label_point > 0 {
-                        let point = options.points.entry((label_point - 1) as u16).or_default();
+                        let point = options.points.entry((label_point - 1) as u32).or_default();
                         changed |= chart_surface(app, ui, &mut point.fill);
                     } else {
                         changed |= chart_surface(app, ui, &mut options.fill);
@@ -3021,7 +3021,7 @@ mod chart_numeric_tests {
         assert_eq!(point_selector_count(100_000), MAX_POINT_SELECTOR);
         let mut seen = std::collections::BTreeSet::new();
         for point in 1..=point_selector_count(100_000) {
-            assert!(seen.insert((point - 1) as u16), "point {point} must address its own override");
+            assert!(seen.insert((point - 1) as u32), "point {point} must address its own override");
         }
         assert_eq!(seen.len(), MAX_POINT_SELECTOR);
     }

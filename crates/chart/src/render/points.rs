@@ -9,7 +9,7 @@ use gridcraft_model::{ChartKind, ChartPointFormat, ChartSeriesFormat};
 
 /// The override for point `j` of series `si`.
 pub(super) fn point(chart: &Chart, si: usize, j: usize) -> Option<&ChartPointFormat> {
-    u16::try_from(j).ok().and_then(|j| chart.format.series.get(&si).and_then(|s| s.points.get(&j)))
+    u32::try_from(j).ok().and_then(|j| chart.format.series.get(&si).and_then(|s| s.points.get(&j)))
 }
 
 /// Whether any point of series `si` carries an override.
