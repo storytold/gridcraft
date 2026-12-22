@@ -909,7 +909,7 @@ fn axis_field<'a>(pt: &'a PivotTable, c: &Cache, i: usize) -> Option<&'a PivotFi
     pt.rows.iter().chain(pt.columns.iter()).nth(p)
 }
 
-/// Inspects the first section of an Excel number format code (ignoring quoted text, escaped
+/// Inspects the first section of a number format code (ignoring quoted text, escaped
 /// characters, and non-elapsed bracket tokens).
 #[derive(Clone, Copy, Debug, Default)]
 struct DateFmtFlags {
