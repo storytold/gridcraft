@@ -118,6 +118,9 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The number of the last journal entry when the group began: a rollback takes back the
+    /// entries journaled since on its document, so Record Actions doesn't save discarded edits.
+    journaled: u64,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -619,6 +622,11 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// The number and the workbook (its uid, when one was active) of each journal entry, so a
+    /// rolled-back undo group can take back its own entries. Numbers start at 1 and are never
+    /// reused; entries added from outside get 0 and stay.
+    journal_places: Vec<(u64, Option<u64>)>,
+    journal_seq: u64,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -883,7 +891,7 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json) {
+    fn push_journal(&mut self, id: &str, params: Json, doc: Option<u64>) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -894,6 +902,11 @@ impl Session {
             self.journal_sizes = self.journal.iter().map(size).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
+        if self.journal_places.len() != self.journal.len() {
+            self.journal_places = vec![(0, None); self.journal.len()];
+        }
+        self.journal_seq = self.journal_seq.saturating_add(1);
+        self.journal_places.push((self.journal_seq, doc));
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry);
@@ -912,6 +925,7 @@ impl Session {
         if n > 0 {
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
+            self.journal_places.drain(..n);
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
@@ -924,7 +938,31 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         self.journal.truncate(keep);
+        self.journal_places.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
+    }
+
+    /// Drops the journal entries made on `doc` after entry number `after`, keeping a recording in
+    /// progress (Record Actions) pointed at the same place.
+    fn cut_back_journal(&mut self, after: u64, doc: u64) {
+        let len = self.journal.len();
+        if self.journal_places.len() != len {
+            return;
+        }
+        let gone: Vec<bool> = self.journal_places.iter().map(|&(n, d)| n > after && d == Some(doc)).collect();
+        if !gone.contains(&true) {
+            return;
+        }
+        self.recording = self.recording.map(|r| r - gone.iter().take(r).filter(|&&g| g).count());
+        let mut keep = gone.iter().map(|g| !g);
+        self.journal.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = gone.iter().map(|g| !g);
+        self.journal_places.retain(|_| keep.next().unwrap_or(true));
+        if self.journal_sizes.len() == len {
+            let mut keep = gone.iter().map(|g| !g);
+            self.journal_sizes.retain(|_| keep.next().unwrap_or(true));
+            self.journal_bytes = self.journal_sizes.iter().sum();
+        }
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -994,7 +1032,7 @@ impl Session {
             }
         }
         if journals && self.journal_paused == 0 {
-            self.push_journal(id, cmd::journal_params(params));
+            self.push_journal(id, cmd::journal_params(params), before.map(|(uid, ..)| *uid));
         }
     }
 
@@ -1260,6 +1298,7 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            journaled: self.journal_seq,
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1380,6 +1419,7 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
+        self.cut_back_journal(g.journaled, g.doc);
         Ok(())
     }
 
@@ -1418,6 +1458,12 @@ impl Session {
     /// Whether the token's undo group is still open (nothing has ended or rolled it back).
     pub fn group_is_open(&self, token: &GroupToken) -> bool {
         self.groups.iter().any(|g| g.id == token.id)
+    }
+
+    /// Whether an undo group opened after the token's is open on the same document (ending the
+    /// token's group would end it too).
+    pub fn group_has_inner(&self, token: &GroupToken) -> bool {
+        self.groups.iter().any(|g| g.doc == token.doc && g.id > token.id)
     }
 
     /// Whether an undo group is open on the document with this uid.

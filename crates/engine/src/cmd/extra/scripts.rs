@@ -70,7 +70,8 @@ fn journal_script_steps(s: &mut Session, p: &Json, commands: Vec<Json>, parent_n
         // is refused, as running the script by name would be.
         params.remove("trusted");
     }
-    s.push_journal("automate.runScript", replay);
+    let doc = s.active().map(|d| d.uid);
+    s.push_journal("automate.runScript", replay, doc);
 }
 
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the

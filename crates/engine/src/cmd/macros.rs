@@ -333,6 +333,10 @@ fn save_recording(s: &mut Session, p: &Json, rec: &crate::record::Recorder, star
     if s.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid)) {
         return Err(EngineError::Disabled("macro.record".into(), crate::macros::debug::BUSY.into()));
     }
+    // So could an undo group opened there (`history.beginGroup`): the recording stays until it ends.
+    if s.in_group(d.uid) {
+        return Err(EngineError::Disabled("macro.record".into(), super::file::GROUP_OPEN.into()));
+    }
     // A recording started without `macro.record` (`Session::start_recording`) takes its example
     // input from the workbook as it is now.
     let start = start.unwrap_or_else(|| RecordingStart::new(d, true));

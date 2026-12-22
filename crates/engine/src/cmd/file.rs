@@ -166,6 +166,11 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    // A rollback restores the workbook only in memory: a file saved while an automation caller's
+    // undo group is open could keep changes the group then discards.
+    if s.active().is_some_and(|d| super::history::open_on(s, d.uid)) {
+        return Err(EngineError::Disabled("file.save".into(), GROUP_OPEN.into()));
+    }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
@@ -209,6 +214,10 @@ fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
 
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
 /// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
+/// Why saving waits while an undo group is open on the workbook.
+pub(crate) const GROUP_OPEN: &str =
+    "an undo group is open on this workbook (history.beginGroup): end it, or stop it with automate.stopAction, before saving";
+
 const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.";
 
 /// Every Distinct Count value field of the workbook, as (sheet, pivot, value) positions.
