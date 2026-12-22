@@ -87,7 +87,9 @@ fn a_typed_whole_number_gets_its_decimal_point_and_commands_keep_what_they_are_g
     s.execute("home.numberFormat", json!({"range": "C1", "format": "Percentage"})).unwrap();
     s.execute("home.numberFormat", json!({"range": "D1", "format": "0.00"})).unwrap();
     s.execute("home.numberFormat", json!({"range": "E1", "format": "0%;-0%;0%;@"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "F1", "format": "[Red]@"})).unwrap();
     assert_eq!(typed(&s, "B1", "2834"), None);
+    assert_eq!(typed(&s, "F1", "2834"), None, "a Text format with a colour");
     assert_eq!(typed(&s, "C1", "2834"), None);
     assert_eq!(typed(&s, "E1", "2834"), None, "a percentage whose code doesn't end in %");
     assert_eq!(typed(&s, "D1", "2834").as_deref(), Some("28.34"), "other number formats take it");
