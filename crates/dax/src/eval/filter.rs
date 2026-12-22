@@ -1655,8 +1655,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
     let tuple_probes = group_tuple_probes(&base, &split.groups);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &|group| {
-        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)) && group_respects_tuple_probes(&tuple_probes, group)
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &|group, filled| {
+        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group, filled))
+            && group_respects_tuple_probes(&tuple_probes, group, filled)
     })?;
 
     let mut columns = group_columns;
@@ -1867,13 +1868,15 @@ fn eval_table_without_rows(
 /// The distinct group tuples of an apply call: when `auto_exist` is set, each source table
 /// contributes its own tuple domain (same-table auto-exist); otherwise each group column is its
 /// own domain. The domains are cross-joined, so group columns may come from different tables.
+/// `keep` prunes the candidates after every domain; it gets the positions filled so far and must
+/// judge only those, since the others are still placeholders.
 fn group_domain(
     ev: &Evaluator<'_>,
     groups: &[(usize, usize)],
     filters: &FilterContext,
     name: &str,
     auto_exist: bool,
-    keep: &dyn Fn(&[Scalar]) -> bool,
+    keep: &dyn Fn(&[Scalar], &[bool]) -> bool,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let (sources, positions) = if auto_exist {
         group_sources(groups)
@@ -1893,7 +1896,13 @@ fn group_domain(
     // Check every product before reserving it: two large domains would otherwise be allocated
     // (and the process exhausted) before the limit is noticed.
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
+    // The positions of the group tuple that hold a domain value so far; the rest still hold the
+    // `Blank` placeholder, which no filter row may be compared against.
+    let mut filled = vec![false; groups.len()];
     for (domain, positions) in domains.iter().zip(&positions) {
+        for position in positions {
+            filled[*position] = true;
+        }
         // Correlated filter rows prune candidates, so the raw Cartesian product can be larger than
         // the result that survives; enforce both ceilings on the candidates kept.
         let mut next = Vec::new();
@@ -1904,7 +1913,7 @@ fn group_domain(
                 for (position, value) in positions.iter().zip(values) {
                     combined[*position] = value.clone();
                 }
-                if !keep(&combined) {
+                if !keep(&combined, &filled) {
                     continue;
                 }
                 if next.len() >= MAX_APPLY_ROWS {
@@ -1960,8 +1969,13 @@ fn group_tuple_probes(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec
     probes
 }
 
-fn group_respects_tuple_probes(probes: &[GroupTupleProbe], group: &[Scalar]) -> bool {
+fn group_respects_tuple_probes(probes: &[GroupTupleProbe], group: &[Scalar], filled: &[bool]) -> bool {
     probes.iter().all(|probe| {
+        // A tuple filter relates all of its group columns: it can only refuse a candidate once
+        // every one of them holds a domain value.
+        if !probe.pairs.iter().all(|(_, position)| filled[*position]) {
+            return true;
+        }
         let key: Vec<ScalarKey> = probe.pairs.iter().map(|(_, position)| folded_key(&ScalarKey::from(&group[*position]))).collect();
         probe.keys.contains(&key)
     })
@@ -2042,8 +2056,8 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &|group| {
-        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group))
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &|group, filled| {
+        correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group, filled))
     })?;
     let mut rows = Vec::new();
     for group in &groups {
@@ -2220,14 +2234,23 @@ impl FilterCorrelation {
     /// Whether `row` agrees with the group on every column of the correlation that is also a
     /// group-by column.
     fn row_matches(&self, groups: &[(usize, usize)], group: &[Scalar], row: &[Scalar]) -> bool {
+        self.row_matches_filled(groups, group, &vec![true; group.len()], row)
+    }
+
+    /// `row_matches` over the group positions marked in `filled` only: a position still holding
+    /// the placeholder of a candidate under construction agrees with every row.
+    fn row_matches_filled(&self, groups: &[(usize, usize)], group: &[Scalar], filled: &[bool], row: &[Scalar]) -> bool {
         self.columns.iter().zip(row).all(|((table, column), value)| {
             let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) else { return true };
+            if !filled.get(position).copied().unwrap_or(false) {
+                return true;
+            }
             group.get(position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
         })
     }
 
-    fn matches_group(&self, groups: &[(usize, usize)], group: &[Scalar]) -> bool {
-        self.rows.iter().any(|row| self.row_matches(groups, group, row))
+    fn matches_group(&self, groups: &[(usize, usize)], group: &[Scalar], filled: &[bool]) -> bool {
+        self.rows.iter().any(|row| self.row_matches_filled(groups, group, filled, row))
     }
 
     /// Restricts the filters on columns the group does not pin to the values the matching tuples
