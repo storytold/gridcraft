@@ -223,6 +223,7 @@ fn lookup_platform_letters(ctx: LookupContext) -> Option<Shortcut> {
         E if cmd && mac && !s => run("home.alignCenter"),
         E if ctrl && mac && !s => run("edit.flashFill"),
         F if cmd && s && !mac => Shortcut::Dialog("formatCells", json!({"tab": "Font"})),
+        F if cmd && mac && !s => Shortcut::Dialog("find", json!({})),
         G if cmd && s && !mac => Shortcut::Dialog("statistics", json!({})),
         H if cmd && s && mac => Shortcut::Dialog("find", json!({"replace": true})),
         R if cmd && s && mac => Shortcut::Dialog("sort", json!({})),
@@ -427,4 +428,36 @@ fn extend(app: &mut SheetApp, anchor: CellRef, active: CellRef, to: CellRef) {
     }
     app.grid.ensure_visible = true;
     app.grid.reveal_moving_end = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    /// Cmd+F on macOS opens the Find dialog (#4421).
+    #[test]
+    fn cmd_f_opens_find_on_mac() {
+        let result = lookup(Key::F, Some(Key::F), Modifiers::COMMAND, true);
+        assert!(matches!(result, Some(Shortcut::Dialog("find", _))), "Cmd+F on Mac must open Find: {result:?}");
+    }
+
+    /// Cmd+Shift+H on macOS opens Find with Replace tab.
+    #[test]
+    fn cmd_shift_h_opens_find_replace_on_mac() {
+        let result = lookup(Key::H, Some(Key::H), Modifiers::COMMAND | Modifiers::SHIFT, true);
+        match result {
+            Some(Shortcut::Dialog("find", params)) => {
+                assert_eq!(params.get("replace").and_then(|v| v.as_bool()), Some(true));
+            }
+            other => panic!("Cmd+Shift+H on Mac must open Find/Replace: {other:?}"),
+        }
+    }
+
+    /// Cmd+F on macOS does NOT open Format Cells (that's a Windows-only shortcut).
+    #[test]
+    fn cmd_f_does_not_open_format_cells_on_mac() {
+        let result = lookup(Key::F, Some(Key::F), Modifiers::COMMAND | Modifiers::SHIFT, true);
+        assert!(!matches!(result, Some(Shortcut::Dialog("formatCells", _))), "Cmd+Shift+F on Mac must not open Format Cells: {result:?}");
+    }
 }
