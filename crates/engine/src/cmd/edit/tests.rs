@@ -1453,3 +1453,39 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+/// An empty cell of a formatted column or row shows that format, and what is pasted or filled into
+/// it without formats takes it, as a typed value does. Whether the cell is locked is part of it (#5785).
+#[test]
+fn values_pasted_into_a_formatted_column_or_row_take_its_format() -> Result<()> {
+    for (line, source, both) in [("D:D", "C8", "C8:D8"), ("8:8", "D9", "D8:D9")] {
+        for (command, params, number_format) in [
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "values"}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "formulas"}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "valuesAndNumberFormats"}), "0%"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "formulasAndNumberFormats"}), "0%"),
+            ("edit.pasteSpecial", json!({"at": "D8", "link": true}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "values", "operation": "add"}), "0.00"),
+            ("edit.autoFill", json!({"source": source, "target": both, "mode": "values"}), "0.00"),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("home.numberFormat", json!({"range": line, "format": "0.00"}))?;
+            s.execute("home.bold", json!({"range": line}))?;
+            s.execute("home.lockCell", json!({"range": line}))?;
+            s.execute("cell.set", json!({"cell": source, "input": "7"}))?;
+            s.execute("home.numberFormat", json!({"range": source, "format": "0%"}))?;
+            s.execute("edit.copy", json!({"range": source}))?;
+            s.execute(command, params.clone())?;
+            let wb = &s.doc()?.wb;
+            let (sh, at) = (wb.sheet(0).ok_or(EngineError::NoDocument)?, CellRef::new(7, 3));
+            let style = wb.styles.get(sh.style_id(at));
+            assert_eq!(
+                (sh.value(at), style.num_fmt.as_str(), style.font.bold, style.protection.locked),
+                (Value::Number(7.0), number_format, true, false),
+                "{line}: {command} {params}"
+            );
+        }
+    }
+    Ok(())
+}

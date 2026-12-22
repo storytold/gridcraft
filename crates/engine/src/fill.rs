@@ -296,7 +296,7 @@ pub fn fill_except(
                 | FillMode::Dates(_)
                 | FillMode::LinearTrend
                 | FillMode::GrowthTrend => {
-                    let style = if mode == FillMode::ValuesOnly { sh.cell(*t).map(|c| c.style).unwrap_or_default() } else { cell.style };
+                    let style = if mode == FillMode::ValuesOnly { sh.style_id(*t) } else { cell.style };
                     if let Some(f) = &cell.formula {
                         if let Some(e) = f.expr() {
                             let shifted = gridcraft_formula::adjust::shift_relative(e, t.row as i64 - sc.row as i64, t.col as i64 - sc.col as i64);
