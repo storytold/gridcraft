@@ -50,11 +50,11 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes, empty_placeholder) = if let Some(b) = str_param(p, "base64") {
+    let (name, bytes, source) = if let Some(b) = str_param(p, "base64") {
         (
             str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
             crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
-            false,
+            None,
         )
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
@@ -62,20 +62,20 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        let bytes = crate::io::read_file(path)?;
-        // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
-        let empty_placeholder = bytes.is_empty()
-            && std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
-        (path.to_string(), bytes, empty_placeholder)
+        (path.to_string(), crate::io::read_file(path)?, Some(path))
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
+    // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
+    let empty_placeholder = source.is_some()
+        && bytes.is_empty()
+        && std::path::Path::new(&name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
     let (mut wb, warnings) = if empty_placeholder {
         (gridcraft_model::Workbook::new(), Vec::new())
     } else {
-        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+        crate::io::open_bytes_from_source(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false), source)?
     };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
