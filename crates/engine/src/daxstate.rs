@@ -423,6 +423,16 @@ impl Writes {
         let mut retired = Vec::new();
         for change in writes {
             self.permanent.insert(change.write);
+            if let Key::Measure(name) = &change.key {
+                let lower = name.to_ascii_lowercase();
+                for key in [Key::MeasureFormula(lower.clone()), Key::MeasureFormat(lower)] {
+                    if let Some(&id) = self.current.get(&key)
+                        && let Some(formula) = self.history.get(&id).cloned()
+                    {
+                        retired.push(formula);
+                    }
+                }
+            }
             if let Some(stamps) = self.layout_children.remove(&change.write) {
                 for (_, id) in stamps {
                     if let Some(stamp) = self.history.get(&id).cloned() {
