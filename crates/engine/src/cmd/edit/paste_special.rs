@@ -486,13 +486,26 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // The outline groups stay the destination's.
         if lines_too {
             let from = live_source.as_ref().unwrap_or(src_sheet);
-            // A row hidden by a filter would stay hidden where that filter doesn't reach.
+            // A row hidden by a filter would stay hidden where that filter doesn't reach. One that a
+            // filter hides where it lands stays so until that filter is applied again.
             let filtered = super::filtered_rows(from, src);
+            let filtered_there = cx.wb.sheet(dest_sheet).map(|sh| super::filtered_rows(sh, pasted)).unwrap_or_default();
             for rows in whole_lines(src) {
                 let (copied, records) = (span(src, rows), if rows { &from.rows } else { &from.cols });
-                // What a column without a width of its own has, where the two sheets differ in it.
-                let own_standard = cx.wb.sheet(dest_sheet).map(|sh| sh.default_col_width);
-                let standard = Some(from.default_col_width).filter(|w| !rows && Some(*w) != own_standard);
+                // What a line without a size of its own has, where the two sheets differ in it. The
+                // sheet takes that over when all its lines are pasted.
+                let size = |sh: &gridcraft_model::Sheet| if rows { sh.default_row_height } else { sh.default_col_width };
+                let sizes_differ = what != What::Formats && cx.wb.sheet(dest_sheet).is_some_and(|sh| size(sh) != size(from));
+                let mut standard = sizes_differ.then(|| size(from));
+                let all = if rows { pasted.is_full_cols() } else { pasted.is_full_rows() };
+                if all && standard.take().is_some() {
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    if rows {
+                        sh.default_row_height = from.default_row_height;
+                    } else {
+                        (sh.default_col_width, sh.xlsx_default_col_width) = (from.default_col_width, from.xlsx_default_col_width);
+                    }
+                }
                 for (line, source_line) in span(pasted, rows).zip(copied.cycle()) {
                     let own = cx.wb.sheet(dest_sheet).and_then(|sh| if rows { &sh.rows } else { &sh.cols }.get(&line)).copied();
                     let info = records.get(&source_line).copied();
@@ -508,8 +521,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     info = if what == What::Formats {
                         LineInfo { style: info.style, ..own }
                     } else {
-                        let hidden = info.hidden && !(rows && filtered.contains(&source_line));
-                        LineInfo { size: info.size.or(standard), hidden, outline: own.outline, collapsed: own.collapsed, ..info }
+                        let hidden = (info.hidden && !(rows && filtered.contains(&source_line))) || (rows && filtered_there.contains(&line));
+                        // A row's height would go back to the sheet's own with the next edit.
+                        let custom = info.custom || (rows && info.size.is_none() && standard.is_some());
+                        LineInfo { size: info.size.or(standard), custom, hidden, outline: own.outline, collapsed: own.collapsed, ..info }
                     };
                     let sh = cx.sheet_mut(dest_sheet)?;
                     let lines = if rows { &mut sh.rows } else { &mut sh.cols };

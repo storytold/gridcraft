@@ -1466,26 +1466,36 @@ fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
     Ok(())
 }
 
-/// Two workbooks number their formats differently and can have different standard widths. Selecting
-/// all cells copies the columns and the rows whole (#5786).
+/// Two workbooks number their formats differently and can have different standard sizes, which a
+/// sheet takes over with all cells, and a few lines keep as their own (#5786).
 #[test]
-fn all_cells_pasted_into_another_workbook_look_the_same() -> Result<()> {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("home.defaultWidth", json!({"width": 100}))?;
-    s.execute("home.bold", json!({"range": "B:B"}))?;
-    s.execute("home.hideColumns", json!({"cols": "C:C"}))?;
-    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40}))?;
-    s.execute("edit.copy", json!({"range": "A:XFD"}))?;
-    s.new_workbook();
-    s.execute("home.italic", json!({"range": "H1"}))?;
-    s.execute("edit.paste", json!({"at": "A1"}))?;
-    let wb = &s.doc()?.wb;
-    let sh = wb.active().ok_or(EngineError::NoDocument)?;
-    assert_eq!([0, 1, 2].map(|c| sh.col_width(c)), [100.0, 100.0, 0.0]);
-    assert_eq!(sh.row_height(2), 40.0);
-    let font = &wb.styles.get(sh.style_id(CellRef::new(8, 1))).font;
-    assert!(font.bold && !font.italic);
+fn whole_lines_pasted_into_another_workbook_look_the_same() -> Result<()> {
+    for (copied, lines_with_a_size) in [("A:XFD", 1), ("A:C", 0), ("1:3", 3)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.defaultWidth", json!({"width": 100}))?;
+        std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?.default_row_height = 30.0;
+        s.execute("home.bold", json!({"range": "B:B"}))?;
+        s.execute("home.hideColumns", json!({"cols": "C:C"}))?;
+        s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40}))?;
+        s.execute("edit.copy", json!({"range": copied}))?;
+        s.new_workbook();
+        s.execute("home.italic", json!({"range": "H1"}))?;
+        s.execute("edit.paste", json!({"at": "A1"}))?;
+        // An edit fits the row to what it holds.
+        s.execute("cell.set", json!({"cell": "A1", "input": "7"}))?;
+        let wb = &s.doc()?.wb;
+        let sh = wb.active().ok_or(EngineError::NoDocument)?;
+        if copied != "1:3" {
+            assert_eq!([0, 1, 2].map(|c| sh.col_width(c)), [100.0, 100.0, 0.0], "{copied}");
+            let font = &wb.styles.get(sh.style_id(CellRef::new(8, 1))).font;
+            assert!(font.bold && !font.italic, "{copied}");
+        }
+        if copied != "A:C" {
+            assert_eq!([0, 1, 2].map(|r| sh.row_height(r)), [30.0, 30.0, 40.0], "{copied}");
+        }
+        assert_eq!(sh.rows.values().filter(|info| info.size.is_some()).count(), lines_with_a_size, "{copied}");
+    }
     Ok(())
 }
 
@@ -1504,6 +1514,23 @@ fn rows_a_filter_hides_show_where_they_are_moved() -> Result<()> {
     let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
     let hidden: Vec<u32> = sh.rows.iter().filter(|(row, info)| info.hidden && **row >= 11).map(|(row, _)| *row).collect();
     assert_eq!((sh.value(CellRef::new(12, 0)), hidden), (Value::text("Bob"), vec![15]));
+    Ok(())
+}
+
+/// A row that a filter hides stays hidden when another is pasted onto it, until that filter is
+/// applied again. It takes the height and the format (#5786).
+#[test]
+fn rows_pasted_onto_ones_a_filter_hides_stay_hidden() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["Ann"], ["Bob"], ["Cy"]]}))?;
+    s.execute("data.filter", json!({"range": "A1:A4"}))?;
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Ann", "Cy"]}))?;
+    s.execute("home.rowHeight", json!({"rows": "8:9", "height": 40}))?;
+    s.execute("edit.copy", json!({"range": "8:9"}))?;
+    s.execute("edit.paste", json!({"at": "A3"}))?;
+    let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!([2, 3].map(|row| sh.rows.get(&row).map(|info| (info.size, info.hidden))), [Some((Some(40.0), true)), Some((Some(40.0), false))]);
     Ok(())
 }
 
