@@ -42,7 +42,10 @@ pub(crate) fn delta_pages(reader: &impl FileReader, columns: &[(usize, usize)]) 
     let mut expanded = 0u64;
     for &(group, column) in columns {
         let group = reader.get_row_group(group)?;
-        let nullable = group.metadata().column(column).column_descr().max_def_level() > 0;
+        let chunk = group.metadata().column(column);
+        let nullable = chunk.column_descr().max_def_level() > 0;
+        // Many tiny pages could each claim a sheet's worth of values.
+        let mut left = usize::try_from(chunk.num_values()).map_err(|_| invalid("Invalid flat Parquet column value count"))?;
         let mut pages = group.get_column_page_reader(column)?;
         while let Some(page) = pages.get_next_page()? {
             let count = page.num_values() as usize;
@@ -50,6 +53,7 @@ pub(crate) fn delta_pages(reader: &impl FileReader, columns: &[(usize, usize)]) 
             if !matches!(encoding, Encoding::DELTA_LENGTH_BYTE_ARRAY | Encoding::DELTA_BYTE_ARRAY) {
                 continue;
             }
+            left = left.checked_sub(count).ok_or_else(|| invalid("Parquet pages hold more values than their column declares"))?;
             let data: &[u8] = page.buffer();
             let levels = match &page {
                 Page::DataPageV2 { def_levels_byte_len, rep_levels_byte_len, .. } => {
