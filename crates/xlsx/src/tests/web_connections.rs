@@ -920,6 +920,24 @@ fn a_deeply_nested_connections_part_opens_quickly_and_is_kept() {
 }
 
 #[test]
+fn a_namespace_declared_inside_a_connections_part_ends_with_its_element() {
+    // Each redeclares the default namespace or our prefix, closed by an end tag or by itself.
+    let feed = feed();
+    for other in [
+        r#"<o:x xmlns:o="urn:other" xmlns="urn:other"><connection id="8"/></o:x>"#,
+        r#"<o:x xmlns:o="urn:other" xmlns="urn:other"/>"#,
+        r#"<o:x xmlns:o="urn:other" xmlns:gc="urn:other"><o:y xmlns:gc="urn:inner"/></o:x>"#,
+    ] {
+        let (wb, _) = read_xlsx(&file_with(&format!("{other}{feed}"))).unwrap();
+        assert_eq!(wb.web_connections.len(), 1, "{other}");
+        // While it is in force, the same connection is not one of ours.
+        let inside = format!(r#"<o:x xmlns:o="urn:other" xmlns="urn:other">{feed}</o:x>"#);
+        let (wb, _) = read_xlsx(&file_with(&format!("{inside}{other}"))).unwrap();
+        assert!(wb.web_connections.is_empty(), "{other}");
+    }
+}
+
+#[test]
 fn removing_a_web_connection_a_kept_pivot_cache_uses_fails_the_save() {
     let mut one = workbook();
     one.web_connections.truncate(1);

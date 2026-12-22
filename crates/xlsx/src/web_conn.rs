@@ -728,6 +728,36 @@ fn declarations(e: &BytesStart<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The namespace declarations in force, by prefix with the innermost last, so that a lookup does
+/// not search them all: a file may declare any number, and each element looks one up.
+#[derive(Default)]
+struct Namespaces(HashMap<String, Vec<String>>);
+
+impl Namespaces {
+    /// Puts the declarations on `e` in force; returns their prefixes for [`Self::close`].
+    fn open(&mut self, e: &BytesStart<'_>) -> Vec<String> {
+        let mut prefixes = vec![];
+        for (prefix, uri) in declarations(e) {
+            self.0.entry(prefix.clone()).or_default().push(uri);
+            prefixes.push(prefix);
+        }
+        prefixes
+    }
+
+    /// Ends the declarations of an element that declared `prefixes`.
+    fn close(&mut self, prefixes: &[String]) {
+        for prefix in prefixes {
+            if let Some(uris) = self.0.get_mut(prefix) {
+                uris.pop();
+            }
+        }
+    }
+
+    fn get(&self, prefix: &str) -> Option<&str> {
+        self.0.get(prefix)?.last().map(String::as_str)
+    }
+}
+
 /// Ends the `<connection>` at `stop` and reads it when it holds a GridCraft extension.
 fn close(part: &mut Part, text: &str, open: Open, stop: usize) {
     let owned = open.ours && !open.deleted;
@@ -781,8 +811,9 @@ fn cap(part: &mut Part) {
 fn scan(text: &str) -> Option<Part> {
     let mut reader = Reader::from_str(text);
     let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0, other: false, nested: vec![] };
-    // Each open element's namespace declarations and level.
-    let mut stack: Vec<(Vec<(String, String)>, Level)> = vec![];
+    let mut namespaces = Namespaces::default();
+    // The prefixes each open element declares, and its level.
+    let mut stack: Vec<(Vec<String>, Level)> = vec![];
     let mut open: Option<Open> = None;
     loop {
         let start = usize::try_from(reader.buffer_position()).ok()?;
@@ -791,7 +822,9 @@ fn scan(text: &str) -> Option<Part> {
             Event::Empty(e) => (e, true),
             Event::End(_) => {
                 let stop = usize::try_from(reader.buffer_position()).ok()?;
-                match stack.pop()?.1 {
+                let (declared, level) = stack.pop()?;
+                namespaces.close(&declared);
+                match level {
                     Level::Root => {
                         part.end = Some((start, stop));
                         settle(&mut part);
@@ -819,17 +852,15 @@ fn scan(text: &str) -> Option<Part> {
                 continue;
             }
         };
-        // Namespaces are looked up through every open element, so nesting is capped as `xml::parse`
-        // caps it: a deeply nested part would otherwise make every open quadratic.
+        // Nesting is capped as `xml::parse` caps it.
         if stack.len() >= xml::MAX_DEPTH {
             return None;
         }
-        let decls = declarations(&e);
+        let declared = namespaces.open(&e);
         let qname = e.name();
         let qname: &str = qname.as_ref();
         let (prefix, local) = qname.split_once(':').unwrap_or(("", qname));
-        let ns =
-            decls.iter().rev().chain(stack.iter().rev().flat_map(|(d, _)| d.iter().rev())).find(|(p, _)| p == prefix).map(|(_, uri)| uri.as_str());
+        let ns = namespaces.get(prefix);
         let parent = stack.last().map(|s| s.1);
         let level = match (parent, local, ns) {
             (None, "connections", Some(NS_MAIN)) => {
@@ -895,9 +926,10 @@ fn scan(text: &str) -> Option<Part> {
             classify(o, parent, level, &e);
         }
         if !empty {
-            stack.push((decls, level));
+            stack.push((declared, level));
             continue;
         }
+        namespaces.close(&declared);
         let stop = usize::try_from(reader.buffer_position()).ok()?;
         match level {
             // A self-closing root holds no connection.
