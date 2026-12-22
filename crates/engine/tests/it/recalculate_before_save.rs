@@ -40,14 +40,17 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
-/// B1's result as the file holds it (opening the file would recalculate it).
-fn file_b1(bytes: &[u8]) -> Value {
+/// A cell's result as the file holds it (opening the file would recalculate it).
+fn file_result(bytes: &[u8], at: &str) -> String {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
     z.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
-    let cell = xml.split("<c r=\"B1\"").nth(1).unwrap();
-    let v = cell.split("<v>").nth(1).and_then(|r| r.split("</v>").next()).unwrap();
-    Value::Number(v.parse().unwrap())
+    let cell = xml.split(&format!("<c r=\"{at}\"")).nth(1).unwrap();
+    cell.split("<v>").nth(1).and_then(|r| r.split("</v>").next()).unwrap().to_string()
+}
+
+fn file_b1(bytes: &[u8]) -> Value {
+    Value::Number(file_result(bytes, "B1").parse().unwrap())
 }
 
 fn save_bytes(s: &mut Session) -> Vec<u8> {
@@ -163,6 +166,30 @@ fn a_save_that_changes_no_result_keeps_its_random_draws() {
         value(&s, "B1")
     };
     assert_ne!(next_draw(true), next_draw(false));
+}
+
+#[test]
+fn a_save_as_recalculates_under_the_new_file_name() {
+    // `CELL("filename")` names the file the save writes, in the file and in the open workbook.
+    // Before, the save recalculated under the workbook's old name and took the new one after.
+    let dir = dir("save-as");
+    let mut s = session();
+    s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+    set(&mut s, "A1", "=CELL(\"filename\")");
+    let named = |s: &Session| value(s, "A1").as_text().unwrap_or_default().to_string();
+    s.execute("file.save", json!({"path": dir.join("first.xlsx")})).unwrap();
+    assert!(named(&s).contains("[first.xlsx]"), "A1 is {:?}", named(&s));
+    let second = dir.join("second.xlsx");
+    s.execute("file.save", json!({"path": second})).unwrap();
+    assert!(named(&s).contains("[second.xlsx]") && !named(&s).contains("first"), "A1 is {:?}", named(&s));
+    assert!(file_result(&std::fs::read(&second).unwrap(), "A1").contains("[second.xlsx]"));
+    assert!(!s.doc().unwrap().is_dirty());
+    // A new name alone is no new result: with nothing naming the file, the revision stays.
+    set(&mut s, "A1", "1");
+    let revision = s.doc().unwrap().revision;
+    s.execute("file.save", json!({"path": dir.join("third.xlsx")})).unwrap();
+    assert_eq!(s.doc().unwrap().revision, revision);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

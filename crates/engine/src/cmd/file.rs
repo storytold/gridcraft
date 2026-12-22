@@ -157,20 +157,30 @@ struct Recalculated {
 /// recalculated as `formulas.calculateNow` would recalculate it, so the file holds current
 /// results. `None` when the save writes the workbook as it is: the setting is off, the workbook
 /// calculates automatically, or a macro debug run holds the workbook (the recalculation would
-/// become part of the run's undo step). Nothing is installed here; [`install_recalculated`] does
-/// that once the write succeeded, so a failed save leaves the workbook as it was.
-fn recalculated_for_save(s: &Session) -> Result<Option<Recalculated>> {
+/// become part of the run's undo step). A save that makes `file` the document's own (an XLSX or
+/// JSON save) recalculates under that name, so `CELL("filename")` names the file being written.
+/// Nothing is installed here; [`install_recalculated`] does that once the write succeeded, so a
+/// failed save leaves the workbook, its file and its results as they were.
+fn recalculated_for_save(s: &Session, file: Option<&str>) -> Result<Option<Recalculated>> {
     let d = s.doc()?;
     if !d.wb.calc.recalculates_on_save() || s.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid)) {
         return Ok(None);
     }
     let mut wb = (*d.wb).clone();
+    if let Some(file) = file {
+        wb.source_path = crate::io::source_path(file);
+    }
     let mut calc = d.calc.clone();
     calc.recalc_all(&mut wb);
     // A slider or spin button follows its linked cell's new result, as after an edit, so the file
     // doesn't hold the old control value next to the new cell.
     super::controls::sync_linked_values(&mut wb);
-    Ok(Some(Recalculated { wb: (wb != *d.wb).then_some(wb), calc }))
+    // A new name alone is no new result: the save sets the document's path itself, and a workbook
+    // whose results are the same keeps its revision.
+    let named = std::mem::replace(&mut wb.source_path, d.wb.source_path.clone());
+    let changed = wb != *d.wb;
+    wb.source_path = named;
+    Ok(Some(Recalculated { wb: changed.then_some(wb), calc }))
 }
 
 /// Keeps what [`recalculated_for_save`] gave, after the save wrote it. It is part of the save, not
@@ -214,10 +224,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
-    let recalculated = recalculated_for_save(s)?;
+    let kind = save_kind(s.doc()?, &path);
+    // Only a full-fidelity format becomes the document's file (below), and only such a save
+    // recalculates under the new name.
+    let renames = matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json));
+    let recalculated = recalculated_for_save(s, renames.then_some(path.as_str()))?;
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
-    let kind = save_kind(d, &path);
     let current = workbook_to_write(d, &recalculated);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(current, &f));
     let wb = rebased.as_ref().unwrap_or(current);
@@ -235,7 +248,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.distinct_disclosed = distinct;
     }
     // Only a full-fidelity format clears the dirty flag and becomes the document's file.
-    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+    if renames {
         // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
         // before the `saved` snapshot, or the workbook would read as dirty the moment it was
         // saved; and only when it changes, so an ordinary Save does not clone the workbook.
@@ -287,7 +300,7 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
-    let recalculated = recalculated_for_save(s)?;
+    let recalculated = recalculated_for_save(s, None)?;
     let d = s.doc()?;
     let current = workbook_to_write(d, &recalculated);
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
@@ -324,7 +337,7 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
-    let recalculated = recalculated_for_save(s)?;
+    let recalculated = recalculated_for_save(s, None)?;
     let d = s.doc()?;
     let wb = workbook_to_write(d, &recalculated).clone();
     if p.get("sheet").is_some() {
