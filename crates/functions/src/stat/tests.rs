@@ -178,6 +178,56 @@ fn spread() {
     is_err(ev("STANDARDIZE", vec![n(42.0), n(40.0), n(0.0)]), CellError::Num);
 }
 
+/// A large common offset leaves every deviation as it is, so the spread, shape and regression
+/// functions must return what they return without it (#4285). The mean of the shifted data is not
+/// representable; all its values are.
+#[test]
+fn a_common_offset_does_not_change_deviations() {
+    let shifted = |xs: &[f64], by: f64| xs.iter().map(|x| x + by).collect::<Vec<_>>();
+    let (x, y) = ([0.0, 0.0, 1.0, 2.0, 5.0], [1.0, 0.0, 2.0, 2.0, 4.0]);
+    for by in [1e15, -1e15] {
+        let (sx, sy) = (shifted(&x, by), shifted(&y, by));
+        // The report's sample: residuals 0, 0, 1 have variance 2/9 and skewness 1/sqrt(2).
+        let sample = shifted(&[0.0, 0.0, 1.0], by);
+        close_tol(ev("VAR.P", vec![c(&sample)]), 2.0 / 9.0, 1e-14);
+        close_tol(ev("SKEW.P", vec![c(&sample)]), 0.5f64.sqrt(), 1e-14);
+        let same = |f: &str, moved: Value, plain: Value| match (moved, plain) {
+            (Value::Number(a), Value::Number(b)) => assert!((a - b).abs() < 1e-13, "{f}: {a}, without the offset {b}"),
+            other => panic!("{f}: {other:?}"),
+        };
+        for f in ["VAR.S", "VAR.P", "VARA", "VARPA", "STDEV.S", "STDEV.P", "STDEVA", "STDEVPA", "DEVSQ", "AVEDEV", "SKEW", "SKEW.P", "KURT"] {
+            same(f, ev(f, vec![c(&sx)]), ev(f, vec![c(&x)]));
+        }
+        for f in ["COVARIANCE.P", "COVARIANCE.S", "CORREL", "RSQ", "SLOPE", "STEYX"] {
+            same(f, ev(f, vec![c(&sy), c(&sx)]), ev(f, vec![c(&y), c(&x)]));
+        }
+        same("FORECAST", ev("FORECAST.LINEAR", vec![n(by + 3.0), c(&y), c(&sx)]), ev("FORECAST.LINEAR", vec![n(3.0), c(&y), c(&x)]));
+        for code in [7, 8, 10, 11] {
+            same("SUBTOTAL", aggregate_values(code, &[col(&sx)]), aggregate_values(code, &[col(&x)]));
+        }
+    }
+}
+
+/// The mean of equal values can round to a neighbour of them; the deviations are still zero.
+#[test]
+fn equal_values_have_no_spread() {
+    for (x, count) in [(0.1, 3), (0.1, 10), (1e15 + 0.375, 7), (-3.3, 6)] {
+        let v = vec![x; count];
+        assert_eq!(ev("VAR.P", vec![c(&v)]), nv(0.0), "{count} times {x}");
+        assert_eq!(ev("STDEV.S", vec![c(&v)]), nv(0.0), "{count} times {x}");
+        is_err(ev("SKEW", vec![c(&v)]), CellError::Div0);
+        is_err(ev("SKEW.P", vec![c(&v)]), CellError::Div0);
+        is_err(ev("CORREL", vec![c(&v), c(&v)]), CellError::Div0);
+    }
+}
+
+/// The deviations of these y values fit a double but their running sum does not. The two at the
+/// middle x carry no weight, so the slope is (1.7e308 - 1.6e308) / 2.
+#[test]
+fn slope_survives_deviations_whose_sum_overflows() {
+    close_tol(ev("SLOPE", vec![c(&[-1.2e308, -5e307, 1.6e308, 1.7e308]), c(&[2.0, 2.0, 1.0, 3.0])]), 5e306, 1e-12);
+}
+
 #[test]
 fn min_max_order() {
     close(ev("MIN", vec![c(&[3.0, -1.0, 2.0]), n(0.0)]), -1.0);
