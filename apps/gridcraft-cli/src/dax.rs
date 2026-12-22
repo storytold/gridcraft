@@ -617,6 +617,9 @@ struct FileIdentity {
     /// Fingerprint of the source bytes read before staging; `None` when no source content was
     /// captured (callers that only verify identity).
     content: Option<u64>,
+    /// Length of the captured source bytes; a changed length is a conflict and bounds the
+    /// displaced-file verification read.
+    len: Option<u64>,
 }
 
 fn content_hash(bytes: &[u8]) -> u64 {
@@ -632,25 +635,32 @@ impl FileIdentity {
     #[cfg(unix)]
     fn of(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
-        Self { dev: metadata.dev(), ino: metadata.ino(), content: None }
+        Self { dev: metadata.dev(), ino: metadata.ino(), content: None, len: None }
     }
 
     #[cfg(not(unix))]
     fn of(_metadata: &std::fs::Metadata) -> Self {
-        Self { dev: 0, ino: 0, content: None }
+        Self { dev: 0, ino: 0, content: None, len: None }
     }
 }
 
-/// Hashes the contents of an already-open file without allocating a full buffer.
+/// Hashes at most `limit + 1` bytes of an already-open file without allocating a full buffer.
+/// The returned count lets the caller reject a file that grew past its captured length.
 #[cfg(target_os = "linux")]
-fn content_hash_file(file: &mut std::fs::File) -> std::io::Result<u64> {
+fn content_hash_file(file: &mut std::fs::File, limit: u64) -> std::io::Result<(u64, u64)> {
     use std::io::Read;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut buffer = [0u8; 16 * 1024];
+    let mut total = 0u64;
+    let mut limited = (&*file).take(limit.saturating_add(1));
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = limited.read(&mut buffer)?;
         if read == 0 {
-            return Ok(hash);
+            return Ok((hash, total));
+        }
+        total = total.saturating_add(read as u64);
+        if total > limit {
+            return Ok((hash, total));
         }
         for byte in &buffer[..read] {
             hash ^= u64::from(*byte);
@@ -726,7 +736,8 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
     }
-    let expected_identity = expected.or_else(|| existing.as_ref().map(|sampled| FileIdentity { dev: sampled.dev, ino: sampled.ino, content: None }));
+    let expected_identity =
+        expected.or_else(|| existing.as_ref().map(|sampled| FileIdentity { dev: sampled.dev, ino: sampled.ino, content: None, len: None }));
     if let Err(error) = verify_destination_policy_at(&parent, file_name, existing.as_ref(), expected_identity) {
         discard();
         return Err(format!("can't write {path}: {error}"));
@@ -838,6 +849,27 @@ fn publish_existing_bound(
         }
     };
     let identity_same = displaced.st_mode & 0o170000 == 0o100000 && displaced.st_dev == expected.dev && displaced.st_ino == expected.ino;
+    let content_same = if !identity_same {
+        false
+    } else {
+        match (expected.content, expected.len) {
+            (None, _) => true,
+            (Some(wanted), Some(len)) => {
+                openat(staging, "out.tmp", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+                    .ok()
+                    .map(|fd| {
+                        let mut file = std::fs::File::from(fd);
+                        let same_length = file.metadata().is_ok_and(|metadata| metadata.len() == len);
+                        same_length && content_hash_file(&mut file, len).ok().is_some_and(|(actual, count)| count == len && actual == wanted)
+                    })
+                    .unwrap_or(false)
+            }
+            (Some(_), None) => false,
+        }
+    };
+    // Re-check the destination policy after hashing the displaced file: the content scan can be
+    // long, and a policy tightened during it must not be overwritten by the previously sampled
+    // access mode when the published file is restored.
     let policy_same = if !identity_same {
         false
     } else {
@@ -847,17 +879,6 @@ fn publish_existing_bound(
                 .flatten()
                 .is_some_and(|after| same_destination_policy(Some(before), Some(&after)).is_ok()),
             None => true,
-        }
-    };
-    let content_same = if !identity_same {
-        false
-    } else {
-        match expected.content {
-            None => true,
-            Some(wanted) => openat(staging, "out.tmp", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
-                .ok()
-                .and_then(|fd| content_hash_file(&mut std::fs::File::from(fd)).ok())
-                .is_some_and(|actual| actual == wanted),
         }
     };
     if identity_same && policy_same && content_same {
@@ -870,7 +891,7 @@ fn publish_existing_bound(
                 statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
             let restored = target_is_ours && renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE).is_ok();
             let consequence = if restored {
-                "destination restored; staged file preserved for reconciliation"
+                "destination restored; the staged file may be a concurrent save, preserved for manual reconciliation"
             } else {
                 "destination restoration failed and may require manual recovery"
             };
@@ -1143,6 +1164,7 @@ fn read_file_bounded_identity(path: &str) -> Result<(Vec<u8>, FileIdentity), Str
         return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
     }
     identity.content = Some(content_hash(&bytes));
+    identity.len = Some(bytes.len() as u64);
     Ok((bytes, identity))
 }
 
@@ -1556,7 +1578,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None, len: None };
         let replacement = directory.join("replacement");
         std::fs::write(&replacement, b"new")?;
         std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
@@ -1880,6 +1902,21 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn content_hash_file_stops_at_the_captured_length_cap() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-hash-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("grown.bin");
+        std::fs::write(&path, b"old-and-grown")?;
+        let mut file = std::fs::File::open(&path)?;
+        let (_, count) = content_hash_file(&mut file, 3)?;
+        assert_eq!(count, 4, "the reader stops one byte past the captured length");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn exchange_existing_publication_refuses_changed_contents_on_the_same_inode() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-content-{}", std::process::id()));
@@ -1891,7 +1928,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: Some(content_hash(b"old")) };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: Some(content_hash(b"old")), len: Some(3) };
         let (staging, staging_name) = create_private_staging(&parent)?;
         let staged = stage_bytes(&staging, b"new")?;
         std::fs::write(&target, b"concurrent")?;
@@ -1918,7 +1955,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: Some(content_hash(b"old")), len: Some(3) };
         let (staging, staging_name) = create_private_staging(&parent)?;
         let staged = stage_bytes(&staging, b"new")?;
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400))?;
@@ -1946,7 +1983,7 @@ mod tests {
         let parent = open_output_parent(&directory)?;
         let name = std::ffi::OsStr::new("book.xlsx");
         let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
-        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None };
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino, content: None, len: None };
         let (staging, staging_name) = create_private_staging(&parent)?;
         let staged = stage_bytes(&staging, b"new")?;
         let replacement = directory.join("replacement");
