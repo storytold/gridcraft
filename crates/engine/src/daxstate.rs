@@ -976,7 +976,7 @@ impl Writes {
             && let Some(stamps) = self.layout_children.remove(&change.write)
         {
             for (key, id) in stamps {
-                if self.history.contains_key(&id) {
+                if self.history.contains_key(&id) || self.permanent.contains(&id) {
                     self.current.insert(key, id);
                     if let Some(waiting) = self.blocked.remove(&id) {
                         queue.push(waiting);

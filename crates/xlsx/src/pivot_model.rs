@@ -853,37 +853,11 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
 
 /// A built-in number-format id for a common format code.
 fn builtin_num_fmt(code: &str) -> Option<u32> {
-    Some(match code.trim() {
-        "General" => 0,
-        "0" => 1,
-        "0.00" => 2,
-        "#,##0" => 3,
-        "#,##0.00" => 4,
-        "0%" => 9,
-        "0.00%" => 10,
-        "0.00E+00" => 11,
-        "mm-dd-yy" => 14,
-        "h:mm" => 20,
-        "h:mm:ss" => 21,
-        _ => return None,
-    })
+    crate::tables::builtin_id(code)
 }
 
 fn builtin_num_fmt_code(id: u32) -> Option<&'static str> {
-    Some(match id {
-        0 => "General",
-        1 => "0",
-        2 => "0.00",
-        3 => "#,##0",
-        4 => "#,##0.00",
-        9 => "0%",
-        10 => "0.00%",
-        11 => "0.00E+00",
-        14 => "mm-dd-yy",
-        20 => "h:mm",
-        21 => "h:mm:ss",
-        _ => return None,
-    })
+    crate::tables::builtin_format(id)
 }
 
 /// Custom value formats this pivot definition refers to, with ids in the custom range. The part's
@@ -2717,7 +2691,8 @@ fn read_table(
                     })
                     .unwrap_or_default()
             } else if let Some(item) = page.attr_u32("item").map(|i| i as usize) {
-                field_def_items.get(item).cloned().flatten().into_iter().collect()
+                let shared = pivot_item_x.get(idx).and_then(|list| list.get(item)).and_then(|x| *x).map(|x| x as usize).unwrap_or(item);
+                field_def_items.get(shared).cloned().flatten().into_iter().collect()
             } else if let Some(text) = member.as_deref() {
                 // The typed shared item is what keeps a boolean a boolean and a blank a blank; the
                 // member text alone is all a cache without shared items can say.

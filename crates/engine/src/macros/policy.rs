@@ -62,6 +62,9 @@ pub fn writes_file(id: &str, params: &Json) -> bool {
 /// runner checks the parameters both as written and as resolved.
 pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     let has_path = params.get("path").is_some_and(|p| !p.is_null());
+    if id == "dataModel.load" && (params.get("json").is_some_and(|p| !p.is_null()) || params.get("model").is_some_and(|p| !p.is_null())) {
+        return Policy::Deny("macros cannot load an inline model".into());
+    }
     let base = if EXPORTS.contains(&id) {
         if has_path { Policy::NeedsPermission("writes a file".into()) } else { Policy::Allow }
     } else if ALLOWED.contains(&id) {
