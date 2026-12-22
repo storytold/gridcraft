@@ -5,11 +5,16 @@ use super::{CellRef, EngineError, Json, RangeRef, Result, Session, bad, edit, f6
 pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let mut r = target_range(s, p)?;
-    // Whole rows or columns fill only where the sheet has content (nothing on an empty sheet).
-    if r.is_full_cols() || r.is_full_rows() {
-        match s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()).and_then(|u| r.intersection(&u)) {
-            Some(u) => r = u,
-            None => return Ok(Json::Null),
+    // Whole columns fill only the rows that have content, whole rows only the columns (nothing on
+    // an empty sheet). All the selected ones take part: an empty one is what is filled.
+    let (cols, rows) = (r.is_full_cols(), r.is_full_rows());
+    if cols || rows {
+        let Some(used) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) else { return Ok(Json::Null) };
+        if cols {
+            (r.start.row, r.end.row) = (used.start.row, used.end.row);
+        }
+        if rows {
+            (r.start.col, r.end.col) = (used.start.col, used.end.col);
         }
     }
     if r.count() > crate::fill::MAX_FILL_CELLS {

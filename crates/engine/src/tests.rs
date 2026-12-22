@@ -5401,6 +5401,28 @@ fn whole_sheet_selection_stays_within_the_data() {
 }
 
 #[test]
+fn whole_rows_and_columns_fill_empty_ones_beside_the_data() {
+    // The data is in B2:C3. One row or column alone is filled from the one beside it.
+    let data = [("B2", 1.0), ("C2", 2.0), ("B3", 3.0), ("C3", 4.0)];
+    for (command, range, filled) in [
+        ("edit.fillRight", "C:D", [("D2", 2.0), ("D3", 4.0)]),
+        ("edit.fillRight", "D:D", [("D2", 2.0), ("D3", 4.0)]),
+        ("edit.fillLeft", "A:B", [("A2", 1.0), ("A3", 3.0)]),
+        ("edit.fillDown", "3:4", [("B4", 3.0), ("C4", 4.0)]),
+        ("edit.fillDown", "4:4", [("B4", 3.0), ("C4", 4.0)]),
+        ("edit.fillUp", "1:2", [("B1", 1.0), ("C1", 2.0)]),
+    ] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "B2", "values": [[1, 2], [3, 4]]})).unwrap();
+        s.execute(command, json!({"range": range})).unwrap();
+        for (cell, value) in data.iter().chain(&filled) {
+            assert_eq!(v(&s, cell), Value::Number(*value), "{command} {range}: {cell}");
+        }
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().cells.len(), 6, "{command} {range}");
+    }
+}
+
+#[test]
 fn whole_columns_and_rows_ignore_merges_but_cell_ranges_take_them_whole() {
     // As in Excel: a merged A2:C2 doesn't widen a click on column B's header to A:C, nor a
     // merged B2:B4 a click on row 3's header to rows 2:4; a cell range still takes them whole.
