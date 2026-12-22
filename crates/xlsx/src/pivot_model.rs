@@ -1657,7 +1657,7 @@ fn merge_data_model_ext(p: &mut Preserved, spec: &ModelPivotSpec) {
         .find("<x15:dataModel")
         .and_then(|at| {
             let rest = &element.xml[at + "<x15:dataModel".len()..];
-            rest.find('>').map(|end| rest[..end].to_string())
+            rest.find('>').map(|end| rest[..end].trim_end().trim_end_matches('/').to_string())
         })
         .unwrap_or_default();
     let mut xml = format!("<ext uri=\"{EXT_DATA_MODEL}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel{attrs}><x15:modelTables>");
@@ -2648,11 +2648,11 @@ fn read_table(
         }
     }
     spec.tables = tables;
-    let endpoints = |table: &str, column: &str| {
-        spec.tables.iter().any(|candidate| candidate.name == table && candidate.columns.iter().any(|known| known.name == column))
-    };
+    let endpoints: HashSet<(&str, &str)> =
+        spec.tables.iter().flat_map(|table| table.columns.iter().map(move |column| (table.name.as_str(), column.name.as_str()))).collect();
     spec.relationships.retain(|relationship| {
-        endpoints(&relationship.from_table, &relationship.from_column) && endpoints(&relationship.to_table, &relationship.to_column)
+        endpoints.contains(&(relationship.from_table.as_str(), relationship.from_column.as_str()))
+            && endpoints.contains(&(relationship.to_table.as_str(), relationship.to_column.as_str()))
     });
     if !spec.measures.is_empty() {
         report.warn(format!("model PivotTable \"{}\": DAX formulas live in xl/model/item.data; measure formulas were not read", spec.name));
