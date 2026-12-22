@@ -1962,7 +1962,37 @@ fn a_validation_rule_stays_on_its_cells_whatever_is_selected_before_the_source_p
 }
 
 #[test]
-fn a_typed_validation_list_is_kept_as_typed_and_reopening_leaves_the_source_alone() {
+fn closing_validation_without_a_pick_keeps_the_cell_shift_extends_from() {
+    let mut h = open_validation();
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    single_click(&mut h, "F4");
+    key(&mut h, Key::ArrowUp, Modifiers::SHIFT);
+    reopen_validation(&mut h);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!((h.state().dialog.is_none(), selection(&h).1), (true, "F3:F4".into()));
+    key(&mut h, Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(selection(&h).1, "F2:F4", "selected upwards from F4 as before");
+}
+
+#[test]
+fn a_validation_rule_is_not_made_on_other_cells_when_its_own_cannot_be_selected_again() {
+    let mut h = open_validation();
+    type_text(&mut h, "Yes,No");
+    // Meanwhile a script protects the sheet, where only H1 can be selected then.
+    for (command, params) in [
+        ("home.formatCells", json!({"range": "H1", "style": {"protection": {"locked": false}}})),
+        ("review.protectSheet", json!({"selectLockedCells": false})),
+        ("selection.set", json!({"range": "H1"})),
+    ] {
+        h.state_mut().run(command, params).unwrap();
+    }
+    press_ok(&mut h);
+    assert_eq!(list_rules(&h), []);
+    assert!(h.state().message.is_some() && h.state().dialog.is_some(), "OK says why and leaves the dialog open");
+}
+
+#[test]
+fn a_typed_validation_list_offers_its_entries_and_opening_it_again_changes_nothing() {
     let mut h = open_validation();
     type_text(&mut h, "Yes,No");
     assert_eq!(field(&h, "formula1"), "Yes,No", "typing goes to the Source box as the dialog opens");
@@ -1972,13 +2002,13 @@ fn a_typed_validation_list_is_kept_as_typed_and_reopening_leaves_the_source_alon
     let rules = [(0, "F3:F4".to_string(), items(&["Yes", "No"]))];
     assert_eq!(list_rules(&h), rules);
 
-    // Opened again, focused and closed with OK: the same source, the same rule.
+    // Opened again and closed with OK: the box shows the list as the rule holds it, and the rule
+    // stays the same.
     let source = |h: &H| h.state().session.active().unwrap().wb.sheets[0].validations[0].f1.clone();
-    let before = source(&h);
     reopen_validation(&mut h);
-    assert_eq!(field(&h, "formula1"), before);
+    assert_eq!((field(&h, "formula1"), source(&h)), ("\"Yes,No\"".into(), "\"Yes,No\"".into()));
     press_ok(&mut h);
-    assert_eq!((source(&h), list_rules(&h)), (before, rules.to_vec()));
+    assert_eq!((source(&h), list_rules(&h)), ("\"Yes,No\"".into(), rules.to_vec()));
 
     // Cancel after a pick changes nothing and goes back to the cells the dialog opened on.
     reopen_validation(&mut h);
@@ -2004,4 +2034,10 @@ fn f4_and_the_collapse_button_work_in_the_validation_source_from_the_keyboard() 
     key(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(collapsed(&h), None);
     assert!(h.state().dialog.is_some(), "Enter only expands the dialog");
+    // The saved rule holds the reference without its `=`.
+    press_ok(&mut h);
+    reopen_validation(&mut h);
+    assert_eq!(field(&h, "formula1"), "A$1:A$3");
+    key(&mut h, Key::F4, Modifiers::NONE);
+    assert_eq!(field(&h, "formula1"), "$A1:$A3");
 }

@@ -344,7 +344,8 @@ fn active_sheet_name(app: &SheetApp) -> String {
 /// Fails when the sheet could not be shown again (the draft could not be saved): the person
 /// stays with their text, the selection waits for the next time the dialog lets go, and a
 /// dialog about to run its command must not, since references without a sheet name would be
-/// read against the sheet still shown.
+/// read against the sheet still shown. Fails too when the cells a dialog acts on can't be
+/// selected again: its command would act on the ones selected instead.
 pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String> {
     // Custom Sort puts back the selection it changed whenever it lets go of the grid.
     super::sort_dialog::restore_selection(app, d);
@@ -357,9 +358,15 @@ pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String>
     if !active_sheet_name(app).eq_ignore_ascii_case(&sheet) {
         app.run("sheet.activate", json!({"sheet": sheet}))?;
     }
-    let selection = if acts_on_opening_selection(&d.name) { home.selection.clone() } else { home.selection.take() };
-    if let Some((range, active)) = selection {
-        let _ = app.run("selection.set", json!({"range": range, "active": active}));
+    let acts_on_it = acts_on_opening_selection(&d.name);
+    let selection = if acts_on_it { home.selection.clone() } else { home.selection.take() };
+    // A selection that is still there isn't set again, which would move the cell Shift extends from.
+    let shown = app.session.active().and_then(|doc| home_selection(doc, home));
+    if let Some((range, active)) = selection.filter(|was| shown.as_ref() != Some(was)) {
+        let restored = app.run("selection.set", json!({"range": range, "active": active}));
+        if acts_on_it {
+            restored?;
+        }
     }
     Ok(())
 }
@@ -381,13 +388,13 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             // Typed into as often as picked into: ready for either when the dialog opens.
             super::show::take_first_focus(d, &r);
         }
-        // F4 cycles the anchors of the reference in the box. A formula box holds one only after
-        // its `=`: the entries of a typed list stay as they are.
+        // F4 cycles the anchors of the reference in the box. In a formula box it follows an `=`,
+        // or stands alone as a saved rule keeps it: the entries of a typed list stay as they are.
         if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4)) {
-            if !takes_formula(&d.name, key) {
-                s = cycle_anchors(&s);
-            } else if let Some(reference) = s.strip_prefix('=') {
-                s = format!("={}", cycle_anchors(reference));
+            let formula = takes_formula(&d.name, key);
+            let (eq, reference) = if formula && s.starts_with('=') { s.split_at(1) } else { ("", s.as_str()) };
+            if !formula || matches!(gridcraft_engine::formula::parse(reference), Ok(gridcraft_engine::formula::Expr::Ref(_))) {
+                s = format!("{eq}{}", cycle_anchors(reference));
             }
         }
         if r.gained_focus() {
