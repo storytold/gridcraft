@@ -1501,6 +1501,7 @@ fn a_refused_attach_leaves_the_workbook_unchanged() {
     spec.column_members.clear();
     spec.filters.clear();
     spec.values.clear();
+    spec.relationships.clear();
     let before = wb.clone();
     let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap_err();
     assert!(format!("{err:?}").contains("no model hierarchy"), "{err:?}");

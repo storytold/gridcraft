@@ -470,6 +470,15 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable value \"{}\" is not a declared measure", v.measure)));
         }
     }
+    let declared = |table: &str, column: &str| spec.tables.iter().any(|t| t.name == table && t.columns.iter().any(|c| c.name == column));
+    for r in &spec.relationships {
+        if !declared(&r.from_table, &r.from_column) {
+            return Err(IoError::Format(format!("the model PivotTable relationship refers to unknown column {}[{}]", r.from_table, r.from_column)));
+        }
+        if !declared(&r.to_table, &r.to_column) {
+            return Err(IoError::Format(format!("the model PivotTable relationship refers to unknown column {}[{}]", r.to_table, r.to_column)));
+        }
+    }
     for f in &spec.filters {
         if !spec.tables.iter().any(|t| t.name == f.field.table && t.columns.iter().any(|c| c.name == f.field.column)) {
             return Err(IoError::Format(format!("the model PivotTable filters unknown column {}[{}]", f.field.table, f.field.column)));

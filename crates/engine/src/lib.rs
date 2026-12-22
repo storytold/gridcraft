@@ -1203,7 +1203,7 @@ impl Session {
                 after.table_index(&was.name).is_some_and(|index| {
                     let is = &after.tables[index];
                     was.columns.len() == is.columns.len()
-                        && was.columns.iter().all(|column| is.columns.iter().any(|other| other.name.eq_ignore_ascii_case(&column.name)))
+                        && was.columns.iter().zip(&is.columns).all(|(column, other)| column.name.eq_ignore_ascii_case(&other.name))
                 })
             })
     }

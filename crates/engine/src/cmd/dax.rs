@@ -581,7 +581,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     {
         // A displayed clock is rounded to the second before the calendar correction; shifting a
         // serial that rounds up to 61 would otherwise land before its own rounded day.
-        let rounded = (serial * 86_400.0).round() / 86_400.0;
+        let rounded = (serial * 86_400_000.0).round() / 86_400_000.0;
         return number_format.format_serial(*serial, rounded - 1.0, *serial, DateSystem::D1900, false).0.text;
     }
     format_value(&core_value, &number_format, DateSystem::D1900).text
@@ -868,7 +868,7 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
 fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // Inline model data replaces Session state without touching the filesystem, so it must not
     // cross the script/macro workbook boundary; a path load still passes io::read_file.
-    if (p.get("json").is_some() || p.get("model").is_some()) && crate::io::script_sandbox_active() {
+    if (p.get("json").is_some_and(|v| !v.is_null()) || p.get("model").is_some_and(|v| !v.is_null())) && crate::io::script_sandbox_active() {
         return Err(EngineError::Other("dataModel.load with inline JSON or a model object is not allowed inside a script or macro step".into()));
     }
     // Native hosts pass a path; browser hosts pass the JSON text or object they read from the
