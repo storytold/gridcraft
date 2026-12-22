@@ -3274,6 +3274,22 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+/// A column's total works whatever the column's name is made of (#5844).
+#[test]
+fn a_total_row_adds_up_a_column_of_any_name() {
+    let mut s = s();
+    let names = ["Owner's", "Price [USD]", "[a", "b]", "No #", "@home", " c", "d,e:f"];
+    let rows: Vec<Vec<serde_json::Value>> =
+        std::iter::once(names.iter().map(|name| json!(name)).collect()).chain([1, 2, 3].map(|n| vec![json!(n); names.len()])).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:H4", "name": "T"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "T", "on": true})).unwrap();
+    for (i, name) in names.iter().enumerate() {
+        s.execute("table.totalFunction", json!({"table": "T", "column": name, "function": "sum"})).unwrap();
+        assert_eq!(v(&s, &CellRef::new(4, i as u32).a1()), Value::Number(6.0), "{name:?}");
+    }
+}
+
 #[test]
 fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
     let mut s = s();
