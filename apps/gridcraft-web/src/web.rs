@@ -202,10 +202,7 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 let Some(file) = rfd::AsyncFileDialog::new()
                     .add_filter(
                         "Spreadsheets",
-                        &[
-                            "xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json", "jsonl", "ndjson", "xml", "parquet", "parq",
-                            "htm", "html",
-                        ],
+                        &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json", "jsonl", "ndjson", "xml", "htm", "html"],
                     )
                     .pick_file()
                     .await

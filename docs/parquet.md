@@ -24,9 +24,10 @@ nanosecond timestamps, encrypted files and external column files are refused.
 Trailing all-null rows do not extend a worksheet's used range; an import notice
 reports their omission. Entirely null columns retain their header.
 
-Uncompressed, Snappy, Gzip, Brotli and LZ4_RAW are supported on native and web.
-ZSTD input is supported on native builds; the web build reports an unsupported
-codec for ZSTD. Output uses Snappy on both, in batches of up to 4,096 rows.
+Desktop builds support uncompressed, Snappy, Gzip, Brotli, LZ4_RAW and ZSTD input.
+The web app and other panic-abort builds support export only. They refuse imports
+because they cannot recover from a decoder assertion on damaged input.
+Output uses Snappy in batches of up to 4,096 rows.
 No Python, database, full Arrow stack or background worker is installed.
 
 ## Resource bounds
@@ -41,7 +42,7 @@ with a message rather than being silently truncated. A smaller source table can
 be prepared in a separate file; opening never modifies the source.
 
 Normal file opens transfer their owned input allocation to the decoder without a
-second full-file copy, on native and web. The lower-level borrowed `read` /
+second full-file copy, on desktop. The lower-level borrowed `read` /
 `open_bytes` APIs still copy because their callers retain ownership. Both routes
 use the same preflight limits, decoder and value conversions. Input files still
 reside in memory; this is not a streaming dataset browser. Large tables may exceed
