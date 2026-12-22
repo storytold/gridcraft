@@ -92,6 +92,11 @@ pub struct GroupToken {
 }
 
 impl GroupToken {
+    /// The group's number: unique in its session, never reused.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The uid of the document the group belongs to.
     pub fn doc(&self) -> u64 {
         self.doc

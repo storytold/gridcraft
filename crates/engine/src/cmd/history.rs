@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Begin Undo Group",
             [],
             None,
-            "{label?: undo step name (default \"Grouped Changes\")} → {open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo and Redo wait. Groups nest; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group)",
+            "{label?: undo step name (default \"Grouped Changes\")} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo and Redo wait. Groups nest; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group)",
             has_doc,
             begin_group
         ),
@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{rollback?: bool (default false)} → {changed, open}: ends the innermost group history.beginGroup opened on the active workbook. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began",
+            "{group?: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group (it must be open on the active workbook; one already ended is an error, not the next group), or without group the innermost one history.beginGroup opened on the active workbook. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began",
             has_doc,
             end_group
         ),
@@ -59,20 +59,35 @@ fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     prune(s);
     let label = str_param(p, "label").map(str::trim).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LABEL);
     let token = s.group_begin(label)?;
+    let group = token.id();
     s.history_groups.push(token);
-    Ok(json!({"open": open_here(s)}))
+    Ok(json!({"group": group, "open": open_here(s)}))
 }
 
 fn end_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.endGroup")?;
     prune(s);
-    // The active workbook's innermost group: groups on other workbooks are theirs to end.
     let active = s.active().map(|d| d.uid);
-    let at = s.history_groups.iter().rposition(|t| Some(t.doc()) == active).ok_or_else(|| {
-        EngineError::Other(
-            "No undo group is open on this workbook. history.beginGroup opens one; Stop Action and closing the workbook end it.".into(),
-        )
-    })?;
+    let at = match p.get("group").filter(|g| !g.is_null()) {
+        // The group the caller opened: a delayed or repeated end finds it gone and says so,
+        // rather than ending whichever group was opened after it.
+        Some(g) => {
+            let id = g.as_u64().ok_or_else(|| EngineError::Other("group must be the id history.beginGroup returned.".into()))?;
+            let at = s.history_groups.iter().position(|t| t.id() == id).ok_or_else(|| {
+                EngineError::Other("That undo group has already ended (history.endGroup, Stop Action or closing its workbook).".into())
+            })?;
+            if Some(s.history_groups[at].doc()) != active {
+                return Err(EngineError::Other("That undo group is on another workbook: activate it to end the group.".into()));
+            }
+            at
+        }
+        // The active workbook's innermost group: groups on other workbooks are theirs to end.
+        None => s.history_groups.iter().rposition(|t| Some(t.doc()) == active).ok_or_else(|| {
+            EngineError::Other(
+                "No undo group is open on this workbook. history.beginGroup opens one; Stop Action and closing the workbook end it.".into(),
+            )
+        })?,
+    };
     let token = s.history_groups.remove(at);
     let changed = if bool_param(p, "rollback").unwrap_or(false) {
         s.group_rollback(token)?;

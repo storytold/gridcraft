@@ -153,3 +153,36 @@ fn a_recording_leaves_out_the_group_commands_so_it_plays_back() {
     s.execute("automate.runScript", json!({"name": "Grouped"})).unwrap();
     assert_eq!(value(&mut s, "A1"), json!(1.0), "the recorded script plays back");
 }
+
+#[test]
+fn ending_a_group_by_its_id_refuses_once_it_has_ended() {
+    let mut s = workbook();
+    let first = s.execute("history.beginGroup", json!({})).unwrap()["group"].clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("history.endGroup", json!({"group": first})).unwrap();
+
+    // A second caller's group is open when the first caller's end arrives again.
+    let second = s.execute("history.beginGroup", json!({})).unwrap()["group"].clone();
+    assert_ne!(first, second);
+    s.execute("cell.set", json!({"cell": "A2", "input": "second"})).unwrap();
+    assert!(s.execute("history.endGroup", json!({"group": first, "rollback": true})).is_err(), "a repeated end is refused");
+    assert_eq!(value(&mut s, "A2"), "second", "and leaves the open group's edits alone");
+    assert_eq!(s.execute("history.list", json!({})).unwrap()["grouping"], json!(true), "which stays open");
+    assert_eq!(s.execute("history.endGroup", json!({"group": second})).unwrap()["changed"], json!(true));
+}
+
+#[test]
+fn ending_a_group_by_its_id_needs_its_workbook_active() {
+    let mut s = workbook();
+    let first = s.execute("history.beginGroup", json!({})).unwrap()["group"].clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("history.beginGroup", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "second"})).unwrap();
+
+    assert!(s.execute("history.endGroup", json!({"group": first, "rollback": true})).is_err(), "the group is on the other workbook");
+    assert_eq!(value(&mut s, "A1"), "second", "the active workbook's own group is left alone");
+    s.execute("window.activate", json!({"index": 0})).unwrap();
+    assert_eq!(value(&mut s, "A1"), "first", "and so is the named one");
+    s.execute("history.endGroup", json!({"group": first})).unwrap();
+}
