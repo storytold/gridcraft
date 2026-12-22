@@ -437,13 +437,16 @@ impl Writes {
                 released.extend(waiting);
             }
         }
-        // Waiters cannot follow a permanent write; retire them instead of dropping the entries.
-        let waiters: HashSet<u64> = released.iter().map(|change| change.write).collect();
+        // Waiters cannot follow a permanent write; retry them, and retire only parked stamps.
+        let mut stamps: HashSet<u64> = retired.iter().map(|change| change.write).collect();
+        for (_, id) in self.layout_children.values().flatten() {
+            stamps.insert(*id);
+        }
         let mut done = HashSet::new();
         let mut queue = released;
         queue.extend(retired);
         while let Some(change) = queue.pop() {
-            if waiters.contains(&change.write)
+            if !stamps.contains(&change.write)
                 && let (Some(model), Some(metadata), Some(view)) = (model.as_deref_mut(), metadata.as_deref_mut(), view.as_deref_mut())
             {
                 self.revert(&change, model, metadata, view);

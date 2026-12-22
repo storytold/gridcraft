@@ -1017,18 +1017,20 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
     // field position on the axis (so two rows sharing a prefix stay distinct), then the grand total
     // row Excel always ends an axis with. A field with no member has nothing to index, which leaves
     // the whole axis without a list.
-    let item_cache = |tag: &str, list: &[usize]| -> String {
+    let item_cache = |tag: &str, list: &[usize], values: usize| -> String {
         let counts: Vec<usize> = list.iter().map(|i| fields.get(*i).map(|f| f.items.len()).unwrap_or(0)).collect();
         if counts.is_empty() || counts.contains(&0) {
             return String::new();
         }
         // Excel's tuples vary the innermost field fastest; an axis wider than the item limit cannot
-        // be named, so it is left out rather than written short.
+        // be named, so it is left out rather than written short. A columns axis with several value
+        // fields repeats each tuple once per value, naming that value's data-field index.
         let tuples = counts.iter().fold(1usize, |acc, c| acc.saturating_mul(*c));
-        if tuples > MAX_ITEMS {
+        let entries = tuples.saturating_mul(values.max(1));
+        if entries > MAX_ITEMS {
             return String::new();
         }
-        let total = tuples.saturating_add(usize::from(spec.grand_totals));
+        let total = entries.saturating_add(usize::from(spec.grand_totals));
         let mut out = format!("<{tag} count=\"{total}\">");
         for t in 0..tuples {
             let mut rest = t;
@@ -1037,15 +1039,20 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                 index[k] = rest % count;
                 rest /= count;
             }
-            out.push_str("<i>");
-            for x in &index {
-                if *x == 0 {
-                    out.push_str("<x/>");
-                } else {
-                    let _ = write!(out, "<x v=\"{x}\"/>");
+            for value in 0..values.max(1) {
+                out.push_str("<i>");
+                for x in &index {
+                    if *x == 0 {
+                        out.push_str("<x/>");
+                    } else {
+                        let _ = write!(out, "<x v=\"{x}\"/>");
+                    }
                 }
+                if values > 1 {
+                    let _ = write!(out, "<x i=\"{value}\"/>");
+                }
+                out.push_str("</i>");
             }
-            out.push_str("</i>");
         }
         if spec.grand_totals {
             out.push_str("<i t=\"grand\"><x/></i>");
@@ -1070,9 +1077,9 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         out
     };
     s.push_str(&axis_xml("rowFields", &row_x, false));
-    s.push_str(&item_cache("rowItems", &row_x));
+    s.push_str(&item_cache("rowItems", &row_x, 1));
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
-    s.push_str(&item_cache("colItems", &col_x));
+    s.push_str(&item_cache("colItems", &col_x, if values_on_columns { spec.values.len() } else { 1 }));
 
     if !spec.filters.is_empty() {
         let _ = write!(s, "<pageFields count=\"{}\">", spec.filters.len());
