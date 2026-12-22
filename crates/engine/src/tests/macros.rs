@@ -2695,3 +2695,25 @@ fn a_macro_that_switches_sheets_asks_once_and_a_late_reply_keeps_the_current_que
     session.execute("macro.run", reply(second)).unwrap();
     assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("new"));
 }
+
+#[test]
+fn a_late_reply_keeps_a_current_question_about_other_inputs() {
+    let mut session = s();
+    set(&mut session, "A2", "one");
+    set(&mut session, "B2", "two");
+    put(
+        &mut session,
+        json!({"name":"Fill","inputs":[{"name":"Cell","kind":"cell"}],"steps":[{"command":"cell.set","params":{"cell":"Cell.offset(1,0)","input":"new"}}]}),
+    );
+    let doc = session.doc().unwrap().uid;
+    let mut ask = |cell: &str| {
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill","inputs":{"Cell":cell}})), Err(EngineError::Confirm(_))));
+        session.overwrite_question_id(doc, "Fill").unwrap()
+    };
+    let (first, second) = (ask("A1"), ask("B1"));
+    let reply = |cell: &str, id: u64| json!({"name":"Fill","inputs":{"Cell":cell},"onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    assert!(matches!(session.execute("macro.run", reply("A1", first)), Err(EngineError::Confirm(_))));
+    session.execute("macro.run", reply("B1", second)).unwrap();
+    assert_eq!(v(&session, "A2"), gridcraft_core::Value::text("one"));
+    assert_eq!(v(&session, "B2"), gridcraft_core::Value::text("new"));
+}
