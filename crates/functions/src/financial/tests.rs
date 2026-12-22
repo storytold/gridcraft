@@ -768,6 +768,77 @@ fn securities_read_dates_in_the_1904_system() {
     close_tol(ev4("ODDFPRICE", odd), 113.597717474079, 1e-9);
 }
 
+/// Issue #3955: with calc_method FALSE and settlement after the first interest date, Excel still
+/// accrues from issue (75, the same as TRUE), not just from the coupon date before settlement (25).
+#[test]
+fn accrint_calc_method_false_keeps_accrual_before_the_last_coupon() {
+    let args = |m: bool| vec![d(2023, 1, 1), d(2023, 7, 1), d(2023, 10, 1), n(0.1), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(true)), 75.0, 1e-9);
+    close_tol(ev("ACCRINT", args(false)), 75.0, 1e-9);
+}
+
+/// With an issue date well before first_interest, FALSE starts one coupon period before
+/// first_interest (37.5 in Excel), not at issue (87.5) or the last coupon (12.5).
+#[test]
+fn accrint_calc_method_false_starts_one_period_before_first_interest() {
+    let args = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 10, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 37.5, 1e-9);
+    close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
+}
+
+/// Settlement before the coupon one period before first_interest: FALSE returns the accrual from
+/// settlement to that coupon with a minus sign, as Excel does (#4075), where TRUE accrues from
+/// issue; settlement on that coupon gives 0. (The test name predates this rule: FALSE no longer
+/// matches TRUE here.)
+#[test]
+fn accrint_calc_method_false_settling_before_the_start_matches_true() {
+    let args = |s: i64, m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2022, s, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    // Start 2023-01-01, settlement 2022-10-01: three months back.
+    close_tol(ev("ACCRINT", args(10, false)), -12.5, 1e-9);
+    close_tol(ev("ACCRINT", args(10, true)), 37.5, 1e-9);
+    // Settlement exactly on the start (2023-01-01).
+    let on_start = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 1, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", on_start(false)), 0.0, 1e-9);
+    close_tol(ev("ACCRINT", on_start(true)), 50.0, 1e-9);
+    // The #4075 report: issue far before first_interest, settlement 11 months before the start.
+    let far = |m: bool| vec![d(2021, 1, 1), d(2024, 7, 1), d(2023, 2, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", far(false)), -45.833333333333336, 1e-9);
+    close_tol(ev("ACCRINT", far(true)), 104.16666666666667, 1e-9);
+}
+
+/// The next coupon is only needed while accruing: settlement before the last representable coupon
+/// date is not an error because the following coupon falls after 9999-12-31.
+#[test]
+fn accrint_does_not_look_past_the_last_coupon_needed() {
+    for m in [true, false] {
+        let args = vec![d(9999, 1, 1), d(9999, 6, 1), d(9999, 3, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+        close_tol(ev("ACCRINT", args), 1000.0 * 0.05 / 2.0 * (60.0 / 180.0), 1e-9);
+    }
+}
+
+/// A coupon before the date system's first day has no serial. FALSE must not turn that into #NUM!
+/// when the accrual starts after it, in the 1900 system (issue on the first day) and in the 1904
+/// system (the period before the first coupon is measured on the calendar for basis 1).
+#[test]
+fn accrint_calc_method_false_with_the_preceding_coupon_before_the_epoch() {
+    let args = |m: bool| vec![d(1900, 1, 1), d(1900, 7, 31), d(1901, 10, 1), n(0.1), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 50.0 * (3.0 + 61.0 / 180.0), 1e-9);
+
+    let d4 = |y, m, dd| n(serial_from_ymd(DateSystem::D1904, y, m, dd).unwrap());
+    let call4 = |basis: f64, m: bool| {
+        let args = vec![d4(1904, 1, 1), d4(1904, 3, 1), d4(1904, 9, 1), n(0.1), n(1000.0), n(2.0), n(basis), b(m)];
+        let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
+        crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx)
+    };
+    // The 1900 system counts the fictitious 1900-02-29, so the period before 1900-03-01 has 182 days.
+    let feb = vec![d(1900, 1, 1), d(1900, 3, 1), d(1900, 9, 1), n(0.1), n(1000.0), n(2.0), n(1.0), b(false)];
+    close_tol(ev("ACCRINT", feb), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    // 1903-09-01 to 1904-03-01 is 182 days; the accrual covers the last 60 of them, then a full period.
+    close_tol(call4(1.0, false), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(1.0, true), 50.0 * (60.0 / 182.0 + 1.0), 1e-9);
+    close_tol(call4(0.0, false), 50.0 * (2.0 / 6.0 + 1.0), 1e-9);
+}
+
 #[test]
 fn received_errors_at_a_non_positive_denominator() {
     // #4085: 1 - discount * days / 365 is zero or below here. Dividing days by the year first
