@@ -372,6 +372,9 @@ pub fn encode_string_dictionary(strings: &[String], nulls: bool, hash_informatio
     let mut handles = Vec::with_capacity(strings.len());
     let mut longest = 0usize;
     for value in strings {
+        if value.contains('\0') {
+            return Err(ModelFileError::InvalidModel("string dictionary values cannot contain NUL characters".into()));
+        }
         handles.push(u32::try_from(buffer.len() / 2).map_err(|_| ModelFileError::TooLarge)?);
         let units: Vec<u16> = value.encode_utf16().collect();
         longest = longest.max(units.len());
@@ -940,6 +943,12 @@ mod tests {
         let bytes = encode_string_dictionary(&strings, true, true)?;
         assert_eq!(decode_string_dictionary(&bytes, true)?, strings);
         Ok(())
+    }
+
+    #[test]
+    fn string_dictionary_rejects_embedded_nul() {
+        let strings = vec!["Alpha\0Beta".to_string()];
+        assert!(matches!(encode_string_dictionary(&strings, true, true), Err(ModelFileError::InvalidModel(_))));
     }
 
     #[test]

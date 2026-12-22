@@ -676,7 +676,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
                     .as_ref()
                     .and_then(|(_, values)| values.get(index).copied())
                     .ok_or_else(|| ModelFileError::Corrupt(format!("numeric id {id} is outside the dictionary")))?;
-                dictionary_scalar(kind, *real, raw)
+                dictionary_scalar(kind, *real, raw)?
             }
             ColumnEncoding::None => Scalar::Blank,
         };
@@ -701,19 +701,24 @@ fn blank_column_values(row_count: usize) -> Result<Vec<Scalar>> {
     Ok(vec![Scalar::Blank; row_count])
 }
 
-/// Converts one decoded dictionary entry, preserving exact integer values for integer columns.
-fn dictionary_scalar(kind: ColumnKind, real: bool, raw: i64) -> Scalar {
+/// Converts one decoded dictionary entry, preserving exact integer values for integer and
+/// non-real Currency columns.
+fn dictionary_scalar(kind: ColumnKind, real: bool, raw: i64) -> Result<Scalar> {
     if !real && kind == ColumnKind::Integer {
-        return Scalar::Integer(raw);
+        return Ok(Scalar::Integer(raw));
+    }
+    if !real && kind == ColumnKind::Currency {
+        let scaled = raw.checked_mul(100).ok_or_else(|| ModelFileError::Corrupt("currency dictionary value overflows its scaled range".into()))?;
+        return Ok(Scalar::Currency(scaled));
     }
     let raw = if real { f64::from_bits(raw as u64) } else { raw as f64 };
-    match kind {
+    Ok(match kind {
         ColumnKind::Currency => Scalar::Currency(round_currency(raw / 100.0)),
         ColumnKind::Date => Scalar::DateTime(raw),
         ColumnKind::Boolean => Scalar::Boolean(raw != 0.0),
         ColumnKind::Real => Scalar::Decimal(raw),
         _ => Scalar::Integer(raw as i64),
-    }
+    })
 }
 
 fn build_measures(base: &Base<'_>) -> Result<Vec<super::ModelMeasure>> {
@@ -973,8 +978,42 @@ fn check_type(column: &ColumnMeta, model_column: &ModelColumnData) -> Result<()>
     Ok(())
 }
 
+fn relationship_key(relationship: &ModelRelationship) -> (String, String, String, String) {
+    (
+        relationship.foreign_table.to_ascii_lowercase(),
+        relationship.foreign_column.to_ascii_lowercase(),
+        relationship.primary_table.to_ascii_lowercase(),
+        relationship.primary_column.to_ascii_lowercase(),
+    )
+}
+
+fn validate_write_metadata(model: &ModelData, order: &[CubeDimension], layout: &ModelLayout) -> Result<()> {
+    let base_names: BTreeSet<String> = order.iter().map(|dimension| dimension.name.to_ascii_lowercase()).collect();
+    let supplied_names: BTreeSet<String> = model.tables.iter().map(|table| table.name.to_ascii_lowercase()).collect();
+    if supplied_names != base_names || model.tables.len() != supplied_names.len() {
+        return Err(ModelFileError::InvalidModel("the model's tables do not match the base container".into()));
+    }
+    for dimension in order {
+        if let Some(table_model) = model_table(model, &dimension.name)
+            && table_model.visible != dimension.visible
+        {
+            return Err(ModelFileError::InvalidModel(format!("table {} visibility changes are not supported by the writer", dimension.name)));
+        }
+    }
+    let base_relationships = build_relationships(layout);
+    for relationship in &model.relationships {
+        let key = relationship_key(relationship);
+        let Some(base) = base_relationships.iter().find(|candidate| relationship_key(candidate) == key) else { continue };
+        if relationship.active != base.active || relationship.multiplicity != base.multiplicity {
+            return Err(ModelFileError::InvalidModel("relationship active/multiplicity changes are not supported by the writer".into()));
+        }
+    }
+    Ok(())
+}
+
 fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, previous: &ModelData) -> Result<WritePlan> {
     let order = layout.dimensions_in_order()?;
+    validate_write_metadata(model, &order, layout)?;
     let mut tables: Vec<TableWrite> = Vec::new();
     for dimension in &order {
         let Some(table) = layout.table(&dimension.id) else {
@@ -1080,18 +1119,7 @@ fn build_write_plan(base: &Base<'_>, layout: &ModelLayout, model: &ModelData, pr
         tables.push(TableWrite { id: dimension.id.clone(), name: dimension.name.clone(), unchanged, rows, columns });
     }
 
-    let expected: BTreeSet<(String, String, String, String)> = model
-        .relationships
-        .iter()
-        .map(|relationship| {
-            (
-                relationship.foreign_table.to_ascii_lowercase(),
-                relationship.foreign_column.to_ascii_lowercase(),
-                relationship.primary_table.to_ascii_lowercase(),
-                relationship.primary_column.to_ascii_lowercase(),
-            )
-        })
-        .collect();
+    let expected: BTreeSet<(String, String, String, String)> = model.relationships.iter().map(relationship_key).collect();
     let mut actual = BTreeSet::new();
     let mut relationships = Vec::new();
     let mut seen_relationships = BTreeSet::new();
@@ -1904,8 +1932,16 @@ mod tests {
         assert!(ends_with_ci("€€€.TBL.XML", ".tbl.xml"));
         assert!(matches!(blank_column_values(MAX_COLUMN_RECORDS + 1), Err(ModelFileError::TooLarge)));
         assert_eq!(blank_column_values(2).expect("blank rows"), vec![Scalar::Blank; 2]);
-        assert_eq!(dictionary_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993), Scalar::Integer(9_007_199_254_740_993));
-        assert_eq!(dictionary_scalar(ColumnKind::Currency, false, 123_400), Scalar::Currency(12_340_000));
+        assert_eq!(
+            dictionary_scalar(ColumnKind::Integer, false, 9_007_199_254_740_993).expect("integer dictionary value"),
+            Scalar::Integer(9_007_199_254_740_993)
+        );
+        assert_eq!(dictionary_scalar(ColumnKind::Currency, false, 123_400).expect("currency dictionary value"), Scalar::Currency(12_340_000));
+        assert_eq!(
+            dictionary_scalar(ColumnKind::Currency, false, 9_007_199_254_740_993).expect("large currency dictionary value"),
+            Scalar::Currency(900_719_925_474_099_300)
+        );
+        assert!(matches!(dictionary_scalar(ColumnKind::Currency, false, i64::MAX), Err(ModelFileError::Corrupt(_))));
         assert_eq!(value_data_id("Amount", 3, 7).expect("value id"), 10);
         assert!(matches!(value_data_id("Amount", 3, i64::MAX), Err(ModelFileError::Corrupt(message)) if message.contains("overflows")));
     }
@@ -1965,6 +2001,82 @@ mod tests {
             hierarchy: None,
             row_number: false,
         }
+    }
+
+    #[test]
+    fn validate_write_metadata_rejects_unsupported_changes() {
+        let relation = |active: bool, from_multiplicity: &str, to_multiplicity: &str| DimRelationship {
+            id: "r1".into(),
+            active,
+            from_dimension: "Fact".into(),
+            from_attribute: "Key".into(),
+            from_multiplicity: from_multiplicity.into(),
+            to_dimension: "Dim".into(),
+            to_attribute: "Key".into(),
+            to_multiplicity: to_multiplicity.into(),
+        };
+        let layout = ModelLayout {
+            tables: Vec::new(),
+            dimensions: vec![
+                DimInfo {
+                    id: "Fact".into(),
+                    name: "Fact".into(),
+                    attributes: BTreeMap::from([("Key".into(), ("Key".into(), "Int64".into()))]),
+                    relationships: vec![relation(true, "Many", "One")],
+                },
+                DimInfo {
+                    id: "Dim".into(),
+                    name: "Dim".into(),
+                    attributes: BTreeMap::from([("Key".into(), ("Key".into(), "Int64".into()))]),
+                    relationships: Vec::new(),
+                },
+            ],
+            hierarchies: Vec::new(),
+            relationship_tables: Vec::new(),
+            cube: None,
+        };
+        let order = vec![
+            CubeDimension { id: "Fact".into(), name: "Fact".into(), visible: true },
+            CubeDimension { id: "Dim".into(), name: "Dim".into(), visible: true },
+        ];
+        let table = |name: &str| ModelTableData { name: name.into(), visible: true, columns: Vec::new() };
+        let relationship = |active: bool, multiplicity: RelationshipMultiplicity| ModelRelationship {
+            foreign_table: "Fact".into(),
+            foreign_column: "Key".into(),
+            primary_table: "Dim".into(),
+            primary_column: "Key".into(),
+            active,
+            multiplicity,
+        };
+        let mut model = ModelData {
+            tables: vec![table("Fact"), table("Dim")],
+            relationships: vec![relationship(true, RelationshipMultiplicity::ManyToOne)],
+            measures: Vec::new(),
+        };
+        validate_write_metadata(&model, &order, &layout).expect("matching metadata");
+
+        model.tables[0].visible = false;
+        assert!(matches!(validate_write_metadata(&model, &order, &layout), Err(ModelFileError::InvalidModel(_))));
+        model.tables[0].visible = true;
+        model.relationships[0].active = false;
+        assert!(matches!(validate_write_metadata(&model, &order, &layout), Err(ModelFileError::InvalidModel(_))));
+        model.relationships[0].active = true;
+        model.relationships[0].multiplicity = RelationshipMultiplicity::OneToMany;
+        assert!(matches!(validate_write_metadata(&model, &order, &layout), Err(ModelFileError::InvalidModel(_))));
+        model.relationships[0].multiplicity = RelationshipMultiplicity::ManyToOne;
+        model.tables.push(table("Extra"));
+        assert!(matches!(validate_write_metadata(&model, &order, &layout), Err(ModelFileError::InvalidModel(_))));
+    }
+
+    #[test]
+    fn writing_rejects_an_added_table_before_building_a_plan() {
+        let model = ModelData {
+            tables: vec![ModelTableData { name: "New".into(), visible: true, columns: Vec::new() }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let error = write_model(&empty_container(), &model).expect_err("an added table must be rejected");
+        assert!(matches!(error, ModelFileError::InvalidModel(_)), "{error:?}");
     }
 
     #[test]
