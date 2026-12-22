@@ -3351,6 +3351,43 @@ fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
     assert_eq!(report(&s), std::array::from_fn(|_| Value::Error(gridcraft_core::CellError::Ref)));
 }
 
+/// However all rows of a table are deleted, a blank one stays, so formulas on the table still work (#5852).
+#[test]
+fn a_table_without_rows_keeps_a_blank_one() {
+    for (total, command, params, left, below) in [
+        (false, "home.deleteRows", json!({"rows": "2:4"}), "A1:B2", "A5"),
+        (false, "home.deleteRows", json!({"rows": "2:6"}), "A1:B2", "A3"),
+        (false, "home.deleteCells", json!({"range": "A2:B4", "shift": "up"}), "A1:B2", "A5"),
+        (true, "home.deleteCells", json!({"range": "A2:B4", "shift": "up"}), "A1:B3", "A5"),
+        (true, "home.deleteRows", json!({"rows": "2:4"}), "A1:B3", "A5"),
+    ] {
+        let what = format!("{command} {params}, total: {total}");
+        let mut s = s();
+        for (id, p) in [
+            ("range.setValues", json!({"range": "A1", "values": [["Item", "Qty"], ["a", 1], ["b", 2], ["c", 3]]})),
+            ("insert.table", json!({"range": "A1:B4", "name": "T"})),
+            ("table.totalRow", json!({"table": "T", "on": total})),
+            ("range.setValues", json!({"range": "D1", "values": [["=SUM(T[Qty])", "=ROWS(T[Qty])"]]})),
+            ("cell.set", json!({"cell": "A7", "input": "below"})),
+            ("insert.link", json!({"cell": "A2", "target": "https://example.com", "text": "a"})),
+            ("review.newComment", json!({"cell": "B2", "text": "first"})),
+        ] {
+            s.execute(id, p).unwrap();
+        }
+        s.execute(command, params).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.tables[0].range.a1(), left, "{what}");
+        assert!(sh.comments.is_empty() && sh.hyperlinks.is_empty(), "nothing of the first row is left: {what}");
+        assert_eq!([v(&s, "A2"), v(&s, "B2"), v(&s, below)], [Value::Empty, Value::Empty, "below".into()], "{what}");
+        assert_eq!([v(&s, "D1"), v(&s, "E1")], [0.0, 1.0].map(Value::Number), "{what}");
+        // The blank row can be deleted again and again, and takes the next record.
+        s.execute("home.deleteCells", json!({"range": "A2:B2", "shift": "up"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A2", "values": [["d", 4]]})).unwrap();
+        assert_eq!([v(&s, "D1"), v(&s, "E1")], [4.0, 1.0].map(Value::Number), "{what}");
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].range.a1(), left, "{what}");
+    }
+}
+
 #[test]
 fn structured_refs_to_columns_with_edge_spaces() {
     let mut s = s();
