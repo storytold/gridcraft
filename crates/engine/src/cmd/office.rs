@@ -823,6 +823,8 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
                                 "formula": format!("={}", n.formula),
                                 "scope": if n.scope.is_some() { "Worksheet" } else { "Workbook" },
                                 "scopeSheet": n.scope.and_then(|i| d.wb.sheets.get(i)).map(|sh| sh.name.clone()),
+                                "visible": !n.hidden,
+                                "comment": n.comment,
                             })
                         })
                         .collect()
@@ -850,7 +852,22 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             let items: Vec<Json> = s
                 .active()
                 .and_then(|d| d.wb.sheets.get(*i))
-                .map(|sh| sh.tables.iter().enumerate().map(|(n, t)| json!({"name": t.name, "index": n})).collect())
+                .map(|sh| {
+                    sh.tables
+                        .iter()
+                        .enumerate()
+                        .map(|(n, t)| {
+                            json!({
+                                "name": t.name,
+                                "index": n,
+                                "rangeAddress": address(s, *i, t.range),
+                                "showHeaders": t.header_row,
+                                "showTotals": t.totals_row,
+                                "style": t.style,
+                            })
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             out.insert("items".into(), Json::Array(items));
         }
