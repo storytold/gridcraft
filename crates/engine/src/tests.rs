@@ -934,6 +934,326 @@ fn undo_redo() {
     assert!(s.doc().unwrap().is_dirty());
 }
 
+fn sales() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"sample": "sales"})).unwrap();
+    s
+}
+
+fn undo_depth(s: &Session) -> usize {
+    s.doc().unwrap().undo.len()
+}
+
+fn workbook(s: &Session) -> gridcraft_model::Workbook {
+    (*s.doc().unwrap().wb).clone()
+}
+
+#[test]
+fn subtotal_is_one_undo_step() {
+    // Each row insert, label, formula, bold and group Subtotal ran was its own undo step (9, then
+    // 19), and the second Ctrl+Z jumped to a half-built Subtotal.
+    let mut s = sales();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    assert_eq!(undo_depth(&s), 1);
+    let start = workbook(&s);
+    s.execute("data.subtotal", json!({"columns": ["J"], "function": "average", "groupBy": "A", "header": "x"})).unwrap();
+    assert_eq!(undo_depth(&s), 2);
+    let once = workbook(&s);
+    assert_ne!(once, start);
+    s.execute("data.subtotal", json!({})).unwrap();
+    assert_eq!(undo_depth(&s), 3);
+    assert_eq!(s.doc().unwrap().undo.last().unwrap().label, "Subtotal");
+    let twice = workbook(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(workbook(&s), once);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(workbook(&s), start);
+    s.execute("edit.redo", json!({"steps": 2})).unwrap();
+    assert_eq!(workbook(&s), twice);
+}
+
+#[test]
+fn subtotal_near_the_history_limit_keeps_the_oldest_steps() {
+    // The nested steps used to trim the 100-step history before they were taken back, so undoing
+    // everything no longer reached the starting workbook.
+    let mut s = sales();
+    let start = workbook(&s);
+    for i in 0..99 {
+        s.execute("cell.set", json!({"cell": "N1", "input": i.to_string()})).unwrap();
+    }
+    let before = undo_depth(&s);
+    s.execute("data.subtotal", json!({"columns": ["J"], "groupBy": "A"})).unwrap();
+    assert_eq!(undo_depth(&s), before + 1, "Subtotal adds one step and the history drops none");
+    s.execute("edit.undo", json!({"steps": 100})).unwrap();
+    assert_eq!(workbook(&s), start);
+}
+
+#[test]
+fn commands_that_run_other_commands_are_one_undo_step() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A4", "header": true})).unwrap();
+    let depth = undo_depth(&s);
+    let start = workbook(&s);
+    s.execute("table.removeDuplicates", json!({})).unwrap();
+    assert_ne!(workbook(&s), start);
+    assert_eq!(undo_depth(&s), depth + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(workbook(&s), start);
+}
+
+#[test]
+fn a_script_is_one_undo_step_and_its_own_undo_takes_back_its_own_step() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "C1", "input": "before"})).unwrap();
+    let cmds = json!([
+        {"command": "cell.set", "params": {"cell": "A1", "input": "1"}},
+        {"command": "edit.undo", "params": {}},
+        {"command": "cell.set", "params": {"cell": "B1", "input": "2"}},
+    ]);
+    s.execute("automate.newScript", json!({"name": "S", "commands": cmds})).unwrap();
+    let depth = undo_depth(&s);
+    let start = workbook(&s);
+    s.execute("automate.runScript", json!({"name": "S"})).unwrap();
+    // The script's Undo took back its own A1, not C1 from before the script.
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert_eq!(v(&s, "B1"), Value::Number(2.0));
+    assert_eq!(v(&s, "C1"), Value::Text("before".into()));
+    assert_eq!(undo_depth(&s), depth + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(workbook(&s), start);
+}
+
+#[test]
+fn undo_after_a_script_replays_as_one_journal_step() {
+    fn with_script() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "automate.newScript",
+            json!({"name": "S", "commands": [
+                {"command": "cell.set", "params": {"cell": "A1", "input": "1"}},
+                {"command": "cell.set", "params": {"cell": "B1", "input": "2"}}
+            ]}),
+        )
+        .unwrap();
+        s
+    }
+
+    let mut s = with_script();
+    let journal_at = s.journal.len();
+    s.execute("automate.runScript", json!({"name": "S"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert_eq!(v(&s, "B1"), Value::Empty);
+    assert_eq!(s.journal[journal_at].0, "automate.runScript");
+    assert_eq!(s.journal[journal_at].1["commands"].as_array().map(Vec::len), Some(2));
+    assert_eq!(s.journal.get(journal_at + 1).map(|entry| entry.0.as_str()), Some("edit.undo"));
+
+    // The journal carries the steps, so replay does not depend on the saved script still existing.
+    let mut replay = with_script();
+    replay.execute("automate.deleteScript", json!({"name": "S"})).unwrap();
+    replay.journal.clear();
+    for (id, params) in &s.journal[journal_at..] {
+        replay.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    assert_eq!(v(&replay, "A1"), Value::Empty);
+    assert_eq!(v(&replay, "B1"), Value::Empty);
+}
+
+/// Records `act` as a script, then checks the recording and the journal hold `expect` (each step
+/// once, none of the commands a step ran for itself) and that both replay `act` on a fresh copy.
+/// `act` must add `undo_steps` undo steps.
+fn record_and_replay(fresh: fn() -> Session, act: impl Fn(&mut Session), expect: &[&str], undo_steps: usize) {
+    let mut s = fresh();
+    let journal_at = s.journal.len();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let depth = undo_depth(&s);
+    act(&mut s);
+    // Each recorded action is still the one undo step it is on its own.
+    assert_eq!(undo_depth(&s), depth + undo_steps);
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Rec"})).unwrap();
+    let mut ids = Vec::new();
+    for (id, params) in &s.journal[journal_at..] {
+        if id == "automate.runScript" {
+            ids.extend(params["commands"].as_array().into_iter().flatten().filter_map(|step| step["command"].as_str().map(str::to_string)));
+        } else if !id.starts_with("automate.") {
+            ids.push(id.clone());
+        }
+    }
+    assert_eq!(ids, expect.iter().map(|id| (*id).to_string()).collect::<Vec<_>>(), "journal");
+    assert_eq!(r["steps"], expect.len());
+    let sheets = s.doc().unwrap().wb.sheets.clone();
+
+    // Replaying the journal on a fresh copy gives the same sheets...
+    let mut j = fresh();
+    for (id, p) in s.journal[journal_at..].iter().filter(|(id, _)| !id.starts_with("automate.") || id == "automate.runScript") {
+        j.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    assert!(j.doc().unwrap().wb.sheets == sheets, "journal replay differs");
+    // ...and so does running the recorded script there.
+    let mut steps = Vec::new();
+    for (id, params) in &s.journal[journal_at..] {
+        if id == "automate.runScript" {
+            steps.extend(params["commands"].as_array().into_iter().flatten().cloned());
+        } else if !id.starts_with("automate.") {
+            steps.push(json!({"command": id, "params": params}));
+        }
+    }
+    let mut r = fresh();
+    r.execute("automate.newScript", json!({"name": "Rec", "commands": steps})).unwrap();
+    r.execute("automate.runScript", json!({"name": "Rec"})).unwrap();
+    assert!(r.doc().unwrap().wb.sheets == sheets, "script replay differs");
+}
+
+#[test]
+fn a_recorded_subtotal_replays_once() {
+    // The rows, labels, formulas, bold and groups Subtotal ran were journaled ahead of it, so a
+    // recording replayed them and then ran Subtotal again on top.
+    record_and_replay(
+        sales,
+        |s| {
+            s.execute("data.subtotal", json!({"columns": ["J"], "groupBy": "A"})).unwrap();
+        },
+        &["data.subtotal"],
+        1,
+    );
+}
+
+#[test]
+fn a_recorded_run_script_replays_its_steps_once() {
+    // Run Script is journaled as one entry that carries its steps (not once for each step), so
+    // the recording replays on a copy that doesn't have the script.
+    fn with_script() -> Session {
+        let mut s = sales();
+        let cmds = json!([
+            {"command": "cell.set", "params": {"cell": "N1", "input": "total"}},
+            {"command": "data.subtotal", "params": {"columns": ["J"], "groupBy": "A"}},
+        ]);
+        s.execute("automate.newScript", json!({"name": "Sub", "commands": cmds})).unwrap();
+        s
+    }
+    record_and_replay(
+        with_script,
+        |s| {
+            s.execute("automate.runScript", json!({"name": "Sub"})).unwrap();
+            s.execute("cell.set", json!({"cell": "N2", "input": "after"})).unwrap();
+        },
+        &["cell.set", "data.subtotal", "cell.set"],
+        2,
+    );
+    let mut s = with_script();
+    let depth = undo_depth(&s);
+    s.execute("automate.runScript", json!({"name": "Sub"})).unwrap();
+    assert_eq!(undo_depth(&s), depth + 1, "a script is one undo step");
+    let journaled_run = s.journal.iter().find(|(id, _)| id == "automate.runScript").map(|(_, params)| &params["commands"]);
+    assert!(journaled_run.is_some_and(|commands| commands.as_array().is_some_and(|commands| !commands.is_empty())));
+}
+
+#[test]
+fn a_command_that_runs_other_commands_is_journaled_once() {
+    // From Text/CSV runs Insert Sheet, Set Values, Insert Table and AutoFit.
+    fn book() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s
+    }
+    record_and_replay(
+        book,
+        |s| {
+            s.execute("data.fromTextCsv", json!({"text": "Name,Qty\na,1\na,1\nb,2", "sheet": "Imported"})).unwrap();
+            s.execute("table.removeDuplicates", json!({})).unwrap();
+        },
+        &["data.fromTextCsv", "table.removeDuplicates"],
+        2,
+    );
+}
+
+#[test]
+fn a_failed_nested_step_leaves_the_journal_working() {
+    // A script whose step fails must not leave the journal switched off.
+    let mut s = sales();
+    let _ = s.execute("automate.runScript", json!({"name": "missing"}));
+    s.execute("automate.newScript", json!({"name": "Bad", "commands": [{"command": "cell.set", "params": {}}]})).unwrap();
+    assert!(s.execute("automate.runScript", json!({"name": "Bad"})).is_err());
+    let at = s.journal.len();
+    s.execute("cell.set", json!({"cell": "N1", "input": "1"})).unwrap();
+    assert_eq!(s.journal.len(), at + 1);
+}
+
+#[test]
+fn functions_entered_by_script_steps_reach_recently_used() {
+    let mut s = sales();
+    s.execute("automate.newScript", json!({"name": "Len", "commands": [{"command": "cell.set", "params": {"cell": "N1", "input": "=LEN(\"a\")"}}]}))
+        .unwrap();
+    s.execute("automate.runScript", json!({"name": "Len"})).unwrap();
+    assert_eq!(s.prefs.recent_functions.first().map(String::as_str), Some("LEN"));
+}
+
+#[test]
+fn a_failed_script_changes_nothing_and_journals_nothing() {
+    let mut s = sales();
+    let start = workbook(&s);
+    let (depth, journal) = (undo_depth(&s), s.journal.len());
+    let steps = json!([
+        {"command": "cell.set", "params": {"cell": "N1", "input": "ok"}},
+        {"command": "cell.set", "params": {}},
+        {"command": "cell.set", "params": {"cell": "N3", "input": "ok"}},
+    ]);
+    assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+    assert_eq!(workbook(&s), start);
+    assert_eq!(undo_depth(&s), depth);
+    assert_eq!(s.journal.len(), journal);
+    // The journal still works afterwards.
+    s.execute("cell.set", json!({"cell": "N1", "input": "1"})).unwrap();
+    assert_eq!(s.journal.len(), journal + 1);
+}
+
+#[test]
+fn a_failed_script_leaves_a_clean_workbook_clean_after_a_view_step() {
+    let mut s = sales();
+    {
+        let d = s.doc_mut().unwrap();
+        d.saved = d.wb.clone();
+    }
+    assert!(!s.doc().unwrap().is_dirty());
+    let steps = json!([
+        {"command": "view.zoom", "params": {"percent": 120}},
+        {"command": "cell.set", "params": {}},
+    ]);
+    assert!(s.execute("automate.runScript", json!({"commands": steps})).is_err());
+    assert!(!s.doc().unwrap().is_dirty());
+}
+
+#[test]
+fn a_journaled_script_run_is_refused_in_a_workbook_whose_scripts_are_not_trusted() {
+    let mut s = opened_with_script();
+    s.execute("automate.trustScripts", json!({})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Fill"})).unwrap();
+    let (id, params) = s.journal.iter().find(|(id, _)| id == "automate.runScript").cloned().expect("the run is journaled");
+    assert!(params.get("trusted").is_none(), "{params}");
+    let mut fresh = opened_with_script();
+    assert!(fresh.execute(&id, params.clone()).is_err());
+    assert_eq!(v(&fresh, "B1"), Value::Empty);
+    // The person's own consent for the call is still theirs to give.
+    let mut consent = params;
+    consent["trusted"] = json!(true);
+    fresh.execute(&id, consent).unwrap();
+    assert_eq!(v(&fresh, "B1"), Value::Text("ran".into()));
+}
+
+#[test]
+fn run_script_commands_must_be_an_array_and_an_empty_one_leaves_the_name_to_run() {
+    let mut s = sales();
+    s.execute("automate.newScript", json!({"name": "S", "commands": [{"command": "cell.set", "params": {"cell": "N1", "input": "x"}}]})).unwrap();
+    assert!(s.execute("automate.runScript", json!({"name": "S", "commands": "junk"})).is_err());
+    assert_eq!(v(&s, "N1"), Value::Empty);
+    assert_eq!(s.execute("automate.runScript", json!({"name": "S", "commands": []})).unwrap()["ran"], 1);
+    assert_eq!(v(&s, "N1"), Value::Text("x".into()));
+}
+
 #[test]
 fn redo_selects_the_redone_cell() {
     // #1855: type into A1..A3, click A1, undo, redo: the selection follows the edit to A3.
@@ -981,6 +1301,26 @@ fn bulk_formula_history_is_bounded_and_latest_edit_still_undoes() {
     assert_eq!(session.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "B1+3");
     session.execute("edit.redo", json!({})).unwrap();
     assert_eq!(session.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text, "B1+4");
+}
+
+#[test]
+fn undoing_bulk_edits_keeps_every_step_to_redo() {
+    // #3865 (fuzz seed 91): the bulk of a whole-column border lives in the current workbook while
+    // the step is on the undo stack, but in the snapshots once it is undone. Undoing must not
+    // drop redo steps for that: redoing them all gives back the workbook as it was.
+    let mut s = s();
+    for col in ["A:A", "C:C"] {
+        s.execute("home.borders", json!({"preset": "outside", "range": col})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": col})).unwrap();
+    }
+    let end = s.doc().unwrap().wb.clone();
+    let n = s.doc().unwrap().undo.len();
+    assert_eq!(n, 4);
+    s.execute("edit.undo", json!({"steps": n})).unwrap();
+    assert_eq!(s.doc().unwrap().redo.len(), n);
+    s.execute("edit.redo", json!({"steps": n})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &end));
+    assert_eq!(v(&s, "B1"), Value::from("C:C"));
 }
 
 #[test]
@@ -1281,6 +1621,47 @@ fn no_border_handles_sheet_corners_without_creating_out_of_bounds_cells() {
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert!(sh.cells.iter().all(|(c, _)| c.is_valid()));
         assert!(sh.cells.iter().count() <= 4);
+    }
+}
+
+/// A preset in the allow-list must be listed in the command's catalog text and style the cells
+/// (or clear them, for `none`); a name outside the list fails without touching the workbook.
+#[test]
+fn borders_accept_every_listed_preset_and_reject_the_rest() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::Borders;
+
+    let params = s().commands().into_iter().find(|c| c.id == "home.borders").unwrap().params;
+    for preset in crate::cmd::format::BORDER_PRESETS {
+        assert!(params.contains(preset), "{preset} missing from the catalog text");
+        let mut s = s();
+        if preset == "none" {
+            s.execute("home.borders", json!({"range": "A1:C3", "preset": "all"})).unwrap();
+        }
+        s.execute("home.borders", json!({"range": "A1:C3", "preset": preset})).unwrap();
+        let styled = RangeRef::parse("A1:C3")
+            .unwrap()
+            .iter()
+            .any(|c| s.execute("cell.get", json!({"cell": c.a1()})).unwrap()["style"]["borders"] != json!(Borders::default()));
+        assert_eq!(styled, preset != "none", "{preset}");
+    }
+    let mut s = s();
+    let undo_count = s.doc().unwrap().undo.len();
+    for bad in [json!("outsidee"), json!(""), json!(42), json!(true), json!(["all"])] {
+        assert!(s.execute("home.borders", json!({"range": "A1", "preset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().undo.len(), undo_count);
+    assert!(s.doc().unwrap().wb.active().unwrap().cells.iter().next().is_none());
+}
+
+#[test]
+fn borders_treat_a_missing_or_null_preset_as_bottom() {
+    for params in [json!({"range": "A1"}), json!({"range": "A1", "preset": null})] {
+        let mut s = s();
+        s.execute("home.borders", params).unwrap();
+        let borders = &s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["borders"];
+        assert_ne!(borders["bottom"]["style"], "None");
+        assert_eq!(borders["top"]["style"], "None");
     }
 }
 
@@ -3147,6 +3528,59 @@ fn slicer_filters_table() {
 
     // A bad value is rejected, not panicked.
     assert!(s.execute("slicer.toggle", json!({"value": "Nowhere"})).is_err());
+}
+
+#[test]
+fn accounting_default_currency_uses_preference_and_position() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+
+    let text = |s: &Session| {
+        let d = s.doc().unwrap();
+        crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("A1").unwrap())
+    };
+
+    // A damaged value loses only that setting: the other preferences load.
+    let damaged: crate::Prefs =
+        serde_json::from_str(r#"{"userName":"Kept","defaultAccountingCurrency":5,"accountingSymbolPosition":"JPY"}"#).unwrap();
+    assert_eq!(damaged.user_name, "Kept");
+    assert_eq!(damaged.default_accounting_currency, "USD");
+    assert_eq!(damaged.accounting_symbol_position, "auto");
+    let unknown: crate::Prefs = serde_json::from_str(r#"{"defaultAccountingCurrency":"JPY"}"#).unwrap();
+    assert_eq!(unknown.default_accounting_currency, "USD");
+
+    // Old preferences keep the historical USD default.
+    let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Old"}"#).unwrap();
+    assert_eq!(old.default_accounting_currency, "USD");
+    assert_eq!(old.accounting_symbol_position, "auto");
+
+    s.prefs.default_accounting_currency = "EUR".into();
+    s.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(text(&s).contains("1,234.50 €"), "{:?}", text(&s));
+
+    // The Number Format dropdown must use the same saved preference.
+    s.execute("home.numberFormat", json!({"range": "A1", "format": "Accounting"})).unwrap();
+    assert!(text(&s).contains("1,234.50 €"), "{:?}", text(&s));
+
+    // Explicit format codes must take precedence over preferences.
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "\"XYZ\"0.00"})).unwrap();
+    assert!(text(&s).contains("XYZ"), "{:?}", text(&s));
+
+    s.prefs.accounting_symbol_position = "before".into();
+    s.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(text(&s).contains("€ 1,234.50"), "{:?}", text(&s));
+
+    s.execute("home.numberFormat", json!({"range": "A1", "format": "Accounting"})).unwrap();
+    assert!(text(&s).contains("€ 1,234.50"), "{:?}", text(&s));
+
+    // Explicit symbols remain compatible with existing callers.
+    s.execute("home.accounting", json!({"range": "A1", "symbol": "L"})).unwrap();
+    assert!(text(&s).contains("L 1,234.50"), "{:?}", text(&s));
+
+    let saved = serde_json::to_string(&s.prefs).unwrap();
+    let restored: crate::Prefs = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.default_accounting_currency, "EUR");
+    assert_eq!(restored.accounting_symbol_position, "before");
 }
 
 #[test]
@@ -7054,6 +7488,107 @@ fn paste_special_validation_moves_relative_references() {
     assert!(ok(&mut s, "C3", "20"));
 }
 
+/// A dropdown label is the region's text; the canonical spelling a script passes still works,
+/// unless it is the label of another cell.
+#[test]
+fn filter_labels_are_the_regions_text_not_the_canonical_value() {
+    let mut s = s();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1234], [1.234]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "#,##0"})).unwrap();
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A2").unwrap()), "1.234");
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A3").unwrap()), "1,234");
+    s.execute("data.filter", json!({})).unwrap();
+    let hidden = |s: &Session| -> Vec<u32> {
+        let mut h: Vec<u32> = s.doc().unwrap().wb.sheet(0).unwrap().rows.iter().filter(|(_, r)| r.hidden).map(|(k, _)| *k).collect();
+        h.sort();
+        h
+    };
+    // The label `1.234` is A2's text only: A3 holds 1.234 but is shown `1,234`.
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1.234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![2]);
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1,234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![1]);
+    // Canonical values that no cell shows as a label still select by value.
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![2]);
+}
+
+/// The labels that keep a canonical spelling from matching are the dropdown's: blank rows offer
+/// none, a label blocks only a value it matches itself, and the dropdown checks what the filter
+/// shows.
+#[test]
+fn canonical_filter_values_follow_the_dropdown_labels() {
+    // A de-DE sheet with column A, formulas and number formats by cell, filtered by `values`.
+    let filtered = |cells: serde_json::Value, formulas: &[(&str, &str)], codes: &[(&str, &str)], values: &[&str]| -> Session {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": cells})).unwrap();
+        for (cell, input) in formulas {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        for (range, code) in codes {
+            s.execute("home.numberFormat", json!({"range": range, "code": code})).unwrap();
+        }
+        s.execute("data.filter", json!({})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "values": values})).unwrap();
+        s
+    };
+    let text =
+        |s: &Session, a: &str| crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse(a).unwrap());
+    let hidden = |s: &Session| -> Vec<u32> {
+        let mut h: Vec<u32> = s.doc().unwrap().wb.sheet(0).unwrap().rows.iter().filter(|(_, r)| r.hidden).map(|(k, _)| *k).collect();
+        h.sort();
+        h
+    };
+    // A2 is blank (an empty text) shown `1234` by its text section; A3 holds 1234 shown `1.234`.
+    let s = filtered(json!([["n"], ["-"], [1234], ["x"]]), &[("A2", "=\"\"")], &[("A2", "0;0;0;\"1234\""), ("A3", "#,##0")], &["1234"]);
+    assert_eq!((text(&s, "A2"), text(&s, "A3")), ("1234".into(), "1.234".into()));
+    assert_eq!(hidden(&s), vec![1, 3]);
+    // No cell shows `1.234` but A2 holds it: its row stays, and its dropdown entry is checked.
+    let s = filtered(json!([["n"], [1.234], ["x"]]), &[], &[], &["1.234"]);
+    assert_eq!(text(&s, "A2"), "1,234");
+    assert_eq!(hidden(&s), vec![2]);
+    assert_eq!(crate::cmd::data::filter_values(&s.doc().unwrap().wb, 0, 0), vec![("1,234".to_string(), true), ("x".to_string(), false)]);
+    // Under Unicode case folding, `ä1` is a displayed label for `Ä1` and blocks A3's canonical value.
+    let s = filtered(json!([["t"], ["ä1"], ["Ä1"], ["x"]]), &[], &[("A3", "\"prefix\"@")], &["Ä1"]);
+    assert_eq!(text(&s, "A3"), "prefixÄ1");
+    assert_eq!(hidden(&s), vec![2, 3]);
+    let choices = crate::cmd::data::filter_values(&s.doc().unwrap().wb, 0, 0);
+    assert!(choices.contains(&("ä1".to_string(), true)));
+    assert!(choices.contains(&("prefixÄ1".to_string(), false)));
+}
+
+/// The dropdown lists at most a million rows, but a label below them still decides its checkbox.
+#[test]
+fn a_label_past_the_dropdown_cap_still_blocks_the_canonical_spelling() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1234]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "#,##0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1000003", "input": "'1234"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A1000003"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1234"]})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.sheet(0).unwrap().is_row_hidden(1), "A2 shows 1,234 and `1234` is A1000003's label");
+    assert!(crate::cmd::data::filter_values(wb, 0, 0).contains(&("1,234".to_string(), false)));
+}
+
+/// The clipboard's text is read back by `edit.paste`, which reads en-US: a number copied from a
+/// region pastes back as the same number, not as the region's grouped text read the en-US way.
+#[test]
+fn copied_numbers_paste_back_as_the_same_numbers_in_a_region() {
+    let mut s = s();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1234.5]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0.00"})).unwrap();
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A1").unwrap()), "1.234,50");
+    let text = s.execute("edit.copy", json!({"range": "A1"})).unwrap()["text"].as_str().unwrap().to_string();
+    // Another session has no internal clipboard, so the paste goes through the text.
+    let mut other = self::s();
+    other.execute("edit.paste", json!({"text": text, "at": "B2"})).unwrap();
+    assert_eq!(v(&other, "B2").as_f64(), Some(1234.5), "{text:?}");
+}
+
 /// "Set precision as displayed" (formulas.calculationOptions `precisionAsDisplayed`). Behaviour
 /// observed in Excel through COM with synthetic values: turning it on rounds existing constants
 /// and formulas to their formats; constants typed or reformatted while it is on are rounded at
@@ -7539,10 +8074,10 @@ fn imported_pivot_chart_names_follow_edits_after_a_save() {
     literal.name = Some("\"(Title)\"".into());
     chart.series.push(literal);
     for (formula, name) in &refs {
-        wb.names.push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
+        wb.names_mut().push(DefinedName { name: (*name).into(), scope: None, formula: formula.clone(), comment: String::new(), hidden: false });
     }
     // A sheet-local name must not hide an explicitly workbook-scoped reference.
-    wb.names.push(DefinedName { name: "Title".into(), scope: Some(0), formula: "$A$2".into(), comment: String::new(), hidden: false });
+    wb.names_mut().push(DefinedName { name: "Title".into(), scope: Some(0), formula: "$A$2".into(), comment: String::new(), hidden: false });
     // Original fixture: write our own cell-reference caches, then change just c:f to names.
     // This keeps the import witness independent of named-cache emission on save. A title
     // name wrapped in parentheses must stay live while it is plotted and saved too.
@@ -8573,6 +9108,34 @@ fn format_cells_permission_on_a_protected_sheet_cannot_unlock_cells() {
 }
 
 #[test]
+fn conditional_formats_cannot_change_when_a_protected_sheet_disallows_formatting() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B1", "input": "8"})).unwrap();
+    let rule = |op: &str| json!({"range": "B1", "rule": {"type": "cellIs", "operator": op, "value": 4, "preset": "lightRedFill"}});
+    s.execute("home.conditionalFormat", rule("greater")).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": false})).unwrap();
+    let count = |s: &Session| s.doc().unwrap().wb.sheets[0].cond_formats.len();
+    for (cmd, params) in [
+        ("home.manageRules", json!({"delete": 0})),
+        ("home.manageRules", json!({"moveUp": 0})),
+        ("home.conditionalFormat", rule("less")),
+        ("home.clearRules", json!({"sheet": true})),
+    ] {
+        let err = s.execute(cmd, params).expect_err(cmd);
+        assert!(err.to_string().contains("protected"), "{cmd}: {err}");
+        assert_eq!(count(&s), 1, "{cmd} left the rules alone");
+    }
+    // Listing the rules still works, and with Format cells allowed the rules can change.
+    s.execute("home.manageRules", json!({})).unwrap();
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+    s.execute("home.conditionalFormat", rule("less")).unwrap();
+    assert_eq!(count(&s), 2);
+    s.execute("home.manageRules", json!({"delete": 0})).unwrap();
+    assert_eq!(count(&s), 1);
+}
+
+#[test]
 fn move_columns_checks_the_protection_of_the_named_sheet() {
     // The move's protection checks must authorize the sheet it modifies, not whichever sheet
     // happens to be active while the command names another one.
@@ -8654,6 +9217,10 @@ mod controls;
 mod equation;
 mod json_golden;
 mod macros;
+mod manual_mode;
+mod name_forms;
+mod name_recalc;
+mod name_trees;
 mod objects;
 mod python_cells;
 mod python_commands;
@@ -10233,4 +10800,14 @@ fn convert_to_comments_respects_sheet_protection() {
     assert_eq!(s.doc().unwrap().undo.len(), undo_len);
     s.execute("review.unprotectSheet", json!({})).unwrap();
     assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 1);
+}
+
+#[test]
+fn get_data_without_a_file_asks_for_one_with_the_import_options() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.fromTextCsv", json!({"delimiter": ";", "sheet": "Sales"})).unwrap();
+    let requests = s.take_ui_requests();
+    let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
+    assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
 }

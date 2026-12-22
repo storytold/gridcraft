@@ -2,6 +2,7 @@ use super::day_count::{
     basis_arg, coup_daybs, coup_days, coup_daysnc, coupons, date, date_in, day_count, freq_arg, shift_months, year_frac, year_length, ymd,
 };
 use super::{Arg, CellError, Ctx, DateSystem, R, Value, days_in_month, has, num, num_val, opt_bool};
+use gridcraft_core::date::days_in_month_in;
 
 // ---------------------------------------------------------------------------------------------
 // Securities
@@ -13,7 +14,11 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let par = if has(a, 4) { num(a, 4)? } else { 1000.0 };
     let freq = freq_arg(a, 5)?;
     let basis = basis_arg(a, 6)?;
-    let calc_method = opt_bool(a, 7, true)?;
+    // TRUE accrues from issue. FALSE accrues from the later of issue and the start of the coupon
+    // period ending at first_interest, so it keeps the interest before the last coupon (#3955)
+    // but drops any earlier stub. When settlement is before that start, FALSE returns the accrual
+    // from settlement to that start with a minus sign (#4075); settlement on it accrues 0.
+    let from_issue = opt_bool(a, 7, true)?;
     if issue >= settle || rate <= 0.0 || par <= 0.0 {
         return Err(CellError::Num);
     }
@@ -21,18 +26,21 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let eom = anchor.2 == days_in_month(anchor.0, anchor.1);
     let step = (12.0 / freq) as i64;
     let cd = |j: i64| shift_months(sys, anchor, j * step, eom);
+    // A coupon before the date system's first day has no serial, so `cd` fails for it. Such a
+    // coupon is earlier than every date and only bounds the first period, so it is not an error.
+    let pre_epoch = |j: i64| j < 0 && cd(j).is_err();
     // Coupon index of the period containing a date: cd(j) <= date < cd(j+1).
     let index_of = |d: f64| -> R<i64> {
         let mut j = (((d - first) / 365.25 * freq).floor() as i64).clamp(-200_000, 200_000);
         let mut guard = 0;
-        while cd(j)? > d {
+        while !pre_epoch(j) && cd(j)? > d {
             j -= 1;
             guard += 1;
             if guard > 400_000 {
                 return Err(CellError::Num);
             }
         }
-        while cd(j + 1)? <= d {
+        while pre_epoch(j + 1) || cd(j + 1)? <= d {
             j += 1;
             guard += 1;
             if guard > 400_000 {
@@ -41,31 +49,55 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         }
         Ok(j)
     };
-    let start = if calc_method || settle <= first { issue } else { cd(index_of(settle)?)? };
-    let mut j = index_of(start)?;
-    let mut sum = 0.0;
-    let mut guard = 0;
-    loop {
-        let (p0, p1) = (cd(j)?, cd(j + 1)?);
-        if p0 >= settle {
-            break;
+    let start = if from_issue { issue } else { cd(-1).map_or(issue, |p| issue.max(p)) };
+    // Coupon periods accrued between two dates, each as a fraction of its period.
+    let accrued = |lo: f64, hi: f64| -> R<f64> {
+        let mut j = index_of(lo)?;
+        let mut sum = 0.0;
+        let mut guard = 0;
+        loop {
+            let p0 = if pre_epoch(j) { f64::NEG_INFINITY } else { cd(j)? };
+            if p0 >= hi {
+                break;
+            }
+            let p1 = cd(j + 1)?;
+            let from = p0.max(lo);
+            let to = p1.min(hi);
+            if to > from {
+                let nl = match basis {
+                    // Days in the period; a period starting before the epoch is measured on the calendar.
+                    1 if p0.is_finite() => p1 - p0,
+                    1 => {
+                        let at = |k: i64| {
+                            let t = anchor.0 as i64 * 12 + (anchor.1 as i64 - 1) + k * step;
+                            (t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32)
+                        };
+                        let (y1, m1) = at(j + 1);
+                        let d1 = if eom { days_in_month(y1, m1) } else { anchor.2.min(days_in_month(y1, m1)) };
+                        let (y0, m0) = at(j);
+                        let d0 = if eom { days_in_month(y0, m0) } else { anchor.2.min(days_in_month(y0, m0)) };
+                        let mut days = d1 as f64 - d0 as f64;
+                        let t0 = y0 as i64 * 12 + (m0 as i64 - 1);
+                        for t in t0..t0 + step {
+                            days += days_in_month_in(sys, t.div_euclid(12) as i32, (t.rem_euclid(12) + 1) as u32) as f64;
+                        }
+                        days
+                    }
+                    3 => 365.0 / freq,
+                    _ => 360.0 / freq,
+                };
+                sum += day_count(sys, from, to, basis)? / nl;
+            }
+            j += 1;
+            guard += 1;
+            if guard > 100_000 {
+                return Err(CellError::Num);
+            }
         }
-        let from = p0.max(start);
-        let to = p1.min(settle);
-        if to > from {
-            let nl = match basis {
-                1 => p1 - p0,
-                3 => 365.0 / freq,
-                _ => 360.0 / freq,
-            };
-            sum += day_count(sys, from, to, basis)? / nl;
-        }
-        j += 1;
-        guard += 1;
-        if guard > 100_000 {
-            return Err(CellError::Num);
-        }
-    }
+        Ok(sum)
+    };
+    // Settlement before that start (FALSE only) takes the accrual from settlement to the start back.
+    let sum = if start > settle { -accrued(settle, start)? } else { accrued(start, settle)? };
     num_val(par * rate / freq * sum)
 }
 
@@ -190,8 +222,10 @@ fn mat_terms(a: &[Arg], sys: DateSystem) -> R<(f64, f64, f64, f64, f64)> {
         return Err(CellError::Num);
     }
     let dim = year_frac(sys, issue, m, b)?;
-    let dsm = year_frac(sys, s, m, b)?;
     let ai = year_frac(sys, issue, s, b)?;
+    // US 30/360 is not additive (Jan 30 to Jan 31 counts zero days on its own), so the
+    // settlement-to-maturity interval is the issue-to-maturity count less issue-to-settlement.
+    let dsm = if b == 0 { (day_count(sys, issue, m, b)? - day_count(sys, issue, s, b)?) / 360.0 } else { year_frac(sys, s, m, b)? };
     Ok((dim, dsm, ai, rate, x))
 }
 
@@ -209,8 +243,14 @@ pub(super) fn pricemat(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 
 pub(super) fn yieldmat(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let (dim, dsm, ai, rate, pr) = mat_terms(a, c.date_system())?;
-    if pr <= 0.0 || dsm == 0.0 {
+    if pr <= 0.0 {
         return Err(CellError::Num);
+    }
+    // Distinct dates can still have zero 30/360 days left (Jan 30 to Jan 31
+    // under basis 4). Excel returns a zero yield there instead of dividing
+    // by zero (#4094).
+    if dsm == 0.0 {
+        return num_val(0.0);
     }
     let base = pr / 100.0 + ai * rate;
     let direct = ((1.0 + dim * rate) - base) / base / dsm;

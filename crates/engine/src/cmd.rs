@@ -29,6 +29,8 @@ pub mod view;
 pub mod whatif;
 pub mod wordart;
 
+mod name_readers;
+
 use gridcraft_calc::Key;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
@@ -466,17 +468,18 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
-    } else if rebuild_deps {
-        d.calc.rebuild(&wb);
-        if wb.calc.mode == gridcraft_model::CalcMode::Manual || grown.is_empty() {
-            d.calc.cells_changed(&mut wb, &changed);
-        } else {
-            let mut seeds = changed.clone();
-            seeds.extend(grown);
-            d.calc.cells_changed(&mut wb, &seeds);
+    } else {
+        let mut seeds = changed;
+        if rebuild_deps {
+            d.calc.rebuild(&wb);
+            // See `Ctx::grown`: in manual mode only the edited cells are calculated.
+            if wb.calc.mode != gridcraft_model::CalcMode::Manual {
+                seeds.extend(grown);
+            }
         }
-    } else if !changed.is_empty() {
-        d.calc.cells_changed(&mut wb, &changed);
+        // A command that rewrites a hidden name (a solver model, a custom view) recalculates the
+        // formulas reading it as well, whether or not a table grew: see the `name_readers` module.
+        name_readers::recalc_after_name_changes(&mut d.calc, &mut wb, &d.wb, seeds);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
@@ -592,9 +595,16 @@ pub(crate) fn round_all_constants_as_displayed(wb: &mut Workbook) {
     }
 }
 
+/// Whether "Set precision as displayed" rounds a constant stored in `c` on sheet `si`. A locked
+/// cell on a protected sheet keeps its value (even when an Allow Edit Range lets it be edited):
+/// protection keeps its content, and rounding it by its format would change the content that the
+/// sheet protects.
+fn rounds_as_displayed(wb: &Workbook, si: usize, c: CellRef) -> bool {
+    wb.sheet(si).is_none_or(|sh| !(sh.is_protected() && wb.styles.get(sh.style_id(c)).protection.locked))
+}
+
 /// The constants among `cells` on sheet `si` whose value the option changes, with their rounded
-/// values. A locked constant on a protected sheet keeps its value: protection keeps its content,
-/// and rounding it by its format would change the content that the sheet protects.
+/// values; cells that [`rounds_as_displayed`] refuses keep their value.
 fn displayed_updates(
     prec: &mut gridcraft_calc::DisplayedPrecision,
     wb: &Workbook,
@@ -603,7 +613,7 @@ fn displayed_updates(
 ) -> Vec<(CellRef, f64)> {
     let Some(sh) = wb.sheet(si) else { return Vec::new() };
     cells
-        .filter(|&c| !(sh.is_protected() && wb.styles.get(sh.style_id(c)).protection.locked))
+        .filter(|&c| rounds_as_displayed(wb, si, c))
         .filter_map(|c| {
             let cell = sh.cell(c)?;
             match cell.value {

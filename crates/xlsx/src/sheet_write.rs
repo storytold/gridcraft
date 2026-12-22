@@ -599,6 +599,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         black_and_white: p.black_and_white,
         page_order: (p.page_order != PageOrder::DownThenOver).then(|| p.page_order.id().to_string()),
         orientation: Some(if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" }.to_string()),
+        draft: p.draft.then_some(true),
         use_first_page_number: p.first_page_number.map(|_| true),
         errors: p.error_print_mode.map(|mode| mode.id().into()),
         rel_id: kept.page_setup_id().map(str::to_string),
@@ -631,11 +632,18 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
 fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String) {
     let mut frag = String::new();
     if let Some(p) = &sheet.protection {
-        frag.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"");
+        frag.push_str("<sheetProtection sheet=\"1\"");
+        if !p.edit_objects {
+            frag.push_str(" objects=\"1\"");
+        }
+        if !p.edit_scenarios {
+            frag.push_str(" scenarios=\"1\"");
+        }
         for (attr, allowed) in [
             ("formatCells", p.format_cells),
             ("formatColumns", p.format_columns),
             ("formatRows", p.format_rows),
+            ("insertHyperlinks", p.insert_hyperlinks),
             ("insertColumns", p.insert_columns),
             ("insertRows", p.insert_rows),
             ("deleteColumns", p.delete_columns),
