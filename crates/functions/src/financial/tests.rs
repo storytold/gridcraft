@@ -533,6 +533,42 @@ fn yield_is_num_where_newton_cannot_reach_a_negative_root() {
     is_err(ev("YIELD", vec![d(2024, 1, 1), d(2054, 1, 1), n(0.0002), n(100.0), n(1.32952106), n(2.0), n(0.0)]), CellError::Num);
 }
 
+/// Bills of equal length give the same result once admitted. Exercise the annual limit
+/// at day zero and at both fictitious and real February 29 settlements (#4081).
+#[test]
+fn tbill_annual_maturity_limit() {
+    use DateSystem::{D1900, D1904};
+
+    for (name, x) in [("TBILLPRICE", 0.05), ("TBILLYIELD", 95.0), ("TBILLEQ", 0.05)] {
+        let bill = |sys, s: f64, days: f64| {
+            let mut ctx = TestCtx { sys, ..TestCtx::default() };
+            crate::call(crate::lookup(name).unwrap(), &[n(s), n(s + days), n(x)], &mut ctx)
+        };
+        let ordinary = serial_from_ymd(D1900, 2023, 1, 1).unwrap();
+        let span_365 = number(bill(D1900, ordinary, 365.0));
+        let span_366 = number(bill(D1900, serial_from_ymd(D1900, 2023, 3, 1).unwrap(), 366.0));
+        is_err(bill(D1900, ordinary, 0.0), CellError::Num);
+        is_err(bill(D1900, ordinary, 366.0), CellError::Num);
+        close_tol(bill(D1900, 0.0, 366.0), span_366, 1e-12);
+        is_err(bill(D1900, 0.0, 367.0), CellError::Num);
+        close_tol(bill(D1900, 60.0, 366.0), span_366, 1e-12);
+
+        for (sys, year) in [(D1900, 2020), (D1900, 2024), (D1904, 2024)] {
+            let leap_day = serial_from_ymd(sys, year, 2, 29).unwrap();
+            for s in [leap_day - 1.0, leap_day, leap_day + 1.0] {
+                close_tol(bill(sys, s, 365.0), span_365, 1e-12);
+            }
+            close_tol(bill(sys, leap_day, 366.0), span_366, 1e-12);
+            is_err(bill(sys, leap_day, 367.0), CellError::Num);
+        }
+    }
+    // Maturity admission also applies to zero and negative yields.
+    for price in [100.0, 101.0] {
+        is_err(ev("TBILLYIELD", vec![n(0.0), n(367.0), n(price)]), CellError::Num);
+        close_tol(ev("TBILLYIELD", vec![n(60.0), n(426.0), n(price)]), (100.0 - price) / price * 360.0 / 366.0, 1e-12);
+    }
+}
+
 /// Excel returns 0 at the exact zero-price discount boundary, where `discount * DSM == 360`:
 /// TBILLPRICE's price and TBILLEQ's denominator both reach zero there, and neither is an error
 /// (#4079). Either side of the boundary is unchanged.
