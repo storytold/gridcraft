@@ -1,5 +1,5 @@
 use super::{
-    CellRef, EngineError, Json, RangeRef, Result, Session, bool_param, cell_param_on, current_region, json, jump, split_sheet, str_param,
+    CellRef, EngineError, Json, RangeRef, Result, Session, bool_param, cell_param_on, current_region, json, jump, ref_param, split_sheet,
     target_ranges, target_sheet,
 };
 
@@ -12,7 +12,7 @@ fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Shee
 }
 
 pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
-    let range_param = str_param(p, "range").or_else(|| str_param(p, "cell"));
+    let range_param = ref_param(p, "range")?.or(ref_param(p, "cell")?);
     let targets_sheet =
         p.get("sheet").is_some_and(|v| v.as_u64().is_some() || v.is_string()) || range_param.is_some_and(|r| split_sheet(r).0.is_some());
     let sheet = target_sheet(s, p)?;

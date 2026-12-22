@@ -6,10 +6,13 @@ use super::{
 // ---------------------------------------------------------------- outline
 
 fn outline_lines(s: &Session, p: &Json) -> Result<(bool, u32, u32)> {
-    if let Some(r) = str_param(p, "rows").and_then(parse_lines) {
+    let lines = |key: &str| -> Result<Option<RangeRef>> {
+        crate::cmd::ref_param(p, key)?.map(|t| parse_lines(t).ok_or_else(|| bad(key, format!("not a range: {t}")))).transpose()
+    };
+    if let Some(r) = lines("rows")? {
         return Ok((true, r.start.row, r.end.row));
     }
-    if let Some(r) = str_param(p, "cols").and_then(parse_lines) {
+    if let Some(r) = lines("cols")? {
         return Ok((false, r.start.col, r.end.col));
     }
     let r = s.doc()?.selection.current();

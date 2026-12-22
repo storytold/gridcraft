@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CommandSpec, Ctx, EngineError, PROTECTED, Result, Session, bad, bool_param, cell_param_on, cmd, edit, has_clipboard, has_doc, ok, parse_lines,
-    str_param, target_range, target_sheet, u32_param,
+    ref_param, str_param, target_range, target_sheet, u32_param,
 };
 
 mod tabs;
@@ -69,7 +69,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn lines(s: &Session, p: &Json, axis: Axis) -> Result<(u32, u32)> {
     let key = if axis == Axis::Rows { "rows" } else { "cols" };
-    let r = match str_param(p, key).or_else(|| str_param(p, "range")) {
+    let r = match ref_param(p, key)?.or(ref_param(p, "range")?) {
         Some(t) => parse_lines(t).ok_or_else(|| bad(key, format!("not a range: {t}")))?,
         None => s.doc()?.selection.current(),
     };
@@ -335,7 +335,7 @@ fn delete_areas(s: &Session, p: &Json, axis: Axis) -> Result<Vec<(u32, u32)>> {
         // Deleting past the last line only removes up to the end of the worksheet.
         let count = count.min(limit.saturating_sub(at)).max(1);
         vec![(at, at.saturating_add(count - 1))]
-    } else if let Some(t) = str_param(p, key).or_else(|| str_param(p, "range")) {
+    } else if let Some(t) = ref_param(p, key)?.or(ref_param(p, "range")?) {
         t.split(',')
             .map(|part| {
                 let r = parse_lines(part).ok_or_else(|| bad(key, format!("not a range: {part}")))?;

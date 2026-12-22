@@ -1814,6 +1814,44 @@ fn insert_delete_rows_adjust() {
 }
 
 #[test]
+fn a_range_that_is_not_text_does_not_stand_for_the_selection() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Qty"], ["a", 1], ["b", 2], ["b", 2]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A3:B4"})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    for (command, params) in [
+        ("home.deleteRows", json!({"rows": 4})),
+        ("home.deleteRows", json!({"rows": 4, "count": 1})),
+        ("home.deleteColumns", json!({"cols": 2})),
+        ("home.insertRows", json!({"rows": 4})),
+        ("home.hideRows", json!({"rows": 4})),
+        ("home.columnWidth", json!({"cols": true, "width": 160})),
+        ("data.group", json!({"rows": 4})),
+        ("data.group", json!({"cols": "B to C"})),
+        ("edit.clearContents", json!({"range": ["A4:B4"]})),
+        ("edit.clearContents", json!({"cell": 4})),
+        ("analysis.addTotal", json!({"range": 4})),
+        ("data.advancedFilter", json!({"range": 4, "unique": true})),
+        ("insert.pivotTable", json!({"source": 4})),
+        ("insert.recommendedPivotTables", json!({"source": 4, "apply": 0})),
+        ("pageLayout.printArea", json!({"range": 4})),
+        ("edit.autoFill", json!({"source": 4, "target": "A3:B9"})),
+        ("edit.autoFill", json!({"source": "A3 to B4", "target": "A3:B9"})),
+        ("selection.set", json!({"sheet": "Two", "range": 4})),
+    ] {
+        assert!(s.execute(command, params.clone()).is_err(), "{command} {params}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "{command} {params} changed the workbook");
+    }
+    let error = s.execute("home.deleteRows", json!({"rows": 4})).unwrap_err().to_string();
+    assert_eq!(error, r#"invalid parameters for `rows`: must be text such as "2:5", not `4`"#);
+    // Null is still the same as not given.
+    s.execute("home.deleteRows", json!({"rows": null})).unwrap();
+    assert_eq!((v(&s, "A2"), v(&s, "A3")), (Value::Text("a".into()), Value::Empty));
+}
+
+#[test]
 fn deleting_a_multi_area_row_selection_removes_every_area_and_undoes_once() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], [5], [6]]})).unwrap();
