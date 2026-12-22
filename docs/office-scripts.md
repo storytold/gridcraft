@@ -183,15 +183,19 @@ left out with a comment saying why: split a large write into blocks of at most 1
 values are the ones the write stored — typed input and the destination format applied, a formula
 kept as a formula, text that would read as a formula written back with the apostrophe that keeps
 it text (`'=1+1`), and an empty string for a cell the write cleared, which the replay clears with.
-A `cell.set` records the value the cell stored, like a `range.setValues`; the replay encodes a
-leading apostrophe as the text marker so the stored text is restored. `setText` and `setTexts`
-store the text they are given: a leading apostrophe stays text there, never the marker.
+A `cell.set` records the value the cell stored, like a `range.setValues`. The recorder emits a
+one-argument `setValue`, so the shim sends `decode: false`; a stored value that itself begins with
+an apostrophe is therefore replayed verbatim (including that apostrophe) rather than decoded as a
+text marker. `setText` and `setTexts` store the text they are given: a leading apostrophe stays
+text there, never the marker.
 
 With an unsaved draft in the editor, stopping the recorder saves the recording and lists it but
 leaves the draft alone. Save the draft under a name of its own — check the recording's
 name in the list, since a `Recorded Script` that already exists makes the new one `Recorded Script
 2`, and a draft with the same name would replace it — then select the recorded script before
-running it: Run executes the draft, not the recording.
+running it: Run executes the draft, not the recording. A draft that came from a folder-only
+`.osts` file cannot be saved under a new name; copy the code aside, discard the draft (or close it
+without saving), then select the recording. The recording itself is already in the list.
 
 Anything else becomes a comment naming the command and why it was skipped (including a command
 that used the active selection without naming a range). A command targeting a sheet records the
