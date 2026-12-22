@@ -132,7 +132,11 @@ fn text_param(command: &str, p: &Json) -> Result<Option<String>> {
 
 /// Applies a preset, then explicit overrides, to a shape's format and fill.
 fn apply(command: &str, shape: &mut Shape, style: Option<&WordArtStyle>, p: &Json) -> Result<()> {
-    shape.format.generated_outline = false;
+    // Only a call that changes the outline ends the generated outline's provenance.
+    let touches_outline = style.is_some() || p.get("outline").is_some_and(|v| !v.is_null()) || p.get("outlineWidth").is_some_and(|v| !v.is_null());
+    if touches_outline {
+        shape.format.generated_outline = false;
+    }
     if let Some(st) = style {
         shape.format.text_color = Some(st.fill);
         shape.format.text_outline = st.outline;

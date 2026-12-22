@@ -155,6 +155,39 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
 
 /// [`print_range`] with the effective fit-to-page setting the command resolved (the option can
 /// override the sheet's own setting).
+/// Whether the shape's projected zero-depth card replaces its flat face: the anchor itself is
+/// then not painted.
+fn replaces_flat_face(filled_card: bool, td: &gridcraft_model::Shape3d) -> bool {
+    let turned = td.scene.as_ref().and_then(|sc| sc.camera.rotation.as_ref()).is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+    let beveled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
+    filled_card && turned && td.format.extrusion_height.unwrap_or(6.0) <= 0.0 && !beveled
+}
+
+/// Bounds of the flat face: the anchor rectangle under the shape rotation alone (mirrored for
+/// right-to-left). A projected zero-depth card replaces it, so it contributes nothing.
+fn flat_face_bounds(replaces_flat: bool, rtl: bool, angle: f64, (cx, cy): (f64, f64), (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    if replaces_flat {
+        return (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    }
+    let (sn, cs) = angle.sin_cos();
+    let turn = |[px, py]: [f64; 2]| -> [f64; 2] {
+        let (mx, my) = if rtl { (-px, py) } else { (px, py) };
+        let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
+        let (dx, dy) = (mx - pcx, my - pcy);
+        let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+        if rtl { [-qx, qy] } else { [qx, qy] }
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+    for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+        let [px, py] = turn(p);
+        x0 = x0.min(px);
+        y0 = y0.min(py);
+        x1 = x1.max(px);
+        y1 = y1.max(py);
+    }
+    (x0, y0, x1, y1)
+}
+
 pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
@@ -193,8 +226,18 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
     let scale = f32::from(sh.print.scale.max(10)) / 100.0;
     let k = f64::from(PX_TO_PT * scale);
     for s in &sh.shapes {
-        grow_anchor(sh, &mut r, &s.anchor);
-        let Some(td) = &s.format.three_d else { continue };
+        let Some(td) = &s.format.three_d else {
+            grow_anchor(sh, &mut r, &s.anchor);
+            continue;
+        };
+        // A projected zero-depth card without a bevel replaces the flat face: the anchor itself
+        // is not painted, so it does not hold a page.
+        let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
+        let replaces_flat = replaces_flat_face(filled_card, td);
+        if !replaces_flat {
+            grow_anchor(sh, &mut r, &s.anchor);
+        }
         let (x, y) = (sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64, sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64);
         let (w, h) = (f64::from(s.anchor.width.max(0.0)), f64::from(s.anchor.height.max(0.0)));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -216,28 +259,13 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
             if rtl { [-qx, qy] } else { [qx, qy] }
         };
-        // The flat face takes the shape rotation alone; the camera projects the card and text.
-        let shape_turn = |[px, py]: [f64; 2]| -> [f64; 2] {
-            let (mx, my) = if rtl { (-px, py) } else { (px, py) };
-            let (pcx, pcy) = if rtl { (-cx, cy) } else { (cx, cy) };
-            let (dx, dy) = (mx - pcx, my - pcy);
-            let (qx, qy) = (pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
-            if rtl { [-qx, qy] } else { [qx, qy] }
-        };
-        let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
-        let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
-        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || !s.format.text_box_frame(s.kind));
-        for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
-            let [px, py] = shape_turn(p);
-            x0 = x0.min(px);
-            y0 = y0.min(py);
-            x1 = x1.max(px);
-            y1 = y1.max(py);
-        }
+        let (mut x0, mut y0, mut x1, mut y1) = flat_face_bounds(replaces_flat, rtl, angle, (cx, cy), (x, y, w, h));
         // An empty shape without a card paints its flat frame alone, so its camera projection
         // adds nothing beyond the flat corners above.
         if s.text.is_empty() && !filled_card {
-            grow(sh, &mut r, x0, y0, x1, y1);
+            if x0.is_finite() {
+                grow(sh, &mut r, x0, y0, x1, y1);
+            }
             continue;
         }
         for p in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {

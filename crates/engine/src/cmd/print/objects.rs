@@ -755,7 +755,7 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
     }
     // Unwrapped text paints past its anchor: measure it as the renderer does and include the
     // aligned box, projected like the card.
-    if !shp.text.is_empty() && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox) {
+    if !shp.text.is_empty() && shp.format.three_d.is_some() {
         let fm = &shp.format;
         // Measure in the renderer's page points (font_size * scale, a 1,000,000-point wrap
         // limit), then convert back to sheet pixels.

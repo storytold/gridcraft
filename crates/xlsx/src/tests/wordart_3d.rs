@@ -348,6 +348,30 @@ fn the_generated_wordart_outline_is_marked_and_clamped_z_stays_in_schema() {
     assert!(fmt.generated_outline, "the generated outline is marked as generated");
 }
 
+#[test]
+fn an_authored_outline_of_the_generated_colour_is_not_marked_generated() {
+    let mut wb = Workbook::new();
+    let mut shape = word_art(Some(Shape3d::default()));
+    shape.format.text_outline = Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5));
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    let fmt = &back.sheet(0).unwrap().shapes[0].format;
+    assert_eq!(fmt.text_outline, Some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)));
+    assert!(!fmt.generated_outline, "an authored outline with the same colour and width is not generated");
+}
+
+#[test]
+fn an_omitted_bevel_dimension_uses_the_six_point_default() {
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="571500"/><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="WordArt 1"/><xdr:cNvSpPr/></xdr:nvSpPr>
+<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:sp3d><a:bevelT/></a:sp3d></xdr:spPr>
+<xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>label</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let shape = read_drawing(drawing);
+    let bevel = shape.format.three_d.as_ref().unwrap().format.bevel_top.unwrap();
+    assert_eq!(bevel.width, 6.0);
+    assert_eq!(bevel.height, 6.0);
+}
+
 /// The sheet's drawing part as text, for asserting what was written.
 fn drawing_xml(bytes: &[u8]) -> String {
     use std::io::Read as _;

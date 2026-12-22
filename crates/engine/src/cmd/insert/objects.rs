@@ -264,7 +264,8 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
 /// outside those ranges (an imported `z` of 2000 pt, say) must survive instead of being clamped.
 fn keep_unchanged(parsed: &mut Shape3d, prev: &Shape3d, p: &Json) {
     let Some(three_d) = p.get("threeD") else { return };
-    let same = |raw: Option<f64>, stored: Option<f32>| raw.zip(stored).is_some_and(|(raw, stored)| (raw as f32 - stored).abs() < 1e-3);
+    // Exact after the f32 conversion: a different requested value must take effect.
+    let same = |raw: Option<f64>, stored: Option<f32>| raw.zip(stored).is_some_and(|(raw, stored)| raw as f32 == stored);
     if let Some(f) = three_d.get("format").and_then(|f| f.as_object()) {
         if same(f.get("extrusionHeight").and_then(|v| v.as_f64()), prev.format.extrusion_height) {
             parsed.format.extrusion_height = prev.format.extrusion_height;

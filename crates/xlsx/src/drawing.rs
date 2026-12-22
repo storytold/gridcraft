@@ -359,11 +359,6 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
-    // The writer generates this exact outline for 3-D WordArt without one; remember that so
-    // disabling 3-D removes the generated stroke but a user's own outline survives.
-    if kind == ShapeKind::WordArt && format.three_d.is_some() && format.text_outline == Some((Color::Rgb(0x1F3864), 1.5)) {
-        format.generated_outline = true;
-    }
     let rotation = sp
         .child("xfrm")
         .and_then(|x| x.attr("rot"))
@@ -407,12 +402,17 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
             let w = l.attr_f64("w").filter(|w| w.is_finite()).map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
             Some((c, w))
         });
+        // The writer's own marker: this outline was generated for 3-D WordArt, not authored.
+        f.generated_outline = r.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.attr("uri") == Some(GENERATED_OUTLINE_URI)));
     }
     f
 }
 
 /// The EMU in a point, as XLSX stores 3-D lengths (bevel size, extrusion and contour width).
 const EMU_PER_PT: f64 = 12_700.0;
+
+/// Extension URI marking a run's navy outline as generated for 3-D WordArt by this writer.
+const GENERATED_OUTLINE_URI: &str = "{6E4C1B0A-5A7D-4D2E-9E6B-3F1C2A8D7E10}";
 
 /// A shape's 3-D format from its `xdr:spPr` (`a:scene3d`/`a:sp3d`), or `None` when it has none.
 fn read_shape_3d(sp: &El) -> Option<Shape3d> {
@@ -437,7 +437,8 @@ fn read_rotation(e: &El) -> Rotation3d {
 
 fn read_bevel(e: &El) -> Bevel3d {
     let pt = |name: &str| {
-        e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite()).unwrap_or(3.0)
+        // CT_Bevel's omitted w/h default is 76200 EMU (6 pt).
+        e.attr(name).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| (v / EMU_PER_PT) as f32).filter(|v| v.is_finite()).unwrap_or(6.0)
     };
     Bevel3d { width: pt("w"), height: pt("h"), preset: e.attr("prst").and_then(BevelPreset::from_xml).unwrap_or_default() }
 }
@@ -1100,7 +1101,8 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
         attrs.push_str(" i=\"1\"");
     }
     let mut body = String::new();
-    if wordart_3d && f.text_outline.is_none() {
+    let generated_outline = wordart_3d && f.text_outline.is_none();
+    if generated_outline {
         // Excel draws WordArt's 3-D form from the text outline: without one the shape's
         // `a:sp3d` has no letters to extrude and the text stays flat.
         body.push_str("<a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"1F3864\"/></a:solidFill></a:ln>");
@@ -1132,6 +1134,14 @@ fn run_props(f: &ShapeFormat, theme: &Theme, wordart_3d: bool) -> (String, Strin
     }
     if let Some(font) = &f.font {
         let _ = write!(body, "<a:latin typeface=\"{}\"/>", esc_attr(font));
+    }
+    if generated_outline {
+        // Provenance marker in a schema-valid extension slot, so a reopen can tell the
+        // generated stroke from an authored outline of the same colour and width.
+        let _ = write!(
+            body,
+            "<a:extLst><a:ext uri=\"{GENERATED_OUTLINE_URI}\"><a14:gcOutline xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\"/></a:ext></a:extLst>"
+        );
     }
     (attrs, body)
 }
