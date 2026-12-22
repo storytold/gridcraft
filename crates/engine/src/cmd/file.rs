@@ -151,6 +151,10 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
+    // A rollback restores the workbook only in memory: a file saved while an automation caller's
+    // undo group is open (a PDF, or a browser download through the Save As dialog, included)
+    // could keep changes the group then discards.
+    group_closed(s, "file.save")?;
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
@@ -165,11 +169,6 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     // document keeps its file and its unsaved changes.
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
-    }
-    // A rollback restores the workbook only in memory: a file saved while an automation caller's
-    // undo group is open could keep changes the group then discards.
-    if s.active().is_some_and(|d| super::history::open_on(s, d.uid)) {
-        return Err(EngineError::Disabled("file.save".into(), GROUP_OPEN.into()));
     }
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
@@ -243,7 +242,17 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     save(s, p)
 }
 
+/// Refuses `id` while an automation caller's undo group is open on the active workbook.
+fn group_closed(s: &Session, id: &str) -> Result<()> {
+    if s.active().is_some_and(|d| super::history::open_on(s, d.uid)) {
+        return Err(EngineError::Disabled(id.into(), GROUP_OPEN.into()));
+    }
+    Ok(())
+}
+
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
+    // The browser saves by downloading these bytes.
+    group_closed(s, "file.saveBytes")?;
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));

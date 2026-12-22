@@ -200,10 +200,20 @@ fn saving_waits_for_an_open_group() {
 
     assert!(s.execute("file.save", json!({"path": path})).is_err(), "a rollback could not take the file back");
     assert!(!path.exists());
+    let pdf = dir.path().join("grouped.pdf");
+    for cmd in ["file.save", "file.saveAs"] {
+        assert!(s.execute(cmd, json!({"path": pdf})).is_err(), "{cmd} to a PDF waits too");
+    }
+    assert!(!pdf.exists());
+    assert!(s.execute("file.saveBytes", json!({"format": "xlsx"})).is_err(), "and so does the browser's download");
+    let dialogs = s.ui_requests.len();
+    assert!(s.execute("file.save", json!({})).is_err(), "a book with no file yet");
+    assert_eq!(s.ui_requests.len(), dialogs, "gets no Save As dialog to download through");
     assert!(s.execute("macro.record", json!({"stop": true})).is_err(), "nor the saved macro");
 
     end(&mut s, &g);
     assert_eq!(s.execute("macro.record", json!({"stop": true})).unwrap()["saved"], "Recorded", "the recording waited");
     s.execute("file.save", json!({"path": path})).unwrap();
     assert!(path.exists());
+    s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
 }
