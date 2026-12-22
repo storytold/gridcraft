@@ -1453,3 +1453,27 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+/// A locked cell keeps its note when it is cut, also when it holds nothing else (#5861).
+#[test]
+fn a_cut_leaves_the_notes_of_locked_cells() {
+    for (from, sheet, moves) in [("E6", "Sheet1", false), ("E6", "Two", false), ("G1", "Sheet1", true), ("G1", "Two", true)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (command, params) in [
+            ("home.insertSheet", json!({"name": "Two"})),
+            ("sheet.activate", json!({"sheet": "Sheet1"})),
+            ("review.newComment", json!({"cell": from, "text": "note"})),
+            ("home.lockCell", json!({"range": "G1:G9", "on": false})),
+            ("review.protectSheet", json!({})),
+            ("edit.cut", json!({"range": from})),
+            ("sheet.activate", json!({"sheet": sheet})),
+        ] {
+            s.execute(command, params).unwrap();
+        }
+        assert_eq!(s.execute("edit.paste", json!({"at": "G6"})).is_ok(), moves, "{from} to {sheet}");
+        let wb = &s.doc().unwrap().wb;
+        let noted: Vec<String> = wb.sheets.iter().flat_map(|sh| sh.comments.keys().map(|c| format!("{}!{c}", sh.name))).collect();
+        assert_eq!(noted, [if moves { format!("{sheet}!G6") } else { format!("Sheet1!{from}") }]);
+    }
+}
