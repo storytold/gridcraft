@@ -521,9 +521,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     info = if what == What::Formats {
                         LineInfo { style: info.style, ..own }
                     } else {
-                        let hidden = (info.hidden && !(rows && filtered.contains(&source_line))) || (rows && filtered_there.contains(&line));
-                        // A row's height would go back to the sheet's own with the next edit.
-                        let custom = info.custom || (rows && info.size.is_none() && standard.is_some());
+                        // The same goes for a group that is collapsed, here or there.
+                        let hidden = (info.hidden && info.outline == 0 && !(rows && filtered.contains(&source_line)))
+                            || (own.hidden && own.outline > 0)
+                            || (rows && filtered_there.contains(&line));
+                        // A row's height would follow the sheet's own with the next edit.
+                        let custom = info.custom || (rows && standard.is_some());
                         LineInfo { size: info.size.or(standard), custom, hidden, outline: own.outline, collapsed: own.collapsed, ..info }
                     };
                     let sh = cx.sheet_mut(dest_sheet)?;

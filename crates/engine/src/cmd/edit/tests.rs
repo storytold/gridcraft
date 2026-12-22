@@ -1470,7 +1470,7 @@ fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
 /// sheet takes over with all cells, and a few lines keep as their own (#5786).
 #[test]
 fn whole_lines_pasted_into_another_workbook_look_the_same() -> Result<()> {
-    for (copied, lines_with_a_size) in [("A:XFD", 1), ("A:C", 0), ("1:3", 3)] {
+    for (copied, there, lines_with_a_size) in [("A:XFD", 20.0, 2), ("A:C", 20.0, 1), ("1:3", 20.0, 3), ("1:3", 90.0, 3)] {
         let mut s = Session::new();
         s.new_workbook();
         s.execute("home.defaultWidth", json!({"width": 100}))?;
@@ -1478,8 +1478,14 @@ fn whole_lines_pasted_into_another_workbook_look_the_same() -> Result<()> {
         s.execute("home.bold", json!({"range": "B:B"}))?;
         s.execute("home.hideColumns", json!({"cols": "C:C"}))?;
         s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40}))?;
+        // This row is fitted to its text.
+        s.execute("cell.set", json!({"cell": "A2", "input": "Title"}))?;
+        s.execute("home.fontSize", json!({"range": "A2", "size": 30}))?;
+        let fitted = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?.row_height(1);
+        assert!(fitted > 30.0 && fitted < 90.0);
         s.execute("edit.copy", json!({"range": copied}))?;
         s.new_workbook();
+        std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?.default_row_height = there;
         s.execute("home.italic", json!({"range": "H1"}))?;
         s.execute("edit.paste", json!({"at": "A1"}))?;
         // An edit fits the row to what it holds.
@@ -1492,7 +1498,7 @@ fn whole_lines_pasted_into_another_workbook_look_the_same() -> Result<()> {
             assert!(font.bold && !font.italic, "{copied}");
         }
         if copied != "A:C" {
-            assert_eq!([0, 1, 2].map(|r| sh.row_height(r)), [30.0, 30.0, 40.0], "{copied}");
+            assert_eq!([0, 1, 2].map(|r| sh.row_height(r)), [30.0, fitted, 40.0], "{copied} {there}");
         }
         assert_eq!(sh.rows.values().filter(|info| info.size.is_some()).count(), lines_with_a_size, "{copied}");
     }
@@ -1514,6 +1520,27 @@ fn rows_a_filter_hides_show_where_they_are_moved() -> Result<()> {
     let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
     let hidden: Vec<u32> = sh.rows.iter().filter(|(row, info)| info.hidden && **row >= 11).map(|(row, _)| *row).collect();
     assert_eq!((sh.value(CellRef::new(12, 0)), hidden), (Value::text("Bob"), vec![15]));
+    Ok(())
+}
+
+/// What a collapsed group hides shows where it is pasted, because no group could show it again
+/// there, and stays hidden when other lines are pasted onto it (#5786).
+#[test]
+fn a_collapsed_group_hides_only_its_own_lines() -> Result<()> {
+    for (rows, group, copied, away, over) in [(true, "2:3", "1:3", "A11", ("21:23", "A1")), (false, "B:C", "A:C", "K1", ("U:W", "A1"))] {
+        let lines = if rows { "rows" } else { "cols" };
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.group", json!({lines: group}))?;
+        s.execute("data.hideDetail", json!({lines: group}))?;
+        for (copied, at) in [(copied, away), over] {
+            s.execute("edit.copy", json!({"range": copied}))?;
+            s.execute("edit.paste", json!({"at": at}))?;
+        }
+        let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+        let hidden: Vec<u32> = if rows { &sh.rows } else { &sh.cols }.iter().filter(|(_, info)| info.hidden).map(|(line, _)| *line).collect();
+        assert_eq!(hidden, [1, 2], "{lines}");
+    }
     Ok(())
 }
 
