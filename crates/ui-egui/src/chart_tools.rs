@@ -85,9 +85,12 @@ fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut Cha
     if old.border_width != new.border_width {
         local.border_width = None;
     }
-    // An explicit local list is a complete choice (including "No Effects"), so a chart-wide
-    // effect edit must not punch holes in it.
-    if true {
+    // A point-level explicit "No Effects" is a complete choice; clear any inherited local
+    // effects that would mask it, while an unrelated chart-wide edit still only clears fields.
+    if old.effects_explicit != new.effects_explicit && new.effects_explicit {
+        local.effects = Default::default();
+        local.effects_explicit = true;
+    } else if !local.effects_explicit {
         if old.effects.blur != new.effects.blur {
             local.effects.blur = None;
         }
@@ -133,9 +136,11 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
     if old.caps != new.caps {
         local.caps = None;
     }
-    // An explicit local list is a complete choice (including "No Effects"), so a chart-wide
-    // effect edit must not punch holes in it.
-    if !local.effects_explicit {
+    // A point-level explicit "No Effects" wins over an inherited local effect list.
+    if old.effects_explicit != new.effects_explicit && new.effects_explicit {
+        local.effects = Default::default();
+        local.effects_explicit = true;
+    } else if !local.effects_explicit {
         if old.effects.blur != new.effects.blur {
             local.effects.blur = None;
         }
