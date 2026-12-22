@@ -1681,3 +1681,17 @@ fn the_model_connection_joins_a_strict_connections_part() {
         assert_eq!(text.contains(&format!(r#"<connection xmlns="{strict}" id="1""#)), root.starts_with("<x:"), "{text}");
     }
 }
+
+#[test]
+fn an_edit_keeps_an_attribute_in_the_quotes_the_file_used() {
+    // Escaped, each of these quotes would take six bytes in place of one.
+    let attr = r#"description='The "daily" rates'"#;
+    let form = r#"format="json" url="https://example.com/r.json""#;
+    let file = file_with(&format!(r#"<connection id="1" {attr} name="Rates" refreshedVersion="6" saveData="1">{}</connection>"#, ext(form)));
+    let (mut wb, _) = read_xlsx(&file).unwrap();
+    wb.web_connections[0].interval_minutes = 30;
+    let bytes = write_xlsx(&wb).unwrap();
+    let text = connections_text(&bytes).unwrap();
+    assert!(text.contains(attr) && text.contains(r#"interval="30""#), "{text}");
+    assert_eq!(saved(&bytes)[0].attr("description"), Some(r#"The "daily" rates"#));
+}

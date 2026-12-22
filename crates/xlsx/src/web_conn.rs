@@ -627,6 +627,14 @@ fn value(a: &Attribute<'_>) -> String {
     a.normalized_value(XmlVersion::Explicit1_0).map_or_else(|_| a.value.to_string(), Cow::into_owned)
 }
 
+/// The attribute `a` as the file wrote it, after a space. A value that holds a `"` was in single
+/// quotes, so it holds none of those: escaping it instead could make it six times as long.
+fn as_written(a: &Attribute<'_>) -> String {
+    let key: &str = a.key.as_ref();
+    let quote = if a.value.contains('"') { '\'' } else { '"' };
+    format!(" {key}={quote}{}{quote}", a.value)
+}
+
 /// The attributes of `e` but namespace declarations, by qualified name, with their values read.
 fn plain_attrs(e: &BytesStart<'_>) -> Vec<(String, String)> {
     e.attributes()
@@ -662,9 +670,9 @@ fn classify(o: &mut Open, parent: Option<Level>, level: Level, e: &BytesStart<'_
                 let key: &str = a.key.as_ref();
                 if key == "saveData" {
                     // Kept as the file wrote it unless it is on, as this build writes it.
-                    o.save_data = (truth(&value(&a)) != Some(true)).then(|| format!(" saveData=\"{}\"", a.value.replace('"', "&quot;")));
+                    o.save_data = (truth(&value(&a)) != Some(true)).then(|| as_written(&a));
                 } else if key != "xmlns" && !CONNECTION_ATTRS.contains(&key) {
-                    let _ = write!(o.carried, " {key}=\"{}\"", a.value.replace('"', "&quot;"));
+                    o.carried.push_str(&as_written(&a));
                 }
             }
         }
@@ -1065,7 +1073,7 @@ fn retarget(tag: &str, table: Option<&str>) -> Option<String> {
     for a in e.attributes().with_checks(false).flatten() {
         let key: &str = a.key.as_ref();
         if key != "table" {
-            let _ = write!(out, " {key}=\"{}\"", a.value.replace('"', "&quot;"));
+            out.push_str(&as_written(&a));
         }
     }
     if let Some(name) = table {
