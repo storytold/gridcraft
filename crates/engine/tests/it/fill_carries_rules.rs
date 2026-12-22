@@ -80,8 +80,9 @@ fn a_fill_up_or_left_rewrites_the_relative_formula_for_the_new_first_cell() {
 
     // `=A4>5` on A5:A10 looks one row up, which row 1 doesn't have: written for A1 the formula
     // would be an error in every cell, so the rule stays on its cells. So does one that holds the
-    // error's name as a text, or as the name of a sheet.
-    for (rule, before) in [("=A4>5", [false, true, true]), ("=A4<>\"#REF!\"", [true; 3]), ("='#REF!'!A4<5", [true; 3])] {
+    // error's name as a text, or as the name of a sheet, or that gets too long with it.
+    let long = format!("=A4<>\"{}\"", "x".repeat(8_186));
+    for (rule, before) in [("=A4>5", [false, true, true]), ("=A4<>\"#REF!\"", [true; 3]), ("='#REF!'!A4<5", [true; 3]), (&long, [true; 3])] {
         let mut s = book("A5:A10", formula(rule));
         run(&mut s, "home.insertSheet", json!({"name": "#REF!"}));
         run(&mut s, "sheet.activate", json!({"sheet": 0}));
