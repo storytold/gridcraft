@@ -1431,6 +1431,8 @@ fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
         let skip_blanks = ("edit.pasteSpecial", json!({"skipBlanks": true, "at": at}));
         let insert = ("home.insertCopiedCells", json!({"at": at}));
         let protect = ("review.protectSheet", json!({}));
+        let another_sheet = ("home.insertSheet", json!({"name": "Two"}));
+        let show = |sheet: usize| ("sheet.activate", json!({"sheet": sheet}));
         // Pixels, bold, bordered, italic.
         let (source, own) = ((Some(90.0), true, true, false), (Some(50.0), false, false, true));
         for (steps, line, expected) in [
@@ -1439,11 +1441,13 @@ fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
             (vec![copy.clone(), paste("formats")], 4, (Some(50.0), true, true, false)),
             (vec![copy.clone(), paste("values")], 4, own),
             (vec![copy.clone(), skip_blanks], 4, own),
-            (vec![protect, copy.clone(), paste("all")], 4, own),
+            (vec![protect.clone(), copy.clone(), paste("all")], 4, own),
             (vec![copy.clone(), insert.clone()], 4, source),
             (vec![copy, insert.clone()], 5, own),
             (vec![cut.clone(), paste("all")], 4, source),
             (vec![cut.clone(), paste("all")], 1, (Some(90.0), false, false, false)),
+            // A protected sheet takes no format, so the cut lines keep theirs.
+            (vec![another_sheet, protect, show(0), cut.clone(), show(1), paste("all"), show(0)], 1, source),
             (vec![cut, insert], 3, source),
         ] {
             let mut s = Session::new();

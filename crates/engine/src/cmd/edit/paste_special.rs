@@ -147,6 +147,16 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(src_index).cloned() } else { None };
+        // Whole columns and rows also bring what is theirs rather than a cell's: the format that
+        // their empty cells show and, unless only formats are pasted, their width or height. A
+        // protected sheet keeps its lines.
+        let lines_too = whole
+            && !transpose
+            && !link
+            && !skip_blanks
+            && op == "none"
+            && matches!(what, What::All | What::AllExceptBorders | What::Formats)
+            && cx.wb.sheet(dest_sheet).is_some_and(|sh| !sh.is_protected());
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(src_index)?;
@@ -160,7 +170,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             source.hyperlinks.retain(|c, _| !src.contains(*c));
             source.merges.retain(|m| !src.contains_range(m));
             // The format of whole columns or rows goes along too. Their width or height stays.
-            if whole && !source.is_protected() {
+            if lines_too && !source.is_protected() {
                 for rows in whole_lines(src) {
                     let lines = if rows { &mut source.rows } else { &mut source.cols };
                     lines.range_mut(span(src, rows)).for_each(|(_, info)| info.style = None);
@@ -473,12 +483,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
-        // Whole columns and rows also bring what is theirs rather than a cell's: the format that
-        // their empty cells show and, unless only formats are pasted, their width or height. The
-        // outline groups stay the destination's, and a protected sheet keeps its lines.
-        let lines_too =
-            whole && !transpose && !link && !skip_blanks && op == "none" && matches!(what, What::All | What::AllExceptBorders | What::Formats);
-        if lines_too && cx.wb.sheet(dest_sheet).is_some_and(|sh| !sh.is_protected()) {
+        // The outline groups stay the destination's.
+        if lines_too {
             let from = live_source.as_ref().unwrap_or(src_sheet);
             // A row hidden by a filter would stay hidden where that filter doesn't reach.
             let filtered = super::filtered_rows(from, src);
