@@ -205,6 +205,23 @@ fn typing_over_an_automatic_link_makes_it_explicit() {
 }
 
 #[test]
+fn a_locked_cell_keeps_its_link_automatic_on_a_protected_sheet() {
+    let mut s = s();
+    let at = CellRef::parse("A1").unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": "https://example.com/report"})).unwrap();
+    // A label under an automatic link, as a workbook saved with that state holds it.
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let style = sh.style_id(at);
+    sh.set_cell(at, gridcraft_model::Cell { value: Value::text("Q3 report"), style, ..Default::default() });
+    s.execute("review.protectSheet", json!({})).unwrap();
+
+    // Writing the same label changes no content, but it must not change the link either.
+    let result = s.execute("range.setValues", json!({"range": "A1", "values": [["Q3 report"]]}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).unwrap().auto_pasted);
+}
+
+#[test]
 fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
     let mut s = s();
     let address = "https://example.com/report";
