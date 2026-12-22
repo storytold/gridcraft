@@ -1071,13 +1071,92 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     if v.len() < 3 {
         return mesh;
     }
-    let outline: Vec<[f32; 2]> = v.iter().map(|p| [p.x, p.y]).collect();
-    let indices = gridcraft_shapes::triangulate::region_indices(&outline, &[]);
-    mesh.vertices.extend(v.iter().map(|p| egui::epaint::Vertex { pos: *p, uv: egui::epaint::WHITE_UV, color: col }));
-    for [a, b, c] in indices {
-        mesh.add_triangle(a, b, c);
+    // An area series whose top crosses its constant baseline forms a self-intersecting polygon;
+    // split it at that baseline so both lobes are triangulated as simple polygons.
+    let mut counts = std::collections::HashMap::<u32, usize>::new();
+    for p in v {
+        *counts.entry(p.y.to_bits()).or_default() += 1;
     }
+    let (min_y, max_y) = v.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+    let baseline = counts
+        .into_iter()
+        .filter_map(|(bits, count)| {
+            let y = f32::from_bits(bits);
+            (y > min_y && y < max_y && count >= v.len() / 3).then_some((y, count))
+        })
+        .max_by_key(|&(_, count)| count)
+        .map(|(y, _)| y);
+    if let Some(y) = baseline {
+        let base_count = v.iter().rev().take_while(|p| p.y.to_bits() == y.to_bits()).count();
+        let top_len = v.len().saturating_sub(base_count);
+        if base_count >= 2 && top_len >= 2 && v[top_len..].iter().all(|p| p.y.to_bits() == y.to_bits()) {
+            // The polygon is top polyline followed by the constant baseline; fill each top
+            // segment's trapezoid to the baseline, split above/below at crossings.
+            for pair in v[..top_len].windows(2) {
+                for above in [true, false] {
+                    let inside = |p: &Pos2| if above { p.y <= y + 1e-3 } else { p.y >= y - 1e-3 };
+                    let (a, b) = (pair[0], pair[1]);
+                    let (ia, ib) = (inside(&a), inside(&b));
+                    if !ia && !ib {
+                        continue;
+                    }
+                    let cut = |p: Pos2, q: Pos2| {
+                        let t = (y - p.y) / (q.y - p.y);
+                        pos2(p.x + (q.x - p.x) * t, y)
+                    };
+                    let (pa, pb) = match (ia, ib) {
+                        (true, true) => (a, b),
+                        (true, false) => (a, cut(a, b)),
+                        (false, true) => (cut(a, b), b),
+                        _ => continue,
+                    };
+                    if (pa.x - pb.x).abs() > 1e-4 && (pa.y - pb.y).abs() > 1e-4 {
+                        push_mesh(&mut mesh, &[pa, pb, pos2(pb.x, y), pos2(pa.x, y)], col);
+                    } else if (pa.x - pb.x).abs() > 1e-4 {
+                        push_mesh(&mut mesh, &[pa, pb, pos2(pb.x, y), pos2(pa.x, y)], col);
+                    }
+                }
+            }
+            return mesh;
+        }
+        for above in [true, false] {
+            let clipped = clip_half(v, y, above);
+            if clipped.len() >= 3 {
+                push_mesh(&mut mesh, &clipped, col);
+            }
+        }
+        return mesh;
+    }
+    push_mesh(&mut mesh, v, col);
     mesh
+}
+
+fn push_mesh(mesh: &mut egui::Mesh, poly: &[Pos2], col: Color32) {
+    let outline: Vec<[f32; 2]> = poly.iter().map(|p| [p.x, p.y]).collect();
+    let indices = gridcraft_shapes::triangulate::region_indices(&outline, &[]);
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend(poly.iter().map(|p| egui::epaint::Vertex { pos: *p, uv: egui::epaint::WHITE_UV, color: col }));
+    for [a, b, c] in indices {
+        mesh.add_triangle(base + a, base + b, base + c);
+    }
+}
+
+fn clip_half(poly: &[Pos2], y: f32, above: bool) -> Vec<Pos2> {
+    let inside = |p: &Pos2| if above { p.y <= y + 1e-3 } else { p.y >= y - 1e-3 };
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let (ia, ib) = (inside(&a), inside(&b));
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            let t = (y - a.y) / (b.y - a.y);
+            out.push(pos2(a.x + (b.x - a.x) * t, y));
+        }
+    }
+    out
 }
 
 fn shaded(color: Color32, shade: f32) -> Color32 {
@@ -2502,5 +2581,24 @@ mod chart_image_tests {
         assert!(matches!(shapes[0], egui::Shape::Rect(_)));
         assert!(shapes.iter().all(|shape| !matches!(shape, egui::Shape::Mesh(_))), "no image texture is made");
         assert!(image_cache(&ctx).lock().unwrap().entries.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod baseline_area_tests {
+    use super::area_mesh;
+    use egui::{Color32, Pos2};
+
+    #[test]
+    fn baseline_crossing_area_is_split_into_simple_lobes() {
+        let v = vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 20.0), Pos2::new(20.0, 0.0), Pos2::new(20.0, 10.0), Pos2::new(0.0, 10.0)];
+        let mesh = area_mesh(&v, Color32::BLACK);
+        assert!(!mesh.indices.is_empty(), "the area has triangles");
+        let mut area = 0.0f32;
+        for tri in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos];
+            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
+        }
+        assert!((area - 100.0).abs() < 1.0, "both lobes are filled once: {area}");
     }
 }
