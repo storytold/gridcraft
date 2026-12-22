@@ -784,9 +784,10 @@ class Table {
     const list = bridge("Table.getColumns", this.params({})) as any[];
     return list.map((c) => new TableColumn(this.table, String(c.name), Number(c.index)));
   }
-  getColumn(name: string): TableColumn | undefined {
-    // ExcelScript returns `undefined` for a column the table does not have.
-    const info = bridge("Table.getColumn", this.params({ name }));
+  getColumn(key: string | number): TableColumn | undefined {
+    // ExcelScript returns `undefined` for a column the table does not have; a number is the
+    // column's zero-based index.
+    const info = bridge("Table.getColumn", this.params({ name: key }));
     if (!info) return undefined;
     return new TableColumn(this.table, String(info.name), Number(info.index));
   }
@@ -935,8 +936,9 @@ class Workbook {
     // returned sheet keeps the workbook's stored spelling: the engine compares names with
     // ASCII-only case folding, so answering with the requested spelling would fail later calls.
     const sheets = bridge("Workbook.getWorksheets", {}) as any[];
-    const wanted = String(name).toLowerCase();
-    const found = sheets.find((sheet) => String(sheet.name).toLowerCase() === wanted);
+    const found =
+      sheets.find((sheet) => String(sheet.name) === String(name)) ??
+      sheets.find((sheet) => String(sheet.name).toLowerCase() === String(name).toLowerCase());
     if (!found) {
       return undefined;
     }

@@ -622,12 +622,19 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Table.getColumn" => {
             let table = table_info(s, params)?;
-            let name = member_str(params, "name")?;
-            // ExcelScript matches the column key ignoring case, as `table_column_info` does.
-            let col = table["columns"]
-                .as_array()
-                .and_then(|a| a.iter().find(|c| c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name))))
-                .cloned();
+            // A numeric key is the zero-based column index; a string key matches ignoring case.
+            let col = match params.get("name") {
+                Some(Json::Number(index)) => {
+                    table["columns"].as_array().and_then(|a| a.iter().find(|c| c["index"].as_u64() == index.as_u64())).cloned()
+                }
+                _ => {
+                    let name = member_str(params, "name")?;
+                    table["columns"]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|c| c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name))))
+                        .cloned()
+                }
+            };
             Ok(col.map(|c| json!({"name": c["name"], "index": c["index"], "table": table["name"]})).unwrap_or(Json::Null))
         }
         "Table.getStyle" | "Table.getPredefinedTableStyle" => Ok(table_info(s, params)?["style"].clone()),
