@@ -151,7 +151,9 @@ pub struct Clipboard {
 impl Clipboard {
     /// Where the copied sheet sits in `wb` now. `sheet` is its index when copied, and moving,
     /// inserting or deleting tabs changes that, so a paste into the source workbook finds the
-    /// sheet by identity (#3867). `None` when the sheet is gone or `wb` is another workbook.
+    /// sheet by identity (#3867). `None` when the sheet is gone. Callers must pass the source
+    /// document's workbook (check `doc_uid` first): sheets are matched by uid alone, which a
+    /// clone of a workbook keeps, so this does not tell one workbook from another.
     pub fn live_sheet(&self, wb: &Workbook) -> Option<usize> {
         let uid = self.wb.sheet(self.sheet)?.uid.get();
         wb.sheets.iter().position(|sh| sh.uid.get() == uid)
