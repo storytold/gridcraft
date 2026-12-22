@@ -1267,6 +1267,9 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             });
         } else if page == 2 {
             chart_general_controls(app, ui, chart);
+            // Chart Settings edits the chart's own format; keep them instead of applying the
+            // stale clone captured before this page's controls ran.
+            format = chart.format.clone();
         } else if page == 3 {
             let effects = match selected {
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
