@@ -617,7 +617,7 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
         ShapePreset::RtTriangle => polygon(vec![[0.0, 0.0], [w, h], [0.0, h]]),
         ShapePreset::Parallelogram => polygon(vec![[0.25 * w, 0.0], [w, 0.0], [0.75 * w, h], [0.0, h]]),
         ShapePreset::Trapezoid => polygon(vec![[0.25 * w, 0.0], [0.75 * w, 0.0], [w, h], [0.0, h]]),
-        ShapePreset::NonIsoscelesTrapezoid => polygon(vec![[0.15 * w, 0.0], [0.65 * w, 0.0], [w, h], [0.0, h]]),
+        ShapePreset::NonIsoscelesTrapezoid => polygon(vec![[0.25 * w, 0.0], [0.75 * w, 0.0], [w, h], [0.0, h]]),
         ShapePreset::Diamond => polygon(vec![[w / 2.0, 0.0], [w, h / 2.0], [w / 2.0, h], [0.0, h / 2.0]]),
         ShapePreset::Pentagon => polygon(regular_polygon(w, h, 5, 0.0)),
         ShapePreset::Hexagon => polygon(regular_polygon(w, h, 6, PI / 6.0)),

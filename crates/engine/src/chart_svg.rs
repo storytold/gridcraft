@@ -324,12 +324,11 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         );
     }
     if let Some(soft) = soft {
+        // Blur the premultiplied source directly: this feathers alpha and carries the text
+        // opacity exactly once, instead of multiplying the graphic by an alpha mask that already
+        // contains the same opacity.
         let input = if blur.is_some() { "blur-text" } else { "SourceGraphic" };
-        let _ = write!(
-            out,
-            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"soft-a\"/><feComposite in=\"{input}\" in2=\"soft-a\" operator=\"in\" result=\"soft-text\"/>",
-            num(text_sigma(soft.radius))
-        );
+        let _ = write!(out, "<feGaussianBlur in=\"{input}\" stdDeviation=\"{}\" result=\"soft-text\"/>", num(text_sigma(soft.radius)));
     }
     // An inner shadow is the source alpha minus a shifted, blurred copy, filled with the shadow
     // colour and clipped to the glyph interior.
