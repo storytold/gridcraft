@@ -1671,7 +1671,7 @@ pub(crate) fn with_pattern_theme<R>(theme: &gridcraft_model::Theme, f: impl FnOn
 
 /// Resolve a DrawingML colour and apply its luminance transforms against `theme`.
 fn resolved_dml_rgb(holder: &El, theme: &gridcraft_model::Theme) -> Option<[u8; 3]> {
-    let mut rgb = dml_color(holder)?.resolve(theme)?;
+    let rgb = dml_color(holder)?.resolve(theme)?;
     let child = ["srgbClr", "schemeClr", "sysClr"].into_iter().find_map(|tag| holder.child(tag))?;
     let value = |name: &str| child.child_val(name).and_then(|v| v.parse::<i64>().ok());
     let (lum_mod, lum_off) = (value("lumMod"), value("lumOff"));
@@ -2737,12 +2737,19 @@ pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &s
         let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(fill));
     }
     if style.border.is_some() || style.border_width.is_some() {
-        let w = style.border_width.unwrap_or(1.0);
-        let _ = write!(s, "<a:ln w=\"{}\">", (w * 12700.0).round() as u32);
-        if w == 0.0 {
-            s.push_str("<a:noFill/>");
+        s.push_str("<a:ln");
+        if let Some(width) = style.border_width {
+            let _ = write!(s, " w=\"{}\">", (width * 12700.0).round() as u32);
         } else {
-            let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(style.border.unwrap_or([217, 217, 217, 255])));
+            s.push('>');
+        }
+        match (style.border_width, style.border) {
+            (Some(0.0), _) => s.push_str("<a:noFill/>"),
+            (_, Some(color)) => {
+                let _ = write!(s, "<a:solidFill>{}</a:solidFill>", rgba_xml(color));
+            }
+            // A width without a stored colour keeps the default line colour implicit.
+            _ => {}
         }
         s.push_str("</a:ln>");
     }
@@ -4263,7 +4270,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
     let mut owned = ch.clone();
     let bases: Vec<bool> = owned.series.iter().map(|series| series.smooth).collect();
     for (index, style) in owned.format.series.iter_mut() {
-        style.smooth_base = bases.get(*index).copied();
+        // Only an explicit `c:smooth=0` over a base that was on needs the base recorded: every
+        // other combination is implied by the native flag and must not gain a field.
+        style.smooth_base = (style.smooth == Some(false) && bases.get(*index).copied() == Some(true)).then_some(true);
     }
     let ch = &owned;
     let mut sink = TrackingSink { inner: sink, written: std::collections::HashSet::new() };
