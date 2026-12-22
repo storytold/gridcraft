@@ -1,6 +1,6 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
-use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_core::{CellRef, MAX_COLS, RangeRef};
 use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
 use serde_json::{Value as Json, json};
 
@@ -299,27 +299,38 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
             let full_rows = r.is_full_rows();
             let full_cols = r.is_full_cols();
             if full_rows || full_cols {
-                // Line formats.
-                let lines: Vec<u32> = if full_rows && !full_cols { (r.start.row..=r.end.row).collect() } else { (r.start.col..=r.end.col).collect() };
-                for line in lines {
-                    let cur = {
-                        let sh = cx.wb.sheet(sheet);
-                        let info = if full_rows && !full_cols { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
-                        info.and_then(|i| i.style).unwrap_or_default()
-                    };
+                let by_rows = full_rows && !full_cols;
+                let Some(sh) = cx.wb.sheet(sheet) else { continue };
+                // The empty cells of a row without a format show the columns' formats. The row
+                // starts from that of the last column, which most of the others share.
+                let base = if by_rows { line_style(&sh.cols, MAX_COLS - 1).unwrap_or_default() } else { StyleId::default() };
+                // Existing cells in those lines, and the empty ones that show another line's format.
+                let mut cells: Vec<(CellRef, StyleId)> = sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect();
+                cells.extend(crossing_cells(sh, *r, base)?);
+                // Line formats: (whether it is a row, its number). All cells are formatted through
+                // the columns, and through the rows whose format hides the columns'.
+                let mut lines: Vec<(bool, u32)> = if by_rows {
+                    (r.start.row..=r.end.row).map(|n| (true, n)).collect()
+                } else {
+                    (r.start.col..=r.end.col).map(|n| (false, n)).collect()
+                };
+                if full_rows && full_cols {
+                    lines.extend(sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(n, _)| (true, *n)));
+                }
+                for (row, line) in lines {
+                    let cur = cx.wb.sheet(sheet).and_then(|sh| line_style(if row { &sh.rows } else { &sh.cols }, line)).unwrap_or(base);
                     let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
                     guard_flags!(cur, new);
                     let sh = cx.sheet_mut(sheet)?;
-                    let map = if full_rows && !full_cols { &mut sh.rows } else { &mut sh.cols };
+                    let map = if row { &mut sh.rows } else { &mut sh.cols };
                     map.entry(line).or_default().style = Some(new);
                 }
-                // Existing cells in those lines.
-                let cells: Vec<(CellRef, StyleId)> =
-                    cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
-                    cx.sheet_mut(sheet)?.set_style(*c, new);
+                    if cx.wb.sheet(sheet).is_some_and(|sh| sh.style_id(*c) != new) {
+                        cx.sheet_mut(sheet)?.set_style(*c, new);
+                    }
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
@@ -342,6 +353,28 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
         }
         Ok(Json::Null)
     })
+}
+
+fn line_style(lines: &std::collections::BTreeMap<u32, gridcraft_model::LineInfo>, n: u32) -> Option<StyleId> {
+    lines.get(&n)?.style
+}
+
+/// The empty cells of whole rows or columns that don't show the format of those lines, with the one
+/// they show: their row's, or else their column's. `base` is what a row without a format starts from.
+fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, base: StyleId) -> Result<Vec<(CellRef, StyleId)>> {
+    let (rows, cols): (Vec<u32>, Vec<u32>) = match (r.is_full_rows(), r.is_full_cols()) {
+        (true, true) => return Ok(Vec::new()),
+        (true, false) => (
+            (r.start.row..=r.end.row).filter(|n| line_style(&sh.rows, *n).is_none()).collect(),
+            (0..MAX_COLS).filter(|n| line_style(&sh.cols, *n).unwrap_or_default() != base).collect(),
+        ),
+        _ => (sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(n, _)| *n).collect(), (r.start.col..=r.end.col).collect()),
+    };
+    if rows.len() * cols.len() > 4_000_000 {
+        return Err(bad("format", "selection too large to format cell by cell"));
+    }
+    let crossings = rows.iter().flat_map(|row| cols.iter().map(move |col| CellRef::new(*row, *col)));
+    Ok(crossings.filter(|c| sh.cells.get(*c).is_none()).map(|c| (c, sh.style_id(c))).collect())
 }
 
 /// The style of the active cell (what toggles read).

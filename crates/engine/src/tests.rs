@@ -656,6 +656,46 @@ fn entry_and_text_paste_use_inherited_formats_and_cell_overrides() {
 }
 
 #[test]
+fn whole_rows_and_columns_are_formatted_where_they_cross() {
+    let bold = |range: &str| ("home.bold", json!({"range": range, "on": true}));
+    let arial = |range: &str| ("home.fontName", json!({"range": range, "name": "Arial"}));
+    let unlock = |range: &str| ("home.lockCell", json!({"range": range, "on": false}));
+    let all = "A1:XFD1048576";
+    // The steps, what the empty cells B2, C2 and B3 show then, and how many cells took a format of
+    // their own for it.
+    let cases = [
+        (vec![arial("B:B"), bold("2:2")], ["bold Arial", "bold", "Arial"], 1),
+        (vec![bold("2:2"), arial("B:B")], ["bold Arial", "bold", "Arial"], 1),
+        (vec![unlock("B:B"), bold("2:2"), arial("2:2")], ["bold Arial unlocked", "bold Arial", "unlocked"], 1),
+        (vec![bold("2:2"), bold("B:B")], ["bold", "bold", "bold"], 0),
+        (vec![arial(all), bold("2:2")], ["bold Arial", "bold Arial", "Arial"], 0),
+        (vec![bold("2:2"), arial(all)], ["bold Arial", "bold Arial", "Arial"], 0),
+        (vec![arial(all), unlock("B:B"), bold("2:2")], ["bold Arial unlocked", "bold Arial", "Arial unlocked"], 1),
+    ];
+    for (steps, shown, own) in cases {
+        let mut s = s();
+        for (command, params) in &steps {
+            s.execute(command, params.clone()).unwrap();
+        }
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        let look = |cell: &str| {
+            let st = d.wb.styles.get(sh.style_id(CellRef::parse(cell).unwrap()));
+            let words = [(st.font.bold, "bold"), (st.font.name == "Arial", "Arial"), (!st.protection.locked, "unlocked")];
+            words.iter().filter(|(on, _)| *on).map(|(_, word)| *word).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(["B2", "C2", "B3"].map(look), shown, "{steps:?}");
+        assert_eq!(sh.cells.len(), own, "{steps:?}");
+    }
+    // A format for each of 4,915,200 cells is refused, as for such a range.
+    let mut s = s();
+    s.execute("home.bold", json!({"range": "1:300", "on": true})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    assert!(s.execute("home.fontName", json!({"range": "A:XFC", "name": "Arial"})).unwrap_err().to_string().contains("too large"));
+    assert_eq!(*s.doc().unwrap().wb, *before);
+}
+
+#[test]
 fn enter_values_and_formulas() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
