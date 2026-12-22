@@ -471,6 +471,8 @@ fn a_cut_is_not_pasted_into_an_array_formula() {
         ("cell.set", json!({"input": "=A1:B3", "array": true})),
         ("range.setValues", json!({"range": "G1", "values": [["x", 7], ["y", 8], ["z", 9]]})),
         ("cell.set", json!({"cell": "E8", "input": "row"})),
+        ("cell.set", json!({"cell": "J1", "input": "undone"})),
+        ("edit.undo", json!({})),
     ] {
         s.execute(id, p).unwrap();
     }
@@ -487,6 +489,7 @@ fn a_cut_is_not_pasted_into_an_array_formula() {
         let e = s.execute(paste, p).expect_err(paste).to_string();
         assert!(e.contains("part of an array"), "{cut}: {e}");
         assert_eq!(s.doc().unwrap().wb, start, "{cut}");
+        assert_eq!(s.doc().unwrap().redo.len(), 1, "{cut}: what was undone can still be redone");
     }
     // Blank cells leave the array as it is, it moves whole, and a cut can replace all of it.
     for (cut, at, range) in [("C1:C2", "E2", "D1:E3"), ("D1:E3", "E1", "E1:F3")] {
