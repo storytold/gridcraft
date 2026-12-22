@@ -82,7 +82,10 @@ fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
     // A huge finite endpoint loses precision in `a + t * d`. When the cut lies on a box edge,
     // pin that coordinate exactly, which keeps the two crossing endpoints distinct.
     let at = |t: f64, edge: Option<usize>| -> (f64, f64) {
-        let mut p = (a.0 + t * dx, a.1 + t * dy);
+        // Weighted interpolation avoids the cancellation of `a + t * (b - a)` for distant
+        // endpoints while preserving the endpoint ratio.
+        let u = 1.0 - t;
+        let mut p = (u * a.0 + t * b.0, u * a.1 + t * b.1);
         if let Some(edge) = edge {
             if edge < 2 {
                 p.0 = bounds[edge];
