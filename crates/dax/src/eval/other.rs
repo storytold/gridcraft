@@ -695,6 +695,15 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
 /// (learn.microsoft.com/dax/rank-function-dax). A key that is not a column of the relation table
 /// cannot be projected, and without an `ORDERBY` the default order needs the model columns, so
 /// those layouts keep the complete table.
+fn is_constant_expr(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Literal(_) => true,
+        BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
+        BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
+        _ => false,
+    }
+}
+
 fn default_relation<'a>(
     ev: &Evaluator<'_>,
     relation_table: usize,
@@ -709,6 +718,7 @@ fn default_relation<'a>(
         let column = match key.source {
             KeySource::Expr(expr) => match resolve_column(expr) {
                 Some((table, column)) if table == relation_table => column,
+                None if is_constant_expr(expr) => continue,
                 _ => return ev.table(relation_table, filters),
             },
             KeySource::Column(column) => column,
@@ -724,6 +734,7 @@ fn default_relation<'a>(
                     projected.push(column);
                 }
             }
+            None if is_constant_expr(expr) => {}
             _ => return ev.table(relation_table, filters),
         }
     }
