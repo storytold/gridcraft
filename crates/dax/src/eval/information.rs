@@ -678,10 +678,10 @@ fn column_statistics(ev: &Evaluator<'_>) -> Result<TableValue, EvalError> {
             let mut max_length: Option<usize> = None;
             for value in values.iter().copied() {
                 cardinality.insert(distinct_key(value));
-                if minimum.is_none_or(|current| statistic_order(value, current) == Some(Ordering::Less)) {
+                if minimum.is_none_or(|current| statistic_order(value, current) == Ordering::Less) {
                     minimum = Some(value);
                 }
-                if maximum.is_none_or(|current| statistic_order(value, current) == Some(Ordering::Greater)) {
+                if maximum.is_none_or(|current| statistic_order(value, current) == Ordering::Greater) {
                     maximum = Some(value);
                 }
                 if let Scalar::String(text) = value {
@@ -702,14 +702,16 @@ fn column_statistics(ev: &Evaluator<'_>) -> Result<TableValue, EvalError> {
     Ok(TableValue::new(columns.to_vec(), rows))
 }
 
-/// Statistics ordering: BLANK sorts before every value; text compares case-insensitively.
-fn statistic_order(left: &Scalar, right: &Scalar) -> Option<Ordering> {
+/// Statistics ordering: BLANK sorts before every value; text compares case-insensitively. An
+/// incomparable pair (mixed column types) falls back to the sort rank so the reported extremum
+/// does not depend on row order.
+fn statistic_order(left: &Scalar, right: &Scalar) -> Ordering {
     match (left, right) {
-        (Scalar::Blank, Scalar::Blank) => Some(Ordering::Equal),
-        (Scalar::Blank, _) => Some(Ordering::Less),
-        (_, Scalar::Blank) => Some(Ordering::Greater),
-        (Scalar::String(first), Scalar::String(second)) => Some(first.to_lowercase().cmp(&second.to_lowercase())),
-        _ => left.compare(right),
+        (Scalar::Blank, Scalar::Blank) => Ordering::Equal,
+        (Scalar::Blank, _) => Ordering::Less,
+        (_, Scalar::Blank) => Ordering::Greater,
+        (Scalar::String(first), Scalar::String(second)) => first.to_lowercase().cmp(&second.to_lowercase()),
+        _ => left.compare(right).unwrap_or_else(|| super::support::total_order(left, right)),
     }
 }
 
