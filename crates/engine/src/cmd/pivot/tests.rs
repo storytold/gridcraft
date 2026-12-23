@@ -2498,3 +2498,70 @@ fn field_buttons_sit_on_their_headers_in_every_layout() {
         }
     }
 }
+
+#[test]
+fn items_the_filter_cannot_tell_apart_are_listed_once() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Code", "Sales"], [3, 1], ["3", 2], [null, 4], ["(blank)", 8], [7, 16]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "'3"})).unwrap();
+    let p = json!({"source": "Sheet1!A1:B6", "destination": "Sheet1!E3", "values": ["Sales"], "filters": ["Code"]});
+    s.execute("insert.pivotTable", p).unwrap();
+    s.execute("pivot.filter", json!({"field": "Code", "selected": ["3"]})).unwrap();
+    let got = s.execute("pivot.fieldItems", json!({"field": "Code"})).unwrap();
+    let mut items: Vec<(&str, bool)> = got["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["shown"] == true)).collect();
+    items.sort_unstable();
+    assert_eq!(items, [("(blank)", false), ("3", true), ("7", false)]);
+}
+
+/// A list cut short would drop the items left out once it is applied.
+#[test]
+fn a_field_with_too_many_items_to_list_is_refused() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let n = crate::pivot::MAX_FIELD_ITEMS;
+    let rows: Vec<Json> = std::iter::once(json!(["Id"])).chain((0..=n).map(|i| json!([i]))).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    let mut listed = |last: usize| {
+        let p = json!({"source": format!("Sheet1!A1:A{last}"), "destination": "Sheet1!E3", "values": ["Id"], "filters": ["Id"]});
+        s.execute("insert.pivotTable", p).unwrap();
+        let got = s.execute("pivot.fieldItems", json!({"field": "Id"}));
+        s.execute("pivot.delete", json!({})).unwrap();
+        got.map(|v| v["items"].as_array().unwrap().len())
+    };
+    assert_eq!(listed(n + 1).unwrap(), n);
+    assert!(listed(n + 2).is_err());
+}
+
+#[test]
+fn a_field_button_is_never_on_an_item_that_reads_like_the_header() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Quarter", "Year", "Sales"], ["Row Labels", "Q1", "2024", 1], ["Region", "Q2", "2025", 2]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    let p = json!({"source": "Sheet1!A1:D3", "destination": "Sheet1!F3", "rows": ["Region"], "values": ["Sales"]});
+    s.execute("insert.pivotTable", p).unwrap();
+    for layout in ["compact", "outline", "tabular"] {
+        s.execute("pivot.layout", json!({"layout": layout})).unwrap();
+        let buttons = pt(&s).buttons(s.doc().unwrap().wb.active().unwrap());
+        assert_eq!(buttons.iter().map(|b| b.cell.a1()).collect::<Vec<_>>(), ["F3"], "{layout}");
+    }
+}
+
+/// A report names only its first column field, so that header's button lists them all.
+#[test]
+fn every_column_field_is_reached_in_every_layout() {
+    for layout in ["compact", "outline", "tabular"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows = json!([["Region", "Quarter", "Year", "Sales"], ["North", "Q1", "2024", 1], ["South", "Q2", "2025", 2]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        let p =
+            json!({"source": "Sheet1!A1:D3", "destination": "Sheet1!F3", "rows": ["Region"], "columns": ["Year", "Quarter"], "values": ["Sales"]});
+        s.execute("insert.pivotTable", p).unwrap();
+        s.execute("pivot.layout", json!({"layout": layout})).unwrap();
+        let buttons = pt(&s).buttons(s.doc().unwrap().wb.active().unwrap());
+        assert!(buttons.iter().any(|b| b.fields == ["Year", "Quarter"]), "{layout}: {buttons:?}");
+    }
+}

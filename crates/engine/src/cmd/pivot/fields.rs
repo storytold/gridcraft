@@ -326,7 +326,8 @@ pub(super) fn fields(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(out)
 }
 
-/// The items of one field, in the order its lists show them, and whether its filter shows each.
+/// The items of one field as its filter tells them apart, in the order its lists show them, and
+/// whether the filter shows each.
 pub(super) fn field_items(s: &mut Session, p: &Json) -> Result<Json> {
     const C: &str = "pivot.fieldItems";
     let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?;
@@ -343,8 +344,17 @@ pub(super) fn field_items(s: &mut Session, p: &Json) -> Result<Json> {
         .find(|f| f.source_col.eq_ignore_ascii_case(&name))
         .and_then(|f| f.selected.as_ref())
         .map(|s| s.iter().map(|l| l.to_lowercase()).collect());
-    let items: Vec<Json> = pv::distinct_labels(&d.wb, &src, col, group, pv::MAX_FIELD_ITEMS)
+    let labels = pv::distinct_labels(&d.wb, &src, col, group, pv::MAX_FIELD_ITEMS + 1);
+    // A list cut short would drop the rest from the report once it is applied.
+    if labels.len() > pv::MAX_FIELD_ITEMS {
+        return Err(other(format!("This field has more than {} items, too many to list.", pv::MAX_FIELD_ITEMS)));
+    }
+    // The filter goes by label, so items that share one (an empty cell and the text "(blank)", the
+    // number 3 and the text "3") are one choice.
+    let mut listed = HashSet::new();
+    let items: Vec<Json> = labels
         .into_iter()
+        .filter(|l| listed.insert(l.to_lowercase()))
         .map(|l| {
             let shown = selected.as_ref().is_none_or(|s| s.contains(&l.to_lowercase()));
             json!({"label": l, "shown": shown})

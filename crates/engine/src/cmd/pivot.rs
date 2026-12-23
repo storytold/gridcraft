@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Field Items",
             [],
             None,
-            "{pivot?, field} → {field, filtered, items: [{label, shown}]}: every item of a field, in list order, and whether pivot.filter shows it",
+            "{pivot?, field} → {field, filtered, items: [{label, shown}]}: every item of a field, in list order, and whether pivot.filter shows it; an error above 100,000 items",
             has_doc,
             field_items
         ),

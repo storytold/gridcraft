@@ -482,10 +482,6 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
         return;
     }
-    if let Some(button) = sh.pivot_button(c).filter(|_| filter_button_rect(geo, sh, c).contains(p)) {
-        crate::pivot_filter::open(app, button, geo.mirror_pos(p));
-        return;
-    }
     if handle_table_column_click(app, input, p) {
         return;
     }
@@ -539,6 +535,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         return;
     }
     if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
+        return;
+    }
+    // After the draft is entered, so Enter and Esc go to the list, and after the clicks that pick a
+    // reference, which take the cell under the button.
+    if let Some(button) = sh.pivot_button(c).filter(|_| filter_button_rect(geo, sh, c).contains(p)) {
+        crate::pivot_filter::open(app, button, geo.mirror_pos(p));
         return;
     }
     if on_handle(p) {

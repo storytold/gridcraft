@@ -9,8 +9,9 @@ pub struct PivotButton {
     pub cell: CellRef,
     /// The PivotTable's id.
     pub pivot: u32,
-    /// The source columns whose items it lists. The Compact layout's "Row Labels" and "Column
-    /// Labels" headers stand for every field of their axis.
+    /// The source columns whose items it lists. The Compact layout's "Row Labels" header stands for
+    /// every row field, and the column field header for every column field in any layout: a report
+    /// names only the first one there.
     pub fields: Vec<String>,
     /// A report filter's button (above the report), not a row or column header's.
     pub report: bool,
@@ -39,8 +40,18 @@ impl PivotTable {
 
     /// The last row that can hold a field button.
     fn button_rows_end(&self) -> u32 {
-        let headers = u32::try_from(self.columns.len()).unwrap_or(u32::MAX).saturating_add(1);
-        self.anchor.row.saturating_add(self.filter_rows()).saturating_add(headers)
+        self.anchor.row.saturating_add(self.filter_rows()).saturating_add(self.header_rows_after_first())
+    }
+
+    /// Header rows of the report's body after its first one: one per column field and the value
+    /// captions, or without column fields the row under the classic or "Values" caption.
+    fn header_rows_after_first(&self) -> u32 {
+        let several = self.values.len() > 1;
+        if self.columns.is_empty() {
+            let caption = if several { !self.values_on_rows && self.show_values_row } else { self.values.len() == 1 && self.classic_layout };
+            return u32::from(caption && self.layout != PivotLayout::Compact);
+        }
+        u32::try_from(self.columns.len()).unwrap_or(u32::MAX).saturating_add(u32::from(several && !self.values_on_rows))
     }
 
     /// The report's field buttons, for a report as `sheet` shows it: one beside each report
@@ -87,13 +98,12 @@ impl PivotTable {
             let cell = CellRef::new(body, left.saturating_add(if compact { 1 } else { width.max(1) }));
             let caption = if compact { self.col_header_caption.as_deref().unwrap_or("Column Labels") } else { first.header() };
             if shows(cell, caption) {
-                let fields = if compact { self.columns.as_slice() } else { std::slice::from_ref(first) };
-                out.push(button(cell, fields.iter().map(|f| f.source_col.clone()).collect(), false));
+                out.push(button(cell, self.columns.iter().map(|f| f.source_col.clone()).collect(), false));
             }
         }
-        // The row field headers are on the last header row: one level per column field, plus the
-        // value captions, or a caption row above when there is no column field.
-        let last = body.saturating_add(u32::try_from(self.columns.len()).unwrap_or(u32::MAX).saturating_add(1));
+        // The row field headers are on the last header row. The rows after it are items, which can
+        // read like a header.
+        let last = body.saturating_add(self.header_rows_after_first());
         if compact {
             let caption = self.row_header_caption.as_deref().unwrap_or("Row Labels");
             if !self.rows.is_empty()

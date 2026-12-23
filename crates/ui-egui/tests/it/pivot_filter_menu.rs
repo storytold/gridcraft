@@ -219,3 +219,58 @@ fn a_button_filters_its_own_report_among_reports_of_the_same_name() {
     click_ok(&mut h, "OK");
     assert_eq!([total(&h, "E", "F"), total(&h, "K", "L")], ["70", "60"]);
 }
+
+/// Adding nothing to the filter leaves the items it already shows, so OK stays on.
+#[test]
+fn ok_goes_by_the_whole_choice_when_adding_to_the_filter() {
+    let mut s = report();
+    s.execute("pivot.filter", json!({"field": "Seller", "selected": ["Ana", "Berta"]})).unwrap();
+    let mut h = harness(s);
+    click_button(&mut h, "F1");
+    write(&mut h, "Carla");
+    tick(&mut h, "Add to the current filter");
+    tick(&mut h, "Carla");
+    click_ok(&mut h, "OK");
+    assert!(!is_open(&h));
+    assert_eq!(selected(&h, "Seller"), Some(vec!["Ana".to_string(), "Berta".to_string()]));
+}
+
+#[test]
+fn the_list_closes_when_its_report_changes_under_it() {
+    let changes = [
+        ("pivot.filter", json!({"field": "Seller", "selected": ["Ana"]})),
+        ("pivot.delete", json!({})),
+        ("insert.pivotTable", json!({"source": "Sheet1!A1:C4", "destination": "Sheet1!E3", "rows": ["Seller"], "values": ["Sales"]})),
+    ];
+    let mut h = harness(report());
+    click_button(&mut h, "F1");
+    h.run_steps(5);
+    assert!(is_open(&h), "it stays while nothing changes");
+    h.state_mut().session.execute(changes[0].0, changes[0].1.clone()).unwrap();
+    h.run_steps(2);
+    assert!(!is_open(&h), "a new filter");
+    // The new report takes the id of the deleted one.
+    click_button(&mut h, "F1");
+    assert!(is_open(&h));
+    for (command, params) in &changes[1..] {
+        h.state_mut().session.execute(command, params.clone()).unwrap();
+    }
+    h.run_steps(2);
+    assert!(!is_open(&h), "another report with the same id");
+}
+
+/// Opening the list enters the cell's draft, so Enter and Esc are the list's.
+#[test]
+fn a_draft_is_entered_before_the_list_opens() {
+    let mut h = harness(report());
+    h.state_mut().session.execute("selection.set", json!({"cell": "I1"})).unwrap();
+    h.run_steps(2);
+    write(&mut h, "note");
+    assert!(h.state().editor.is_some());
+    click_button(&mut h, "F1");
+    assert_eq!(text(&h, "I1"), "note");
+    assert!(is_open(&h) && h.state().editor.is_none());
+    write(&mut h, "ana");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(selected(&h, "Seller"), Some(vec!["Ana".to_string()]));
+}
