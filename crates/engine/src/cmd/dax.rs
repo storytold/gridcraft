@@ -718,7 +718,8 @@ fn adjust_decimals(format: &str, delta: i32) -> String {
         let end = first_section_end(rest);
         let (section, tail) = rest.split_at(end);
         let mut section = section.to_string();
-        let numeric = !section.contains('@') && !section.chars().any(|c| "ymdhsYMDHS".contains(c));
+        let numeric =
+            !section.contains('@') && !section.chars().any(|c| "ymdhsYMDHS".contains(c)) && section.chars().any(|c| matches!(c, '0' | '#' | '?'));
         if numeric {
             for _ in 0..delta.unsigned_abs().min(10) {
                 if delta > 0 {
@@ -1244,7 +1245,10 @@ pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Ve
         } else {
             let is_measure = model.measure_index(&reference.name.text).is_some();
             let is_column = row_context
-                && model.tables.iter().any(|table| table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text)));
+                && model.tables.iter().any(|table| {
+                    upper.contains(&table.name.to_ascii_uppercase())
+                        && table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text))
+                });
             let derived = adds_columns
                 && (formula.contains(&format!("\"{}\"", reference.name.text)) || formula.contains(&format!("'{}'", reference.name.text)));
             if !is_measure && !is_column && !derived {

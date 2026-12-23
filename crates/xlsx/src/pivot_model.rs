@@ -1443,10 +1443,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, Str
         }
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
-        let connections = text
-            .match_indices("<connection")
-            .filter(|(at, _)| text.as_bytes().get(at + 11).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/'))
-            .count();
+        let connections = crate::xml::parse(text.as_bytes()).ok().map(|root| root.kids("connection").count()).unwrap_or(0);
         if connections >= 100_000 {
             return Err("the connections part already holds the reader's limit of 100000 connections");
         }
