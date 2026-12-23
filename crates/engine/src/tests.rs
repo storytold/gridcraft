@@ -3472,6 +3472,39 @@ fn table_rename_lexical_bindings_do_not_capture_table_references() {
 }
 
 #[test]
+fn table_rename_rejects_overlong_rewrites_without_changing_workbook() {
+    let mut s = s();
+    // Original worksheet generated through the public commands.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Amount"], [2], [3]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "Prices"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Prices[Amount])"})).unwrap();
+    let prefix = "LET(Orders,11,SUM(Prices)+Orders+LEN(\"";
+    let suffix = "\"))";
+    let count = gridcraft_formula::MAX_FORMULA_LEN - prefix.len() - suffix.len();
+    let formula = |n: usize| format!("={prefix}{}{suffix}", "é".repeat(n));
+    s.execute("cell.set", json!({"cell": "D2", "input": formula(count)})).unwrap();
+    assert_eq!(v(&s, "D2"), Value::Number(16.0 + count as f64));
+    s.execute("cell.set", json!({"cell": "D3", "input": "temporary"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let before = workbook(&s);
+    let depth = undo_depth(&s);
+
+    let rename = json!({"table": "Prices", "name": "Orders"});
+    assert!(s.execute("table.rename", rename.clone()).is_err());
+    assert_eq!(workbook(&s), before);
+    assert_eq!(undo_depth(&s), depth);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "D3"), Value::text("temporary"));
+
+    // Two fewer characters leave room for the explicit reference. UTF-8 byte length does not matter.
+    s.execute("cell.set", json!({"cell": "D2", "input": formula(count - 2)})).unwrap();
+    s.execute("table.rename", rename).unwrap();
+    let saved = s.execute("file.saveBytes", json!({"format": "json"})).unwrap();
+    s.execute("file.open", json!({"name": "table-rename.json", "base64": saved["base64"]})).unwrap();
+    assert_eq!(v(&s, "D2"), Value::Number(16.0 + (count - 2) as f64));
+}
+
+#[test]
 fn table_names_are_limited_to_255_characters() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [7]]})).unwrap();
