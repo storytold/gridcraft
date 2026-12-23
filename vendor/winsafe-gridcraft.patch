@@ -1,10 +1,71 @@
+diff --git a/src/kernel/ffi.rs b/src/kernel/ffi.rs
+--- a/src/kernel/ffi.rs
++++ b/src/kernel/ffi.rs
+@@ -4,0 +5,3 @@
++	GetACP() -> u32
++	GetUserDefaultLCID() -> u32
++	GetLocaleInfoW(u32, u32, PSTR, i32) -> i32
+diff --git a/src/kernel/funcs.rs b/src/kernel/funcs.rs
+--- a/src/kernel/funcs.rs
++++ b/src/kernel/funcs.rs
+@@ -6,0 +7,23 @@
++
++/// Returns the ANSI code page of the active Windows environment.
++pub fn GetACP() -> u32 {
++	// SAFETY: no pointer parameters or preconditions.
++	unsafe { ffi::GetACP() }
++}
++
++/// Returns the current user default locale identifier.
++pub fn GetUserDefaultLCID() -> u32 {
++	// SAFETY: no pointer parameters or preconditions.
++	unsafe { ffi::GetUserDefaultLCID() }
++}
++
++/// Retrieves LOCALE_IDEFAULTANSICODEPAGE as a DWORD.
++pub fn LocaleAnsiCodePage(lcid: u32) -> SysResult<u32> {
++	let mut page = 0u32;
++	// SAFETY: LOCALE_RETURN_NUMBER writes one aligned DWORD. The size is
++	// expressed in UTF-16 units, and Windows retains no pointer.
++	let count = unsafe {
++		ffi::GetLocaleInfoW(lcid, 0x2000_1004, (&mut page as *mut u32).cast(), 2)
++	};
++	if count == 2 { Ok(page) } else { Err(GetLastError()) }
++}
+diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
+--- a/src/kernel/handles/hfile.rs
++++ b/src/kernel/handles/hfile.rs
+@@ -8,0 +9,20 @@
++
++/// Nonblocking exclusive byte-range lock on a live standard-library file handle.
++/// The caller releases exactly this range with `UnlockFileRegion` or closes the file.
++/// No raw handle escapes and this function never takes ownership of the borrowed file.
++pub fn LockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
++    use std::os::windows::io::AsRawHandle;
++    if length == 0 || offset.checked_add(length).is_none() {
++        return Err(co::ERROR::INVALID_PARAMETER);
++    }
++    BoolRet(unsafe { ffi::LockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
++}
++
++/// Release a byte range previously locked on this same standard-library file handle.
++pub fn UnlockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
++    use std::os::windows::io::AsRawHandle;
++    if length == 0 || offset.checked_add(length).is_none() {
++        return Err(co::ERROR::INVALID_PARAMETER);
++    }
++    BoolRet(unsafe { ffi::UnlockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
++}
+diff --git a/src/kernel/handles/mod.rs b/src/kernel/handles/mod.rs
+--- a/src/kernel/handles/mod.rs
++++ b/src/kernel/handles/mod.rs
+@@ -21 +21 @@
+-	pub use super::hfile::HFILE;
++	pub use super::hfile::{HFILE, LockFileRegion, UnlockFileRegion};
 diff --git a/src/ole/ffi.rs b/src/ole/ffi.rs
 --- a/src/ole/ffi.rs
 +++ b/src/ole/ffi.rs
-@@ -26,3 +26,7 @@
- 	RevokeDragDrop(HANDLE) -> HRES
- 	StringFromCLSID(PCVOID, *mut PSTR) -> HRES
- }
+@@ -28,0 +29,4 @@
 +
 +extern_sys! { "ole32";
 + GetClassFile(PCSTR, PVOID) -> HRES
@@ -12,10 +73,7 @@ diff --git a/src/ole/ffi.rs b/src/ole/ffi.rs
 diff --git a/src/ole/funcs.rs b/src/ole/funcs.rs
 --- a/src/ole/funcs.rs
 +++ b/src/ole/funcs.rs
-@@ -349,3 +349,12 @@
- 		.to_hrresult()
- 		.map(|_| htaskmem_ptr_to_str(pstr))
- }
+@@ -351,0 +352,9 @@
 +
 +/// Obtains a file's COM class before binding/activating it.
 +/// https://learn.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-getclassfile
@@ -28,10 +86,7 @@ diff --git a/src/ole/funcs.rs b/src/ole/funcs.rs
 diff --git a/src/oleaut/com_interfaces/idispatch.rs b/src/oleaut/com_interfaces/idispatch.rs
 --- a/src/oleaut/com_interfaces/idispatch.rs
 +++ b/src/oleaut/com_interfaces/idispatch.rs
-@@ -248,4 +248,20 @@
- 			self.Invoke(member_ids[0], LCID::USER_DEFAULT, co::DISPATCH::PROPERTYPUT, &mut dp)?;
- 		Variant::from_raw(&vari).map_err(|err| err.into())
- 	}
+@@ -250,0 +251,16 @@
 +    /// Property assignment with source-order indexes and an explicit PUT/PUTREF kind.
 +    /// VARIANTs own their references and live through Invoke, including on error.
 +    fn invoke_put_indexed(&self, property_name: &str, indexes: &[&Variant], value: &Variant, by_ref: bool) -> AnyResult<Variant> {
@@ -48,46 +103,19 @@ diff --git a/src/oleaut/com_interfaces/idispatch.rs b/src/oleaut/com_interfaces/
 +        let result = self.Invoke(id, LCID::USER_DEFAULT, flags, &mut params)?;
 +        Variant::from_raw(&result).map_err(|e| e.into())
 +    }
- }
 diff --git a/src/oleaut/enums.rs b/src/oleaut/enums.rs
 --- a/src/oleaut/enums.rs
 +++ b/src/oleaut/enums.rs
-@@ -195,6 +195,8 @@
- /// enumeration.
- #[derive(Clone)]
- pub enum Variant {
+@@ -197,0 +198,2 @@
 +    /// A null Automation interface (VBA Nothing), with no AddRef/Release target.
 +    Nothing,
- 	/// Nothing.
- 	Empty,
- 	/// 2 byte signed int (`i16`).
-@@ -270,12 +272,14 @@
- 				let bstr = ManuallyDrop::new(unsafe { BSTR::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
- 				Self::Bstr(bstr.to_string())
- 			},
+@@ -272,0 +275 @@
 +			co::VT::DISPATCH if unsafe { v.data.ptr }.is_null() => Self::Nothing,
- 			co::VT::DISPATCH => {
- 				let obj = ManuallyDrop::new(unsafe { IDispatch::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
- 				let cloned = IDispatch::clone(&obj); // call AddRef
- 				Self::Dispatch(cloned)
- 			},
- 			co::VT::BOOL => Self::Bool(unsafe { v.data.iVal != 0 }),
+@@ -278,0 +282 @@
 +			co::VT::UNKNOWN if unsafe { v.data.ptr }.is_null() => Self::Nothing,
- 			co::VT::UNKNOWN => {
- 				let obj = ManuallyDrop::new(unsafe { IUnknown::from_ptr(v.data.ptr as _) }); // won't release the stored pointer
- 				let cloned = IUnknown::clone(&obj); // call AddRef
-@@ -296,6 +300,7 @@
- 	pub(crate) fn to_raw(&self) -> HrResult<VARIANT> {
- 		let mut v = VARIANT::default();
- 		match self {
+@@ -298,0 +303 @@
 +            Self::Nothing => { v.vt = co::VT::DISPATCH; },
- 			Self::Empty => {},
- 			Self::I2(n) => {
- 				v.vt = co::VT::I2;
-@@ -433,3 +438,24 @@
- 		}
- 	}
- }
+@@ -435,0 +441,21 @@
 +
 +impl Variant {
 +    /// A null IDispatch reference (VBA Nothing), distinct from Empty and Null.
@@ -112,10 +140,7 @@ diff --git a/src/oleaut/enums.rs b/src/oleaut/enums.rs
 diff --git a/src/oleaut/ffi.rs b/src/oleaut/ffi.rs
 --- a/src/oleaut/ffi.rs
 +++ b/src/oleaut/ffi.rs
-@@ -23,3 +23,7 @@
- extern_sys! { "propsys";
- 	PSGetNameFromPropertyKey(PCVOID, *mut PSTR) -> HRES
- }
+@@ -25,0 +26,4 @@
 +
 +extern_sys! { "oleaut32";
 + GetActiveObject(PCVOID, PVOID, *mut COMPTR) -> HRES
@@ -123,10 +148,7 @@ diff --git a/src/oleaut/ffi.rs b/src/oleaut/ffi.rs
 diff --git a/src/oleaut/funcs.rs b/src/oleaut/funcs.rs
 --- a/src/oleaut/funcs.rs
 +++ b/src/oleaut/funcs.rs
-@@ -113,3 +113,12 @@
- 		.to_invalidparm()
- 		.map(|_| st)
- }
+@@ -115,0 +116,9 @@
 +
 +/// Retrieves an existing Automation object from the ROT; never creates one.
 +/// https://learn.microsoft.com/en-us/windows/win32/api/oleauto/nf-oleauto-getactiveobject
@@ -136,45 +158,3 @@ diff --git a/src/oleaut/funcs.rs b/src/oleaut/funcs.rs
 +    HrRet(unsafe { ffi::GetActiveObject(pcvoid(clsid), std::ptr::null_mut(), object.as_mut()) })
 +        .to_hrresult().map(|_| object)
 +}
-diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
---- a/src/kernel/handles/hfile.rs
-+++ b/src/kernel/handles/hfile.rs
-@@ -6,6 +6,26 @@
- use crate::kernel::{ffi, privs::*};
- use crate::macros::*;
- use crate::prelude::*;
-+
-+/// Nonblocking exclusive byte-range lock on a live standard-library file handle.
-+/// The caller releases exactly this range with `UnlockFileRegion` or closes the file.
-+/// No raw handle escapes and this function never takes ownership of the borrowed file.
-+pub fn LockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
-+    use std::os::windows::io::AsRawHandle;
-+    if length == 0 || offset.checked_add(length).is_none() {
-+        return Err(co::ERROR::INVALID_PARAMETER);
-+    }
-+    BoolRet(unsafe { ffi::LockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
-+}
-+
-+/// Release a byte range previously locked on this same standard-library file handle.
-+pub fn UnlockFileRegion(file: &std::fs::File, offset: u64, length: u64) -> SysResult<()> {
-+    use std::os::windows::io::AsRawHandle;
-+    if length == 0 || offset.checked_add(length).is_none() {
-+        return Err(co::ERROR::INVALID_PARAMETER);
-+    }
-+    BoolRet(unsafe { ffi::UnlockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
-+}
- 
- handle! { HFILE;
- 	/// Handle to a
-diff --git a/src/kernel/handles/mod.rs b/src/kernel/handles/mod.rs
---- a/src/kernel/handles/mod.rs
-+++ b/src/kernel/handles/mod.rs
-@@ -18,7 +18,7 @@
- pub mod decl {
- 	pub use super::hactctx::HACTCTX;
- 	pub use super::hevent::HEVENT;
--	pub use super::hfile::HFILE;
-+	pub use super::hfile::{HFILE, LockFileRegion, UnlockFileRegion};
- 	pub use super::hfilemap::HFILEMAP;
- 	pub use super::hfilemapview::HFILEMAPVIEW;
- 	pub use super::hfindfile::HFINDFILE;

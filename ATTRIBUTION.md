@@ -64,7 +64,7 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 
 ## Windows COM adapter
 
-WinSafe 0.0.29 (Rodrigo Cesar de Freitas Dias, MIT) supplies safe COM initialization, activation and IDispatch wrappers inside the isolated Windows broker. Existing dependency pin retained; no Office binary/code/assets were used.
+WinSafe 0.0.29 (Rodrigo Cesar de Freitas Dias, MIT) supplies safe COM initialization, activation and IDispatch wrappers inside the isolated Windows broker. Version 0.0.29 retained, with source selected by the documented SDK fork revision; no Office binary/code/assets were used.
 
 ## VBA editor command bars
 
@@ -124,3 +124,9 @@ from the public behavior contracts in docs/vba-v58.md through docs/vba-v63.md.
 All labels, quantities and colors are invented inputs. The resulting PR screenshots
 show our own app and original workbook only; no proprietary app or external artwork.
 Screenshots are hosted separately from the proposed upstream source changes.
+
+### Pinned WinSafe SDK dependency
+
+| Component | Author | Source | Licence | Local changes |
+| --- | --- | --- | --- | --- |
+| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [Upstream `71ed88c2`](https://github.com/rodrigocfd/winsafe/tree/71ed88c2a0d18b03ee452f6d4261f4c22f443483); proposed community fork `51152ceae9e97fc87c116911356c0c71a4dc86f3` | MIT; full notice in `NOTICE` and `vendor/winsafe-LICENSE.md` | Existing ten-file extension moved out of vendor; complete delta in `vendor/winsafe-gridcraft.patch`; [audit](docs/winsafe-migration.md). The fork commit is not yet published. |

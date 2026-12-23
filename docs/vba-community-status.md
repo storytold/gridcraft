@@ -114,6 +114,6 @@ member. Original maintainers decide integration and release policy.
 Behavior comes from public Microsoft Learn/MS-VBAL/MS-OVBA documentation linked by
 the increment contracts. Test macros are original synthetic examples. No Office
 installation, proprietary source, proprietary screenshots or third-party workbook
-content was used for this validation. The local WinSafe SDK fork and its MIT licence
+content was used for this validation. The pinned WinSafe SDK fork and its MIT licence
 are disclosed in vendor/README.md. Development used AI assistance; reported checks
 are actual command runs, with platform and coverage limits stated above.

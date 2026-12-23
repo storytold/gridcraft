@@ -19,7 +19,7 @@ of Windows and not a claim of complete COM, ActiveX, VBA or Excel compatibility.
 | apps/com-broker | Windows STA initialization, activation, invocation and release via safe WinSafe APIs; no interface/pointer crosses a process/thread boundary |
 | UI workbench | authorize/revoke/query COM through engine commands, with accessible named inputs |
 
-The Windows binary uses WinSafe 0.0.29 (MIT), already pinned in the dependency graph. No unsafe
+The Windows binary uses the commit-pinned WinSafe 0.0.29 SDK fork (MIT), documented in [the migration audit](winsafe-migration.md). No unsafe
 code was introduced into either project. Native IDispatch objects stay on the main STA thread
 of one broker per workbook. IUnknown identity deduplicates returned references inside that
 broker; globally unique engine handle IDs prevent cross-document/expired reference reuse.

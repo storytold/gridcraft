@@ -1,9 +1,19 @@
-# WinSafe 0.0.29 — local SDK extension
+# WinSafe 0.0.29 — pinned SDK extension
 
-Upstream: https://crates.io/crates/winsafe/0.0.29 — MIT; original LICENSE.md retained.
+The SDK source is no longer copied into this repository. `[patch.crates-io]`
+selects the proposed `https://github.com/Matheus-TestUser1/winsafe.git` fork at
+`51152ceae9e97fc87c116911356c0c71a4dc86f3`. This revision is local and unpublished pending user review.
 
-Additions: safe GetActiveObject/GetClassFile wrappers, indexed PROPERTYPUT/PROPERTYPUTREF helper and a null-dispatch Variant constructor. The native FFI implementation stays inside this SDK dependency. The GridCraft and craft-vba crates retain unsafe_code=forbid. This is a disclosed local SDK fork, not an upstream release. No Office source or binaries were used.
+- [Full migration audit, source comparison and validation](../docs/winsafe-migration.md)
+- [Original crate provenance and all ten changed code files](upstream.json)
+- [Complete patch against the original crates.io source](winsafe-gridcraft.patch)
+- [Original MIT licence](winsafe-LICENSE.md)
 
-V48 additionally provides safe LockFileRegion/UnlockFileRegion wrappers for a borrowed std::fs::File, with checked nonzero lengths and no raw-handle ownership transfer. The OS calls are inside the disclosed MIT SDK fork.
+The extension preserves COM lookup, indexed PUT/PUTREF, null Automation values,
+borrowed-file byte-range locks and regional code-page wrappers. The previous
+180-line patch omitted the two regional files; the complete patch has 160 lines.
+No application functionality is intentionally changed. The consuming application
+crates retain `unsafe_code = "forbid"`. No Office source or binaries were used.
 
-V50 adds GetUserDefaultLCID, GetACP and LocaleAnsiCodePage (GetLocaleInfoW) in the kernel module. These new safe wrappers are used by craft-vba.
+Apply the zero-context patch inside the SHA-256-verified extracted crate using
+`git apply --unidiff-zero /absolute/path/to/winsafe-gridcraft.patch`.

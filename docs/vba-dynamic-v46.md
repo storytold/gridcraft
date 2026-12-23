@@ -31,7 +31,7 @@ These grants control activation entry points, not all effects of an authorized C
 
 ## SDK and codec
 
-The bundled MIT WinSafe 0.0.29 fork exposes safe GetActiveObject/GetClassFile and indexed PUT/PUTREF wrappers. Variant::Nothing represents a null dispatch without cloning a null COM interface. Native FFI stays in this documented SDK dependency; application crates retain unsafe_code=forbid. See ../../vendor/README.md and ../../vendor/winsafe-gridcraft.patch for the upstream delta.
+The commit-pinned MIT WinSafe 0.0.29 fork exposes safe GetActiveObject/GetClassFile and indexed PUT/PUTREF wrappers. Variant::Nothing represents a null dispatch without cloning a null COM interface. Native FFI stays in this documented SDK dependency; application crates retain unsafe_code=forbid. See [the SDK provenance](../vendor/README.md), [migration audit](winsafe-migration.md) and [complete patch](../vendor/winsafe-gridcraft.patch) for the upstream delta.
 
 The wire adds a distinct {"nothing":true} scalar. Indexed setters send their value first and reversed indexes to IDispatch, with DISPID_PROPERTYPUT and the explicit PUT/PUTREF flag. Arguments remain limited to 32; object handles remain document-scoped. SAFEARRAY, Null, Date/Currency/Decimal, VT_ERROR/Missing and ByRef/out are still outside the COM codec. Native interpreter types are independent of that transport restriction.
 

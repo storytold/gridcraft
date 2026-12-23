@@ -13,8 +13,10 @@ future v59 fixes, folder synchronization or the missing public MCP delete comman
 
 ## Standalone layout
 
-Each repository includes its local WinSafe SDK extension in vendor/winsafe, with
-its MIT license, provenance and patch. Cargo no longer requires a parent vendor folder.
+The initial v58 import copied its WinSafe SDK extension into each repository.
+The current checkout instead selects a commit-pinned shared SDK fork; see
+[winsafe-migration.md](winsafe-migration.md) for provenance, publication status and
+validation. No parent vendor directory is required.
 GridCraft contains its VBA test inputs in validation and examples/vba. It preserves
 changes on its fork main after the v58 bundle upstream base, including page-range PDF
 printing. The VBA PDF adapter shares that newer renderer.

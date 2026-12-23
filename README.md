@@ -1,4 +1,8 @@
 <p align="center">
+
+The WinSafe dependency move is prepared locally for review. Its pinned revision,
+complete source comparison and publication requirements are documented in
+[the migration audit](docs/winsafe-migration.md).
   <a href="https://getartcraft.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
