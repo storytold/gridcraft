@@ -463,6 +463,18 @@ fn a_pivot_bracket_format_keeps_the_built_in_id_or_the_custom_code_the_file_stat
             assert_eq!((axis, value), expected, "{save}");
         }
     }
+
+    // The file's own code for the id comes before the built-in one.
+    let mut parts = made;
+    parts.insert(TABLE.into(), table.replace(&format!("numFmtId=\"{custom}\""), "numFmtId=\"39\"").into_bytes());
+    let styles = String::from_utf8(parts["xl/styles.xml"].clone()).unwrap();
+    parts.insert("xl/styles.xml".into(), styles.replacen("<numFmt ", "<numFmt numFmtId=\"39\" formatCode=\"0.000\"/><numFmt ", 1).into_bytes());
+    let list: Vec<(&str, &[u8])> = parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (back, _) = read_xlsx(&super::make_zip(&list)).unwrap();
+    let pivot = &back.sheets[1].pivots[0];
+    let (axis, value) = (&pivot.rows[0], &pivot.values[0]);
+    assert_eq!((axis.number_format.as_deref(), axis.xlsx_builtin_num_fmt), (Some("0.000"), None));
+    assert_eq!((value.number_format.as_deref(), value.xlsx_builtin_num_fmt), (Some("0.000"), None));
 }
 
 #[test]

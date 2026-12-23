@@ -355,6 +355,12 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
     }
 }
 
+/// The number format code a pivot field names: the file's own for the id, else the built-in one.
+fn number_format(cx: &Ctx<'_>, field: &El) -> Option<String> {
+    let id = field.attr_u32("numFmtId").filter(|id| *id != 0)?;
+    cx.num_fmts.get(&id).cloned().or_else(|| crate::tables::builtin_format(id).map(str::to_string))
+}
+
 /// The bracket format 37–40 a pivot field names without a code of the file's own.
 fn bare_builtin_id(cx: &Ctx<'_>, field: &El) -> Option<u32> {
     field.attr_u32("numFmtId").filter(|id| matches!(id, 37..=40) && !cx.num_fmts.contains_key(id))
@@ -470,10 +476,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 f.subtotal = (own != table_subtotals).then_some(own);
                 f.repeat_labels = x14_ext(e, EXT_X14_FIELD).is_some_and(|x| x.flag("fillDownLabels", false));
                 if group == PivotDateGroup::None {
-                    f.number_format = e
-                        .attr_u32("numFmtId")
-                        .filter(|id| *id != 0)
-                        .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
+                    f.number_format = number_format(cx, e);
                     f.xlsx_builtin_num_fmt = bare_builtin_id(cx, e);
                 }
                 let items = items_of(e);
@@ -575,10 +578,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                     PivotShowAs::Normal
                 }
             };
-            let number_format = d
-                .attr_u32("numFmtId")
-                .filter(|id| *id != 0)
-                .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
+            let number_format = number_format(cx, d);
             let name = d.attr("name").map(str::to_string).unwrap_or_else(|| format!("{} of {}", func_caption(func), f.name));
             if let Some(last) = data_value.last_mut() {
                 *last = Some(pt.values.len());

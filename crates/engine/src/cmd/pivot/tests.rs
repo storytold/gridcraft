@@ -2449,35 +2449,39 @@ fn report_cells_keep_a_built_in_bracket_format_apart_from_the_same_custom_code()
         wb.styles.get(wb.active().unwrap().style_id(cell)).num_fmt.clone()
     };
     for built_in in [true, false] {
-        // The Units labels (Rows) and the Sales values take the format of their source column.
+        // The Units (Rows) and Date (Columns) labels and the Sales values take the format of their source column.
         let mut s = sales();
         {
             let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
             let style = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = format(built_in));
             let sheet = wb.sheet_mut(0).unwrap();
-            for (row, col) in (1..=12).flat_map(|row| [(row, 3), (row, 4)]) {
+            for (row, col) in (1..=12).flat_map(|row| [(row, 2), (row, 3), (row, 4)]) {
                 let cell = CellRef::new(row, col);
                 let value = sheet.value(cell);
                 sheet.set_cell(cell, Cell { value, formula: None, style, py: None });
             }
         }
-        s.execute("insert.pivotTable", json!({"rows": ["Units"], "values": ["Sales"]})).unwrap();
+        // The record of 1 unit, sold for 15 on its own date.
+        let record = [Value::number(1.0), val(&s, "C11"), Value::number(15.0)];
+        s.execute("insert.pivotTable", json!({"rows": ["Units"], "columns": ["Date"], "values": ["Sales"]})).unwrap();
         let body = pt(&s).last_range.unwrap();
-        let (label, value) = (CellRef::new(body.start.row + 1, 0), CellRef::new(body.start.row + 1, 1));
-        assert_eq!((format_of(&s, label), format_of(&s, value)), (format(built_in), format(built_in)), "from the source");
+        let cells = record.map(|v| body.iter().find(|cell| val(&s, &cell.a1()) == v).unwrap());
+        assert_eq!(cells.map(|cell| format_of(&s, cell)), [(); 3].map(|_| format(built_in)), "from the source");
 
         // The fields state the other kind, and a refresh rewrites the cells.
         edit_pt(&mut s, |p| {
             let id = (!built_in).then_some(39);
             p.rows[0].number_format = Some(CODE.into());
             p.rows[0].xlsx_builtin_num_fmt = id;
+            p.columns[0].number_format = Some(CODE.into());
+            p.columns[0].xlsx_builtin_num_fmt = id;
             p.values[0].number_format = Some(CODE.into());
             p.values[0].xlsx_builtin_num_fmt = id;
         });
-        assert_eq!((format_of(&s, label), format_of(&s, value)), (format(!built_in), format(!built_in)), "from the fields");
+        assert_eq!(cells.map(|cell| format_of(&s, cell)), [(); 3].map(|_| format(!built_in)), "from the fields");
 
         // Show Details copies the records with the source's formats.
-        s.execute("pivot.showDetails", json!({"cell": value.a1()})).unwrap();
+        s.execute("pivot.showDetails", json!({"cell": cells[2].a1()})).unwrap();
         assert_eq!(format_of(&s, CellRef::new(1, 4)), format(built_in), "Show Details");
     }
 }

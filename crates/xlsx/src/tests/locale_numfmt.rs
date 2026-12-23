@@ -123,3 +123,28 @@ fn bracket_formats_keep_the_built_in_id_or_the_custom_code_the_file_states() {
         }
     }
 }
+
+/// #5894: a rule's format whose id the file declares itself is a custom format, also when no cell
+/// uses the id and the rule repeats the code.
+#[test]
+fn a_rule_format_with_an_id_the_file_declares_stays_custom() {
+    let code = builtin_format(38).unwrap();
+    let dxf = format!(r#"<dxf><numFmt numFmtId="38" formatCode="{code}"/></dxf>"#);
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="38" formatCode="{code}"/></numFmts>
+        <cellXfs count="1"><xf numFmtId="0"/></cellXfs><dxfs count="1">{dxf}</dxfs></styleSheet>"#
+    );
+    let body = r#"<sheetData/><conditionalFormatting sqref="A1"><cfRule type="cellIs" operator="lessThan" dxfId="0" priority="1"><formula>0</formula></cfRule></conditionalFormatting>"#;
+    let rel = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let saved = write_xlsx(&read_xlsx(&super::minimal(body, &[("xl/styles.xml", &styles)], rel, "")).unwrap().0).unwrap();
+    let styles = xml::parse(&crate::package::Package::open(&saved).unwrap().read("xl/styles.xml").unwrap().unwrap()).unwrap();
+    let id = styles.child("dxfs").unwrap().children[0].child("numFmt").unwrap().attr_u32("numFmtId");
+    let declared = styles.child("numFmts").and_then(|list| list.kids("numFmt").find(|f| f.attr_u32("numFmtId") == id));
+    assert_eq!(declared.and_then(|f| f.attr("formatCode")), Some(code), "written as {id:?}");
+
+    // The Excel 2010 rules state their format in the rule itself.
+    let dxf = xml::parse(dxf.as_bytes()).unwrap();
+    let kept = |declared| crate::styles::read_x14_dxf(&dxf, &[], &declared).num_fmt.xlsx_builtin_id();
+    assert_eq!(kept(std::collections::HashMap::from([(38, code.to_string())])), None);
+    assert_eq!(kept(std::collections::HashMap::new()), Some(38));
+}
