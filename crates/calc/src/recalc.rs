@@ -777,6 +777,13 @@ impl Calc {
                 // replaced. A frozen anchor is never evaluated again in this run,
                 // and every later round freezes the anchors whose own spill
                 // changes still reach back to themselves, so these rounds end.
+                // For an ordinary chain of dependent spill anchors the bound is
+                // the chain itself: no anchor in it is frozen, each pass runs
+                // the chain against the spills now published, so the settled
+                // value works its way along the chain and the passes end as
+                // soon as a round changes no spill. What the bound leaves
+                // behind is only a self-looping anchor, frozen on the value it
+                // last published; its dependents settle on that value.
                 dirty.retain(|k| !frozen.contains(k));
                 if dirty.is_empty() {
                     break;

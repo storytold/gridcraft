@@ -1246,6 +1246,39 @@ fn a_dynamic_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_
 }
 
 #[test]
+fn a_chain_of_spill_anchors_settles_past_the_round_budget() {
+    // FredApps on #3417: the post-budget passes need a regression with more
+    // than one dependent anchor, verifying settlement and the displayed
+    // values along the whole chain. The driver H1 is the self-reading anchor
+    // of the tests above: its spill child grows by 2 a round and reaches its
+    // fixpoint (16) on the eighth round, spending the whole settling budget.
+    // F1, D1 and B1 each spill SEQUENCE(2) plus the previous anchor's spill
+    // child, and each sits ahead of the anchor it reads in evaluation order,
+    // so it reads the child the previous round committed: the settled value
+    // crosses one anchor a round, and the tail of the chain settles only in
+    // the post-budget passes. Freezing every anchor that changed on round
+    // eight (the rule before the post-budget passes) left the chain frozen
+    // on lagged values: F2/D2/B2 at 16 and A1 at 1016.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+H2");
+    t.set("H1", "=IF(H2>=16,SEQUENCE(2)+14,SEQUENCE(2)+H2)");
+    assert_eq!((t.num("H1"), t.num("H2")), (15.0, 16.0), "the driver publishes its fixpoint spill");
+    assert_eq!((t.num("F1"), t.num("F2")), (17.0, 18.0), "F spills against the published H2");
+    assert_eq!((t.num("D1"), t.num("D2")), (19.0, 20.0), "D spills against the published F2");
+    assert_eq!((t.num("B1"), t.num("B2")), (21.0, 22.0), "B spills against the published D2");
+    assert_eq!(t.num("A1"), 1022.0, "A1 reads the chain's published tail");
+    // A full recalculation from scratch agrees.
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["A1", "B1", "B2", "D1", "D2", "F1", "F2", "H1", "H2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "{at}");
+    }
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
