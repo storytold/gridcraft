@@ -77,8 +77,9 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     "[h]:mm:ss",
                     "@",
                 ] {
-                    if cols[1].small_button(c).clicked() {
-                        code = gridcraft_engine::display::regional_code(c, region);
+                    let c = gridcraft_engine::display::regional_code(c, region);
+                    if cols[1].small_button(&c).clicked() {
+                        code = c;
                     }
                 }
             });

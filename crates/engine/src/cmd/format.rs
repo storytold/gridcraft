@@ -737,25 +737,21 @@ pub fn format_code_for(name: &str) -> &str {
 }
 
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
-    let region = s.doc()?.wb.region;
-    // A `code` is typed with the region's separators (`#.##0,00` in pt-BR) and is stored once in
-    // its canonical en-US spelling. A ribbon `format` name already maps to a canonical code, and
-    // rewriting it here would turn `#,##0.00` into `#,##0,00` in pt-BR.
+    // Commands take a `code` in its canonical en-US spelling in every region, and a ribbon
+    // `format` name maps to one. Only the Format Cells dialog reads a code in the region's
+    // separators, and it converts the code itself.
     let code = match str_param(p, "code") {
-        Some(c) => gridcraft_numfmt::canonical_code(c, region),
-        None => {
-            str_param(p, "format").map(|f| format_code_for(f).to_string()).ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?
-        }
+        Some(c) => c,
+        None => str_param(p, "format").map(format_code_for).ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?,
     };
-    set_fmt(s, p, &code)
+    set_fmt(s, p, code)
 }
 
 /// How many stored cells [`widen_for_numbers`] looks at in one command.
 const MAX_WIDEN_CELLS: usize = 1_000_000;
 
-/// Applies a number format code that is already canonical: every caller passes a built-in code or
-/// one that [`number_format`] converted. Canonicalizing here as well used to rewrite the
-/// canonical `#,##0.00` into `#,##0,00` in a region that writes a decimal comma.
+/// Applies a number format code that is already canonical. Canonicalizing it here would swap the
+/// separators of `#,##0.00` in a region that writes a decimal comma.
 fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
     let nf = NumFmt::new(code);
     apply_style(s, p, |st| st.num_fmt = nf.clone())?;
