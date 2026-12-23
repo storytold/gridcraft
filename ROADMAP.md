@@ -510,3 +510,13 @@ macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md)
   multiple workbooks, undo and rollback after errors or cancellation.
 - See [v61 behavior and limits](docs/vba-v61.md) and the
   [updated VBA roadmap](docs/vba-status-v61.md). This increment remains local.
+
+## VBA local increment v62
+
+- Added sparse HasFormula metadata and mixed-range protection properties, using
+  existing format commands and protected-sheet guards.
+- Exposed SumIfs, CountIfs, SumProduct and Text through the existing bounded bridge.
+- Added pure SLN/SYD intrinsics, named arguments, completion and signatures.
+- Original tests cover sparse/mixed ranges, criteria/arrays, protected edits, undo
+  and depreciation arithmetic/error handling. See [v62](docs/vba-v62.md).
+- Changes remain local. The next focus is [VBA language work](docs/vba-status-v62.md).

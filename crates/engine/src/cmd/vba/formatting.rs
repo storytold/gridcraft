@@ -13,6 +13,16 @@ pub enum Part {
 }
 
 pub fn set(s: &mut Session, t: Target, prop: &str, value: &Json) -> Result<Json> {
+    if let Target::Range(si, r) | Target::Format(si, r, Part::Format) = t
+        && matches!(prop, "locked" | "formulaHidden")
+    {
+        if r.count() > 1_000_000 {
+            return Err(bad("host/sync", "formatting range exceeds one million cells"));
+        }
+        let flag = value.as_bool().ok_or_else(|| bad("host/sync", "expected boolean"))?;
+        let key = if prop == "locked" { "locked" } else { "hidden" };
+        return s.execute("home.formatCells", json!({"sheet":si,"range":r.a1(),"style":{"protection":{key:flag}}}));
+    }
     if let Target::Format(si, r, Part::Border(index)) = t {
         return super::borders::set(s, si, r, index, prop, value);
     }
@@ -114,6 +124,8 @@ pub fn load(s: &Session, si: usize, r: RangeRef, part: Part, prop: &str) -> Resu
     for at in r.iter() {
         let st = wb.styles.get(sheet.style_id(at));
         let v = match (part, prop) {
+            (Part::Format, "locked") => json!(st.protection.locked),
+            (Part::Format, "formulaHidden") => json!(st.protection.hidden),
             (Part::Format, "wrapText") => json!(st.align.wrap),
             (Part::Format, "horizontalAlignment") => json!(match st.align.h {
                 HAlign::General => 1,

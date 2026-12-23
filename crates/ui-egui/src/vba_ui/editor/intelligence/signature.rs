@@ -117,6 +117,8 @@ fn builtin(name: &str) -> Option<Signature> {
         "monthname" => "MonthName(Month As Long, Optional Abbreviate As Boolean) As String",
         "weekdayname" => "WeekdayName(Weekday As Long, Optional Abbreviate As Boolean, Optional FirstDayOfWeek As Long) As String",
         "filter" => "Filter(SourceArray As Variant, Match As String, Optional Include As Boolean, Optional Compare As Long) As Variant",
+        "sln" => "SLN(Cost As Double, Salvage As Double, Life As Double) As Double",
+        "syd" => "SYD(Cost As Double, Salvage As Double, Life As Double, Period As Double) As Double",
         "partition" => "Partition(Number As Long, Start As Long, Stop As Long, Interval As Long) As Variant",
         "error" | "error$" => "Error(Optional ErrorNumber As Long) As String",
         "switch" => "Switch(ParamArray ExpressionsAndValues() As Variant) As Variant",
@@ -277,6 +279,18 @@ fn host(ty: &str, name: &str) -> Option<Signature> {
             "VBA / GridCraft subset",
         ),
         ("areas", "item") => Signature::parse("Item(Index As Long) As Range", "VBA / GridCraft subset"),
+        ("worksheetfunction", "sumifs") => Signature::parse(
+            "SumIfs(Arg1 As Range, Arg2 As Range, Arg3 As Variant, ParamArray AdditionalCriteria() As Variant) As Double",
+            "GridCraft positional subset",
+        ),
+        ("worksheetfunction", "countifs") => Signature::parse(
+            "CountIfs(Arg1 As Range, Arg2 As Variant, ParamArray AdditionalCriteria() As Variant) As Double",
+            "GridCraft positional subset",
+        ),
+        ("worksheetfunction", "sumproduct") => {
+            Signature::parse("SumProduct(Arg1 As Variant, ParamArray Arrays() As Variant) As Double", "GridCraft positional subset")
+        }
+        ("worksheetfunction", "text") => Signature::parse("Text(Arg1 As Variant, Arg2 As String) As String", "GridCraft positional subset"),
         ("range", "merge") => Signature::parse("Merge(Optional Across As Variant = False)", "VBA / GridCraft subset"),
         ("worksheets", "item") => Signature::parse("Item(Index As Variant) As Worksheet", "VBA / GridCraft subset"),
         ("application" | "workbook", "sheets" | "worksheets") => Signature::parse("Sheets(Index As Variant) As Worksheet", "VBA / GridCraft subset"),
@@ -666,5 +680,18 @@ fn v59_intrinsic_signature_help_handles_named_and_variadic_arguments() {
     ] {
         let help = help(&[], "Module1", source, source.chars().count()).expect(source);
         assert_eq!(help.parameter(), Some(expected), "{source}");
+    }
+}
+
+#[test]
+fn v62_financial_and_worksheet_function_signatures_have_parameter_help() {
+    for (source, want) in [
+        ("x=SLN(Life:=", "Life"),
+        ("x=SYD(100,0,5,", "Period"),
+        ("x=WorksheetFunction.Text(1,", "Arg2"),
+        ("x=WorksheetFunction.SumIfs(Range(\"A1\"),", "Arg2"),
+    ] {
+        let h = help(&[], "M", source, source.chars().count()).unwrap();
+        assert!(h.parameter().unwrap().contains(want), "{source}");
     }
 }

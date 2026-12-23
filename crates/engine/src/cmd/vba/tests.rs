@@ -956,3 +956,5 @@ mod easy_v59;
 mod reliability_v60;
 
 mod calculation_v61;
+
+mod easy_v62;

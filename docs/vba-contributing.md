@@ -29,7 +29,8 @@ the repository licenses and the clean-room rules in AGENTS.md where applicable.
 
 The implementation includes the supported v58 subset, [v59](vba-v59.md) and
 [the v60 Excel object fixes](vba-v60.md) and [local v61 calculation work](vba-v61.md).
-See the [updated project roadmap](vba-status-v61.md). See [the contract](vba-v58.md),
+The [v62 small additions](vba-v62.md) are also implemented locally.
+See the [updated project roadmap](vba-status-v62.md). See [the contract](vba-v58.md),
 [the historical compatibility audit](vba-audit-v58.md) and
 [the subsequent reproducible review](vba-review-v58.md).
 The v59 increment fixes Weekday first-day handling and CountA text counting.
@@ -52,3 +53,5 @@ Describe changes against the original project's current main and follow its cont
 rules. Split compatibility work into reviewable changes with tests and provenance. Keep
 custom SDK changes disclosed. A fork integration commit is a development checkpoint,
 not a statement that the original maintainers have reviewed or accepted this work.
+
+The next development focus is the VBA language, as tracked in the updated roadmap.

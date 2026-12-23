@@ -843,9 +843,20 @@ fn load(s: &Session, t: Target, props: &Json) -> Result<Json> {
             (Target::Sheets, "items") => json!(wb.sheets.iter().map(|sh| json!({"name":sh.name})).collect::<Vec<_>>()),
             (Target::Sheet(si), "name") => json!(wb.sheet(si).ok_or(EngineError::NoDocument)?.name),
             (Target::Range(si, r), "address") => json!(format!("{}!{}", quote_sheet(&wb.sheet(si).ok_or(EngineError::NoDocument)?.name), r.a1())),
+            (Target::Range(si, r), "hasFormula") => {
+                let sheet = wb.sheet(si).ok_or(EngineError::NoDocument)?;
+                let n = sheet.cells.iter_range(r).filter(|(_, cell)| cell.formula.is_some()).count() as u64;
+                if n == 0 {
+                    json!(false)
+                } else if n == r.count() {
+                    json!(true)
+                } else {
+                    Json::Null
+                }
+            }
             (Target::Range(si, r), "mergeArea" | "mergeCells") => range_ops::load(s, si, r, p)?,
             (Target::Range(si, r), "rowheight" | "columnwidth" | "height" | "width") => range_query::size(s, si, r, p)?,
-            (Target::Range(si, r), "wrapText" | "horizontalAlignment" | "verticalAlignment") => {
+            (Target::Range(si, r), "wrapText" | "horizontalAlignment" | "verticalAlignment" | "locked" | "formulaHidden") => {
                 formatting::load(s, si, r, formatting::Part::Format, p)?
             }
             (Target::Range(si, _), "isNullObject") => json!(wb.sheet(si).is_none_or(|sh| sh.used_range().is_none())),

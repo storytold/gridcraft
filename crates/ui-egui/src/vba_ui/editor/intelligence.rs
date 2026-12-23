@@ -326,6 +326,9 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
             ("Value", "Variant"),
             ("Value2", "Variant"),
             ("Formula", "Variant"),
+            ("HasFormula", "Variant"),
+            ("Locked", "Variant"),
+            ("FormulaHidden", "Variant"),
             ("NumberFormat", "String"),
             ("Address", "String"),
             ("Font", "Font"),
@@ -598,6 +601,10 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
             ("Index", "Variant"),
             ("CountIf", "Double"),
             ("SumIf", "Double"),
+            ("SumIfs", "Double"),
+            ("CountIfs", "Double"),
+            ("SumProduct", "Double"),
+            ("Text", "String"),
             ("Round", "Double"),
             ("RoundUp", "Double"),
             ("RoundDown", "Double"),
@@ -734,6 +741,8 @@ pub(super) fn candidates(modules: &[Module], name: &str, source: &str, caret: us
             "Workbooks",
             "Application",
             "WorksheetFunction",
+            "SLN",
+            "SYD",
             "Calculate",
             "xlCalculationAutomatic",
             "xlCalculationManual",
@@ -1212,6 +1221,25 @@ fn v59_easy_intrinsics_and_existing_aggregates_are_suggested() {
         let (_, items) = candidates(&tests::project(), "Module1", source, source.chars().count()).unwrap();
         for name in expected {
             assert!(items.iter().any(|item| item.name == name), "{source}: {name}");
+        }
+    }
+}
+
+#[test]
+fn v62_easy_members_and_depreciation_are_suggested() {
+    for (source, names) in [
+        ("Range(\"A1\").Ha", vec!["HasFormula"]),
+        ("Range(\"A1\").Lo", vec!["Locked"]),
+        ("Range(\"A1\").Fo", vec!["FormulaHidden"]),
+        ("WorksheetFunction.Su", vec!["SumIfs", "SumProduct"]),
+        ("WorksheetFunction.Co", vec!["CountIfs"]),
+        ("WorksheetFunction.Te", vec!["Text"]),
+        ("x=SL", vec!["SLN"]),
+        ("x=SY", vec!["SYD"]),
+    ] {
+        let (_, items) = candidates(&tests::project(), "Module1", source, source.chars().count()).unwrap();
+        for name in names {
+            assert!(items.iter().any(|i| i.name == name), "{source}: {name}");
         }
     }
 }
