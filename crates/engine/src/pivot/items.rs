@@ -144,16 +144,30 @@ pub fn item_label(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str) ->
     make_item(wb, v, group, fmt, false, 0).1.label
 }
 
+/// Most items a field's list offers, which is also the most `pivot.filter` takes.
+pub const MAX_FIELD_ITEMS: usize = 100_000;
+
 /// Distinct item labels of a source column, sorted like the field list shows them.
 pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, limit: usize) -> Vec<String> {
     let mut fi = FieldItems::default();
     let fmt = src.formats.get(col).map(String::as_str).unwrap_or("General");
     let dates = date_flags(wb, src, col, group);
+    // A value already seen makes the same item: labelling each record again would cost seconds on
+    // a list of tens of thousands.
+    let mut seen: HashSet<(Option<u64>, &str, bool)> = HashSet::new();
     for (i, r) in src.rows.iter().enumerate() {
         if let Some(v) = r.get(col) {
-            fi.intern(wb, v, group, fmt, dates.get(i).copied().unwrap_or(false), i);
+            let date = dates.get(i).copied().unwrap_or(false);
+            let new = match v {
+                Value::Number(n) => seen.insert((Some(n.to_bits()), "", date)),
+                Value::Text(t) => seen.insert((None, t, date)),
+                _ => true,
+            };
+            if new {
+                fi.intern(wb, v, group, fmt, date, i);
+            }
         }
-        if fi.items.len() > 100_000 {
+        if fi.items.len() > MAX_FIELD_ITEMS {
             break;
         }
     }

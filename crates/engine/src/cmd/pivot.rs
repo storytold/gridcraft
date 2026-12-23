@@ -28,7 +28,7 @@ mod params;
 
 use charts::{insert_pivot_chart, recommended};
 use create::{insert_pivot, options, show_details, summarize_table};
-use fields::{add_field, calculated_field, fields, list, move_field, remove_field, value_settings};
+use fields::{add_field, calculated_field, field_items, fields, list, move_field, remove_field, value_settings};
 use layout::{change_source, collapse, delete, filter, grand_totals, group, layout, refresh, refresh_all, sort};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -80,6 +80,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(query "pivot.fields", "PivotTable Fields", [], None, "{pivot?} → source fields (name, numeric, date, samples, areas) and the current layout", has_doc, fields),
         cmd!(query "pivot.fieldList", "Field List", ["PivotTable Analyze", "Show"], None, "{pivot?} (same as pivot.fields)", has_doc, fields),
+        cmd!(
+            query "pivot.fieldItems",
+            "Field Items",
+            [],
+            None,
+            "{pivot?, field} → {field, filtered, items: [{label, shown}]}: every item of a field, in list order, and whether pivot.filter shows it",
+            has_doc,
+            field_items
+        ),
         cmd!(query "pivot.list", "PivotTables", [], None, "{} → every PivotTable in the workbook", has_doc, list),
         cmd!(
             "pivot.addField",

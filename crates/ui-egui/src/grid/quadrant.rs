@@ -443,6 +443,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
+    text = pivot_filter_text(sh, c, text, p.ctx());
     if text.is_empty() {
         return;
     }
@@ -744,6 +745,15 @@ fn paint_sparklines(q: &QuadrantPaint<'_>, range: RangeRef) {
     }
 }
 
+/// What a report filter's cell shows for no filter and for several items, in the interface
+/// language; the cell keeps the English text. Any other cell's text is returned as it is.
+fn pivot_filter_text(sh: &Sheet, c: CellRef, text: String, ctx: &egui::Context) -> String {
+    if matches!(text.as_str(), "(All)" | "(Multiple Items)") && sh.pivot_button(c).is_some_and(|b| b.report) {
+        return crate::i18n::current(ctx).tr(&text).to_string();
+    }
+    text
+}
+
 fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
     let p = q.painter;
     let geo = q.geo;
@@ -763,6 +773,7 @@ fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
             }
         }
     }
+    buttons.extend(sh.pivots.iter().flat_map(|p| p.buttons(sh)).map(|b| (b.cell, b.filtered)));
     for (c, active) in buttons {
         if !range.contains(c) {
             continue;

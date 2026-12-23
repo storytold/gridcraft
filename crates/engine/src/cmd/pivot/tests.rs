@@ -2434,3 +2434,67 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+#[test]
+fn field_items_list_every_item_and_whether_the_filter_shows_it() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Seller", "Region", "Sales"], ["PE\u{d1}A", "North", 1], ["Pe\u{f1}a", "South", 2], ["Ana", "North", 4], [null, "South", 8]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    let p = json!({"source": "Sheet1!A1:C5", "destination": "Sheet1!E3", "rows": ["Region"], "values": ["Sales"], "filters": ["Seller"]});
+    s.execute("insert.pivotTable", p).unwrap();
+    let items = |s: &mut Session| s.execute("pivot.fieldItems", json!({"field": "Seller"})).unwrap();
+    let all = items(&mut s);
+    assert_eq!(all["filtered"], json!(false));
+    assert_eq!(all["items"], json!([{"label": "Ana", "shown": true}, {"label": "PE\u{d1}A", "shown": true}, {"label": "(blank)", "shown": true}]));
+    // One item stands for its spellings in either case, accented letters too, so choosing it
+    // takes the records of them all.
+    s.execute("pivot.filter", json!({"field": "Seller", "selected": ["PE\u{d1}A"]})).unwrap();
+    let total = find_row(&s, "Grand Total").unwrap();
+    assert_eq!(text(&s, &format!("F{}", total + 1)), "3");
+    assert_eq!(items(&mut s)["items"][0], json!({"label": "Ana", "shown": false}));
+    assert!(s.execute("pivot.fieldItems", json!({"field": "Nope"})).is_err());
+}
+
+#[test]
+fn field_buttons_sit_on_their_headers_in_every_layout() {
+    for layout in ["compact", "outline", "tabular"] {
+        for columns in [json!([]), json!(["Quarter"])] {
+            for values in [json!(["Sales"]), json!(["Sales", "Units"])] {
+                for filters in [json!([]), json!(["Channel", "Year"])] {
+                    let mut s = Session::new();
+                    s.new_workbook();
+                    let rows = json!([
+                        ["Region", "City", "Quarter", "Channel", "Year", "Sales", "Units"],
+                        ["North", "Oslo", "Q1", "Web", "2024", 1, 1],
+                        ["South", "Rome", "Q2", "Shop", "2025", 2, 2]
+                    ]);
+                    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+                    let p = json!({"source": "Sheet1!A1:G3", "destination": "Sheet1!J5", "rows": ["Region", "City"], "columns": columns, "values": values, "filters": filters});
+                    s.execute("insert.pivotTable", p).unwrap();
+                    s.execute("pivot.layout", json!({"layout": layout})).unwrap();
+                    let case = format!("{layout} {columns} {values} {filters}");
+                    let wb = s.doc().unwrap().wb.clone();
+                    let sh = wb.active().unwrap();
+                    let at = |c: gridcraft_core::CellRef| sh.value(c).display();
+                    let buttons = pt(&s).buttons(sh);
+                    let (report, headers): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|b| b.report);
+                    for b in &report {
+                        assert_eq!(at(b.cell), "(All)", "{case}");
+                        assert_eq!(at(gridcraft_core::CellRef::new(b.cell.row, b.cell.col - 1)), b.fields[0], "{case}");
+                    }
+                    assert_eq!(json!(report.iter().map(|b| b.fields[0].clone()).collect::<Vec<_>>()), filters, "{case}");
+                    let mut shown: Vec<String> = headers.iter().map(|b| at(b.cell)).collect();
+                    shown.sort();
+                    let mut expected = if layout == "compact" { vec!["Row Labels"] } else { vec!["City", "Region"] };
+                    if columns != json!([]) {
+                        expected.push(if layout == "compact" { "Column Labels" } else { "Quarter" });
+                    }
+                    expected.sort_unstable();
+                    assert_eq!(shown, expected, "{case}");
+                    assert!(headers.iter().all(|b| sh.pivot_button(b.cell).as_ref() == Some(b)), "{case}: each is found by its cell");
+                }
+            }
+        }
+    }
+}
