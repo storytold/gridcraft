@@ -204,6 +204,41 @@ fn repairing_a_source_preserves_protection_and_existing_target_data() {
     }
 }
 
+/// A smaller report still clears the old total row, which can contain the proposed headers.
+#[test]
+fn repair_integrity_rejects_source_in_vacated_report_cells() {
+    let mut s = broken_reports(1);
+    let data = json!({"range": "F6", "values": [["Month", "Amount"], ["Jan", 19]]});
+    s.execute("range.setValues", data.clone()).unwrap();
+    let replacement = "Sheet1!$F$6:$G$7";
+    s.execute("formulas.defineName", json!({"name": "ReplacementData", "refersTo": replacement})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z20", "input": "redo branch"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    for (source, replace) in [(replacement, false), ("ReplacementData", true)] {
+        rejects_without_edit(
+            &mut s,
+            "pivot.changeSource",
+            json!({"pivot": "Repair1", "source": source, "replace": replace}),
+            "overlap its source data",
+        );
+        assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+        assert_eq!(value(&s, "F6"), Value::text("Month"));
+        assert_eq!(value(&s, "G6"), Value::text("Amount"));
+        assert_eq!(value(&s, "G7"), Value::Number(19.0));
+    }
+    assert_repair_history_still_works(&mut s, false);
+
+    // The same coordinates on another sheet are safe. The old total row must still be cleared.
+    s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+    s.execute("range.setValues", data).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let repaired = s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": "Data!$F$6:$G$7"})).unwrap();
+    assert_eq!(repaired["range"], "F3:G5");
+    assert_eq!(value(&s, "F6"), Value::Empty);
+    s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+    assert_eq!(value(&s, "G5"), Value::Number(19.0));
+}
+
 /// Preserve the repaired source across XLSX round-trips and refresh from subsequent source edits.
 #[test]
 fn repaired_source_and_report_values_survive_save_open_and_refresh() {
@@ -413,6 +448,53 @@ fn xlsx_retained_pivot_source_value_must_bind_to_its_replacement_column() {
         s.execute("cell.set", json!({"cell": "K1", "input": "Other"})).unwrap();
         s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     }
+}
+
+/// A filter lost or redirected through a raw XLSX header would silently include excluded records.
+#[test]
+fn repair_integrity_preserves_filter_column_and_selection_in_xlsx() {
+    let mut s = source();
+    s.execute("cell.set", json!({"cell": "B1", "input": "'1.00"})).unwrap();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "F3");
+    s.execute("pivot.filter", json!({"pivot": "Repair1", "field": "1.00", "selected": ["Open"]})).unwrap();
+    let filters = s.doc().unwrap().wb.active().unwrap().pivots[0].filters.clone();
+    s.execute("edit.clearContents", json!({"range": "D1"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "I1", "values": [["Month", 1, "Amount", "Other"], ["Jan", "Open", 19, "Closed"], ["Feb", "Closed", 25, "Open"]]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range": "J1", "code": "0.00"})).unwrap();
+    let replacement = json!({"pivot": "Repair1", "source": "Sheet1!$I$1:$L$3"});
+    let reason = "filter `1.00` cannot keep its XLSX source field binding";
+    // First the cache has no such field, then a different column claims the name.
+    for label in ["Other", "'1.00"] {
+        s.execute("cell.set", json!({"cell": "L1", "input": label})).unwrap();
+        rejects_without_edit(&mut s, "pivot.changeSource", replacement.clone(), reason);
+        assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters, filters);
+    }
+    s.execute("cell.set", json!({"cell": "L1", "input": "Other"})).unwrap();
+    s.execute("cell.set", json!({"cell": "J1", "input": "'1.00"})).unwrap();
+    let repaired = s.execute("pivot.changeSource", replacement.clone()).unwrap();
+    assert_eq!(repaired["dropped"], json!([]));
+    assert_eq!(value(&s, "G5"), Value::Number(19.0));
+    let mut s = reopen(&mut s);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters, filters);
+    s.execute("cell.set", json!({"cell": "K2", "input": "27"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+    assert_eq!(value(&s, "F5"), Value::text("Grand Total"));
+    assert_eq!(value(&s, "G5"), Value::Number(27.0));
+
+    // Later edits can reintroduce the mismatch, even with no ordinary values left.
+    s.execute("cell.set", json!({"cell": "J1", "input": "1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "J1", "code": "0.00"})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), reason);
+    s.execute("pivot.removeField", json!({"pivot": "Repair1", "field": "Amount", "area": "values"})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), reason);
+    s.execute("cell.set", json!({"cell": "J1", "input": "Status"})).unwrap();
+    let repaired = s.execute("pivot.changeSource", replacement).unwrap();
+    assert_eq!(repaired["dropped"], json!(["1.00"]));
 }
 
 /// XLSX must preserve definitions even if the Values area uses only source columns.

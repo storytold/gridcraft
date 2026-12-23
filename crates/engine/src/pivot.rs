@@ -227,19 +227,20 @@ pub(crate) fn source_headers(wb: &Workbook, si: usize, r: RangeRef) -> Result<Ve
     Ok(headers)
 }
 
-/// Rejects a save when an ordinary value still resolves in the engine but would bind differently
+/// Rejects a save when a value or filter still resolves in the engine but would bind differently
 /// in XLSX. A stale selection that no longer resolves in the engine keeps its prior behavior.
-pub(crate) fn validate_xlsx_source_values(wb: &Workbook) -> Result<(), String> {
+pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String> {
     for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
         for pivot in &sheet.pivots {
-            if pivot.values.iter().all(|value| value.origin == PivotValueOrigin::Calculated) {
+            if pivot.filters.is_empty() && pivot.values.iter().all(|value| value.origin == PivotValueOrigin::Calculated) {
                 continue;
             }
             if let Ok((index, range)) = resolve_source(wb, &pivot.source, pivot_sheet)
                 && let Some(source) = wb.sheet(index)
                 && let Ok(headers) = source_headers(wb, index, range)
-                && let Some(reason) =
-                    gridcraft_xlsx::pivot_source_cache_conflict(source, range, &[], &pivot.values, |name| source_header_col(&headers, name))
+                && let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(source, range, &[], &pivot.values, &pivot.filters, |name| {
+                    source_header_col(&headers, name)
+                })
             {
                 return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
             }
@@ -333,9 +334,10 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     if sh.is_protected() {
         return Err("The cell or chart you're trying to change is on a protected sheet.".into());
     }
+    // A shrinking report also clears the part of its previous range outside the new output.
     if let Ok((ssi, sr)) = resolve_source(wb, &pt.source, sheet)
         && ssi == sheet
-        && sr.intersects(&area)
+        && (sr.intersects(&area) || pt.last_range.is_some_and(|old| sr.intersects(&old)))
     {
         return Err("The PivotTable report can't overlap its source data. Choose a different location.".into());
     }

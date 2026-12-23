@@ -1,6 +1,6 @@
 # Repairing an invalid PivotTable source
 
-> **Last updated:** 2026-11-04
+> **Last updated:** 2026-12-23
 
 An existing PivotTable can outlive its source's validity in GridCraft: an unused column header
 may be deleted, or its defined source name may disappear. GridCraft's current refresh validation
@@ -64,6 +64,12 @@ The original invalid source is never silently trimmed or given an invented heade
 The replacement must be explicit: a missing, empty or whitespace-only `source` (or its
 `range` alias) is rejected without changing the workbook, source or undo/redo history.
 Change Data Source never falls back to the active selection for a blank replacement.
+
+Choose a source outside both the current report and its new output. When a report
+shrinks, refresh clears the cells it no longer uses. A replacement that overlaps
+those cells on the same sheet is rejected even with `replace: true`. Copy the
+source to a separate range first. The same addresses on another sheet are safe.
+
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
 
@@ -73,15 +79,16 @@ reproduction uses the existing engine command through the CLI and requires no na
 cargo test -p gridcraft-engine --test it pivot_source_repair
 ```
 
-Thirteen tests generate their workbooks in Rust and cover four imported reports with blank
+The tests generate their workbooks in Rust and cover four imported reports with blank
 unused headers, a deleted defined source name, invalid replacement rejection without changing
 the workbook or history, blank replacement rejection for both parameter names with a valid
 active selection and an existing redo branch, protection and occupied report cells, undo/redo,
 and repeated XLSX save/open/refresh. This repair is independent of date parsing and GETPIVOTDATA support.
 
-The branch is aligned with upstream `main` at `7bb397a3`. The thirteen regressions
-run in the consolidated engine integration-test binary, without changing the repair
-contract. The desktop-theme compatibility fix is already supplied by upstream.
+The regressions also cover a replacement in the old report's last row and a retained
+filter whose displayed name differs from its XLSX cache name. After correcting the
+header, the test reopens the workbook, changes a source amount and refreshes the
+report to verify that excluded records stay out of the total.
 
 The command helpers document the source-validation order and atomic edit contract.
 Rustdoc on the generator and regression helpers explains how the fictional workbook is
@@ -91,6 +98,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | Check retained filters during repair and XLSX save. Protect replacement data from cleanup when a report shrinks. |
 | 2026-12-21 | Keep the origin of each selected value through header edits and validate every imported calculation by position |
 | 2026-12-20 | Preserve the upstream spelling of headers with spaces and reject collisions with calculated-field names when repairing a source |
 | 2026-11-04 | Generate XLSX imports with direct and indirect calculated-field cycles; assert cycle-specific rejection, cached/source data, saved identity and usable undo/redo for both source parameters and clean/dirty workbooks |
@@ -118,10 +126,10 @@ Repair also checks the names the XLSX cache will write. A numeric header display
 `1.00` can still produce a cache field named `1`. If that name belongs to a calculated
 field, use a distinct source header before retrying. A later edit can create the same
 conflict, so XLSX save refuses to discard the definition even when it is outside Values.
-Retained source values must also resolve to the same replacement column in the cache
-and after reopening. Use a matching text header if a formatted label would omit the
-value or bind it to a different column. If a later edit creates this mismatch for
-a value still resolved in the source, XLSX save reports it.
+Retained source values and filters must resolve to the same replacement column in
+the cache and after reopening. Use a matching text header if a formatted label
+would omit a field or bind it to another column. If a later edit creates this
+mismatch for a field that still resolves in the source, XLSX save reports it.
 
 Two generated regressions cover direct/chained calculated values across undo, save/open
 and refresh, plus collisions and missing dependencies. Both fail before the correction.

@@ -330,19 +330,20 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
     })
 }
 
-/// Reports when exporting a replacement source would lose a calculation or change a value binding.
+/// Reports when exporting a source would lose a calculation or change a value or filter binding.
 ///
 /// The cache uses raw cell values and disambiguates duplicate headers, which can differ from
 /// the displayed names used by the engine. `source_column` resolves a name in that displayed
-/// layout. Values already absent from it are handled by the repair command's dropped list.
+/// layout. Fields already absent from it are handled by the repair command's dropped list.
 pub fn pivot_source_cache_conflict(
     sh: &gridcraft_model::Sheet,
     range: RangeRef,
     calculated_fields: &[PivotCalcField],
     values: &[PivotValue],
+    filters: &[PivotFilter],
     source_column: impl Fn(&str) -> Option<usize>,
 ) -> Option<String> {
-    if calculated_fields.is_empty() && values.is_empty() {
+    if calculated_fields.is_empty() && values.is_empty() && filters.is_empty() {
         return None;
     }
     let headers: Vec<_> = source_cache_headers(sh, range).collect();
@@ -355,13 +356,15 @@ pub fn pivot_source_cache_conflict(
             ));
         }
     }
-    values.iter().filter(|value| value.origin != PivotValueOrigin::Calculated).find_map(|value| {
-        let expected = source_column(&value.source_col)?;
-        let actual = find_source_field(headers.iter().map(String::as_str).enumerate(), &value.source_col);
+    let values = values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| ("source value", &v.name, &v.source_col));
+    let filters = filters.iter().map(|f| ("filter", &f.source_col, &f.source_col));
+    values.chain(filters).find_map(|(kind, name, column)| {
+        let expected = source_column(column)?;
+        let actual = find_source_field(headers.iter().map(String::as_str).enumerate(), column);
         // XLSX import uses the cache field's name, so verify that name against the display layout too.
         let round_trip = actual.and_then(|column| headers.get(column)).and_then(|header| source_column(header));
         (actual != Some(expected) || round_trip != Some(expected))
-            .then(|| format!("source value `{}` cannot keep its XLSX source field binding. Use a matching text header", value.name))
+            .then(|| format!("{kind} `{name}` cannot keep its XLSX source field binding. Use a matching text header"))
     })
 }
 

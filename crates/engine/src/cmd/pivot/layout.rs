@@ -321,7 +321,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(sheet) = wb.sheet(src.sheet)
             && let Some(reason) =
-                gridcraft_xlsx::pivot_source_cache_conflict(sheet, src.range, &pt.calculated_fields, &pt.values, |name| src.col(name))
+                gridcraft_xlsx::pivot_source_cache_conflict(sheet, src.range, &pt.calculated_fields, &pt.values, &pt.filters, |name| src.col(name))
         {
             return Err(bad(C, reason));
         }
