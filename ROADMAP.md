@@ -520,3 +520,15 @@ macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md)
 - Original tests cover sparse/mixed ranges, criteria/arrays, protected edits, undo
   and depreciation arithmetic/error handling. See [v62](docs/vba-v62.md).
 - Changes remain local. The next focus is [VBA language work](docs/vba-status-v62.md).
+
+
+## VBA local increment v63
+
+- Added bounded, invariant Date/time literals with Date-typed expressions,
+  constants and optional defaults; file numbers and Double suffixes remain intact.
+- Corrected UTF-16 slicing, word conversion and search positions; preserved raw
+  surrogate words and odd byte strings through concatenation and macro checkpoints.
+- Added AscB, ChrB, LeftB, RightB, MidB, binary InStrB and QBColor, with completion,
+  signatures and original runtime/live-host/editor regressions.
+- See [v63 behavior, limits and checks](docs/vba-v63.md) and the
+  [updated VBA roadmap](docs/vba-status-v63.md). Changes remain local.

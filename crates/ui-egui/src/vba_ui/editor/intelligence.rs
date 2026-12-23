@@ -741,6 +741,13 @@ pub(super) fn candidates(modules: &[Module], name: &str, source: &str, caret: us
             "Workbooks",
             "Application",
             "WorksheetFunction",
+            "AscB",
+            "ChrB",
+            "LeftB",
+            "RightB",
+            "MidB",
+            "InStrB",
+            "QBColor",
             "SLN",
             "SYD",
             "Calculate",
@@ -1241,5 +1248,13 @@ fn v62_easy_members_and_depreciation_are_suggested() {
         for name in names {
             assert!(items.iter().any(|i| i.name == name), "{source}: {name}");
         }
+    }
+}
+
+#[test]
+fn v63_byte_and_color_intrinsics_are_suggested() {
+    for (source, want) in [("x=LeftB", "LeftB"), ("x=InStrB", "InStrB"), ("x=QB", "QBColor"), ("x=ChrB", "ChrB")] {
+        let (_, items) = candidates(&tests::project(), "Module1", source, source.chars().count()).unwrap();
+        assert!(items.iter().any(|i| i.name == want), "{source}");
     }
 }

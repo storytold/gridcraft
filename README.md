@@ -412,9 +412,10 @@ preparing improvements for review by the original project. The paired repositori
 [GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
 [craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
 Read the [VBA contribution guide](docs/vba-contributing.md). The latest local increment is
-[VBA v62](docs/vba-v62.md), adding formula/protection range properties, four worksheet
-functions and SLN/SYD. [v61](docs/vba-v61.md) implements calculation modes and scopes.
-See the [current roadmap](docs/vba-status-v62.md); the next focus is the VBA language.
+[VBA v63](docs/vba-v63.md), adding Date literals, UTF-16 fixes, six byte functions and
+QBColor. [v62](docs/vba-v62.md) adds range/worksheet functions and SLN/SYD;
+[v61](docs/vba-v61.md) implements calculation modes and scopes.
+See the [current roadmap](docs/vba-status-v63.md); VBA language work remains the focus.
 The [v60 fixes](docs/vba-v60.md) cover aggregate rules, matrix lookups and Formula reads.
 The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
 

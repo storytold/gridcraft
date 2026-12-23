@@ -117,6 +117,13 @@ fn builtin(name: &str) -> Option<Signature> {
         "monthname" => "MonthName(Month As Long, Optional Abbreviate As Boolean) As String",
         "weekdayname" => "WeekdayName(Weekday As Long, Optional Abbreviate As Boolean, Optional FirstDayOfWeek As Long) As String",
         "filter" => "Filter(SourceArray As Variant, Match As String, Optional Include As Boolean, Optional Compare As Long) As Variant",
+        "leftb" | "leftb$" => "LeftB(String As Variant, Length As Long) As Variant",
+        "rightb" | "rightb$" => "RightB(String As Variant, Length As Long) As Variant",
+        "midb" | "midb$" => "MidB(String As Variant, Start As Long, Optional Length As Long) As Variant",
+        "ascb" => "AscB(String As String) As Integer",
+        "chrb" | "chrb$" => "ChrB(CharCode As Long) As String",
+        "chrw" | "chrw$" => "ChrW(CharCode As Long) As String",
+        "qbcolor" => "QBColor(Color As Long) As Long",
         "sln" => "SLN(Cost As Double, Salvage As Double, Life As Double) As Double",
         "syd" => "SYD(Cost As Double, Salvage As Double, Life As Double, Period As Double) As Double",
         "partition" => "Partition(Number As Long, Start As Long, Stop As Long, Interval As Long) As Variant",
@@ -693,5 +700,14 @@ fn v62_financial_and_worksheet_function_signatures_have_parameter_help() {
     ] {
         let h = help(&[], "M", source, source.chars().count()).unwrap();
         assert!(h.parameter().unwrap().contains(want), "{source}");
+    }
+}
+
+#[test]
+fn v63_byte_and_color_signature_help_binds_names() {
+    for (source, want) in
+        [("x=LeftB(Length:=", "Length"), ("x=MidB(\"abc\",1,", "Length"), ("x=QBColor(Color:=", "Color"), ("x=ChrB(CharCode:=", "CharCode")]
+    {
+        assert!(help(&[], "M", source, source.chars().count()).unwrap().parameter().unwrap().contains(want), "{source}");
     }
 }
