@@ -34,10 +34,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Create a blank or sample workbook using the session region before its first calculation.
 fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     let i = match str_param(p, "sample") {
         Some(name) => {
-            let wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            let mut wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            wb.region = s.region();
             let title = crate::sample::title(name);
             s.add_document(DocState::new(wb, None, title, crate::Trust::Local))
         }
@@ -46,11 +48,13 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"index": i, "title": s.doc()?.display_title()}))
 }
 
+/// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes, opened_from) = if let Some(b) = str_param(p, "base64") {
+    let (name, bytes, empty_placeholder, opened_from) = if let Some(b) = str_param(p, "base64") {
         (
             str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
             crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
+            false,
             None,
         )
     } else if let Some(path) = str_param(p, "path") {
@@ -59,13 +63,21 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        (path.to_string(), crate::io::read_file(path)?, Some(path))
+        let bytes = crate::io::read_file(path)?;
+        // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
+        let empty_placeholder = bytes.is_empty()
+            && std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+        (path.to_string(), bytes, empty_placeholder, Some(path))
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+    let (mut wb, warnings) = if empty_placeholder {
+        (gridcraft_model::Workbook::new(), Vec::new())
+    } else {
+        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+    };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
     if let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
@@ -79,6 +91,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             Some(_) => {}
         }
     }
+    // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
+    wb.region = s.region();
     wb.source_dir = opened_from.and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but
     // never a folder, so it reports `[name]Sheet` with none; an import reports the file it came
@@ -142,7 +156,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
-            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": false})));
             return ok();
         }
     };
@@ -216,7 +230,7 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     if str_param(p, "path").is_none() {
-        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
     }
     save(s, p)
@@ -275,6 +289,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let pr = &mut cx.wb.props;
+        let mut fields = serde_json::Map::new();
         for (k, slot) in [
             ("title", &mut pr.title),
             ("subject", &mut pr.subject),
@@ -286,8 +301,9 @@ fn properties(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(v) = str_param(p, k) {
                 *slot = v.to_string();
             }
+            fields.insert(k.to_owned(), Json::String(slot.clone()));
         }
-        Ok(serde_json::to_value(&cx.wb.props).unwrap_or_default())
+        Ok(Json::Object(fields))
     })
 }
 
