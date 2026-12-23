@@ -15,7 +15,7 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 
 - **Current state (2026-11-08).** The counts, labels and per-language rows in this section and in
   the Languages table are a snapshot from the dates given there; every language since added a
-  catalog of its own (`crates/ui-egui/src/i18n/<code>.rs`, 18 languages besides English), and
+  catalog of its own (`crates/ui-egui/src/i18n/<code>.rs`, 28 languages besides English), and
   `cargo xtask i18n-report` lists what each one still lacks. The status bar statistics, resize
   tips, sheet notes, Goal Seek and macro toasts and the equation editor's error messages, its own
   and those of the RaTeX equation parser, now follow the interface language (a parser message of
@@ -140,7 +140,7 @@ separators, number/date formats, machine translation with agent review, and scri
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
-| Hindi | hi | 0 (0%) | no | Devanagari: shaped, system faces | no | none | 12–18 h |
+| Hindi | hi | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
 | Arabic | ar | 0 (0%) | no | shared shaping/bidi; no Arabic UI catalog or mirrored shell; PDF export: shaped and joined, follows cell direction, mirrors RTL sheets; Sheet RTL mirrors the grid (#146) | no | none | 25–35 h |
 | French | fr | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
 | Portuguese | pt-BR | 943 (~43%) | dialogs and tooltips (dialogs take effect with #669) | Latin: yes | no | menus, File view, dialogs | 2–4 h |
@@ -153,6 +153,15 @@ separators, number/date formats, machine translation with agent review, and scri
 | Korean | ko | 266 (~12%) | no | Hangul via the CJK fallback; IME unverified | no | menus only | 6–10 h |
 | Vietnamese | vi | 1,170 (~53%) | dialogs, PivotTable pane and tooltips | Latin with stacked diacritics: unverified | no | menus, File view, dialogs, pivot pane | 2–4 h |
 | Turkish | tr | 382 (~17%) | no | Latin: yes | yes | menus only | 4–8 h |
+| Bengali | bn | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Marathi | mr | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Telugu | te | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Tamil | ta | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Gujarati | gu | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Kannada | kn | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Malayalam | ml | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Odia | or | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
+| Punjabi (Gurmukhi) | pa | 1,362 (~62%) | dialogs, tooltips, messages | system faces, shaped; web: no face yet (#5407) | no | menus, File view, dialogs, messages | 2–4 h |
 
 Other shipped languages: Russian (ru), German (de), Czech (cs), French (fr) and Turkish (tr), menus only.
 Other shipped languages: Russian (ru) and German (de), 266 labels each (~12%), menus only; Dutch (nl), 518 labels (~24%): ribbon, context menus, File view, dialog titles and the Options page.
@@ -178,6 +187,7 @@ language (none so far) and of localized function names.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-23 | minor | Ten Indian interface languages (Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia and Punjabi in Gurmukhi), started in #581: 1,362 labels each, every key of the other catalogs; their system locales, the language pickers and `app.language.set`. Punjabi tags that name another script, or Pakistan without Gurmukhi, stay English. The web app does not start in them by itself until it has their faces (#5407). English formulas and formats; AI-assisted drafts pending native-speaker review |
 | 2026-11-18 | minor | The fill-handle menus (right-drag menu and Auto Fill Options: Copy Cells, Fill Series, Fill Formatting Only, Fill Without Formatting, Fill Days, Fill Weekdays, Fill Months, Fill Years, and the button's own name) have a row in all 18 non-English catalogs, and Series…, Down and Up from the Home › Fill menu in the nine catalogs that lacked them; the Ukrainian rows that held English are translated. A test fails when one goes missing (#4458). The translations are AI-assisted and not yet reviewed by native speakers |
 | 2026-11-15 | minor | The RaTeX equation parser's messages follow the interface language: its 33 fixed messages are catalog keys, and its 33 messages that carry a piece of the source (a command, token, environment name or count) are read back into templates (`i18n::unfill`) whose translation is filled with the same pieces. A message of another shape, such as RaTeX's internal ones or the chemistry parser's, stays English. 66 new keys in every catalog (#4261) |
 | 2026-11-10 | minor | Ukrainian Chart is `Діаграма`, matching [craft-i18n#211](https://github.com/storytold/craft-i18n/pull/211) and distinct from Diagram (`Схема`) |
