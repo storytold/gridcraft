@@ -329,7 +329,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Display theme" => "顯示主題",
         "Animations" => "動畫",
         "Glide the selection outline to the cell you move to instead of jumping there" => "選擇框平滑滑動到新的單元格，而不是直接跳過去",
-        "System" => "係統",
+        "System" => "系統",
         "Light" => "淺色",
         "Dark" => "深色",
         "Sheet Options|View" => "屏幕",
