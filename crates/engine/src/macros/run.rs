@@ -1435,9 +1435,6 @@ pub struct Begun {
     /// requesting an overwrite afresh: only then may a pending entry be
     /// consumed.
     pub confirm_reply: bool,
-    /// The `id` of the question this reply answers (`confirmId`), if given:
-    /// a reply consumes a pending entry only when the entry has this id.
-    pub confirm_id: Option<u64>,
 }
 
 /// The checks before a run, on the active workbook: the macro exists, the policy allows it, the
@@ -1451,21 +1448,29 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
         .ok_or_else(|| EngineError::Other(format!("There is no macro called '{name}'.")))?;
     check_params(p, &m)?;
     let asks = gate(&m, trust)?;
-    approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
-    let m = with_output(m, p);
+    let stored = m;
+    let m = with_output(stored.clone(), p);
     let prepared = prepare(s, &m, p.get("inputs"))?;
     let rule = conflict_rule(p, &m)?;
+    let confirm_reply = p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false);
+    // A reply answers only the question it names, and only while that question still describes
+    // this run. Any other reply runs nothing and asks nothing: a new question needs a footprint,
+    // so the macro must be run again. It approves nothing either: the approval it repeats may
+    // have been for a macro since replaced. A pending question stays for its own answer.
+    if confirm_reply && rule == OnConflict::Overwrite {
+        let confirm_id = p.get("confirmId").and_then(Json::as_u64);
+        let pending = s.macro_confirmations.get(&(doc, m.name.to_ascii_lowercase()));
+        if !pending.is_some_and(|q| Some(q.id) == confirm_id && s.doc().is_ok_and(|d| q.matches(&d.wb, &prepared))) {
+            return Err(EngineError::Other(format!(
+                "The question you answered about macro '{}' is no longer current, so nothing ran. Run the macro again to check what it would write over.",
+                m.name
+            )));
+        }
+    }
+    approve(s, &stored, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
-    Ok(Begun {
-        mac: m,
-        prepared,
-        rule,
-        time_limit_ms,
-        inputs,
-        confirm_reply: p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false),
-        confirm_id: p.get("confirmId").and_then(Json::as_u64),
-    })
+    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, confirm_reply })
 }
 
 /// The footprint check and the output rule, inside the run's undo group: an error when the macro
@@ -1482,19 +1487,9 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     machine.time_limit_ms = b.time_limit_ms;
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
     if rule == OnConflict::Overwrite {
-        // A reply answers only the question it names, and only while that question still
-        // describes this run. Any other reply runs nothing and asks nothing: a new question
-        // needs a footprint, so the macro must be run again. A pending question stays for its
-        // own answer. A fresh overwrite request (no `confirmReply`) runs unasked.
+        // [`begin`] checked that the reply answers the pending question, which it now uses up. A
+        // fresh overwrite request (no `confirmReply`) runs unasked.
         if b.confirm_reply {
-            let current = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
-            let answered = s.macro_confirmations.get(&key).is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current, &b.prepared));
-            if !answered {
-                return Err(EngineError::Other(format!(
-                    "The question you answered about macro '{}' is no longer current, so nothing ran. Run the macro again to check what it would write over.",
-                    m.name
-                )));
-            }
             s.macro_confirmations.remove(&key);
         }
         return Ok((machine, false));

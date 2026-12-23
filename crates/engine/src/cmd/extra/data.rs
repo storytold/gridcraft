@@ -798,11 +798,16 @@ mod tests {
         .unwrap();
         let ask = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
         assert!(ask.to_string().contains("confirm:"), "{ask}");
+        let asked = dest.overwrite_question_id(dest.doc().unwrap().uid, "RefreshStock").unwrap();
         // The workbook changes while the question is open: Overwrite is
         // refused instead of clearing the new data sight unseen.
         dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
-        let again =
-            dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap_err();
+        let again = dest
+            .execute(
+                "macro.run",
+                json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true, "confirmId": asked}),
+            )
+            .unwrap_err();
         assert!(again.to_string().contains("no longer current"), "{again}");
         assert_eq!(
             dest.doc()
