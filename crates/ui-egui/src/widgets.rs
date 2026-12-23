@@ -600,7 +600,8 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
 }
 
 /// Draws the modal warning/error message; OK, Enter or Esc clears it and restores editor focus when an edit exists.
-pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
+/// The Enter that brought up a `new` message isn't also the answer to it.
+pub fn message_box(app: &mut SheetApp, ctx: &egui::Context, new: bool) {
     let Some((title, msg)) = app.message.clone() else { return };
     let title = app.ui.language.tr(&title).to_owned();
     let msg = app.ui.language.tr_error(&msg);
@@ -625,7 +626,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
         });
         (enter, escape)
     });
-    let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
+    let mut close = (enter && !new) || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.horizontal(|ui| {

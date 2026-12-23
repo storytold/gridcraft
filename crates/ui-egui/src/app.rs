@@ -275,21 +275,17 @@ impl SheetApp {
             });
         }
         tabs::apply_tab_strip_ratio(self, &ctx);
-        // The Enter that brought up a message isn't also the answer to it.
-        if !old_message && self.message.is_some() {
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        }
         // An existing message owns Enter/Escape before the underlying dialog.
         // A newly created message is still shown in the same frame (#2189).
         let had_message = self.message.is_some();
         if had_message {
-            widgets::message_box(self, &ctx);
+            widgets::message_box(self, &ctx, !old_message);
         }
         dialogs::show(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
         if !had_message {
-            widgets::message_box(self, &ctx);
+            widgets::message_box(self, &ctx, true);
         }
         widgets::toast(self, &ctx);
         // Last, so its resize cursors win over the widgets under the window edges.

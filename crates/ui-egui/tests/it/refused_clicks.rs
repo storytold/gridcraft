@@ -152,3 +152,23 @@ fn a_refused_click_or_drag_says_why() {
         assert_eq!(h.state().message.as_ref().map(|(_, text)| text.as_str()), Some(why), "{name}");
     }
 }
+
+/// The same for a button that Enter presses in a dialog, and for a search that Enter starts.
+#[test]
+fn a_message_that_enter_brings_up_in_a_dialog_stays() {
+    let nothing = "We couldn't find what you were looking for: plum";
+    for (what, button, why) in [("7", "Replace", CELL), ("7", "Replace All", CELL), ("plum", "Find Next", nothing), ("plum", "", nothing)] {
+        let mut h = protected_sheet();
+        key(&mut h, Key::H, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
+        h.input_mut().events.push(Event::Text(what.into()));
+        h.run_steps(4);
+        if !button.is_empty() {
+            h.get_all_by_label(button).last().unwrap().focus();
+            h.run_steps(2);
+        }
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().message.as_ref().map(|(_, text)| text.as_str()), Some(why), "{button}");
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        assert!(h.state().message.is_none() && h.state().dialog.is_some(), "{button}: the next Enter closes the message only");
+    }
+}

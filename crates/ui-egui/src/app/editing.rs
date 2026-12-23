@@ -569,7 +569,7 @@ mod localized_formula_entry_tests {
                 ctx.set_fonts(crate::theme::pinned_font_definitions());
                 crate::theme::apply(ctx, false);
             })
-            .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx()), app);
+            .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx(), false), app);
         harness.check_accessibility();
         let _ = harness.get_by_label(&message).accesskit_node().locate();
         assert_eq!(harness.state().editor.as_ref().map(|ed| ed.text.as_str()), Some(formula));
