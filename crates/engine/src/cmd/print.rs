@@ -15,8 +15,8 @@ use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 #[cfg(test)]
 use gridcraft_model::{Alignment, CellPicture, Image, SheetViewMode};
 use gridcraft_model::{
-    Anchor, BorderLine, BorderStyle, Borders, Color, HAlign, Orientation, PageOrder, PatternType, PrintSettings, ReadingOrder, ShapeKind, Sheet,
-    Style, StyleId, StyleTable, Underline, VAlign, Visibility, Workbook,
+    Anchor, BorderLine, BorderStyle, Borders, Color, ErrorPrintMode, HAlign, Orientation, PageOrder, PatternType, PrintSettings, ReadingOrder,
+    ShapeKind, Sheet, Style, StyleId, StyleTable, Underline, VAlign, Visibility, Workbook,
 };
 use gridcraft_pdf::{Baseline, Font, Page, PdfDoc, Point, Rect, Rgb, TextDirection};
 use serde_json::{Value as Json, json};
@@ -75,7 +75,7 @@ pub(super) static PAPER_COMMAND_PARAMS: std::sync::LazyLock<PaperCommandParams> 
     PaperCommandParams {
         size: format!("{{paper: {papers} (B4/B5/B6 are the JIS sizes)}}"),
         setup: format!(
-            "{{sheet?, orientation?: portrait|landscape, paper?: {papers} (B4/B5/B6 are the JIS sizes), margins?: {{left,right,top,bottom,header,footer}} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, draft?: bool (omit worksheet graphics and gridlines), header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)}} → the sheet's print settings"
+            "{{sheet?, orientation?: portrait|landscape, paper?: {papers} (B4/B5/B6 are the JIS sizes), margins?: {{left,right,top,bottom,header,footer}} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, draft?: bool (omit worksheet graphics and gridlines), header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, errors?: displayed|blank|dash|NA (how cell errors print), excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)}} → the sheet's print settings"
         ),
     }
 });
@@ -351,6 +351,16 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
             }
         },
     };
+    let errors = match p.get("errors") {
+        None => None,
+        Some(v) => match v.as_str().and_then(ErrorPrintMode::parse) {
+            Some(m) => Some(m),
+            None => {
+                let shown = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                return Err(bad(CMD, format!("errors must be displayed, blank, dash or NA, not `{shown}`")));
+            }
+        },
+    };
     let paper = match str_param(p, "paper") {
         None => None,
         Some(name) => {
@@ -499,6 +509,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(o) = page_order {
             pr.page_order = o;
+        }
+        if let Some(m) = errors {
+            pr.error_print_mode = Some(m);
         }
         Ok(())
     })?;
