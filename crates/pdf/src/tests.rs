@@ -1046,12 +1046,24 @@ fn hebrew_and_the_shekel_sign_are_drawn_from_the_hebrew_face() {
     }
 }
 
+/// True when no Hebrew face, bundled or installed, can draw `text`, so a test has only its no-font
+/// branch to run. A CRAFT_FONTS_REQUIRED build must have the face, so there it fails instead of
+/// skipping; otherwise it says why it skipped, so a filtered run doesn't pass silently.
+fn no_hebrew_face(text: &str) -> bool {
+    if arabic::shaping(Font::Helvetica, text) != arabic::Shaping::NoFont(arabic::Script::Hebrew) {
+        return false;
+    }
+    assert!(std::env::var_os("CRAFT_FONTS_REQUIRED").is_none(), "a CRAFT_FONTS_REQUIRED build has no Hebrew face to draw from");
+    eprintln!("skipped: no Hebrew face, bundled or installed, so the font-present checks did not run");
+    true
+}
+
 #[test]
 fn hebrew_beside_arabic_indic_digits_is_drawn_from_the_hebrew_face() {
     // The Arabic-block digits must not make the Hebrew letters pick the Arabic face.
     let text = "שלום ١٢٣";
     assert_eq!(arabic::Script::of(text), Some(arabic::Script::Hebrew));
-    if arabic::shaping(Font::Helvetica, text) == arabic::Shaping::NoFont(arabic::Script::Hebrew) {
+    if no_hebrew_face(text) {
         return;
     }
     let layout = arabic::layout(Font::Helvetica, text, TextDirection::Auto).unwrap();
@@ -1079,7 +1091,7 @@ fn arabic_indic_digits_alone_keep_the_arabic_face() {
 #[test]
 fn hebrew_points_are_drawn_on_their_letters_from_the_hebrew_face() {
     // Skipped only without a Hebrew face, bundled or installed: a face that fails to lay the text out fails the test.
-    if arabic::shaping(Font::Helvetica, "בְּרֵאשִׁית") == arabic::Shaping::NoFont(arabic::Script::Hebrew) {
+    if no_hebrew_face("בְּרֵאשִׁית") {
         return;
     }
     let pointed = arabic::layout(Font::Helvetica, "בְּרֵאשִׁית", TextDirection::Auto);
