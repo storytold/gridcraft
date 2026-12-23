@@ -255,8 +255,9 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
-    let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
-    let region = region_param("file.export", p)?;
+    let id = if ext == "csv" { "file.exportCsv" } else { "file.exportHtml" };
+    let path = str_param(p, "path").ok_or_else(|| bad(id, "missing `path`"))?.to_string();
+    let region = region_param(id, p)?;
     let d = s.doc()?;
     let wb = (*d.wb).clone();
     if p.get("sheet").is_some() {
