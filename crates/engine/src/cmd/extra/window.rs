@@ -319,7 +319,8 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
         changes.push((named(cell), true));
     }
     if let Some(cell) = str_param(p, "remove") {
-        let listed = list.iter().any(|(_, x)| x == cell);
+        // (The addition can have taken off the entry without a sheet.)
+        let listed = list.iter().any(|(_, x)| x == cell) && !changes.iter().any(|(x, _)| x == cell);
         changes.push((if listed { cell.to_string() } else { named(cell) }, false));
     }
     if !changes.is_empty() {

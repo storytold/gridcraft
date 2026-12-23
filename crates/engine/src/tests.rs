@@ -4360,13 +4360,17 @@ fn a_cell_watched_without_its_sheet_is_one_of_the_sheet_shown() {
     assert!(watches(&mut s).is_empty());
     // An entry of an older file can have no sheet. It's taken off by the name it's listed with, and
     // gets its sheet when the cell is added again.
-    for (change, after) in [("remove", vec![]), ("add", vec![("'My sums'!B2".to_string(), "42".to_string())])] {
+    for (request, after) in [
+        (json!({"remove": "B2"}), vec![]),
+        (json!({"add": "B2"}), vec![("'My sums'!B2".to_string(), "42".to_string())]),
+        (json!({"add": "B2", "remove": "B2"}), vec![]),
+    ] {
         let mut names = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut();
         names.iter_mut().find(|n| n.name == "_sc_watch").unwrap().formula = r#""[""B2""]""#.into();
         drop(names);
         assert_eq!(watches(&mut s), [("B2".to_string(), "42".to_string())]);
-        s.execute("formulas.watchWindow", json!({change: "B2"})).unwrap();
-        assert_eq!(watches(&mut s), after, "{change}");
+        s.execute("formulas.watchWindow", request.clone()).unwrap();
+        assert_eq!(watches(&mut s), after, "{request}");
     }
 }
 
