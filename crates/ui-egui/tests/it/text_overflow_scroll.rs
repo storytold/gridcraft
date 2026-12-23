@@ -523,6 +523,103 @@ fn single_line_wrapped_top_text_with_descenders_visible_in_short_row() {
     }
 }
 
+/// The shape that paints `text` in the column of `cell`, and the rect it is clipped to.
+fn painted_in(h: &Harness, cell: &str, text: &str) -> (egui::epaint::TextShape, Rect) {
+    let column = cell_rect(h, cell).x_range();
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == text && column.contains(t.pos.x) => Some((t.clone(), s.clip_rect)),
+            _ => None,
+        })
+        .expect("the cell's text is painted")
+}
+
+/// Give row 3 a height of `points` on the screen, whatever the display scale, and draw it.
+fn set_row_3_height(h: &mut Harness, points: f32) {
+    let app = h.state_mut();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let z = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).z;
+    app.run("home.rowHeight", json!({"rows": "3:3", "height": points / z})).unwrap();
+    h.run_steps(4);
+}
+
+const JOLLY: &str = "Jolly gypsy";
+
+/// Row 3 is lower than the line box of its text. Besides the grid's insets
+/// it holds `held` of the letters' height; the box has blank room besides.
+/// A3 and D3 are aligned to the bottom, B3 to the centre and C3 to the top;
+/// D3 has no descenders. Fonts differ in how much of the blank room is over
+/// the letters and how much is under them: `raised` draws the letters
+/// higher in the line by that share of the font size.
+fn harness_with_low_row(held: f32, raised: f32) -> Harness {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.columnWidth", json!({"cols": "A:D", "width": 250})).unwrap();
+    s.execute("range.setValues", json!({"range": "A3:D3", "values": [[JOLLY, JOLLY, JOLLY, "Cave"]]})).unwrap();
+    for (cell, v) in [("A3", "Bottom"), ("B3", "Center"), ("C3", "Top"), ("D3", "Bottom")] {
+        s.execute("home.formatCells", json!({"range": cell, "style": {"font": {"size": 36}, "align": {"v": v}}})).unwrap();
+    }
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 200})).unwrap();
+    let builder = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).with_context_setup(move |ctx| {
+        gridcraft_ui_egui::framework::install_headless(ctx);
+        let mut fonts = gridcraft_ui_egui::theme::pinned_font_definitions();
+        for font in fonts.font_data.values_mut() {
+            std::sync::Arc::make_mut(font).tweak.y_offset_factor = -raised;
+        }
+        craft_ui::fonts::load(ctx, fonts);
+        gridcraft_ui_egui::theme::apply(ctx, false);
+    });
+    let mut h = crate::common::harness_with(builder, crate::common::app(s), 4);
+
+    let (tall, _) = painted_in(&h, "A3", JOLLY);
+    let height = tall.visual_bounding_rect().height() * held + 2.0;
+    assert!(height < tall.galley.rows[0].rect().height(), "test setup must make the row lower than the line box");
+    set_row_3_height(&mut h, height);
+    h
+}
+
+/// A row that holds the letters shows them whole. Neither the top inset nor
+/// the whole line box at the bottom is the place for that: the first would
+/// cut the descenders, the second the tops of the letters.
+#[test]
+fn bottom_and_centre_aligned_letters_are_whole_in_row_lower_than_their_line_box() {
+    let h = harness_with_low_row(1.0, 0.08);
+    let cell = cell_rect(&h, "A3");
+    let [bottom, centre, top] = ["A3", "B3", "C3"].map(|cell| painted_in(&h, cell, JOLLY).0);
+    let box_at_bottom = cell.bottom() - bottom.galley.rows[0].rect().height();
+    assert!(top.visual_bounding_rect().bottom() > cell.bottom(), "test setup must cut the descenders at the top inset");
+    assert!(box_at_bottom + bottom.galley.mesh_bounds.top() < cell.top(), "test setup must cut the tops with the line box at the bottom");
+
+    for (align, text) in [("bottom", bottom), ("centre", centre)] {
+        let letters = text.visual_bounding_rect();
+        assert!(letters.top() >= cell.top() && letters.bottom() <= cell.bottom(), "{align}: letters={letters:?}, cell={cell:?}");
+    }
+}
+
+/// A row too low for the letters cuts them on the side that their alignment
+/// leaves: the tops at the bottom, the descenders at the top, both between.
+#[test]
+fn row_lower_than_the_letters_cuts_the_side_away_from_their_alignment() {
+    let h = harness_with_low_row(0.6, 0.0);
+    let cell = cell_rect(&h, "A3");
+    let cut = ["A3", "B3", "C3"].map(|c| {
+        let letters = painted_in(&h, c, JOLLY).0.visual_bounding_rect();
+        (letters.top() < cell.top(), letters.bottom() > cell.bottom())
+    });
+    assert_eq!(cut, [(true, false), (true, true), (false, true)], "(tops, descenders) cut for bottom, centre and top");
+}
+
+/// The place of a line goes by its font, not by the letters it happens to
+/// have, so that the cells of a row keep one baseline.
+#[test]
+fn text_without_descenders_shares_the_baseline_in_row_lower_than_its_line_box() {
+    let h = harness_with_low_row(1.0, 0.0);
+    let [with, without] = [("A3", JOLLY), ("D3", "Cave")].map(|(cell, text)| painted_in(&h, cell, text).0.pos.y);
+    assert!((with - without).abs() < 0.01, "with descenders={with:.2}, without={without:.2}");
+}
+
 /// Issue #2752: the viewport bottom can cut through a line
 /// that otherwise fits fully inside a wrapped cell.
 #[test]

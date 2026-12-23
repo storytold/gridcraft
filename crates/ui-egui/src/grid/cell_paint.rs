@@ -164,9 +164,20 @@ pub(crate) fn galley_baseline_bounds(galley: &egui::Galley) -> (f32, f32) {
     first.zip(last).unwrap_or((0.0, galley.size().y))
 }
 
-pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -> f32 {
+/// Where the line box of a single line starts. The box has blank room over or under the letters, so
+/// a row lower than the box may still hold them. Bottom and Center then keep the top inset while the
+/// letters fit under it, and else go up as far as the descenders need. A row too low for the letters
+/// cuts their tops for Bottom and both ends for Center. `letters` measures where the letters of the
+/// font start and end in the box; it is asked only for a row lower than the box.
+pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32, letters: impl FnOnce() -> (f32, f32)) -> f32 {
     let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, z);
-    wrapped_cell_text_y(valign, rect, gh, z).max(y_top)
+    let y = wrapped_cell_text_y(valign, rect, gh, z);
+    if y >= y_top {
+        return y;
+    }
+    let (top, bottom) = letters();
+    let y_letters = |valign| wrapped_cell_text_y(valign, rect, bottom - top, z) - top;
+    y_letters(valign).max(y_letters(VAlign::Bottom)).min(y_top)
 }
 
 /// Where to put a `TextShape` holding a galley of `size` turned by `angle` (egui radians, so

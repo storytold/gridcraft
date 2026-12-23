@@ -282,6 +282,7 @@ fn galley_baseline_bounds_keeps_centered_only_rows() {
 
 #[test]
 fn cell_text_y_moves_monotonically_when_the_text_fits() {
+    let cell_text_y = |valign, rect, gh, z| cell_text_y(valign, rect, gh, z, || panic!("a line that fits needs no measuring of its font"));
     let rect_std = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
     let gh = 16.0;
     let z = 1.0;

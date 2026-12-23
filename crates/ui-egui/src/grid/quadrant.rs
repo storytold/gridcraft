@@ -589,7 +589,13 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     };
     let (text_top, text_bottom) = galley_baseline_bounds(&galley);
     let text_height = text_bottom - text_top;
-    let y = cell_text_y(st.align.v, *rect, text_height, z) - text_top;
+    // Measured on the font, not on this text: cells with and without descenders share a baseline.
+    let letters = || {
+        let tallest = p.layout_no_wrap("bdfhklgjpqy".to_string(), font.clone(), Color32::PLACEHOLDER);
+        let (line_top, _) = galley_baseline_bounds(&tallest);
+        (tallest.mesh_bounds.top() - line_top, tallest.mesh_bounds.bottom() - line_top)
+    };
+    let y = cell_text_y(st.align.v, *rect, text_height, z, letters) - text_top;
     let cp = p.with_clip_rect(clip.intersect(p.clip_rect()));
     if rotated {
         let angle = -(st.align.rotation as f32).to_radians();
