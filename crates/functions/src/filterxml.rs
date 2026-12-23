@@ -204,6 +204,11 @@ mod tests {
         assert_eq!(run("<r><e\u{301}>1</e\u{301}></r>", "//e\u{301}"), Value::from(1.0));
     }
 
+    #[test]
+    fn white_space_inside_continued_text_is_kept() {
+        assert_eq!(run("<r><v><![CDATA[a]]> <![CDATA[b]]></v></r>", "//v"), Value::from("a b"));
+    }
+
     /// Counts the work FILTERXML charges, against a fixed budget.
     struct Budget {
         left: u64,

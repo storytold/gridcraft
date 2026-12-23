@@ -65,6 +65,7 @@ pub(crate) fn parse(src: &str) -> Option<Dom> {
         open: vec![0],
         roots: 0,
         split: false,
+        blank: false,
     };
     p.document()?;
     Some(p.dom)
@@ -81,6 +82,9 @@ struct Parser<'a> {
     /// A comment or processing instruction came after the last child, so text that follows it is a
     /// new text node, not a continuation of the one before.
     split: bool,
+    /// The last node added is a text node of literal white space only, so far. It is dropped when
+    /// the text ends (at a tag, comment or instruction) unless more text or CDATA joins it.
+    blank: bool,
 }
 
 /// XML 1.0 `NameStartChar` (colon included).
@@ -97,18 +101,38 @@ pub(crate) fn is_name_char(c: char) -> bool {
     is_name_start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
-/// Whether the body of an XML declaration (after `<?xml`) starts with a well-formed version:
-/// white space, `version`, `=` (white space allowed around it) and `1.` with digits, quoted.
-/// The encoding and standalone parts that may follow are not checked.
-fn declares_version(body: &str) -> bool {
+/// Whether `body`, what follows `<?xml` in a declaration, is well formed (XML 1.0 §2.8): a
+/// version `1.x`, then optionally an encoding name and then `standalone` `yes` or `no`, each
+/// after white space and written `name = 'value'` (either quote), and nothing else but trailing
+/// white space.
+fn valid_declaration(body: &str) -> bool {
     const WS: [char; 4] = [' ', '\t', '\r', '\n'];
-    let Some(rest) = body.strip_prefix(WS).map(|r| r.trim_start_matches(WS)) else { return false };
-    let Some(rest) = rest.strip_prefix("version").map(|r| r.trim_start_matches(WS)) else { return false };
-    let Some(rest) = rest.strip_prefix('=').map(|r| r.trim_start_matches(WS)) else { return false };
-    let Some(quote) = rest.chars().next().filter(|&q| q == '"' || q == '\'') else { return false };
-    let Some((num, after)) = rest.get(1..).and_then(|r| r.split_once(quote)) else { return false };
-    let digits = num.strip_prefix("1.").unwrap_or("");
-    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && (after.is_empty() || after.starts_with(WS))
+    /// `S name Eq quoted-value`: the value and what follows it.
+    fn pair<'a>(rest: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+        let rest = rest.strip_prefix(WS)?.trim_start_matches(WS).strip_prefix(name)?;
+        let rest = rest.trim_start_matches(WS).strip_prefix('=')?.trim_start_matches(WS);
+        let quote = rest.chars().next().filter(|&q| q == '"' || q == '\'')?;
+        rest.get(1..)?.split_once(quote)
+    }
+    let Some((version, mut rest)) = pair(body, "version") else { return false };
+    let digits = version.strip_prefix("1.").unwrap_or("");
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if let Some((encoding, after)) = pair(rest, "encoding") {
+        let mut chars = encoding.chars();
+        if !chars.next().is_some_and(|c| c.is_ascii_alphabetic()) || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+            return false;
+        }
+        rest = after;
+    }
+    if let Some((standalone, after)) = pair(rest, "standalone") {
+        if standalone != "yes" && standalone != "no" {
+            return false;
+        }
+        rest = after;
+    }
+    rest.trim_start_matches(WS).is_empty()
 }
 
 /// XML 1.0 `Char`: what a document may contain at all, literally or as a character reference.
@@ -160,7 +184,7 @@ impl<'a> Parser<'a> {
         if self.rest().starts_with("<?xml") && self.rest().get(5..).is_some_and(|r| r.starts_with([' ', '\t', '\r', '\n', '?'])) {
             self.pos += "<?xml".len();
             let body = self.until("?>")?;
-            if !declares_version(body) {
+            if !valid_declaration(body) {
                 return None;
             }
         }
@@ -184,8 +208,13 @@ impl<'a> Parser<'a> {
             if body.contains("--") || body.ends_with('-') {
                 return None;
             }
+            self.end_text()?;
             self.split = true;
         } else if self.eat("<![CDATA[") {
+            // Outside the root element only white space, comments and instructions may appear.
+            if self.open.len() <= 1 {
+                return None;
+            }
             let data = self.until("]]>")?.to_string();
             self.add_text(&data, true)?;
         } else if self.eat("<?") {
@@ -197,6 +226,7 @@ impl<'a> Parser<'a> {
             if !chars.next().is_some_and(is_name_start) || !chars.all(is_name_char) || target.eq_ignore_ascii_case("xml") {
                 return None;
             }
+            self.end_text()?;
             self.split = true;
         } else if self.rest().starts_with("<!") {
             // DOCTYPE (and with it, entity declarations) is not accepted.
@@ -207,6 +237,7 @@ impl<'a> Parser<'a> {
             if !self.eat(">") {
                 return None;
             }
+            self.end_text()?;
             let top = self.open.pop().filter(|_| self.open.last().is_some())?;
             match &self.dom.node(top)?.kind {
                 Kind::Element { name: open } if *open == name => {}
@@ -214,6 +245,7 @@ impl<'a> Parser<'a> {
             }
         } else {
             self.eat("<");
+            self.end_text()?;
             self.start_tag()?;
         }
         Some(())
@@ -283,29 +315,42 @@ impl<'a> Parser<'a> {
             return None;
         }
         self.pos += end;
+        if self.open.len() <= 1 {
+            // Outside the root element only literal white space may appear, not references.
+            return raw.trim_matches([' ', '\t', '\r', '\n']).is_empty().then_some(());
+        }
         let decoded = decode(raw, false)?;
         self.add_text(&decoded, false)
     }
 
+    /// Drops the text node just ended if it is literal white space only.
+    fn end_text(&mut self) -> Option<()> {
+        if std::mem::take(&mut self.blank) {
+            let id = self.dom.nodes.len().checked_sub(1)?;
+            let parent = self.dom.nodes.pop()?.parent?;
+            let children = &mut self.dom.nodes.get_mut(parent)?.children;
+            if children.last() == Some(&id) {
+                children.pop();
+            }
+        }
+        Some(())
+    }
+
+    /// Adds text or CDATA content to the open element. Text and CDATA next to each other are one
+    /// text node; a comment or processing instruction between them keeps them apart. A node that
+    /// ends up literal white space only is dropped ([`Parser::end_text`]).
     fn add_text(&mut self, text: &str, cdata: bool) -> Option<()> {
         let parent = *self.open.last()?;
-        if parent == 0 {
-            // Outside the root element only whitespace is allowed.
-            return text.trim_matches([' ', '\t', '\r', '\n']).is_empty().then_some(());
-        }
-        if !cdata && text.trim_matches([' ', '\t', '\r', '\n']).is_empty() {
-            return Some(());
-        }
         if text.is_empty() {
             return Some(());
         }
-        // Text and CDATA next to each other are one text node; a comment or processing instruction
-        // between them keeps them apart.
+        let blank = !cdata && text.trim_matches([' ', '\t', '\r', '\n']).is_empty();
         if !self.split
             && let Some(&last) = self.dom.node(parent)?.children.last()
             && let Some(Node { kind: Kind::Text(t), .. }) = self.dom.nodes.get_mut(last)
         {
             t.push_str(text);
+            self.blank &= blank;
             return Some(());
         }
         self.split = false;
@@ -315,6 +360,7 @@ impl<'a> Parser<'a> {
         let id = self.dom.nodes.len();
         self.dom.nodes.push(Node { kind: Kind::Text(text.to_string()), parent: Some(parent), children: vec![], attrs: vec![] });
         self.dom.nodes.get_mut(parent)?.children.push(id);
+        self.blank = blank;
         Some(())
     }
 }
@@ -339,7 +385,7 @@ fn decode(raw: &str, attribute: bool) -> Option<String> {
             "apos" => out.push('\''),
             _ => {
                 let digits = entity.strip_prefix('#')?;
-                let code = match digits.strip_prefix(['x', 'X']) {
+                let code = match digits.strip_prefix('x') {
                     Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                     None => digits.parse::<u32>().ok()?,
                 };
@@ -393,6 +439,19 @@ mod tests {
     fn rejects_what_is_not_well_formed() {
         for bad in [
             "",
+            // A declaration with an unknown, misordered or malformed field.
+            "<?xml version='1.0' x?><a/>",
+            "<?xml version='1.0' standalone='yes' encoding='UTF-8'?><a/>",
+            "<?xml version='1.0' standalone='maybe'?><a/>",
+            "<?xml version='1.0' encoding='8bit'?><a/>",
+            "<?xml version='1.0' encoding='UTF-8\"?><a/>",
+            // CDATA or a character reference outside the root element.
+            "<![CDATA[ ]]><a/>",
+            "<a/><![CDATA[x]]>",
+            "&#32;<a/>",
+            "<a/>&#x20;",
+            // Only a lowercase `x` starts a hexadecimal reference.
+            "<a>&#X41;</a>",
             "text",
             "<a>",
             "<a></b>",
@@ -439,6 +498,9 @@ mod tests {
     fn accepts_comments_instructions_and_combining_marks_where_xml_allows() {
         for ok in [
             "<a><!-- - a - --><?pi some data?><?x?>x</a>",
+            "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n<a/>\n",
+            "<?xml version=\"1.0\" standalone=\"no\"?><a/>",
+            "<a>&#x41;</a>",
             "<?xml version='1.0'?><a/>",
             "<?xml version = \"1.10\" encoding='UTF-8'?><a/>",
             "<e\u{301}>x</e\u{301}>",
@@ -447,6 +509,17 @@ mod tests {
         ] {
             assert!(parse(ok).is_some(), "{ok:?} should parse");
         }
+    }
+
+    #[test]
+    fn white_space_joined_to_text_or_cdata_is_kept() {
+        let text = |src: &str| text_of(&parse(src).unwrap());
+        assert_eq!(text("<v><![CDATA[a]]> <![CDATA[b]]></v>"), "a b");
+        assert_eq!(text("<v> <![CDATA[a]]></v>"), " a");
+        assert_eq!(text("<v>a <b/> c</v>"), "a  c");
+        // White space alone between tags, or around a comment, is still dropped.
+        assert_eq!(text("<v>\n  <b>x</b>\n  <!--c-->\n</v>"), "x");
+        assert_eq!(parse("<v> <b/> </v>").unwrap().nodes.len(), 3);
     }
 
     #[test]
