@@ -1207,6 +1207,7 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
 pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Vec<(String, String)> {
     let Ok(expr) = parse_expression(formula) else { return Vec::new() };
     let upper = formula.to_ascii_uppercase();
+    let decoded_upper = upper.replace("''", "'");
     let adds_columns = ["ADDCOLUMNS", "SUMMARIZE", "SELECTCOLUMNS", "GROUPBY"].iter().any(|function| upper.contains(function));
     let row_context = [
         "ADDCOLUMNS",
@@ -1246,7 +1247,7 @@ pub(crate) fn formula_missing_references(model: &DataModel, formula: &str) -> Ve
             let is_measure = model.measure_index(&reference.name.text).is_some();
             let is_column = row_context
                 && model.tables.iter().any(|table| {
-                    upper.contains(&table.name.to_ascii_uppercase())
+                    (upper.contains(&table.name.to_ascii_uppercase()) || decoded_upper.contains(&table.name.to_ascii_uppercase()))
                         && table.columns.iter().any(|column| column.name.eq_ignore_ascii_case(&reference.name.text))
                 });
             let derived = adds_columns
