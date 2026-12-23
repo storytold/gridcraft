@@ -61,7 +61,8 @@ impl Cache {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
         }
-        let decoded = source.and_then(|(format, _)| decode_format(picture, format));
+        let max_side = ctx.input(|i| i.max_texture_side);
+        let decoded = source.and_then(|(format, _)| decode_format(picture, format, max_side));
         let bytes = decoded.as_ref().map_or(0, |image| image.pixels.len() * 4);
         let texture = decoded.map(|image| ctx.load_texture("cell picture", image, egui::TextureOptions::LINEAR));
         self.bytes += bytes;
@@ -93,17 +94,21 @@ fn dimensions(picture: &CellPicture) -> Option<(image::ImageFormat, (u32, u32))>
 #[cfg(test)]
 fn decode(picture: &CellPicture) -> Option<egui::ColorImage> {
     let (format, _) = dimensions(picture)?;
-    decode_format(picture, format)
+    decode_format(picture, format, usize::MAX)
 }
 
-fn decode_format(picture: &CellPicture, format: image::ImageFormat) -> Option<egui::ColorImage> {
+/// Decodes a picture, scaled down when a side is longer than the GPU's textures can be.
+fn decode_format(picture: &CellPicture, format: image::ImageFormat, max_side: usize) -> Option<egui::ColorImage> {
     let mut reader = image::ImageReader::with_format(Cursor::new(&picture.data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
+    let decoded = reader.decode().ok()?;
+    let max_side = u32::try_from(max_side).unwrap_or(u32::MAX);
+    let fits = decoded.width() <= max_side && decoded.height() <= max_side;
+    let rgba = if fits { decoded } else { decoded.thumbnail(max_side, max_side) }.into_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
@@ -145,7 +150,11 @@ mod tests {
     use super::*;
 
     fn picture(color: [u8; 4]) -> Result<Arc<CellPicture>, image::ImageError> {
-        let image = image::RgbaImage::from_pixel(4, 2, image::Rgba(color));
+        picture_of([4, 2], color)
+    }
+
+    fn picture_of([width, height]: [u32; 2], color: [u8; 4]) -> Result<Arc<CellPicture>, image::ImageError> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba(color));
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png)?;
         Ok(Arc::new(CellPicture { data: bytes.into_inner(), mime: "image/png".into(), alt: "Test picture".into() }))
@@ -184,6 +193,20 @@ mod tests {
         assert!(cache.bytes <= MAX_CACHE_BYTES);
         assert!(decode(&CellPicture { data: vec![], mime: "image/png".into(), alt: String::new() }).is_none());
         assert_eq!(decode(&red).ok_or("decode failed")?.pixels.first(), Some(&Color32::RED));
+        Ok(())
+    }
+
+    #[test]
+    fn a_picture_larger_than_the_gpus_textures_is_scaled_down() -> Result<(), Box<dyn std::error::Error>> {
+        let sizes = [([3000, 300], [1024, 102]), ([300, 3000], [102, 1024]), ([1024, 1024], [1024, 1024]), ([1025, 1], [1024, 1])];
+        for (size, drawn) in sizes {
+            let picture = picture_of(size, [255, 0, 0, 255])?;
+            let input = egui::RawInput { max_texture_side: Some(1024), ..Default::default() };
+            let mut texture = None;
+            let mut output = egui::Context::default().run_ui(input, |ui| texture = Cache::default().texture(ui.ctx(), &picture));
+            output.textures_delta.clear();
+            assert_eq!(texture.ok_or("no texture")?.size(), drawn, "{size:?}");
+        }
         Ok(())
     }
 }
