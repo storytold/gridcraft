@@ -326,8 +326,9 @@ impl Harness {
         if let Some(diff) = workbook_diff(&self.floor, &undone) {
             return Err(fail(i, "undo", format!("undoing all {n} steps doesn't give back the starting workbook: {diff}")));
         }
-        if watch_list(&end).is_some() != watch_list(&undone).is_some() {
-            return Err(fail(i, "undo", format!("undoing all {n} steps lost the Watch Window list (not an edit)")));
+        let (watched, expected) = (watch_list(&undone), kept_watch_list(&self.floor, &end));
+        if watched != expected {
+            return Err(fail(i, "undo", format!("undoing all {n} steps leaves the Watch Window list {watched:?}, not {expected:?}")));
         }
         self.check_state(i)?;
         // Only the steps undone here: an `edit.undo {steps}` in the sequence may have left more.
@@ -341,9 +342,9 @@ impl Harness {
             let what = if Arc::ptr_eq(&target, &end) { "the final workbook" } else { "the newest step the redo history kept" };
             return Err(fail(i, "redo", format!("redoing all {n} steps doesn't give back {what}: {diff}")));
         }
-        // The edits move the cells on the Watch Window list, so only redoing them all gives it back.
-        if Arc::ptr_eq(&target, &end) && watch_list(&end) != watch_list(&self.wb()) {
-            return Err(fail(i, "redo", format!("redoing all {n} steps doesn't give back the Watch Window list")));
+        let (watched, expected) = (watch_list(&self.wb()), kept_watch_list(&target, &end));
+        if watched != expected {
+            return Err(fail(i, "redo", format!("redoing all {n} steps leaves the Watch Window list {watched:?}, not {expected:?}")));
         }
         self.check_state(i)?;
         guarded(i, "xlsx roundtrip", || roundtrip_diff(&end))?;
@@ -530,8 +531,26 @@ fn roundtrip_diff(wb: &Workbook) -> Result<(), String> {
 }
 
 /// The Watch Window list, which is workbook state but not an edit (undo keeps it).
-fn watch_list(wb: &Workbook) -> Option<&str> {
-    wb.names.iter().find(|n| n.name == WATCH_NAME).map(|n| n.formula.as_str())
+fn watch_list(wb: &Workbook) -> Option<Vec<String>> {
+    let name = wb.names.iter().find(|n| n.name == WATCH_NAME)?;
+    let text = name.formula.trim_matches('"').replace("\"\"", "\"");
+    Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("the Watch Window list is {text}: {e}")))
+}
+
+/// The Watch Window list that undo or redo leaves when it goes from `end` back to `wb`: the cells
+/// are where they are in `wb`, and what was added to the list and taken off it since stays so, as
+/// that isn't an edit.
+fn kept_watch_list(wb: &Workbook, end: &Workbook) -> Option<Vec<String>> {
+    watch_list(end)?;
+    let mut list = watch_list(wb).unwrap_or_default();
+    for (cell, on) in end.watch_changes.0.iter().skip(wb.watch_changes.0.len()) {
+        if !on {
+            list.retain(|c| c != cell);
+        } else if !list.contains(cell) {
+            list.push(cell.clone());
+        }
+    }
+    Some(list)
 }
 
 /// The workbook with view state (active sheet, scroll, active cell, zoom, Normal / Page Layout /

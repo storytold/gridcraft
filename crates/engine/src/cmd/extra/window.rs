@@ -1,4 +1,4 @@
-use gridcraft_core::{CellError, Value};
+use gridcraft_core::{CellError, Value, quote_sheet};
 use gridcraft_formula::Expr;
 
 use super::{
@@ -276,9 +276,16 @@ pub(super) fn switch_windows(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
-    let mut list = watches(&s.doc()?.wb).unwrap_or_default();
+    let wb = &s.doc()?.wb;
+    let mut list = watches(wb).unwrap_or_default();
+    // A cell without a sheet is one of the sheet shown now. Listed like that, it would be another
+    // sheet's cell when that one is shown, and wouldn't follow its own.
+    let named = |cell: &str| match (split_sheet(cell), wb.active()) {
+        ((None, body), Some(sh)) if !list.iter().any(|x| x == cell) => format!("{}!{body}", quote_sheet(&sh.name)),
+        _ => cell.to_string(),
+    };
     let changes: Vec<(String, bool)> =
-        [("add", true), ("remove", false)].into_iter().filter_map(|(key, on)| Some((str_param(p, key)?.to_string(), on))).collect();
+        [("add", true), ("remove", false)].into_iter().filter_map(|(key, on)| Some((named(str_param(p, key)?), on))).collect();
     if !changes.is_empty() {
         for (cell, on) in &changes {
             change_watch(&mut list, cell, *on);

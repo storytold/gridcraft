@@ -4302,6 +4302,30 @@ fn watch_list_changes_outlast_an_undone_move() {
 }
 
 #[test]
+fn a_cell_watched_without_its_sheet_is_one_of_the_sheet_shown() {
+    let mut s = s();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "My sums"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "42"})).unwrap();
+    s.execute("formulas.watchWindow", json!({"add": "B1"})).unwrap();
+    // It stays that cell when another sheet is shown and a row goes in above it.
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1", "sheet": "My sums"})).unwrap();
+    assert_eq!(watches(&mut s), [("'My sums'!B2".to_string(), "42".to_string())]);
+    s.execute("formulas.watchWindow", json!({"remove": "B2"})).unwrap();
+    assert_eq!(watches(&mut s).len(), 1, "B2 of the other sheet isn't watched");
+    s.execute("sheet.activate", json!({"sheet": "My sums"})).unwrap();
+    s.execute("formulas.watchWindow", json!({"remove": "B2"})).unwrap();
+    assert!(watches(&mut s).is_empty());
+    // An entry of an older file can have no sheet. It's taken off by the name it's listed with.
+    let mut names = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut();
+    names.iter_mut().find(|n| n.name == "_sc_watch").unwrap().formula = r#""[""B2""]""#.into();
+    drop(names);
+    assert_eq!(watches(&mut s), [("B2".to_string(), "42".to_string())]);
+    s.execute("formulas.watchWindow", json!({"remove": "B2"})).unwrap();
+    assert!(watches(&mut s).is_empty());
+}
+
+#[test]
 fn merging_over_a_spill_blocks_it_and_unmerging_unblocks_it() {
     // Found by the command-sequence fuzzer: merges changed no cell the spill depended on, so the
     // spill went on as if the merged cells were free (a full recalc gave #SPILL!).
