@@ -3,7 +3,7 @@
 use super::{
     CellRef, EngineError, Json, MAX_IMPORT_CELLS, RangeRef, Result, Session, Source, Workbook, bad, doesnt_fit, json, paste_target, str_param,
 };
-use crate::cmd::{commit, stash};
+use crate::cmd::{commit, pivot::report_sheets, stash};
 use gridcraft_model::{Sheet, Visibility};
 use std::sync::Arc;
 
@@ -59,32 +59,36 @@ fn store(wb: &mut Workbook, queries: &[Json]) -> Result<()> {
 /// the other query loads into. Connection-only queries have no sheet.
 fn depends_on(query: &Json, dependency: &Json) -> bool {
     let Some(sheet) = dependency["sheet"].as_str() else { return false };
-    query["steps"].as_array().is_some_and(|steps| {
-        steps.iter().any(|step| {
-            matches!(step.get("op").and_then(Json::as_str), Some("append" | "merge"))
-                && step.get("sheet").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(sheet))
-        })
-    })
+    related_sheets(query).any(|n| n.eq_ignore_ascii_case(sheet))
 }
 
-/// Whether refreshing query `i` would read its own earlier output, directly or
-/// through the queries it depends on: each refresh would then add to the last.
-fn reads_itself(queries: &[Json], i: usize) -> bool {
-    let mut seen = vec![false; queries.len()];
+/// The sheets a query's append and merge steps read.
+fn related_sheets(query: &Json) -> impl Iterator<Item = &str> {
+    let steps = query["steps"].as_array().into_iter().flatten();
+    steps.filter(|step| matches!(step["op"].as_str(), Some("append" | "merge"))).filter_map(|step| step["sheet"].as_str())
+}
+
+/// Every query that query `i` reads, directly or through others; `i` itself is
+/// among them only when it reads its own output.
+fn dependencies(queries: &[Json], i: usize) -> Vec<usize> {
+    let mut found = Vec::new();
     let mut next = vec![i];
     while let Some(at) = next.pop() {
         for (k, other) in queries.iter().enumerate() {
-            if depends_on(&queries[at], other) {
-                if k == i {
-                    return true;
-                }
-                if !std::mem::replace(&mut seen[k], true) {
-                    next.push(k);
-                }
+            if depends_on(&queries[at], other) && !found.contains(&k) {
+                found.push(k);
+                next.push(k);
             }
         }
     }
-    false
+    found
+}
+
+/// Whether query `i`, or a query it reads, reads its own earlier output: such a
+/// query can't refresh, since each refresh would add to the last, so every query
+/// that reads it would load old values.
+fn reads_a_cycle(queries: &[Json], i: usize) -> bool {
+    std::iter::once(i).chain(dependencies(queries, i)).any(|k| dependencies(queries, k).contains(&k))
 }
 
 /// A renamed sheet keeps its queries, and the queries that read it.
@@ -112,7 +116,8 @@ pub(in crate::cmd) fn rename_sheet(wb: &mut Workbook, old: &str, new: &str) -> R
 }
 
 /// Dependencies first, stored order otherwise. A cycle keeps its stored
-/// order here; [`resolve`] refuses to refresh its members.
+/// order here; [`resolve`] refuses to refresh its members
+/// and the queries that read them.
 fn ordered(mut queries: Vec<Json>) -> Vec<Json> {
     let mut emitted: Vec<Json> = Vec::new();
     while !queries.is_empty() {
@@ -131,7 +136,19 @@ fn ordered(mut queries: Vec<Json>) -> Vec<Json> {
 }
 
 pub(in crate::cmd::extra) fn list(s: &mut Session, _: &Json) -> Result<Json> {
-    Ok(json!({"queries":ordered(definitions(&s.doc()?.wb)?)}))
+    let wb = &s.doc()?.wb;
+    let mut queries = ordered(definitions(wb)?);
+    let reports = report_sheets(wb);
+    let loaded: Vec<String> = queries.iter().filter_map(|q| str_param(q, "sheet").map(str::to_owned)).collect();
+    for q in &mut queries {
+        let names = |list: &[String], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
+        let reads = related_sheets(q).any(|name| names(&reports, name) && !names(&loaded, name));
+        if reads {
+            // Refresh All rebuilds reports after the queries, so this query would load old values.
+            q["readsReport"] = json!(true);
+        }
+    }
+    Ok(json!({"queries":queries}))
 }
 
 fn find(queries: &[Json], name: &str) -> Option<usize> {
@@ -161,8 +178,8 @@ pub(super) fn resolve(wb: &Workbook, p: &Json) -> Result<Option<Json>> {
     if p["steps"].is_array() {
         planned[i]["steps"] = p["steps"].clone();
     }
-    if reads_itself(&planned, i) {
-        return Err(problem("This query reads its own results through its append or merge steps. Change the steps first."));
+    if reads_a_cycle(&planned, i) {
+        return Err(problem("This query, or one it reads, reads its own results through its append or merge steps. Change the steps first."));
     }
     let q = &saved[i];
     let mut params = if q["remote"].is_object() {

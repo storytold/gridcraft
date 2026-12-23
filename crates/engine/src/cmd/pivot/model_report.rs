@@ -419,6 +419,13 @@ pub(super) fn model_remove(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// The sheets that Refresh All rebuilds: those with a pivot report or a linked model report.
+pub(in crate::cmd) fn report_sheets(wb: &super::Workbook) -> Vec<String> {
+    let pivots = wb.sheets.iter().filter(|sh| !sh.pivots.is_empty()).map(|sh| sh.name.clone());
+    let linked = definitions(wb).unwrap_or_default();
+    pivots.chain(linked.iter().filter_map(|d| d["sheet"].as_str().map(str::to_owned))).collect()
+}
+
 /// A renamed sheet keeps its linked reports, and the reports and model tables that read it.
 pub(in crate::cmd) fn rename_sheet(wb: &mut super::Workbook, old: &str, new: &str) -> Result<()> {
     let follow = |source: Option<&mut Json>| {
@@ -539,7 +546,7 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// A linked report's definition, its source range, and the sheets it reads.
-fn linked_sources(s: &Session, definition: &Json) -> Result<(Report, String, Vec<usize>)> {
+fn linked_sources(s: &Session, definition: &Json, index: usize) -> Result<(Report, String, Vec<usize>)> {
     let report = Report::deserialize(&definition["params"]).map_err(problem)?;
     let wb = &s.doc()?.wb;
     let source = match &report.model {
@@ -547,8 +554,15 @@ fn linked_sources(s: &Session, definition: &Json) -> Result<(Report, String, Vec
         None => create::source_param(s, &definition["params"])?,
     };
     let lookup = report.lookup.as_ref().map(|l| l.source.as_str());
-    let reads = std::iter::once(source.as_str()).chain(lookup).filter_map(|text| Some(pv::resolve_source(wb, text, wb.active_sheet()).ok()?.0));
-    let reads = reads.collect();
+    let output = report_area(definition["rows"].as_u64().unwrap_or_default(), definition["columns"].as_u64().unwrap_or_default())?;
+    let mut reads = Vec::new();
+    for (sheet, range) in std::iter::once(source.as_str()).chain(lookup).filter_map(|text| pv::resolve_source(wb, text, wb.active_sheet()).ok()) {
+        if sheet == index && range.intersects(&output) {
+            // Its totals would count the totals of the refresh before.
+            return Err(problem("This report reads its own results. Change its source to refresh it."));
+        }
+        reads.push(sheet);
+    }
     Ok((report, source, reads))
 }
 
@@ -570,7 +584,7 @@ pub(super) fn refresh_linked(s: &mut Session, stale: &[usize]) -> Result<Json> {
             errors.push(json!({"report": sheet_name, "error": "The report sheet is missing."}));
             continue;
         };
-        match linked_sources(s, definition) {
+        match linked_sources(s, definition, index) {
             Ok((report, source, reads)) => pending.push((i, index, report, source, reads)),
             Err(e) => {
                 errors.push(json!({"report": sheet_name, "error": e.to_string()}));
@@ -781,6 +795,25 @@ mod tests {
         assert_eq!(s.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 1);
         let sheet = s.doc().unwrap().wb.active().unwrap();
         assert!(sheet.used_range().unwrap().iter().any(|c| sheet.value(c) == Value::Number(7.0)));
+    }
+
+    #[test]
+    fn a_linked_report_that_reads_its_own_output_is_not_refreshed() {
+        let mut s = sales();
+        s.execute("data.modelAdd", json!({"name": "Sales", "source": "A1:C4"})).unwrap();
+        s.execute(
+            "pivot.modelReport",
+            json!({"model": "Sales", "linked": true, "rows": ["Region"], "measures": [{"name":"Qty","formula":"SUM(Sales[Qty])"}]}),
+        )
+        .unwrap();
+        let output = s.doc().unwrap().wb.active().unwrap().name.clone();
+        s.execute("data.modelRemove", json!({"name": "Sales"})).unwrap();
+        s.execute("data.modelAdd", json!({"name": "Sales", "source": format!("'{output}'!A1:B4")})).unwrap();
+        let before = s.doc().unwrap().wb.active().unwrap().value(CellRef::new(3, 1));
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(result["refreshed"], 0, "{result}");
+        assert!(result["errors"][0]["error"].as_str().unwrap().contains("own results"), "{result}");
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(3, 1)), before);
     }
 
     fn linked_sales() -> Session {

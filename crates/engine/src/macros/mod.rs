@@ -110,26 +110,44 @@ pub fn parse_macro(v: &Json) -> Result<Macro, String> {
     let mut m: Macro = serde_json::from_value(v).map_err(|e| format!("This isn't a valid macro: {e}"))?;
     m.name = m.name.trim().to_string();
     check(&m)?;
-    // A macro edited to use bounded refresh (replaceRange) is stamped with
-    // the current format, so an older engine refuses it instead of reading
-    // the refresh as a plain import. Unchanged older macros keep their v.
-    if m.v < gridcraft_model::MACRO_VERSION && uses_replace_range(&m.steps) {
+    // A macro edited to use a newer import option is stamped with the
+    // current format, so an older engine refuses it instead of ignoring the
+    // option and importing the file as plain text. Other macros keep their v.
+    if m.v < gridcraft_model::MACRO_VERSION && uses_new_import_options(&m.steps) {
         m.v = gridcraft_model::MACRO_VERSION;
     }
     Ok(m)
 }
 
-/// Whether any step, however deeply nested, calls `data.getData` with a
-/// `replaceRange`.
-fn uses_replace_range(steps: &[gridcraft_model::Step]) -> bool {
+/// The `data.getData` parameters that format 1 engines ignore.
+const NEW_IMPORT_OPTIONS: &[&str] = &[
+    "replaceRange",
+    "navigator",
+    "preview",
+    "queryName",
+    "refreshQuery",
+    "connectionOnly",
+    "pivotTable",
+    "dataModel",
+    "steps",
+    "sourceSheet",
+    "sourceTable",
+    "sourceRange",
+    "sourceColumns",
+    "remote",
+];
+
+/// Whether any step, however deeply nested, calls `data.getData` with one of
+/// [`NEW_IMPORT_OPTIONS`].
+fn uses_new_import_options(steps: &[gridcraft_model::Step]) -> bool {
     steps.iter().any(|step| match &step.kind {
         gridcraft_model::StepKind::Command { id, params } => {
             // Wrappers such as $ref and $text resolve only at run time.
-            // Older engines must refuse any supplied non-null replacement.
-            id == "data.getData" && !params["replaceRange"].is_null()
+            // Older engines must refuse any supplied non-null option.
+            id == "data.getData" && NEW_IMPORT_OPTIONS.iter().any(|key| !params[*key].is_null())
         }
-        gridcraft_model::StepKind::Repeat { body, .. } => uses_replace_range(body),
-        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_replace_range(then) || uses_replace_range(otherwise),
+        gridcraft_model::StepKind::Repeat { body, .. } => uses_new_import_options(body),
+        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_new_import_options(then) || uses_new_import_options(otherwise),
         _ => false,
     })
 }

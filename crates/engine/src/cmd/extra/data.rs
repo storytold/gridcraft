@@ -1250,6 +1250,12 @@ mod tests {
         assert!(dest.execute("data.getData", json!({"path": path, "queryName": "C", "at": "A!E1", "steps": append("A")})).is_err());
         assert_eq!(dest.doc().unwrap().wb, before);
         dest.execute("data.getData", json!({"path": path, "refreshQuery": "B"})).unwrap();
+        // A query outside a cycle that reads into it can't get fresh values either.
+        dest.execute("data.getData", json!({"path": path, "queryName": "D", "steps": append("A")})).unwrap();
+        let mut saved = super::connections::definitions(&dest.doc().unwrap().wb).unwrap();
+        saved.iter_mut().find(|q| q["name"] == "A").unwrap()["steps"] = append("B");
+        crate::cmd::stash::set_json(std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb), "file_queries", &json!(saved)).unwrap();
+        assert!(dest.execute("data.getData", json!({"path": path, "refreshQuery": "D"})).is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -195,3 +195,19 @@ fn refresh_all_resizes_a_reopened_pivot_and_skips_stale_dependencies() {
     assert!(app.message.as_ref().unwrap().1.contains("Combined"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn refresh_all_does_not_load_a_query_from_a_report_it_has_yet_to_rebuild() {
+    let mut h = crate::support::blank_harness(6);
+    let app = h.state_mut();
+    let path = std::env::temp_dir().join(format!("gridcraft-query-reads-report-{}.csv", std::process::id()));
+    std::fs::write(&path, "Region,Qty\nSouth,1\n").unwrap();
+    app.run("range.setValues", json!({"range":"A1","values":[["Region","Qty"],["East",3]]})).unwrap();
+    let measures = json!([{"name":"Qty","formula":"SUM(Data[Qty])"}]);
+    let report = app.run("pivot.modelReport", json!({"source":"A1:B2","rows":["Region"],"linked":true,"measures":measures})).unwrap();
+    app.run("data.getData", json!({"path":path,"queryName":"Late","steps":[{"op":"append","sheet":report["sheet"]}]})).unwrap();
+    app.run_or_alert("data.refreshAll", json!({}));
+    let told = app.message.as_ref().is_some_and(|(_, text)| text.contains("Refreshed 0 queries and 1 pivot report") && text.contains("Late: "));
+    assert!(told, "{:?}", app.message);
+    std::fs::remove_file(path).unwrap();
+}

@@ -814,7 +814,7 @@ fn the_storage_rules_hold_together_through_both_formats() {
 }
 
 #[test]
-fn a_v1_macro_gaining_replace_range_is_stamped_with_the_current_format() {
+fn a_v1_macro_gaining_a_newer_import_option_is_stamped_with_the_current_format() {
     let step = |params: serde_json::Value| json!({"name": "Refresh", "v": 1, "steps": [{"type": "command", "id": "data.getData", "params": params}]});
     // Unchanged v1 macros keep their format.
     assert_eq!(parse_macro(&step(json!({"path": "report.xlsx"}))).unwrap().v, 1);
@@ -822,4 +822,6 @@ fn a_v1_macro_gaining_replace_range_is_stamped_with_the_current_format() {
     for target in [json!("Inventory!B2:C3"), json!({"$text":"Inventory!B2:C3"}), json!({"$ref":"Input"})] {
         assert_eq!(parse_macro(&step(json!({"path":"report.xlsx","replaceRange":target}))).unwrap().v, MACRO_VERSION, "{target}");
     }
+    // An older engine would import the whole file into a new sheet instead.
+    assert_eq!(parse_macro(&step(json!({"path":"sales.csv","queryName":"Sales","connectionOnly":true}))).unwrap().v, MACRO_VERSION);
 }

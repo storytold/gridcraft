@@ -47,6 +47,13 @@ fn refresh_all(app: &mut SheetApp) {
             stale.extend(sheet);
             continue;
         }
+        if query["readsReport"] == true {
+            let why =
+                app.ui.language.tr("Skipped because it reads a report, which refreshes after the queries. Refresh it from the list afterwards.");
+            failed.push(format!("{name}: {why}"));
+            stale.extend(sheet);
+            continue;
+        }
         if query["remote"].is_object() && query.get("path").and_then(Json::as_str).is_none() {
             // A remote refresh needs fresh bytes from the desktop host;
             // the engine refuses it until then, so don't count it failed.
