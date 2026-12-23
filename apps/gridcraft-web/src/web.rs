@@ -76,14 +76,27 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    // Follow the browser's language, except a CJK one. CJK coverage comes from
-                    // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
-                    // cannot be assumed to render localized labels without tofu. Users can still
-                    // choose a language explicitly.
+                    // Follow the browser's language, except a CJK or Indian one. CJK coverage comes
+                    // from optional craft-fonts input, not a guaranteed web font set, and the web
+                    // build has no Indian-script faces yet, so such a browser cannot be assumed to
+                    // render localized labels without tofu. Users can still choose a language
+                    // explicitly.
                     let browser = gridcraft_ui_egui::i18n::Language::system();
                     if !matches!(
                         browser,
-                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
+                        gridcraft_ui_egui::i18n::Language::Zh
+                            | gridcraft_ui_egui::i18n::Language::Ja
+                            | gridcraft_ui_egui::i18n::Language::Ko
+                            | gridcraft_ui_egui::i18n::Language::Hi
+                            | gridcraft_ui_egui::i18n::Language::Bn
+                            | gridcraft_ui_egui::i18n::Language::Mr
+                            | gridcraft_ui_egui::i18n::Language::Te
+                            | gridcraft_ui_egui::i18n::Language::Ta
+                            | gridcraft_ui_egui::i18n::Language::Gu
+                            | gridcraft_ui_egui::i18n::Language::Kn
+                            | gridcraft_ui_egui::i18n::Language::Ml
+                            | gridcraft_ui_egui::i18n::Language::Or
+                            | gridcraft_ui_egui::i18n::Language::Pa
                     ) {
                         app.ui.language = browser;
                     }

@@ -9,22 +9,32 @@
 
 use serde::{Deserialize, Serialize};
 
+mod bn;
 mod cs;
 mod de;
 mod el;
 mod es;
 mod es_functions;
 mod fr;
+mod gu;
+mod hi;
 mod it;
 mod ja;
+mod kn;
 mod ko;
+mod ml;
+mod mr;
 mod nl;
+mod or;
+mod pa;
 mod pl;
 mod pt;
 mod pt_functions;
 mod ro;
 mod ru;
 mod sr;
+mod ta;
+mod te;
 mod tr;
 mod uk;
 mod vi;
@@ -54,10 +64,20 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+    Hi,
+    Bn,
+    Mr,
+    Te,
+    Ta,
+    Gu,
+    Kn,
+    Ml,
+    Or,
+    Pa,
 }
 
 impl Language {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 29] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -77,11 +97,22 @@ impl Language {
         Self::Nl,
         Self::Ro,
         Self::Tr,
+        Self::Hi,
+        Self::Bn,
+        Self::Mr,
+        Self::Te,
+        Self::Ta,
+        Self::Gu,
+        Self::Kn,
+        Self::Ml,
+        Self::Or,
+        Self::Pa,
     ];
 
     /// Every language in the order the switcher lists them: English first (the source language),
     /// then the rest by their own name with accents folded, so Čeština sits under C. Names in
-    /// other scripts follow the Latin ones in code point order: Cyrillic, then the CJK languages.
+    /// other scripts follow the Latin ones in code point order: Cyrillic, the Indian
+    /// scripts, then the CJK languages.
     pub fn for_picker() -> Vec<Self> {
         let mut rest: Vec<Self> = Self::ALL.into_iter().filter(|l| *l != Self::En).collect();
         rest.sort_by_cached_key(|l| name_sort_key(l.name()));
@@ -110,6 +141,16 @@ impl Language {
             Self::Vi => "Tiếng Việt",
             Self::Nl => "Nederlands",
             Self::Ro => "Română",
+            Self::Hi => "हिन्दी",
+            Self::Bn => "বাংলা",
+            Self::Mr => "मराठी",
+            Self::Te => "తెలుగు",
+            Self::Ta => "தமிழ்",
+            Self::Gu => "ગુજરાતી",
+            Self::Kn => "ಕನ್ನಡ",
+            Self::Ml => "മലയാളം",
+            Self::Or => "ଓଡ଼ିଆ",
+            Self::Pa => "ਪੰਜਾਬੀ",
         }
     }
 
@@ -135,6 +176,16 @@ impl Language {
             Self::Vi => "vi",
             Self::Nl => "nl",
             Self::Ro => "ro",
+            Self::Hi => "hi",
+            Self::Bn => "bn",
+            Self::Mr => "mr",
+            Self::Te => "te",
+            Self::Ta => "ta",
+            Self::Gu => "gu",
+            Self::Kn => "kn",
+            Self::Ml => "ml",
+            Self::Or => "or",
+            Self::Pa => "pa",
         }
     }
 
@@ -169,7 +220,16 @@ impl Language {
             "vi" => Some(Self::Vi),
             "nl" => Some(Self::Nl),
             "ro" => Some(Self::Ro),
-            _ => None,
+            "hi" => Some(Self::Hi),
+            "bn" => Some(Self::Bn),
+            "mr" => Some(Self::Mr),
+            "te" => Some(Self::Te),
+            "ta" => Some(Self::Ta),
+            "gu" => Some(Self::Gu),
+            "kn" => Some(Self::Kn),
+            "ml" => Some(Self::Ml),
+            "or" => Some(Self::Or),
+            _ => is_gurmukhi_punjabi(tag).then_some(Self::Pa),
         }
     }
 
@@ -235,6 +295,16 @@ impl Language {
             Self::Vi => vi::translate(text),
             Self::Nl => nl::translate(text),
             Self::Ro => ro::translate(text),
+            Self::Hi => hi::translate(text),
+            Self::Bn => bn::translate(text),
+            Self::Mr => mr::translate(text),
+            Self::Te => te::translate(text),
+            Self::Ta => ta::translate(text),
+            Self::Gu => gu::translate(text),
+            Self::Kn => kn::translate(text),
+            Self::Ml => ml::translate(text),
+            Self::Or => or::translate(text),
+            Self::Pa => pa::translate(text),
         }
     }
 
@@ -271,6 +341,33 @@ impl Language {
             Self::PtBr => Some((pt_functions::DESCRIPTIONS, pt_functions::ARGUMENTS)),
             _ => None,
         }
+    }
+}
+
+/// Whether `tag` asks for Punjabi in Gurmukhi, the script of the `pa` catalog. Punjabi in Pakistan
+/// (`PK`, `586`) is written in Shahmukhi (Arabic script) unless the tag names Gurmukhi
+/// (`pa-Guru-PK`), and a tag naming any other script (`pa-Arab`, `pa-Latn-IN`) is not the catalog's.
+/// A POSIX locale's encoding is dropped and its modifier names a script too (`@arab`, ICU's
+/// `@script=arab`), except `@euro`, a currency. Subtags after a singleton (`-x-`, `-u-`) are
+/// extensions or private use.
+fn is_gurmukhi_punjabi(tag: &str) -> bool {
+    let tag = tag.trim().to_ascii_lowercase();
+    let (locale, modifier) = tag.split_once('@').unwrap_or((&tag, ""));
+    let locale = locale.split_once('.').map_or(locale, |(locale, _)| locale);
+    let mut subtags = locale.split(['-', '_']).take_while(|part| part.len() != 1);
+    if subtags.next() != Some("pa") {
+        return false;
+    }
+    let (mut scripts, others): (Vec<&str>, Vec<&str>) = subtags.partition(|part| part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()));
+    if modifier.contains('=') {
+        scripts.extend(modifier.split(';').filter_map(|keyword| keyword.strip_prefix("script=")));
+    } else if !matches!(modifier, "" | "euro") {
+        scripts.push(modifier);
+    }
+    if scripts.is_empty() {
+        !others.iter().any(|part| matches!(*part, "pk" | "586"))
+    } else {
+        scripts.iter().all(|s| matches!(*s, "guru" | "gurmukhi"))
     }
 }
 
@@ -798,6 +895,58 @@ mod tests {
         assert_eq!(Language::from_tag("ro-RO"), Some(Language::Ro));
         assert_eq!(Language::from_tag("ro_MD.UTF-8"), Some(Language::Ro));
         assert_eq!(Language::parse("ro"), Some(Language::Ro));
+        assert_eq!(Language::from_tag("hi-IN"), Some(Language::Hi));
+        assert_eq!(Language::from_tag("bn_BD.UTF-8"), Some(Language::Bn));
+        assert_eq!(Language::from_tag("mr-IN"), Some(Language::Mr));
+        assert_eq!(Language::from_tag("te_IN.UTF-8"), Some(Language::Te));
+        assert_eq!(Language::from_tag("ta-LK"), Some(Language::Ta));
+        assert_eq!(Language::from_tag("gu-IN"), Some(Language::Gu));
+        assert_eq!(Language::from_tag("kn_IN.UTF-8"), Some(Language::Kn));
+        assert_eq!(Language::from_tag("ml-IN"), Some(Language::Ml));
+        assert_eq!(Language::from_tag("or-IN"), Some(Language::Or));
+    }
+
+    #[test]
+    fn punjabi_tags_select_gurmukhi_only() {
+        for tag in [
+            "pa",
+            "PA-in",
+            "pa-IN",
+            "pa-Guru",
+            "pa-Guru-IN",
+            "pa-Guru-PK",
+            "pa.UTF-8",
+            "pa_IN.UTF-8",
+            "pa_IN.UTF-8@euro",
+            "pa_PK@guru",
+            "pa_PK@gurmukhi",
+            "pa_PK@script=guru;calendar=gregorian",
+            "pa_IN@calendar=gregorian",
+            "pa-IN-x-arab",
+        ] {
+            assert_eq!(Language::from_tag(tag), Some(Language::Pa), "{tag}");
+        }
+        for tag in [
+            "pa-Arab",
+            "pa-Arab-PK",
+            "pa-Aran-IN",
+            "pa-Latn-IN",
+            "pa-Guru-Arab-PK",
+            "pa-PK",
+            "pa_PK.UTF-8@euro",
+            "pa-586",
+            "pa-PK-x-guru",
+            "pa_IN@arab",
+            "pa_IN.UTF-8@arab",
+            "pa_IN@latin",
+            "pa_IN@shahmukhi",
+            "pa-Guru-IN@arab",
+            "pa@script=arab",
+            "pa_IN@calendar=gregorian;script=arab",
+        ] {
+            assert_eq!(Language::from_tag(tag), None, "{tag}");
+        }
+        assert_eq!(Language::from_tag("pap-CW"), None, "Papiamento is another language");
     }
     #[test]
     fn an_unset_language_preference_is_english_until_the_app_applies_the_system_one() {
