@@ -411,11 +411,12 @@ This fork receives community contributions to the VBA integration, with the aim 
 preparing improvements for review by the original project. The paired repositories are
 [GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
 [craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
-Read the [VBA contribution guide](docs/vba-contributing.md). The latest local increment is
+Read the [VBA contribution guide](docs/vba-contributing.md). The latest increment is
 [VBA v63](docs/vba-v63.md), adding Date literals, UTF-16 fixes, six byte functions and
 QBColor. [v62](docs/vba-v62.md) adds range/worksheet functions and SLN/SYD;
 [v61](docs/vba-v61.md) implements calculation modes and scopes.
-See the [current roadmap](docs/vba-status-v63.md); VBA language work remains the focus.
+See the [current inventory, test evidence and remaining work](docs/vba-community-status.md).
+VBA language work remains the focus. These paired forks are being prepared for upstream review.
 The [v60 fixes](docs/vba-v60.md) cover aggregate rules, matrix lookups and Formula reads.
 The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
 

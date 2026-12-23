@@ -1,5 +1,9 @@
 # VBA v62 — small range additions and depreciation functions
 
+> Historical validation note: this document records the increment before publication.
+> See the [current integration inventory](vba-community-status.md) for publication,
+> support boundaries and the remaining roadmap.
+
 Local increment on top of v61. Nothing in this increment has been sent to GitHub.
 Build the matching craft-vba and GridCraft components. Checkpoint 22, dependencies
 and workflows are unchanged. Tests, fixtures and implementations are original,

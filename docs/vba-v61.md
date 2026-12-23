@@ -1,5 +1,9 @@
 # VBA v61 — explicit calculation and real calculation modes
 
+> Historical validation note: this document records the increment before publication.
+> See the [current integration inventory](vba-community-status.md) for publication,
+> support boundaries and the remaining roadmap.
+
 Local development increment on top of the paired v60 forks. These changes have not
 been sent to GitHub. Build and use the matching GridCraft and craft-vba executables.
 The runtime checkpoint remains 22. The host adds calculation operations without

@@ -1,5 +1,9 @@
 # GridCraft / craft-vba — current development status — v63
 
+> Historical validation note: this document records the increment before publication.
+> See the [current integration inventory](vba-community-status.md) for publication,
+> support boundaries and the remaining roadmap.
+
 The paired community forks contain the published v58–v60 integration and local
 v61–v63 increments. These local increments have not been sent to GitHub or accepted
 by the original maintainers. This is a supported-subset roadmap, not a percentage

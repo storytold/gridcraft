@@ -1,5 +1,9 @@
 # VBA v63 — Date literals and UTF-16 / byte string operations
 
+> Historical validation note: this document records the increment before publication.
+> See the [current integration inventory](vba-community-status.md) for publication,
+> support boundaries and the remaining roadmap.
+
 Local language increment on top of v62. Build the paired craft-vba and GridCraft
 components. This increment has not been published to GitHub or reviewed by the
 original maintainers. Checkpoint 22, dependencies, lockfiles and workflows are

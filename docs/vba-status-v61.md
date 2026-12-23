@@ -1,5 +1,9 @@
 # GridCraft / craft-vba — current development status
 
+> Historical validation note: this document records the increment before publication.
+> See the [current integration inventory](vba-community-status.md) for publication,
+> support boundaries and the remaining roadmap.
+
 The paired community forks contain the v58 integration, v59 language/MCP additions,
 v60 Excel object fixes and the local v61 calculation increment. The v61 changes are
 local and have not been submitted to GitHub or accepted by the original projects.

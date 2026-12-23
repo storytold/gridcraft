@@ -115,3 +115,12 @@ FormatConditions, ColorScaleCriterion, Databar, Top10, AboveAverage and Shapes.
 `crates/engine/examples/vba_audit_v58.rs`: original GridCraft compatibility probes,
 MIT OR Apache-2.0. Creates only a new in-memory workbook from its inline inputs;
 no proprietary application, third-party files or assets were used.
+
+### Community v63 overview demo
+
+`validation/community/Overview.bas` and its README: original synthetic macro and
+instructions by the GridCraft community contributors, MIT OR Apache-2.0, written
+from the public behavior contracts in docs/vba-v58.md through docs/vba-v63.md.
+All labels, quantities and colors are invented inputs. The resulting PR screenshots
+show our own app and original workbook only; no proprietary app or external artwork.
+Screenshots are hosted separately from the proposed upstream source changes.

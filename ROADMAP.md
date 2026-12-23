@@ -532,3 +532,12 @@ macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md)
   signatures and original runtime/live-host/editor regressions.
 - See [v63 behavior, limits and checks](docs/vba-v63.md) and the
   [updated VBA roadmap](docs/vba-status-v63.md). Changes remain local.
+
+
+## VBA community integration review
+
+Prepared paired v63 integration branches with separate commits for v61, v62 and v63.
+Brought the host forward to upstream c69c968a, retaining upstream filter refresh and
+VBA shape identities/target-sheet behavior at the merge conflicts. Added the
+[current feature inventory, test evidence and remaining work](docs/vba-community-status.md).
+Upstream acceptance and cross-platform validation remain pending.
