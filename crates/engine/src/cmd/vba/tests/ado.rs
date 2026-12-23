@@ -35,7 +35,6 @@ fn database_authorization_is_native_explicit_nonrecordable_and_document_scoped()
     assert_eq!(s.execute("vba.databaseStatus", json!({})).unwrap()["configured"], false);
 }
 #[test]
-#[ignore = "requires the modified craft-vba binary in GRIDCRAFT_TEST_VBA"]
 fn live_vba_ado_crud_parameters_byref_records_getrows_and_listbox() {
     let mut s = start_session();
     s.execute("vba.database", json!({"path":":memory:","writable":true})).unwrap();
@@ -127,7 +126,6 @@ End Sub
     assert_eq!(s.execute("vba.databaseStatus", json!({})).unwrap()["objects"], 0);
 }
 #[test]
-#[ignore = "requires the modified craft-vba binary in GRIDCRAFT_TEST_VBA"]
 fn live_vba_ado_file_commit_failure_rollback_cancel_readonly_and_revoke() {
     let dir = std::env::temp_dir().join(format!("gridcraft-v7-ado-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();

@@ -17,7 +17,6 @@ fn check(s: &Session, owner: u64, expected: &[(&str, f64)]) {
     }
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v61_manual_explicit_and_automatic_recalculation_read_fresh_values() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -41,7 +40,6 @@ fn live_v61_manual_explicit_and_automatic_recalculation_read_fresh_values() {
     assert_eq!(s.doc().unwrap().wb.calc.mode, CalcMode::Automatic);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v61_sheet_row_and_whole_column_calculation_respect_scope() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -51,7 +49,6 @@ fn live_v61_sheet_row_and_whole_column_calculation_respect_scope() {
     assert_eq!(s.doc().unwrap().wb.calc.mode, CalcMode::Manual);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v61_application_affects_all_books_and_new_book_inherits_manual_mode() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -62,7 +59,6 @@ fn live_v61_application_affects_all_books_and_new_book_inherits_manual_mode() {
     assert_ne!(s.doc().unwrap().uid, owner, "VBA active workbook is preserved");
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v61_mode_persists_between_macros_and_undo_restores_the_real_setting() {
     let mut s = ready();
     run(&mut s, "SetManual");
@@ -76,7 +72,6 @@ fn live_v61_mode_persists_between_macros_and_undo_restores_the_real_setting() {
     check(&s, s.doc().unwrap().uid, &[("Z1", -4135.0)]);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v61_failure_and_cancellation_restore_all_workbooks_and_cached_results() {
     for cancel in [false, true] {
         let mut s = ready();

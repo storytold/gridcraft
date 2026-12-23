@@ -1,6 +1,6 @@
 # VBA text UserForm designer — v11
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Updated: 2026-11-17. First functional visual designer for GridCraft's supported flat **text**
 UserForms. This is not a writer for Excel's binary MS-OFORMS/FRX format.

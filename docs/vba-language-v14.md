@@ -1,6 +1,6 @@
 # VBA language extension v14
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Updated: 2026-11-20 (America/Sao_Paulo). Install the matching host and interpreter together:
 UserForms capability **10**, runtime checkpoint **6**, debugger capability **1**.

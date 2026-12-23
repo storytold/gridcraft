@@ -16,7 +16,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
     }
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v63_date_literals_constants_and_defaults_keep_date_identity() {
     let mut s = ready();
     run(&mut s, "Dates");
@@ -37,7 +36,6 @@ fn live_v63_date_literals_constants_and_defaults_keep_date_identity() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v63_utf16_and_odd_bstr_bytes_survive_separate_macro_checkpoints() {
     let mut s = ready();
     run(&mut s, "UnicodePrepare");
@@ -61,7 +59,6 @@ fn live_v63_utf16_and_odd_bstr_bytes_survive_separate_macro_checkpoints() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v63_byte_intrinsics_qbcolor_named_arguments_and_errors() {
     let mut s = ready();
     run(&mut s, "BytesAndColor");

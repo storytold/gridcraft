@@ -35,7 +35,7 @@ diff --git a/src/kernel/funcs.rs b/src/kernel/funcs.rs
 diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
 --- a/src/kernel/handles/hfile.rs
 +++ b/src/kernel/handles/hfile.rs
-@@ -8,0 +9,20 @@
+@@ -8,0 +9,24 @@
 +
 +/// Nonblocking exclusive byte-range lock on a live standard-library file handle.
 +/// The caller releases exactly this range with `UnlockFileRegion` or closes the file.
@@ -45,6 +45,8 @@ diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
 +    if length == 0 || offset.checked_add(length).is_none() {
 +        return Err(co::ERROR::INVALID_PARAMETER);
 +    }
++    // SAFETY: File keeps this borrowed handle alive; the checked range is nonempty
++    // and ownership is never transferred to the synchronous Windows call.
 +    BoolRet(unsafe { ffi::LockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
 +}
 +
@@ -54,6 +56,8 @@ diff --git a/src/kernel/handles/hfile.rs b/src/kernel/handles/hfile.rs
 +    if length == 0 || offset.checked_add(length).is_none() {
 +        return Err(co::ERROR::INVALID_PARAMETER);
 +    }
++    // SAFETY: File keeps this borrowed handle alive and the checked range fits u64;
++    // Windows validates that this process owns the range being released.
 +    BoolRet(unsafe { ffi::UnlockFile(file.as_raw_handle() as _, LODWORD(offset), HIDWORD(offset), LODWORD(length), HIDWORD(length)) }).to_sysresult()
 +}
 diff --git a/src/kernel/handles/mod.rs b/src/kernel/handles/mod.rs
@@ -73,13 +77,15 @@ diff --git a/src/ole/ffi.rs b/src/ole/ffi.rs
 diff --git a/src/ole/funcs.rs b/src/ole/funcs.rs
 --- a/src/ole/funcs.rs
 +++ b/src/ole/funcs.rs
-@@ -351,0 +352,9 @@
+@@ -351,0 +352,11 @@
 +
 +/// Obtains a file's COM class before binding/activating it.
 +/// https://learn.microsoft.com/en-us/windows/win32/api/objbase/nf-objbase-getclassfile
 +#[must_use]
 +pub fn GetClassFile(path: &str) -> HrResult<co::CLSID> {
 +    let mut clsid = co::CLSID::default();
++    // SAFETY: the temporary UTF-16 path lives through this synchronous call;
++    // clsid is a valid exclusive output pointer and the HRESULT is checked.
 +    HrRet(unsafe { ffi::GetClassFile(WString::from_str(path).as_ptr(), pvoid(&mut clsid)) })
 +        .to_hrresult().map(|_| clsid)
 +}
@@ -109,13 +115,15 @@ diff --git a/src/oleaut/enums.rs b/src/oleaut/enums.rs
 @@ -197,0 +198,2 @@
 +    /// A null Automation interface (VBA Nothing), with no AddRef/Release target.
 +    Nothing,
-@@ -272,0 +275 @@
+@@ -272,0 +275,2 @@
++			// SAFETY: the matched DISPATCH tag selects this pointer arm; no pointer is dereferenced.
 +			co::VT::DISPATCH if unsafe { v.data.ptr }.is_null() => Self::Nothing,
-@@ -278,0 +282 @@
+@@ -278,0 +283,2 @@
++			// SAFETY: the matched UNKNOWN tag selects this pointer arm; no pointer is dereferenced.
 +			co::VT::UNKNOWN if unsafe { v.data.ptr }.is_null() => Self::Nothing,
-@@ -298,0 +303 @@
+@@ -298,0 +305 @@
 +            Self::Nothing => { v.vt = co::VT::DISPATCH; },
-@@ -435,0 +441,21 @@
+@@ -435,0 +443,22 @@
 +
 +impl Variant {
 +    /// A null IDispatch reference (VBA Nothing), distinct from Empty and Null.
@@ -133,6 +141,7 @@ diff --git a/src/oleaut/enums.rs b/src/oleaut/enums.rs
 +        assert!(matches!(copy, Variant::Nothing));
 +        let raw = value.to_raw().unwrap();
 +        assert_eq!(raw.vt, co::VT::DISPATCH);
++        // SAFETY: to_raw initialized a DISPATCH variant; this only reads its pointer arm.
 +        assert!(unsafe { raw.data.ptr }.is_null());
 +        assert!(matches!(Variant::from_raw(&raw).unwrap(), Variant::Nothing));
 +    }
@@ -148,13 +157,16 @@ diff --git a/src/oleaut/ffi.rs b/src/oleaut/ffi.rs
 diff --git a/src/oleaut/funcs.rs b/src/oleaut/funcs.rs
 --- a/src/oleaut/funcs.rs
 +++ b/src/oleaut/funcs.rs
-@@ -115,0 +116,9 @@
+@@ -115,0 +116,12 @@
 +
 +/// Retrieves an existing Automation object from the ROT; never creates one.
 +/// https://learn.microsoft.com/en-us/windows/win32/api/oleauto/nf-oleauto-getactiveobject
 +#[must_use]
 +pub fn GetActiveObject(clsid: &co::CLSID) -> HrResult<IUnknown> {
++    // SAFETY: this empty interface is used only as the SDK-managed COM output slot.
 +    let mut object = unsafe { IUnknown::null() };
++    // SAFETY: clsid and the output slot remain valid through the call; the reserved
++    // argument is null as required and HRESULT is checked before returning the object.
 +    HrRet(unsafe { ffi::GetActiveObject(pcvoid(clsid), std::ptr::null_mut(), object.as_mut()) })
 +        .to_hrresult().map(|_| object)
 +}

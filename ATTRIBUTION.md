@@ -58,6 +58,8 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | Core 14 AFM metric numbers in `crates/pdf/src/symbol.rs` (Symbol: character codes and advance widths) and `crates/pdf/src/metrics.rs` (Helvetica, Times and Courier advance widths); no font file | Adobe Systems Incorporated | Adobe's Core 14 AFM font metrics files (`Symbol.afm` 001.008 and the Helvetica, Times and Courier AFMs) | Adobe's Core 14 metrics notice: the files may be used, copied and distributed for any purpose and without charge, provided the notice is kept (quoted in `crates/pdf/src/metrics.rs`) | Numbers only, typed in from the public metrics. PDF export embeds none of these fonts: Symbol and the Times faces are base-14 fonts every PDF reader supplies, and non-Arabic text outside WinAnsiEncoding is set in a predefined, non-embedded Adobe-GB1 CID font |
 | Unicode values of the Symbol encoding in `crates/pdf/src/symbol.rs` (the code-to-character map; numbers only, no file copied) | Unicode, Inc. | `symbol.txt`, "Adobe Symbol Encoding to Unicode", table version 1.0 (2011-07-12), at unicode.org/Public/MAPPINGS/VENDORS/ADOBE/ | Unicode, Inc.'s notice in the file: "Unicode, Inc. hereby grants the right to freely use the information supplied in this file in the creation of products supporting the Unicode Standard, and to make copies of this file in any form for internal or external distribution as long as this notice remains attached." The file is provided as-is, without warranties | Separate from Adobe's Core 14 notice (previous row), which covers the character codes and widths; the Unicode values come from this table |
 
+Arabic PDF text uses Noto Sans Arabic from the optional [craft-fonts build input](https://github.com/storytold/craft-fonts), pinned by the release workflow. Author: The Noto Project Authors. Licence: SIL Open Font License 1.1. Native unbundled export uses an installed Noto Sans Arabic face. No new asset file is committed.
+
 ## Native database adapter
 
 `rusqlite` 0.41.1 and `libsqlite3-sys` 0.39.1 are MIT licensed. The bundled SQLite source is public domain (`LicenseRef-Public-Domain`). They implement the native VBA ADO / SQLite subset. No Microsoft COM/OLE DB implementation or Office binary was used.
@@ -77,7 +79,7 @@ VBA v17 uses `encoding_rs` 0.8.42 for host-defined Windows-1252 disk text, licen
 
 ## VBA v39 synthetic example
 
-`examples/vba/text_v39/TextDemo.bas` and the generated `../samples/Text-v39-Demo.xlsm` / `.txt` are original synthetic test material created for this integration, under the repository MIT licence. No Office sample, artwork or template was used.
+`examples/vba/text_v39/TextDemo.bas` and the generated `../samples/Text-v39-Demo.xlsm` / `.txt` are original synthetic test material created for this integration, under the repository MIT OR Apache-2.0 licence. No Office sample, artwork or template was used.
 
 ## VBA v40 synthetic example
 
@@ -101,11 +103,11 @@ VBA v17 uses `encoding_rs` 0.8.42 for host-defined Windows-1252 disk text, licen
 | Asset | Author | Source | Licence |
 |---|---|---|---|
 | `examples/vba/file_locks_v48/RangeLocksDemo.bas` | GridCraft contributors | Original synthetic byte/record lock example | MIT OR Apache-2.0 |
-Arabic PDF text uses Noto Sans Arabic from the optional [craft-fonts build input](https://github.com/storytold/craft-fonts), pinned by the release workflow. Author: The Noto Project Authors. Licence: SIL Open Font License 1.1. Native unbundled export uses an installed Noto Sans Arabic face. No new asset file is committed.
+
 
 ### VBA v58 original examples and regression inputs
 
-`../validation/v58/Advanced58.bas` and the inline macro inputs in
+`validation/v58/Advanced58.bas` and the inline macro inputs in
 `crates/engine/src/cmd/vba/tests/advanced_v58.rs` are original GridCraft project
 work, generated for this change, under MIT OR Apache-2.0. Their sample numbers,
 text and colors are original; no external workbook, artwork or application output
@@ -129,4 +131,13 @@ Screenshots are hosted separately from the proposed upstream source changes.
 
 | Component | Author | Source | Licence | Local changes |
 | --- | --- | --- | --- | --- |
-| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [Upstream `71ed88c2`](https://github.com/rodrigocfd/winsafe/tree/71ed88c2a0d18b03ee452f6d4261f4c22f443483); proposed community fork `51152ceae9e97fc87c116911356c0c71a4dc86f3` | MIT; full notice in `NOTICE` and `vendor/winsafe-LICENSE.md` | Existing ten-file extension moved out of vendor; complete delta in `vendor/winsafe-gridcraft.patch`; [audit](docs/winsafe-migration.md). The fork commit is not yet published. |
+| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [Upstream `71ed88c2`](https://github.com/rodrigocfd/winsafe/tree/71ed88c2a0d18b03ee452f6d4261f4c22f443483); proposed community fork `218684b13b39991b90abc0814ee159029e4e35a2` | MIT; full notice in `NOTICE` and `vendor/winsafe-LICENSE.md` | Existing ten-file extension moved out of vendor; complete delta in `vendor/winsafe-gridcraft.patch`; [audit](docs/winsafe-migration.md). The fork commit is not yet published. |
+
+## VBA fixtures and original macro inputs
+
+| Paths | Author / source | Licence | How obtained |
+| --- | --- | --- | --- |
+| `validation/v33/fixtures/native.bin`, `unsupported.bin`, `containers/NativeContainer.frm`, `containers/NativeContainer.frx` | Original GridCraft/craft-vba community generators at craft-vba commit `0bfa6f218f86eec44493fc58599e47170f0bf73b`; [generator URLs, hashes, inputs and fixture SHA-256 values](validation/v33/fixtures/provenance.json) | MIT OR Apache-2.0 | Generated from original inline Rust inputs; no proprietary application or third-party fixture. Regeneration matches all streams after excluding generated ID/CMG/DPB/GC fields from PROJECT; CFB metadata may differ. |
+| `examples/vba/**/*.bas`, `examples/vba/**/*.cls`, `examples/vba/**/*.frm` | GridCraft/craft-vba community contributors; original source examples in this repository | MIT OR Apache-2.0 | Hand-written/generated synthetic macro source; inline input values; no external workbook. |
+| `validation/v55/Pivot55.bas`, `validation/v57/Conditions57.bas`, `validation/v58/Advanced58.bas`, `validation/v59/Easy59.bas`, `validation/v60/Excel60.bas`, `validation/v61/Calculation61.bas`, `validation/v62/Easy62.bas`, `validation/v63/Language63.bas`, `validation/community/Overview.bas` | GridCraft community contributors; original source files in this repository | MIT OR Apache-2.0 | Original regression/demo macros with invented data. No Office sample, asset or application output. |
+| `libtest-mimic` 0.8.1 (development dependency) | [Lukas Kalbertodt / upstream crate](https://crates.io/crates/libtest-mimic/0.8.1) | MIT OR Apache-2.0 | Used only by the optional Windows acceptance harness to report unavailable resources as skips. |

@@ -1,6 +1,6 @@
 # VBA compatibility work list
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Last reviewed: 2026-11-08 (America/Sao_Paulo). Last updated: 2026-12-02 (America/Sao_Paulo).
 
@@ -115,5 +115,5 @@ Cancelable BeforeSave/BeforeClose now participate in macro and native file comma
 with handler writes before the save snapshot and close-attempt lifetime across prompts.
 Copy/Cut/PasteSpecial, Sort and Insert/Delete emit bounded Change targets. Overlapping
 cut targets use disjoint areas; events generated together survive a handler temporarily
-disabling events. Requires documentEvents 2; checkpoint 13 remains unchanged.
+disabling events. Requires documentEvents 2; checkpoint 13 was unchanged in v30; the current integration requires checkpoint 22.
 See [the event contract](vba-events-v30.md) for supported paths and remaining limits.

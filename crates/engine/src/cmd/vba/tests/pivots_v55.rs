@@ -40,7 +40,6 @@ fn seed_sales(s: &mut Session) {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v55_pivot_create_fields_datafield_layout_getpivotdata_and_xlsm_roundtrip() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -138,7 +137,6 @@ End Sub
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v55_pivot_items_filter_sort_calc_field_and_refresh() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -234,7 +232,6 @@ End Sub
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v55_pivot_checkpoint_protection_clear_and_rollback() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -309,7 +306,6 @@ End Sub
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v55_cache_source_tracks_assignments_aliases_and_checkpoints() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -370,7 +366,6 @@ End Sub
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v55_sales_macro_runs_from_distributed_bas() {
     let mut s = ready();
     let demo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../validation/v55/Pivot55.bas")).unwrap();

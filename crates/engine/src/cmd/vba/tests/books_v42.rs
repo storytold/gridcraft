@@ -14,7 +14,6 @@ fn val(s: &Session, id: u64, sheet: usize, a: &str) -> Value {
     s.documents().iter().find(|d| d.uid == id).unwrap().wb.sheet(sheet).unwrap().value(CellRef::parse(a).unwrap())
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_copy_new_preserves_code_format_page_and_explicit_consent() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -53,7 +52,6 @@ End Sub"#,
     assert_eq!(val(&s, new, 0, "Z1"), Value::Number(321.));
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_move_preserves_old_range_handles_across_calls_and_rolls_back() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -93,7 +91,6 @@ End Sub"#,
     assert_eq!(val(&s, foreign, 1, "B1"), Value::Number(99.));
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_cut_moves_absolute_formulas_and_protected_failure_is_atomic() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -124,7 +121,6 @@ End Sub"#,
     assert_eq!(val(&s, foreign, 0, "D3"), Value::Number(42.));
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_foreign_change_consent_enableevents_and_close_cancel() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -167,7 +163,6 @@ End Sub"#,
     assert_eq!(s.documents().len(), 1);
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_foreign_event_fault_rolls_back_documents_and_state() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -186,7 +181,6 @@ fn live_v42_foreign_event_fault_rolls_back_documents_and_state() {
 }
 
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_clipboard_cut_moves_data_and_clears_clipboard() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -208,7 +202,6 @@ End Sub"#,
     assert_eq!(val(&s, dest, 0, "D3"), Value::Number(42.));
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_activation_and_cross_project_return_events_are_routed() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -258,7 +251,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_foreign_project_does_not_inherit_the_callers_file_grant() {
     let dir = std::env::temp_dir().join(format!("gridcraft-auth42-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -283,7 +275,6 @@ fn live_v42_foreign_project_does_not_inherit_the_callers_file_grant() {
 }
 
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v42_transfer_refuses_dynamic_links_before_creating_destination() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -305,7 +296,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v49_copied_hidden_name_is_parsed_for_recalculation() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;

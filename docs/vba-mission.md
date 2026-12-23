@@ -1,6 +1,6 @@
 # VBA compatibility mission
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Last updated: 2026-11-21 (America/Sao_Paulo). Working milestone: v22, contextual completion, project Object Browser and stored-value trees.
 

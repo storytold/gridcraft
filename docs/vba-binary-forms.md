@@ -1,6 +1,6 @@
 # Experimental native UserForm import
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Last reviewed: 2026-11-09. Last updated: 2026-11-20.
 
@@ -9,7 +9,10 @@ from `vbaProject.bin` or an explicitly supplied CFB-backed `.frm`/`.frx` pair.
 It does not implement full MSForms or every FRX resource/envelope format.
 No code, artwork, fonts or sample files from Office or another implementation were used.
 The decoder is written from Microsoft's public [MS-OFORMS, revision 9.1, 2025-08-19](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/9c79701a-8c3e-4429-a139-b60ac3a1d50a).
-All binary fixtures are constructed by original Rust code in `craft-vba/examples/support/native.rs`.
+The committed binary fixtures are generated from the original Rust inputs in the
+pinned `craft-vba/examples/support/native.rs` and `containers.rs` generators.
+The [provenance manifest](../validation/v33/fixtures/provenance.json) records exact
+source URLs, commit, generator hashes, arguments, fixture hashes and licence.
 
 ## Data path
 
@@ -100,7 +103,7 @@ In GridCraft, set GRIDCRAFT_TEST_VBA to the modified executable, GRIDCRAFT_TEST_
 to native-vba.bin and GRIDCRAFT_TEST_UNSUPPORTED_PROJECT to unsupported-vba.bin. Run:
 
 ```sh
-cargo test -p gridcraft-engine live_vba_ -- --ignored
+cargo test -p gridcraft-engine live_vba_
 cargo xtask ci
 ```
 

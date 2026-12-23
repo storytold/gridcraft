@@ -15,7 +15,6 @@ fn com_grants_require_explicit_ids_and_cannot_be_replayed_from_a_workbook() {
     s.execute("vba.com", json!({"progIds":[]})).unwrap();
 }
 #[test]
-#[ignore = "requires modified craft-vba and the explicitly synthetic test broker, not Windows COM"]
 fn live_vba_com_protocol_permissions_aliases_persistence_errors_and_reset() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -86,7 +85,6 @@ End Sub
 }
 
 #[test]
-#[ignore = "requires matching interpreter and synthetic broker; not native Windows COM"]
 fn live_v46_dynamic_calls_getobject_and_file_grants() {
     let path = std::env::temp_dir().join(format!("gridcraft-com-bind-v46-{}.txt", std::process::id()));
     std::fs::write(&path, "from-file").unwrap();

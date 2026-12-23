@@ -50,7 +50,6 @@ impl Write for Frame {
     }
 }
 
-#[allow(clippy::disallowed_methods)] // Native-only module: the clock cannot trap on wasm.
 fn send(
     writer: &SyncSender<Vec<u8>>,
     acks: &Receiver<Result<(), String>>,
@@ -181,7 +180,7 @@ fn request_command(
             return Err("this craft-vba version does not support this UserForms/ListBox protocol; install the matching interpreter build".into());
         }
         if needs_forms && result.pointer("/capabilities/macros/userForms/runtimeState").and_then(Value::as_u64) != Some(22) {
-            return Err("install the matching craft-vba runtime checkpoint build (version 21)".into());
+            return Err("install the matching craft-vba runtime checkpoint build (version 22)".into());
         }
         if needs_forms && result.pointer("/capabilities/macros/documentEvents/version").and_then(Value::as_u64) != Some(2) {
             return Err("install the matching craft-vba document events build (version 2)".into());
@@ -291,7 +290,7 @@ read -r line"#,
             json!({"persistState":true}),
             Duration::from_secs(2),
         );
-        assert!(result.unwrap_err().contains("checkpoint build (version 21)"));
+        assert!(result.unwrap_err().contains("checkpoint build (version 22)"));
     }
     #[test]
     fn old_document_events_are_refused() {

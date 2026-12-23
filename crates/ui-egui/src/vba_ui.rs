@@ -1,5 +1,5 @@
 //! The VBA workbench and cooperative UserForms; actions use the engine command surface.
-use crate::SheetApp;
+use crate::{SheetApp, i18n::Language};
 use egui::{Rect, TextEdit, Window, pos2, vec2};
 use gridcraft_engine::vba::{self, Control};
 use serde_json::json;
@@ -50,7 +50,11 @@ pub(crate) fn guard_close(app: &mut SheetApp, command: &str, params: &serde_json
     }
     if whole && app.vba_ui.has_unsaved(owner) {
         app.vba_ui.open = true;
-        return Err("The VBA editor has unsaved source or form designs: save or discard them before closing this workbook.".into());
+        return Err(app
+            .ui
+            .language
+            .tr("The VBA editor has unsaved source or form designs: save or discard them before closing this workbook.")
+            .into());
     }
     Ok(())
 }
@@ -58,7 +62,10 @@ pub(crate) fn guard_close(app: &mut SheetApp, command: &str, params: &serde_json
 pub(crate) fn guard_quit(app: &mut SheetApp) -> bool {
     if app.session.documents().iter().any(|doc| app.vba_ui.has_unsaved(doc.uid)) {
         app.vba_ui.open = true;
-        app.message = Some(("VBA".into(), "The VBA editor has unsaved source or form designs: save or discard them before quitting.".into()));
+        app.message = Some((
+            "VBA".into(),
+            app.ui.language.tr("The VBA editor has unsaved source or form designs: save or discard them before quitting.").into(),
+        ));
         true
     } else {
         false
@@ -69,11 +76,12 @@ pub fn security(app: &mut SheetApp, ui: &mut egui::Ui) {
     if app.session.active().is_none_or(|d| d.wb.vba_project.is_none()) || vba::enabled(&app.session) {
         return;
     }
+    let lang = app.ui.language;
     let t = crate::theme::Tokens::get(ui.ctx());
     egui::Panel::top("vba_security").frame(egui::Frame::NONE.fill(t.notice_warn_bg).inner_margin(8.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label("VBA macros are disabled for this workbook.");
-            if ui.button("Enable Content").clicked() {
+            ui.label(lang.tr("VBA macros are disabled for this workbook."));
+            if ui.button(lang.tr("Enable Content")).clicked() {
                 app.run_or_alert("vba.enable", json!({"enabled":true}));
             }
         });
@@ -126,6 +134,7 @@ pub fn tick(app: &mut SheetApp, ctx: &egui::Context) {
 }
 
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+    let lang = app.ui.language;
     workbench(app, ctx);
     if vba::debug_state(&app.session)["paused"] == true {
         return;
@@ -143,7 +152,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             .resizable(false)
             .default_size(vec2(def.width, def.height))
             .show(ctx, |ui| {
-                ui.add_enabled_ui(vba::enabled(&app.session) && !app.session.vba.busy(), |ui| draw_form(ui, uid, def, &mut actions));
+                ui.add_enabled_ui(vba::enabled(&app.session) && !app.session.vba.busy(), |ui| draw_form(ui, uid, def, lang, &mut actions));
             });
         if !open {
             actions.push(("vba.formEvent", json!({"form":def.name,"event":"QueryClose"})));
@@ -154,20 +163,20 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         egui::Modal::new(egui::Id::unique(("vba_modal", uid, &def.name))).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(if def.caption.is_empty() { &def.name } else { &def.caption });
-                if ui.add_enabled(app.session.vba.awaiting_input(), egui::Button::new("Close form")).clicked() {
+                if ui.add_enabled(app.session.vba.awaiting_input(), egui::Button::new(lang.tr("Close form"))).clicked() {
                     actions.push(("vba.formEvent", json!({"form":def.name,"event":"QueryClose"})));
                 }
-                if ui.button("Cancel macro").clicked() {
+                if ui.button(lang.tr("Cancel macro")).clicked() {
                     actions.push(("vba.cancel", json!({})));
                 }
             });
             ui.separator();
-            ui.add_enabled_ui(vba::enabled(&app.session) && app.session.vba.awaiting_input(), |ui| draw_form(ui, uid, def, &mut actions));
+            ui.add_enabled_ui(vba::enabled(&app.session) && app.session.vba.awaiting_input(), |ui| draw_form(ui, uid, def, lang, &mut actions));
         });
     } else if app.session.vba.busy() && vba::debug_state(&app.session)["debugging"] != true {
         egui::Modal::new(egui::Id::unique("vba_running")).show(ctx, |ui| {
-            ui.label("Running VBA…");
-            if ui.button("Cancel macro").clicked() {
+            ui.label(lang.tr("Running VBA…"));
+            if ui.button(lang.tr("Cancel macro")).clicked() {
                 actions.push(("vba.cancel", json!({})));
             }
         });
@@ -177,7 +186,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
-fn draw_form(ui: &mut egui::Ui, uid: u64, def: &vba::Form, actions: &mut Vec<(&'static str, serde_json::Value)>) {
+fn draw_form(ui: &mut egui::Ui, uid: u64, def: &vba::Form, lang: Language, actions: &mut Vec<(&'static str, serde_json::Value)>) {
     ui.allocate_ui(vec2(def.width, def.height), |ui| {
         // Painter-only containers must still reserve their whole client area.
         ui.set_min_size(vec2(def.width, def.height));
@@ -223,7 +232,7 @@ fn draw_form(ui: &mut egui::Ui, uid: u64, def: &vba::Form, actions: &mut Vec<(&'
                     });
                     clicked.then_some("Click")
                 } else {
-                    draw_control(ui, rect, uid, &def.name, &mut control)
+                    draw_control(ui, rect, uid, &def.name, &mut control, lang)
                 }
             });
             if let Some(event) = response.inner {
@@ -242,7 +251,7 @@ fn draw_form(ui: &mut egui::Ui, uid: u64, def: &vba::Form, actions: &mut Vec<(&'
     });
 }
 
-fn draw_control(ui: &mut egui::Ui, rect: Rect, uid: u64, form: &str, c: &mut Control) -> Option<&'static str> {
+fn draw_control(ui: &mut egui::Ui, rect: Rect, uid: u64, form: &str, c: &mut Control, lang: Language) -> Option<&'static str> {
     let tip = c.tip.clone();
     let response = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(("vba_control", uid, form, &c.name)), |ui| {
         if !c.enabled {
@@ -389,7 +398,7 @@ fn draw_control(ui: &mut egui::Ui, rect: Rect, uid: u64, form: &str, c: &mut Con
                 picked.and_then(|(row, ctrl, shift)| c.list.pick(row, ctrl, shift).ok()).map(|()| "Click")
             }
             _ => {
-                ui.label("Unsupported control");
+                ui.label(lang.tr("Unsupported control"));
                 None
             }
         }
@@ -439,7 +448,6 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
-    #[ignore = "requires matching GRIDCRAFT_TEST_VBA and native wgpu"]
     fn real_container_tabs_hide_children_dispatch_events_and_render() {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
@@ -483,7 +491,7 @@ mod tests {
         Harness::builder().with_size(vec2(360.0, 180.0)).build_ui_state(
             |ui, control: &mut Control| {
                 let rect = Rect::from_min_size(ui.min_rect().min, vec2(control.width, control.height));
-                let _ = draw_control(ui, rect, 1, "Test", control);
+                let _ = draw_control(ui, rect, 1, "Test", control, Language::En);
             },
             control,
         )

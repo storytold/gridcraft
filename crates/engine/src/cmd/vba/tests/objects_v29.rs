@@ -1,6 +1,5 @@
 use super::*;
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v29_paste_special_tiles_transposes_and_preserves_selection() {
     let mut s = ready();
     s.execute("selection.set", json!({"range":"N8"})).unwrap();
@@ -32,7 +31,6 @@ End Sub
     assert_eq!(cell(&s, "D2"), Value::Number(6.));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v29_other_sheet_offset_ranges_do_not_change_selection() {
     let mut s = ready();
     s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
@@ -68,7 +66,6 @@ fn cell(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v29_sheet_copy_move_visibility_protection_and_workbook_transactions() {
     let mut s = ready();
     let dir = std::env::temp_dir().join(format!("vba-v29-{}", std::process::id()));
@@ -135,7 +132,6 @@ End Sub
     std::fs::remove_dir_all(&dir).unwrap();
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v29_find_sort_filter_specialcells_functions_dimensions_and_undo() {
     let mut s = ready();
     s.execute(

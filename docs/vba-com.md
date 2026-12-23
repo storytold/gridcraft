@@ -1,6 +1,6 @@
 # Windows COM Automation bridge — v46
 
-> Current v46: matching GridCraft + craft-vba + broker, checkpoint 21. See [dynamic calls and file authority](vba-dynamic-v46.md). Earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba + broker, checkpoint 22. See [dynamic calls and file authority](vba-dynamic-v46.md). Earlier numbers below describe historical milestones.
 
 Updated: 2026-12-10. Historical v8 foundation below; v46 adds active-object lookup, authorized regular-file binding, indexed PUT/PUTREF and Nothing.
 
@@ -19,8 +19,8 @@ of Windows and not a claim of complete COM, ActiveX, VBA or Excel compatibility.
 | apps/com-broker | Windows STA initialization, activation, invocation and release via safe WinSafe APIs; no interface/pointer crosses a process/thread boundary |
 | UI workbench | authorize/revoke/query COM through engine commands, with accessible named inputs |
 
-The Windows binary uses the commit-pinned WinSafe 0.0.29 SDK fork (MIT), documented in [the migration audit](winsafe-migration.md). No unsafe
-code was introduced into either project. Native IDispatch objects stay on the main STA thread
+The Windows binary uses the commit-pinned WinSafe 0.0.29 SDK fork (MIT), documented in [the migration audit](winsafe-migration.md). Application crates retain `unsafe_code = "forbid"`. Native FFI resides in the
+separately pinned SDK dependency, including the documented local SDK extensions. Native IDispatch objects stay on the main STA thread
 of one broker per workbook. IUnknown identity deduplicates returned references inside that
 broker; globally unique engine handle IDs prevent cross-document/expired reference reuse.
 Native HRESULT/EXCEPINFO errors reach VBA Err. Unknown member failures may switch from property
@@ -113,7 +113,7 @@ On Windows, build GridCraft and the matching broker together:
 
 ```sh
 cargo +1.95.0 build --workspace --all-targets
-cargo +1.95.0 test -p gridcraft-com-broker --test windows -- --ignored
+GRIDCRAFT_WINDOWS_COM_REQUIRED=1 cargo test --locked -p gridcraft-com-broker --test windows
 ```
 
 The second command requires the registered VBScript.RegExp class. It creates the real Windows
@@ -130,3 +130,10 @@ cross-target build.
 
 Public references: [IDispatch](https://learn.microsoft.com/en-us/windows/win32/api/oaidl/nn-oaidl-idispatch),
 [WinSafe safe IDispatch API](https://docs.rs/winsafe/0.0.29/winsafe/struct.IDispatch.html).
+
+Optional Windows acceptance resources are reported as skips by the harness.
+Use `GRIDCRAFT_WINDOWS_COM_REQUIRED=1` for registered scripting providers,
+`GRIDCRAFT_EXCEL_REQUIRED=1` with `GRIDCRAFT_TEST_RUNNING_EXCEL=1` for an already
+running Excel instance, or `GRIDCRAFT_COM_FILE_REQUIRED=1` with the documented
+disposable file/ProgID inputs. Missing required resources or invalid flag values
+fail setup; an ordinary Linux run does not count these as passed tests.

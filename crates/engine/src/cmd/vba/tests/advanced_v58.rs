@@ -14,7 +14,6 @@ fn value(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_advanced_demo_roundtrip_and_shapes() {
     let mut s = ready(include_str!("../../../../../../validation/v58/Advanced58.bas"));
     run(&mut s, "Exemplo");
@@ -35,7 +34,6 @@ fn live_advanced_demo_roundtrip_and_shapes() {
     assert_eq!(opened.active().unwrap().shapes[0].fill, sh.shapes[0].fill);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_advanced_checkpoint_children_and_types() {
     let mut s = ready(
         r#"Option Explicit
@@ -87,7 +85,6 @@ End Sub"#,
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_advanced_errors_do_not_corrupt_rules() {
     let mut s = ready(
         r#"Sub Main()
@@ -115,7 +112,6 @@ End Sub"#,
     assert!(matches!(rules[0].rule, CfRule::Top10 { rank: 150, percent: false, .. }));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_advanced_average_unique_icons_and_priorities() {
     let mut s = ready(
         r#"Sub Main()
@@ -152,7 +148,6 @@ End Sub"#,
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_shapes_checkpoint_deleted_reference_and_undo() {
     let mut s = ready(
         r#"Private kept As Shape
@@ -190,7 +185,6 @@ End Sub"#,
     assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes[0].uid.get(), uid);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_new_objects_protection_and_rollback() {
     let mut s = ready(
         r#"Sub Fail()

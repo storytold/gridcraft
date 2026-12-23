@@ -43,8 +43,8 @@ export GRIDCRAFT_TEST_NATIVE_PROJECT="$PWD/validation/v33/fixtures/native.bin"
 export GRIDCRAFT_TEST_UNSUPPORTED_PROJECT="$PWD/validation/v33/fixtures/unsupported.bin"
 export GRIDCRAFT_TEST_FRM_FRX_DIR="$PWD/validation/v33/fixtures/containers"
 cargo build --locked -p gridcraft-com-broker --example test_broker
-cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --include-ignored --test-threads=3
-GRIDCRAFT_VBA_LOCALE=pt-BR cargo test --locked -p gridcraft-engine --lib cmd::vba::tests::advanced_v58:: -- --include-ignored
+cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3
+GRIDCRAFT_VBA_LOCALE=pt-BR cargo test --locked -p gridcraft-engine --lib cmd::vba::tests::advanced_v58::
 ```
 
 Linux tests do not establish Windows/Excel interoperability or complete Excel API parity.

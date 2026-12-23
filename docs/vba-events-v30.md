@@ -1,6 +1,6 @@
 # GridCraft VBA v30 — eventos de edição, salvamento e fechamento
 
-Incremento sobre v29. Host e interpretador correspondentes: **documentEvents 2**,
+Marco histórico v30, sobre v29. A integração atual exige checkpoint 22. Na v30: Host e interpretador correspondentes: **documentEvents 2**,
 checkpoint 13, UserForms 14, debugger 4. O host recusa um interpretador anterior
 ao executar macros, em vez de executar sem os novos eventos.
 

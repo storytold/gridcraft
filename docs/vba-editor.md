@@ -1,6 +1,6 @@
 # VBA editor — v22, contextual completion and project browser
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Updated: 2026-11-18. This is original Rust/egui UI around the v8 interpreter/host contract
 (UserForms capability 11, checkpoint 7). It does not add complete VBA, MSForms or debugger parity.

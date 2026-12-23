@@ -1,6 +1,6 @@
 # VBA dynamic calls — v46
 
-Updated: 2026-12-10. Runtime checkpoint 21; broker protocol 1. Use matching host, interpreter and broker binaries.
+Updated: 2026-12-10. Current integration: runtime checkpoint 22; broker protocol 1. Use matching host, interpreter and broker binaries.
 
 | Form | Implemented behavior |
 |---|---|

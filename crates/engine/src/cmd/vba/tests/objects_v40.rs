@@ -50,7 +50,6 @@ fn v40_print_queue_commits_only_on_success_and_keeps_a_snapshot() {
     assert_eq!(job.preview_info()["pageList"][0]["range"], "A1:B3");
 }
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA"]
 fn live_v40_palette_print_and_pagesetup_persist_and_failed_macro_does_not_write_pdf() {
     let root = std::env::temp_dir().join(format!("gridcraft-objects40-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();

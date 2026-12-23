@@ -1,6 +1,6 @@
 # VBA v15 — first UDT follow-up: ByRef arrays
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Updated: 2026-11-20. This closes the missing record-array parameter binding from v14.
 It does not complete all user-defined type or VBA semantics.

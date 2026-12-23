@@ -118,7 +118,6 @@ fn range_v28_merge_content_events_exclude_formatting_unmerge_and_row_anchors() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_range_v28_real_interpreter_cache_named_arguments_undo_and_rollback() {
     let mut s = session();

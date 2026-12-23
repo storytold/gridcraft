@@ -129,7 +129,6 @@ fn every_supported_tool_inserts_a_named_selectable_control() {
     assert_eq!(draft(&h).doc.form().controls.len(), 14);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA and a native wgpu adapter"]
 fn real_designer_save_keeps_vba_runs_control_events_and_roundtrips() {
     let mut s = new_session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("interpreter").into());

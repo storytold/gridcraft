@@ -13,7 +13,6 @@ fn val(s: &Session, a: &str) -> Value {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_notes_links_validation_xlsm() {
     let mut s = ready(
         r#"Option Explicit
@@ -63,7 +62,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_collections_checkpoint_and_clear() {
     let mut s = ready(
         r#"Option Explicit
@@ -101,7 +99,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_modify_rule_partial_delete_and_undo() {
     let mut s = ready(
         r#"Sub Alterar()
@@ -126,7 +123,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_protection_and_rollback() {
     let mut s = ready(
         r#"Sub Falhar()

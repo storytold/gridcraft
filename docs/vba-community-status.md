@@ -1,5 +1,9 @@
 # VBA community integration — v63 status
 
+The verification counts below describe the original v63 checkpoint. For the
+review follow-up, required test resources and remaining clock-policy decision,
+see [vba-review-followup.md](vba-review-followup.md).
+
 This document describes the paired community forks at the v63 integration checkpoint.
 It is an inventory of the current subset, not a claim that every item was introduced
 by this contribution or that arbitrary Excel workbooks run unchanged. The runtime

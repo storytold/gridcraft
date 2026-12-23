@@ -23,7 +23,7 @@
   "upstreamGitCommit": "71ed88c2a0d18b03ee452f6d4261f4c22f443483",
   "fork": {
     "url": "https://github.com/Matheus-TestUser1/winsafe.git",
-    "rev": "51152ceae9e97fc87c116911356c0c71a4dc86f3",
+    "rev": "218684b13b39991b90abc0814ee159029e4e35a2",
     "publication": "pending user review; prepared locally"
   },
   "archiveComparison": {
@@ -34,5 +34,7 @@
     "codeChangedFiles": 10,
     "vendorOnlyFiles": [],
     "unrepresentedCodeDifferences": []
-  }
+  },
+  "preservationCommit": "51152ceae9e97fc87c116911356c0c71a4dc86f3",
+  "postPreservationChanges": "SAFETY comments only; no functional SDK code change"
 }

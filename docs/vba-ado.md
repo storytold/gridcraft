@@ -1,6 +1,6 @@
 # Native ADO / SQLite adapter (v7)
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Updated: 2026-11-09. Requires both modified builds, UserForms protocol 8 and runtime checkpoint
 schema 4. This implements an ADO-shaped **SQLite provider** in safe Rust. It does not activate

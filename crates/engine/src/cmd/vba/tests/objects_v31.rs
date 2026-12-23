@@ -12,7 +12,6 @@ fn cell(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_algebra_multi_area_formats_addresses_and_undo() {
     let mut s = ready();
     run(
@@ -54,7 +53,6 @@ End Sub
     assert_eq!(cell(&s, "J1"), Value::Empty);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_names_scope_resolution_visibility_and_delete() {
     let mut s = ready();
     s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
@@ -102,7 +100,6 @@ End Sub
     assert_eq!(n.comment, "original");
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_filter_collections_target_other_sheet_and_clear_without_activation() {
     let mut s = ready();
     s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
@@ -153,7 +150,6 @@ End Sub
     assert!(!sh.is_row_hidden(5));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_new_objects_survive_runtime_checkpoint_between_macros() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:B3","values":[["n","v"],["a",1],["b",2]]})).unwrap();
@@ -190,7 +186,6 @@ End Sub
     assert_eq!(cell(&s, "J5"), Value::Bool(true));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_failed_object_operations_rollback_names_values_and_filter_state() {
     let mut s = ready();
     s.execute(
@@ -211,7 +206,6 @@ End Sub
     assert!(s.doc().unwrap().wb.active().unwrap().autofilter.is_none());
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v31_names_persist_in_xlsm_and_reserved_or_recursive_names_fail_safely() {
     let mut s = ready();
     run(

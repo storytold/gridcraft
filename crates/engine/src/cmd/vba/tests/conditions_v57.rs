@@ -14,7 +14,6 @@ fn val(s: &Session, cell: &str) -> Value {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_conditions_demo_repeated_and_xlsm_roundtrip() {
     let source = include_str!("../../../../../../validation/v57/Conditions57.bas");
     let mut s = ready(source);
@@ -37,7 +36,6 @@ fn live_conditions_demo_repeated_and_xlsm_roundtrip() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_and_nested_font_checkpoint_identity_after_reorder_and_delete() {
     let mut s = ready(
         r#"Option Explicit
@@ -95,7 +93,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_partial_delete_rebases_and_applies_to_keeps_identity() {
     let mut s = ready(
         r#"Sub Main()
@@ -123,7 +120,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_conditions_reject_invalid_arguments_and_preserve_ignored_arguments() {
     let mut s = ready(
         r#"Sub Main()
@@ -159,7 +155,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_conditions_protection_rollback_and_grouped_undo() {
     let mut s = ready(
         r#"Sub Fail()
@@ -193,7 +188,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_false_font_overrides_lower_priority_and_survives_xlsm() {
     let mut s = ready(
         r#"Sub Main()
@@ -226,7 +220,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_numeric_arguments_are_invariant_and_formats_can_change() {
     let mut s = ready(
         r#"Sub Main()
@@ -259,7 +252,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_native_reorder_and_copy_do_not_redirect_saved_reference() {
     let mut s = ready(
         r#"Private f As FormatCondition
@@ -287,7 +279,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_condition_references_follow_sheet_moves_and_stay_in_their_workbook() {
     let mut s = ready(
         r#"Private f As FormatCondition
@@ -320,7 +311,6 @@ End Sub"#,
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_existing_advanced_rules_are_counted_without_lossy_modify() {
     let mut s = ready(
         r#"Sub Main()

@@ -12,3 +12,12 @@ gridcraft-vba-bridge.workspace = true
 serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "=0.0.29", features = ["oleaut"] }
+
+[dev-dependencies]
+# MIT OR Apache-2.0; lists unavailable optional resources as actual skipped tests.
+libtest-mimic = "=0.8.1"
+
+[[test]]
+name = "windows"
+path = "tests/windows.rs"
+harness = false

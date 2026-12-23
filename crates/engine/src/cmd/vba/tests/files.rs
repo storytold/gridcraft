@@ -17,7 +17,6 @@ fn file_authorization_is_explicit_and_not_replayable() {
     assert!(matches!(crate::macros::policy::macro_policy("vba.files", &json!({"path":"x"}), Trust::Local), crate::macros::policy::Policy::Deny(_)));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_binary_udt_writes_disk_cells_and_reads_across_process_requests() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-binary-{}.bin", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -50,7 +49,6 @@ fn live_binary_udt_writes_disk_cells_and_reads_across_process_requests() {
     let _ = std::fs::remove_file(path);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_exposed_records_box_and_restore_without_becoming_shared_values() {
     let mut s = prepared();
     for (name, kind, source) in [
@@ -70,7 +68,6 @@ fn live_exposed_records_box_and_restore_without_becoming_shared_values() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v43_text_files_write_input_width_and_locks() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text43-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -115,7 +112,6 @@ fn live_v43_text_files_write_input_width_and_locks() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v44_input_eof_preserves_variables_cursor_and_width_newlines() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text44-{}.txt", std::process::id()));
     let mut s = prepared();
@@ -156,7 +152,6 @@ End Sub"#,
     std::fs::remove_file(path).unwrap();
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v39_strconv_sequential_text_real_bytes_and_checkpoint() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text39-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -194,7 +189,6 @@ fn live_v39_strconv_sequential_text_real_bytes_and_checkpoint() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v48_range_locks_enforce_exact_reads_and_persist_until_close_or_reset() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-ranges48-{}.bin", std::process::id()));
     std::fs::write(&path, b"0123456789abcdef").unwrap();

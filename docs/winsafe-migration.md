@@ -6,7 +6,7 @@ The former `vendor/winsafe` source directory is replaced by a shared Git patch:
 
 ```toml
 [patch.crates-io]
-winsafe = { git = "https://github.com/Matheus-TestUser1/winsafe.git", rev = "51152ceae9e97fc87c116911356c0c71a4dc86f3" }
+winsafe = { git = "https://github.com/Matheus-TestUser1/winsafe.git", rev = "218684b13b39991b90abc0814ee159029e4e35a2" }
 ```
 
 This revision is prepared locally and has not been pushed. The proposed URL is
@@ -63,7 +63,9 @@ omitted archive file. No code difference remains unrepresented.
 The SDK Git checkout uses upstream's `Cargo.toml`, which matches the archive's
 `Cargo.toml.orig` after line-ending normalization. The archive's generated
 `Cargo.toml` is Cargo's packaging normalization, not a missing SDK extension.
-All 509 former vendor `src/` files match the fork after CRLF/LF normalization.
+All 509 former vendor `src/` files match source-preservation commit
+`51152ceae9e97fc87c116911356c0c71a4dc86f3` after CRLF/LF normalization. The current SDK
+revision adds only SAFETY comments to those preserved native extensions.
 The fork also carries its upstream repository documentation and `GRIDCRAFT.md`;
 these do not add application functionality.
 
@@ -85,9 +87,10 @@ these do not add application functionality.
 The eight files in the previous patch were preserved. The two regional files
 were missing from that patch and its `modifiedFiles` list; they are now included.
 The SDK code delta against upstream is 115 insertions and one deletion in ten
-files. The regenerated LF patch has 160 lines and reproduces all 513 former vendor
-files from the original archive after CRLF/LF normalization, excluding the two
-archive-only packaging files. It adds no new application behaviour.
+files. The regenerated LF patch has 172 lines and reproduces the current pinned SDK
+source from the original archive after CRLF/LF normalization, including the
+review follow-up SAFETY comments. The source-preservation revision matched all
+513 former vendor files; the only later source changes are those comments. It adds no new application behaviour.
 
 The patch uses zero context so literal diff-context indentation does not introduce
 whitespace errors in the consuming repository. Apply it to the verified archive
@@ -113,8 +116,8 @@ SDK revision has not been fetched from GitHub or published there.
 | --- | --- |
 | Whole archive SHA-256 vs. both provenance files | Matched |
 | All 513 former vendor files vs. archive classification | Identical classifications for both copies |
-| All 509 former vendor source files vs. SDK fork, ignoring CRLF/LF | Matched |
-| Complete zero-context patch applied to the verified archive | Reproduces all 513 former vendor files after CRLF/LF normalization |
+| All 509 former vendor source files vs. preservation commit, ignoring CRLF/LF | Matched |
+| Complete zero-context patch applied to the verified archive | Preserves all former code; current patch additionally includes SAFETY comments |
 | craft-vba `cargo test --locked` | 343 unit and 14 process tests passed; no ignored tests |
 | GridCraft bridge/broker `cargo test --locked -p gridcraft-vba-bridge -p gridcraft-com-broker` | 30 bridge tests passed; broker has no portable unit tests |
 | GridCraft engine `cargo test --locked -p gridcraft-engine --lib` | 1,610 passed; 140 existing opt-in tests ignored by this default selection |
@@ -147,3 +150,7 @@ Windows file-lock/NLS behaviour and the null-Automation test's runtime behaviour
 remain unverified here. A full desktop Windows build, full UI suite, WASM build,
 `cargo xtask ci`, and strict full-workspace clippy were not run for this move.
 Existing build/tooling warnings were retained; no new suppression was added.
+
+The committed `tools/check-winsafe.py` in GridCraft checks the entire archive,
+SHA-256, all source paths, the corrected modified-file list, licence/manifest and
+patch reconstruction against the pinned fork. Use `--project` for craft-vba.

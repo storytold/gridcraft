@@ -80,7 +80,6 @@ fn run(s: &mut Session, name: &str) {
     s.execute("vba.run", json!({"name":format!("Control.{name}")})).unwrap();
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v30_macro_save_close_cancellation_order_snapshot_and_errors() {
     let mut s = ready(BOOK, "", CONTROL);
     let path = file(&mut s, "macro");
@@ -125,7 +124,6 @@ fn live_v30_macro_save_close_cancellation_order_snapshot_and_errors() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v30_file_commands_veto_ui_flag_and_one_close_event_per_prompt() {
     let mut s = ready(BOOK, "", CONTROL);
     let path = file(&mut s, "commands");
@@ -165,7 +163,6 @@ Private Sub Worksheet_Change(ByVal Target As Range)
 End Sub
 "#;
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v30_operation_targets_multiarea_events_order_and_rollback() {
     let mut s = ready(
         r#"
@@ -248,7 +245,6 @@ End Sub
     assert_eq!(val(&s, "N2"), Value::text("$Q$2:$R$3"));
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v30_cross_sheet_cut_and_full_row_events_preserve_active_sheet() {
     let mut s = ready(
         r#"
@@ -303,7 +299,6 @@ End Sub
     assert_eq!(s.doc().unwrap().selection.current().a1(), "Z9");
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v30_change_handler_failure_rolls_back_copy_cut_and_ui_paste() {
     let mut s = ready(
         "",

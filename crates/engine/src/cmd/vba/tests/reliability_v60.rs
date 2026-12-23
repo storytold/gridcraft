@@ -14,7 +14,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
     }
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v60_aggregates_propagate_errors_and_keep_count_rules() {
     let s = run("Aggregates");
     check(
@@ -37,7 +36,6 @@ fn live_v60_aggregates_propagate_errors_and_keep_count_rules() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v60_index_and_lookup_accept_matrix_variants_and_lower_bounds() {
     let s = run("Matrices");
     check(
@@ -55,7 +53,6 @@ fn live_v60_index_and_lookup_accept_matrix_variants_and_lower_bounds() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v60_formula_returns_constants_formulas_blanks_and_keeps_recalculation() {
     let s = run("Formulas");
     check(

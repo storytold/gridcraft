@@ -77,7 +77,6 @@ fn local_consent_can_be_revoked_and_close_drops_runtime_state() {
 const FORM: &str = "VERSION 5.00\nBegin VB.UserForm Entry\n Caption = \"Entry\"\n Begin MSForms.TextBox Amount\n Text = \"21\"\n End\n Begin MSForms.CommandButton Save\n Caption = \"Save\"\n Top = 600\n End\nEnd\nPrivate Sub UserForm_Initialize()\n Me.Amount.Value = \"21\"\nEnd Sub\nPrivate Sub Save_Click()\n Range(\"A2\").Value = CDbl(Me.Amount.Value)\nEnd Sub\nPrivate Sub Amount_Change()\n Range(\"C2\").Value = CDbl(Amount.Value) * 2\nEnd Sub\n";
 
 #[test]
-#[ignore = "requires the modified craft-vba binary in GRIDCRAFT_TEST_VBA"]
 fn live_vba_and_userforms_roundtrip_events_and_rollback() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -150,7 +149,6 @@ fn form_host_indexes_duplicates_and_matrix_limits() {
 }
 
 #[test]
-#[ignore = "requires the modified craft-vba binary in GRIDCRAFT_TEST_VBA"]
 fn live_vba_listbox_arrays_selection_events_and_cell_updates() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -252,7 +250,6 @@ fn designer_metadata_changes_remove_stale_runtime_forms() {
 }
 
 #[test]
-#[ignore = "requires GRIDCRAFT_TEST_VBA and synthetic GRIDCRAFT_TEST_NATIVE_PROJECT / GRIDCRAFT_TEST_UNSUPPORTED_PROJECT"]
 fn live_vba_native_forms_discovery_events_preservation_and_invalidation() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -334,7 +331,6 @@ fn finish_vba(s: &mut Session) {
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_persistent_variables_modal_lifecycle_nested_dialogs_and_cancellation() {
     let mut s = session();
@@ -517,7 +513,6 @@ fn option_groups_layout_and_text_metadata_have_bounded_host_state() {
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_modal_order_more_controls_formatting_and_programmatic_change() {
     let mut s = session();
@@ -582,7 +577,6 @@ End Sub"#}),
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_classes_keep_distinct_instances_and_byref_across_requests() {
     let mut s = session();
@@ -633,7 +627,6 @@ End Sub"#}),
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_document_events_cover_macro_writes_ui_edits_undo_consent_and_code_names() {
     let mut s = session();
@@ -764,7 +757,6 @@ fn document_code_names_survive_two_xlsx_roundtrips_renames_and_copies() {
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_scripting_dictionary_without_com_keeps_items_and_aliases() {
     let mut s = session();
@@ -821,7 +813,6 @@ fn start_without_a_project_keeps_editing_and_undo_available() {
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel() {
     let mut s = session();
@@ -879,7 +870,6 @@ fn live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel() {
 }
 
 #[test]
-#[ignore = "requires matching craft-vba in GRIDCRAFT_TEST_VBA"]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_form_load_flushes_pending_cells_before_initialize_without_document_handlers() {
     let mut s = session();

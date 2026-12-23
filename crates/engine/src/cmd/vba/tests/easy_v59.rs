@@ -17,7 +17,6 @@ fn has(modules: &Json, name: &str) -> bool {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v59_example_names_errors_filter_and_counta() {
     let mut s = ready();
     save(&mut s, "Easy59", include_str!("../../../../../../validation/v59/Easy59.bas"), "standard");
@@ -57,7 +56,6 @@ fn live_v59_example_names_errors_filter_and_counta() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v59_delete_module_is_undoable_and_resets_saved_runtime() {
     let mut s = ready();
     save(&mut s, "Counter", "Private n As Long\nSub Tick()\nn=n+1\nRange(\"A1\").Value=n\nEnd Sub", "standard");
@@ -79,7 +77,6 @@ fn live_v59_delete_module_is_undoable_and_resets_saved_runtime() {
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v59_delete_refuses_document_forms_invalid_missing_and_running_modules() {
     let mut s = ready();
     save(&mut s, "BookCode", "Public Sub Test()\nEnd Sub", "document");

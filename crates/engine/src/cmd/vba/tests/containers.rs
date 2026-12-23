@@ -20,7 +20,6 @@ fn option_groups_are_scoped_to_their_container_and_invalid_page_updates_are_atom
     assert_eq!(s.vba.forms[&(uid, "containerdemo".into())].definition, old);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_container_collections_checkpoints_events_hidden_children_and_xlsm_roundtrip() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").unwrap().into());
@@ -53,7 +52,6 @@ fn live_container_collections_checkpoints_events_hidden_children_and_xlsm_roundt
 }
 
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA and GRIDCRAFT_TEST_FRM_FRX_DIR"]
 fn live_vba_binary_container_import_events_and_xlsm_reopen() {
     let dir = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_TEST_FRM_FRX_DIR").unwrap());
     let source = std::fs::read_to_string(dir.join("NativeContainer.frm")).unwrap();

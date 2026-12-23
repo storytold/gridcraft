@@ -145,7 +145,7 @@ debug = 0
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
-winsafe = { git = "https://github.com/Matheus-TestUser1/winsafe.git", rev = "51152ceae9e97fc87c116911356c0c71a4dc86f3" }
+winsafe = { git = "https://github.com/Matheus-TestUser1/winsafe.git", rev = "218684b13b39991b90abc0814ee159029e4e35a2" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }

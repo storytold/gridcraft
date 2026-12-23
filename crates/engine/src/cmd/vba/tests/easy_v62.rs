@@ -16,7 +16,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
     }
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v62_hasformula_checks_all_cells_and_areas_without_dense_column_reads() {
     let mut s = ready();
     run(&mut s, "FormulaFlags");
@@ -36,7 +35,6 @@ fn live_v62_hasformula_checks_all_cells_and_areas_without_dense_column_reads() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v62_worksheet_functions_use_criteria_arrays_text_and_error_rules() {
     let mut s = ready();
     run(&mut s, "WorksheetFunctions");
@@ -58,7 +56,6 @@ fn live_v62_worksheet_functions_use_criteria_arrays_text_and_error_rules() {
     );
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v62_protection_flags_are_mixed_idempotent_guarded_and_undoable() {
     let mut s = ready();
     let before = s.doc().unwrap().wb.clone();
@@ -91,7 +88,6 @@ fn live_v62_protection_flags_are_mixed_idempotent_guarded_and_undoable() {
     assert_eq!(&*s.doc().unwrap().wb, &*before);
 }
 #[test]
-#[ignore = "requires matching GRIDCRAFT_TEST_VBA"]
 fn live_v62_sln_syd_and_named_arguments_execute_with_double_results() {
     let mut s = ready();
     run(&mut s, "Depreciation");

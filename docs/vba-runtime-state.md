@@ -1,6 +1,6 @@
 # VBA runtime state and modal scheduling
 
-> Current v30 installation: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 13. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
+> Current v63 integration: matching GridCraft + craft-vba, documentEvents 2, debugger 4, UserForms 14, checkpoint 22. See [event scope and limits](vba-events-v30.md); earlier numbers below describe historical milestones.
 
 Last reviewed: 2026-11-09. Last updated: 2026-11-27.
 
@@ -84,7 +84,7 @@ clicks, numeric input, worksheet writes and formatting.
 
 Run the matching sibling craft-vba build. Standard CI skips process-dependent tests; run all
 eight `live_vba_` engine tests explicitly with `GRIDCRAFT_TEST_VBA`, the two native project
-fixture paths, and `--ignored`. See the runtime guide for setup. Tests cover persistence,
+fixture paths, and `--include-ignored`. See the runtime guide for setup. Tests cover persistence,
 arrays/Collection aliases, malformed checkpoint rejection, independent documents, nested
 modal execution, close veto, source-generation reset, failure/cancellation rollback, undo,
 programmatic Change and formatting through the actual interpreter process.
