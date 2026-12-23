@@ -412,8 +412,9 @@ preparing improvements for review by the original project. The paired repositori
 [GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
 [craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
 Read the [VBA contribution guide](docs/vba-contributing.md). The latest increment is
-[VBA v59](docs/vba-v59.md), with small language additions, CountA/Weekday fixes and
-public MCP module deletion.
+[VBA v60](docs/vba-v60.md), fixing numeric aggregate error/coercion rules,
+two-dimensional lookup arguments and typed Range.Formula reads.
+The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
 
 See [standalone setup and validation](docs/vba-integration-v58.md), the
 [supported v58 subset](docs/vba-v58.md) and [known compatibility gaps](docs/vba-audit-v58.md).

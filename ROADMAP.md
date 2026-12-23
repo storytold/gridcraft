@@ -492,3 +492,12 @@ Implemented the small language additions and CountA/Weekday fixes in the paired
 interpreter. Exposed undoable standard/class module deletion through the command
 registry and MCP, retaining document/form protections. Added original regression
 macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md).
+
+## VBA community increment v60
+
+- Paired craft-vba fixes propagate numeric aggregate errors, preserve lookup matrix
+  dimensions and return typed constants from Range.Formula. The raw host protocol and
+  checkpoint 22 remain unchanged.
+- Added original regression macros and live host tests for aggregate coercion,
+  Index/VLookup/HLookup matrix arguments, formula reads and dependent recalculation.
+- See [v60 behavior and limits](docs/vba-v60.md).
