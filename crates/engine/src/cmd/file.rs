@@ -279,7 +279,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     if p.get("sheet").is_some() {
         wb.set_active_sheet(target_sheet(s, p)?);
     }
-    let named = std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let named = path.to_ascii_lowercase().ends_with(&format!(".{ext}"));
     let target = if named { path } else { format!("{path}.{ext}") };
     let bytes = if ext == "csv" && bool_param(p, "values").unwrap_or(false) {
         crate::io::csv_values_bytes(&wb)?
