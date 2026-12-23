@@ -175,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Subtotal",
             ["Data", "Outline"],
             None,
-            "{range?, groupBy: \"A\", function?: sum|count|average|max|min|product, columns: [\"C\"], header?: true} (replaces the subtotals the list already has)",
+            "{range?, groupBy: \"A\", function?: sum|count|average|max|min|product, columns: [\"C\"], header?: true, replace?: true} (replace: false keeps the subtotals the list already has: subtotal the outer groups first)",
             has_doc,
             |s, p| s.grouped("Subtotal", |s| subtotal(s, p))
         ),

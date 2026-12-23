@@ -1,35 +1,94 @@
 //! The rows an earlier Subtotal added to a list: finding them, and taking them out with their outline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use gridcraft_core::{CellError, MAX_COLS};
+use gridcraft_core::{CellError, MAX_COLS, col_to_letters};
 use gridcraft_formula::{Expr, SheetSel};
 
 use super::filter::rows_hidden_by_filters;
-use super::grouping::{FUNCTIONS, set_hidden};
+use super::grouping::{FUNCTIONS, refuse_unless_outline_allowed, set_hidden};
 use super::{Anchor, AnchorMode, Cell, CellRef, RangeRef, Result, Session, Sheet, bad, edit, json};
 use crate::EngineError;
 use crate::cmd::sheet::anchor_corner;
+use crate::outline::MAX_LEVEL;
 
 const CMD: &str = "data.subtotal";
 
+/// SUBTOTAL's number for a count of texts and numbers.
+const COUNT: u32 = 3;
+
 /// The SUBTOTAL of a total row: its function, and the rows it adds up (`None` once all are deleted).
 #[derive(Clone, Copy, PartialEq)]
-struct Total {
+struct Formula {
     function: f64,
     rows: Option<(u32, u32)>,
+}
+
+/// A total row's formula, and the first row of its group: a record added on top is above the formula's.
+#[derive(Clone, Copy)]
+struct Total {
+    formula: Formula,
+    start: u32,
 }
 
 /// The total rows of a list, by row.
 type Totals = BTreeMap<u32, Total>;
 
-/// A list without its earlier totals.
-pub(super) struct Untotalled {
+/// A list ready for new totals.
+pub(super) struct Prepared {
+    /// The list, without its grand totals.
     pub range: RangeRef,
-    /// The column that held only the earlier captions, now blank over the list.
+    /// The column for the captions: the grouping field's, or one that holds only captions already.
     pub caption_col: Option<u32>,
-    /// The earlier grand total's row is still there, blank, right below `range`.
-    pub grand_row_kept: bool,
+    pub grand_row: GrandRow,
+    pub kept: KeptTotals,
+}
+
+/// What is right below the list.
+pub(super) enum GrandRow {
+    /// No earlier grand total.
+    Missing,
+    /// The earlier grand total's row, now blank.
+    Blank,
+    /// An earlier grand total that stays, at this outline level.
+    Kept { level: u8 },
+}
+
+/// The earlier totals that stay in the list.
+#[derive(Default)]
+pub(super) struct KeptTotals {
+    /// The first row of each total's group, by its own row.
+    rows: BTreeMap<u32, u32>,
+    /// The rows of the totals captioned with a name in a column, in order.
+    by_caption: HashMap<(u32, String), Vec<u32>>,
+}
+
+impl KeptTotals {
+    fn new(sh: &Sheet, totals: &Totals) -> Self {
+        let mut kept = Self::default();
+        for (&row, total) in totals {
+            kept.rows.insert(row, total.start);
+            if let Some((col, name)) = captions_in(sh, row).next() {
+                kept.by_caption.entry((col, name.to_string())).or_default().push(row);
+            }
+        }
+        kept
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn has(&self, row: u32) -> bool {
+        self.rows.contains_key(&row)
+    }
+
+    /// The row of the nearest total captioned `name` in `col` whose group `row` is in.
+    pub fn of_group(&self, col: u32, name: &str, row: u32) -> Option<u32> {
+        let rows = self.by_caption.get(&(col, name.to_string()))?;
+        let total = *rows.get(rows.partition_point(|&total| total <= row))?;
+        (self.rows.get(&total)? <= &row).then_some(total)
+    }
 }
 
 /// The list a Subtotal is asked for: `range`, and the group and total columns, which may lie outside it.
@@ -39,29 +98,71 @@ pub(super) struct List<'a> {
     pub header: bool,
     pub group_col: u32,
     pub total_cols: &'a [u32],
+    /// The SUBTOTAL function number asked for.
+    pub function: u32,
 }
 
 impl List<'_> {
+    /// Leaves the totals of an earlier Subtotal in place, to add others beside or inside them.
+    /// Refuses when the list isn't as Subtotal leaves it.
+    pub fn keep_earlier_totals(mut self, s: &mut Session) -> Result<Prepared> {
+        let sh = s.doc()?.wb.sheet(self.sheet).ok_or(EngineError::NoDocument)?;
+        let Some(totals) = self.earlier_totals(sh)? else { return Ok(self.without_totals()) };
+        let caption_col = self.caption_col(sh, &totals);
+        self.refuse_counting_captions(sh, &totals, caption_col)?;
+        let grand = first_grand_total(sh, &totals, self.range.end.row);
+        let level = outline_level(sh, grand);
+        let kept = KeptTotals::new(sh, &totals.range(..grand).map(|(&row, &total)| (row, total)).collect());
+        refuse_unless_outline_allowed(s, self.sheet, true)?;
+        show_collapsed_rows(s, self.sheet, &totals)?;
+        group_added_records(s, self.sheet, &totals)?;
+        self.range.end.row = grand.saturating_sub(1);
+        Ok(Prepared { range: self.range, caption_col, grand_row: GrandRow::Kept { level }, kept })
+    }
+
+    /// A count takes in every text, and so the captions of the totals inside its groups.
+    fn refuse_counting_captions(&self, sh: &Sheet, totals: &Totals, new_captions: Option<u32>) -> Result<()> {
+        let counted = |col: u32, row: u32| {
+            let formula = sh.cell(CellRef::new(row, col)).and_then(|cell| subtotal_of_rows_above(CellRef::new(row, col), cell));
+            formula.is_some_and(|formula| formula.function == f64::from(COUNT))
+        };
+        let kept_count = new_captions.filter(|&col| totals.keys().any(|&row| counted(col, row)));
+        let captioned = caption_cols(sh, totals);
+        let new_count = self.total_cols.iter().copied().find(|col| self.function == COUNT && captioned.contains(col));
+        let Some(col) = kept_count.or(new_count) else { return Ok(()) };
+        Err(bad(CMD, format!("a count of column {} would include the labels of the subtotals; count another column", col_to_letters(col))))
+    }
+
     /// Removes the totals of an earlier Subtotal and the grouping they made. Refuses when the list
     /// isn't as Subtotal leaves it, or when anything else would go with them.
-    pub fn remove_earlier_totals(mut self, s: &mut Session) -> Result<Untotalled> {
+    pub fn remove_earlier_totals(mut self, s: &mut Session) -> Result<Prepared> {
         let sh = s.doc()?.wb.sheet(self.sheet).ok_or(EngineError::NoDocument)?;
+        let Some(totals) = self.earlier_totals(sh)? else { return Ok(self.without_totals()) };
+        let range = self.range_without(&totals)?;
+        let caption_col = self.caption_col(sh, &totals);
+        s.grouped("Subtotal", |s| self.take_out(s, &totals))?;
+        Ok(Prepared { range, caption_col, grand_row: GrandRow::Blank, kept: KeptTotals::default() })
+    }
+
+    fn without_totals(&self) -> Prepared {
+        Prepared { range: self.range, caption_col: self.group_caption_col(), grand_row: GrandRow::Missing, kept: KeptTotals::default() }
+    }
+
+    /// The totals the list has, once its range is known to end at the last grand total.
+    fn earlier_totals(&mut self, sh: &Sheet) -> Result<Option<Totals>> {
         let Some(grand) = self.grand_total(sh) else {
             self.refuse_subtotals_without_grand_total(sh)?;
-            return Ok(Untotalled { range: self.range, caption_col: None, grand_row_kept: false });
+            return Ok(None);
         };
         self.end_at_grand_total(sh, grand)?;
-        let totals = self.total_rows(sh)?;
-        let range = self.range_without(&totals)?;
-        let caption_col = self.blank_caption_col(sh, &totals);
-        s.grouped("Subtotal", |s| self.take_out(s, &totals))?;
-        Ok(Untotalled { range, caption_col, grand_row_kept: true })
+        self.total_rows(sh).map(Some)
     }
 
     /// Ungroups the list and takes its total rows out. The grand total, the last one, keeps its
     /// row, so what refers to it still does.
     fn take_out(&self, s: &mut Session, totals: &Totals) -> Result<()> {
         let grand = self.range.end.row;
+        show_collapsed_rows(s, self.sheet, totals)?;
         ungroup_totalled_rows(s, self.sheet, totals)?;
         // Checked with the rows shown again: which rows an object reaches depends on it.
         let sh = s.doc()?.wb.sheet(self.sheet).ok_or(EngineError::NoDocument)?;
@@ -81,7 +182,7 @@ impl List<'_> {
     /// One below the range that was typed by hand isn't part of the list.
     fn grand_total(&self, sh: &Sheet) -> Option<u32> {
         let end = self.range.end.row;
-        let adds_up_the_list = |row: u32, total: Total| total.rows.map_or(row <= end, |(first, _)| (self.range.start.row..=end).contains(&first));
+        let adds_up_the_list = |row: u32, total: Formula| total.rows.map_or(row <= end, |(first, _)| (self.range.start.row..=end).contains(&first));
         let grand = (self.first_record()..=last_used_row(sh))
             .rev()
             .find(|&row| self.total_at(sh, row).is_some_and(|total| adds_up_the_list(row, total)) && names_in(sh, row).any(|name| name == "Grand"))?;
@@ -126,33 +227,57 @@ impl List<'_> {
             return Err(bad(CMD, format!("row {} is below the grand total; move it above, or leave it out of the range", row + 1)));
         }
         if !self.has_total(sh) {
-            return Err(bad(CMD, "the rows below the range already hold its subtotals; include them to replace them"));
+            return Err(bad(CMD, "the rows below the range already hold its subtotals; include them in the range"));
         }
         self.range.end.row = grand;
         Ok(())
     }
 
     /// The total rows, when they are as Subtotal makes them: each adds up rows between the total
-    /// before it and itself, and they are grouped under it or give it its caption.
+    /// before it and itself, and they are grouped under it or give it its caption. One that adds up
+    /// the rows of earlier totals too needs both.
     fn total_rows(&self, sh: &Sheet) -> Result<Totals> {
         let mut found = Totals::new();
         let mut group_start = self.first_record();
         for row in self.first_record()..=self.range.end.row {
             let Some(total) = self.total_at(sh, row) else { continue };
-            let is_of_its_group = |(first, _)| {
-                first >= group_start && (self.is_outlined(sh, row) || names_in(sh, row).next().is_none() || self.is_named_after_its_group(sh, row))
+            let start = total.rows.map_or(row, |(first, _)| self.group_start(sh, &found, row, first));
+            let is_of_its_group = |_| {
+                if start >= group_start {
+                    self.is_outlined(sh, row) || names_in(sh, row).next().is_none() || self.is_named_after_its_group(sh, row)
+                } else {
+                    self.is_outlined(sh, row) && self.is_named(sh, row) && self.holds_whole_groups(sh, &found, start)
+                }
             };
             if row != self.range.end.row && !total.rows.is_none_or(is_of_its_group) {
                 return Err(bad(CMD, format!("row {} holds a total that isn't of the group above it; delete or move that row first", row + 1)));
             }
-            found.insert(row, total);
+            found.insert(row, Total { formula: total, start });
             group_start = row + 1;
         }
         Ok(found)
     }
 
+    /// The first row of a total's group: the one after the total above the rows it adds up, past
+    /// the totals of finer groups added on top of them.
+    fn group_start(&self, sh: &Sheet, earlier: &Totals, row: u32, first: u32) -> u32 {
+        let caption_col = |row: u32| captions_in(sh, row).next().map(|(col, _)| col);
+        let is_finer = |above: u32| outline_level(sh, above) > outline_level(sh, row) && caption_col(above) != caption_col(row);
+        let end_of_group_above = earlier.range(..first).rev().map(|(&above, _)| above).find(|above| !is_finer(*above));
+        end_of_group_above.map_or(self.first_record(), |above| above + 1).min(first)
+    }
+
+    /// Whether the rows from `start` on hold the groups of the `earlier` totals there whole, each with its caption.
+    fn holds_whole_groups(&self, sh: &Sheet, earlier: &Totals, start: u32) -> bool {
+        earlier.range(start..).all(|(&row, total)| total.formula.rows.is_none() || (total.start >= start && self.is_named(sh, row)))
+    }
+
+    fn is_named(&self, sh: &Sheet, row: u32) -> bool {
+        self.is_named_after_its_group(sh, row) || names_in(sh, row).any(|name| name == "Grand")
+    }
+
     /// The total in the list's columns, or beside them on a row the list captions.
-    fn total_at(&self, sh: &Sheet, row: u32) -> Option<Total> {
+    fn total_at(&self, sh: &Sheet, row: u32) -> Option<Formula> {
         let total_of = |(col, cell): (u32, &Cell)| subtotal_of_rows_above(CellRef::new(row, col), cell);
         let is_captioned = || self.cells(sh, row).any(|(_, cell)| is_caption(cell));
         self.cells(sh, row).find_map(total_of).or_else(|| row_content(sh, row).find_map(total_of).filter(|_| is_captioned()))
@@ -172,7 +297,7 @@ impl List<'_> {
 
     fn refuse_losing_user_content(&self, sh: &Sheet, totals: &Totals) -> Result<()> {
         let grand = self.range.end.row;
-        let typed = totals.iter().find_map(|(&row, total)| self.typed_by_user(sh, row, total, row == grand));
+        let typed = totals.iter().find_map(|(&row, total)| self.typed_by_user(sh, row, &total.formula, row == grand));
         let lost = typed.map(|at| (at, "the entry")).or_else(|| lost_with_rows(sh, |row| totals.contains_key(&row) && row != grand));
         let Some((at, what)) = lost else { return Ok(()) };
         Err(bad(CMD, format!("replacing the earlier subtotals would delete {what} in {}; move or clear it first", at.a1())))
@@ -180,7 +305,7 @@ impl List<'_> {
 
     /// The first cell of a total row that Subtotal didn't write: it writes one total per column and
     /// one caption. What is beside the list stays when the row is kept.
-    fn typed_by_user(&self, sh: &Sheet, row: u32, total: &Total, kept: bool) -> Option<CellRef> {
+    fn typed_by_user(&self, sh: &Sheet, row: u32, total: &Formula, kept: bool) -> Option<CellRef> {
         let is_total = |col: u32, cell: &Cell| self.has_col(col) && subtotal_of_rows_above(CellRef::new(row, col), cell) == Some(*total);
         row_content(sh, row)
             .filter(|(col, cell)| !is_total(*col, cell) && (!kept || self.has_col(*col)))
@@ -199,12 +324,24 @@ impl List<'_> {
         Ok(range)
     }
 
-    fn blank_caption_col(&self, sh: &Sheet, totals: &Totals) -> Option<u32> {
-        let (col, _) = totals.keys().find_map(|&row| self.cells(sh, row).find(|(_, cell)| is_caption(cell)))?;
-        let over_list = RangeRef::new(CellRef::new(self.range.start.row, col), CellRef::new(self.range.end.row, col));
-        let blank = sh.cells.iter_range(over_list).all(|(at, cell)| totals.contains_key(&at.row) || !cell.has_content());
-        (blank && col != self.group_col && !self.total_cols.contains(&col)).then_some(col)
+    /// The grouping field's column, unless totals fill it.
+    fn group_caption_col(&self) -> Option<u32> {
+        Some(self.group_col).filter(|col| !self.total_cols.contains(col))
     }
+
+    fn caption_col(&self, sh: &Sheet, totals: &Totals) -> Option<u32> {
+        let holds_only_captions = |col: &u32| {
+            let over_list = RangeRef::new(CellRef::new(self.range.start.row, *col), CellRef::new(self.range.end.row, *col));
+            sh.cells.iter_range(over_list).all(|(at, cell)| totals.contains_key(&at.row) || !cell.has_content())
+        };
+        let is_free = |col: &u32| self.has_col(*col) && !self.total_cols.contains(col);
+        self.group_caption_col().or_else(|| caption_cols(sh, totals).into_iter().filter(is_free).find(holds_only_captions))
+    }
+}
+
+/// The columns that hold the captions of the totals.
+fn caption_cols(sh: &Sheet, totals: &Totals) -> BTreeSet<u32> {
+    totals.keys().flat_map(|&row| captions_in(sh, row).map(|(col, _)| col)).collect()
 }
 
 fn last_used_row(sh: &Sheet) -> u32 {
@@ -228,21 +365,25 @@ fn caption_name(cell: &Cell) -> Option<&str> {
 
 /// What the captions of a row name.
 fn names_in(sh: &Sheet, row: u32) -> impl Iterator<Item = &str> + '_ {
-    row_content(sh, row).filter_map(|(_, cell)| caption_name(cell))
+    captions_in(sh, row).map(|(_, name)| name)
+}
+
+fn captions_in(sh: &Sheet, row: u32) -> impl Iterator<Item = (u32, &str)> + '_ {
+    row_content(sh, row).filter_map(|(col, cell)| Some((col, caption_name(cell)?)))
 }
 
 /// The total a `SUBTOTAL(n, cells)` in `at` makes, when the cells are above it in its own column.
-fn subtotal_of_rows_above(at: CellRef, cell: &Cell) -> Option<Total> {
+fn subtotal_of_rows_above(at: CellRef, cell: &Cell) -> Option<Formula> {
     let formula = cell.formula.as_ref().filter(|f| f.array.is_none())?;
     formula.with_expr(|expr| {
         let Expr::Call(name, args) = expr else { return None };
         match args.as_slice() {
             _ if name != "SUBTOTAL" => None,
-            [Expr::Number(function), Expr::Error(CellError::Ref)] => Some(Total { function: *function, rows: None }),
+            [Expr::Number(function), Expr::Error(CellError::Ref)] => Some(Formula { function: *function, rows: None }),
             [Expr::Number(function), Expr::Ref(r)] if r.sheet == SheetSel::Current => {
                 let cells = r.range();
                 let above = cells.start.col == at.col && cells.end.col == at.col && cells.end.row < at.row;
-                above.then_some(Total { function: *function, rows: Some((cells.start.row, cells.end.row)) })
+                above.then_some(Formula { function: *function, rows: Some((cells.start.row, cells.end.row)) })
             }
             _ => None,
         }
@@ -270,39 +411,80 @@ fn lost_with_rows(sh: &Sheet, gone: impl Fn(u32) -> bool) -> Option<(CellRef, &'
     found.into_iter().find_map(|(at, what)| Some((at?, what)))
 }
 
-/// Whether the outline has some of `rows` deeper than `total`, as Subtotal groups them.
-fn is_grouped_under(sh: &Sheet, rows: (u32, u32), total: u32) -> bool {
-    let level = |row: u32| sh.rows.get(&row).map_or(0, |line| line.outline);
-    sh.rows.range(rows.0..=rows.1).any(|(_, line)| line.outline > level(total))
+/// The first of the grand totals that end the list at `last`, one per kept Subtotal.
+fn first_grand_total(sh: &Sheet, totals: &Totals, last: u32) -> u32 {
+    let start_of = |row: u32| totals.get(&row).map(|total| total.start);
+    let is_grand = |row: &u32| start_of(*row).is_some() && start_of(*row) == start_of(last) && names_in(sh, *row).any(|name| name == "Grand");
+    (0..=last).rev().take_while(is_grand).last().unwrap_or(last)
 }
 
-/// Takes back the outline level each total gave its rows. Rows a collapsed total hid show again,
-/// except those a filter hides.
-fn ungroup_totalled_rows(s: &mut Session, sheet: usize, totals: &Totals) -> Result<()> {
+fn outline_level(sh: &Sheet, row: u32) -> u8 {
+    sh.rows.get(&row).map_or(0, |line| line.outline)
+}
+
+/// Whether the outline has some of `rows` deeper than `total`, as Subtotal groups them.
+fn is_grouped_under(sh: &Sheet, rows: (u32, u32), total: u32) -> bool {
+    sh.rows.range(rows.0..=rows.1).any(|(_, line)| line.outline > outline_level(sh, total))
+}
+
+/// Shows the rows a collapsed total hid again, except those a filter hides.
+fn show_collapsed_rows(s: &mut Session, sheet: usize, totals: &Totals) -> Result<()> {
     let wb = &s.doc()?.wb;
     let sh = wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let filtered = rows_hidden_by_filters(wb, sheet);
-    let grouped: Vec<(u32, u32, u32)> = totals
+    let last_below = |row: u32, last: u32| (last + 1..row).take_while(|between| totals.contains_key(between)).last().unwrap_or(last);
+    let grouped: Vec<_> = totals
         .iter()
-        .filter_map(|(&row, total)| total.rows.map(|(a, b)| (row, a, b)))
+        .filter_map(|(&row, total)| total.formula.rows.map(|(first, last)| (row, first, last_below(row, last))))
         .filter(|&(row, a, b)| is_grouped_under(sh, (a, b), row))
+        .map(|(row, a, b)| (row, a, b, (a..=b).all(|row| sh.is_row_hidden(row))))
         .collect();
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
-        for (row, a, b) in grouped {
+        for (row, a, b, mut collapsed) in grouped {
             // A row added right above the total takes its collapsed mark, or loses it.
-            let mut collapsed = (a..=b).all(|row| sh.is_row_hidden(row));
             for (_, line) in sh.rows.range_mut(b + 1..=row) {
                 collapsed |= std::mem::take(&mut line.collapsed);
             }
-            for (row, line) in sh.rows.range_mut(a..=b) {
-                line.outline = line.outline.saturating_sub(1);
-                if collapsed && !filtered.contains(row) {
-                    set_hidden(line, false);
-                }
+            if collapsed {
+                sh.rows.range_mut(a..=b).filter(|(row, _)| !filtered.contains(row)).for_each(|(_, line)| set_hidden(line, false));
             }
         }
         cx.structural = true; // rows shown again count in SUBTOTAL(10x)
+        Ok(())
+    })
+}
+
+/// Puts the records added since under the totals of their groups, the outer ones first.
+fn group_added_records(s: &mut Session, sheet: usize, totals: &Totals) -> Result<()> {
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        for (&total_row, total) in totals.iter().rev() {
+            let level = outline_level(sh, total_row);
+            for row in (total.start..total_row).filter(|row| !totals.contains_key(row)) {
+                let line = sh.rows.entry(row).or_default();
+                line.outline = line.outline.max(level + 1).min(MAX_LEVEL);
+            }
+        }
+        cx.structural = true;
+        Ok(())
+    })
+}
+
+/// Takes back the outline level each total gave its rows. Totals side by side at one level share it.
+fn ungroup_totalled_rows(s: &mut Session, sheet: usize, totals: &Totals) -> Result<()> {
+    let sh = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let grouped: Vec<_> = totals.iter().map(|(&row, total)| (outline_level(sh, row), total.start, row)).collect();
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        let mut done_to: HashMap<u8, u32> = HashMap::new();
+        for (level, start, total_row) in grouped {
+            let done = done_to.entry(level).or_default();
+            let rows = start.max(*done).min(total_row)..total_row;
+            sh.rows.range_mut(rows).filter(|(_, line)| line.outline > level).for_each(|(_, line)| line.outline -= 1);
+            *done = total_row;
+        }
+        cx.structural = true;
         Ok(())
     })
 }

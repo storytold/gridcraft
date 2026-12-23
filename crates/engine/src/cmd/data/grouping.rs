@@ -1,7 +1,7 @@
-use super::earlier_totals::{List, Untotalled};
+use super::earlier_totals::{GrandRow, KeptTotals, List, Prepared};
 use super::{
-    CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, outline, parse_lines,
-    str_param, target_sheet,
+    CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, Sheet, bad, bool_param, col_param, data_target, edit, json, outline,
+    parse_lines, str_param, target_sheet,
 };
 
 // ---------------------------------------------------------------- outline
@@ -23,7 +23,7 @@ fn outline_lines(s: &Session, p: &Json) -> Result<(bool, u32, u32)> {
 }
 
 /// Outline commands change line visibility and grouping: a protected sheet must allow formatting that axis.
-fn refuse_unless_outline_allowed(s: &Session, sheet: usize, rows: bool) -> Result<()> {
+pub(super) fn refuse_unless_outline_allowed(s: &Session, sheet: usize, rows: bool) -> Result<()> {
     if rows {
         crate::cmd::refuse_unless_allowed(s, sheet, "Formatting rows", |p| p.format_rows)
     } else {
@@ -233,30 +233,25 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     if !s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?.summary_below {
         s.execute("data.outlineSettings", json!({"sheet": sheet, "summaryBelow": true}))?;
     }
-    let list = List { sheet, range: r, header, group_col, total_cols: &cols };
-    let Untotalled { range: r, caption_col, grand_row_kept } = list.remove_earlier_totals(s)?;
-    // Group boundaries (header in the first row).
-    let d = s.doc()?;
-    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
-    let mut groups: Vec<(u32, u32, String)> = Vec::new();
+    let list = List { sheet, range: r, header, group_col, total_cols: &cols, function: code };
+    let replace = bool_param(p, "replace").unwrap_or(true);
+    let prepared = if replace { list.remove_earlier_totals(s)? } else { list.keep_earlier_totals(s)? };
+    let Prepared { range: r, caption_col, grand_row, kept } = prepared;
     let first = r.start.row + u32::from(header);
-    let mut start = first;
-    for row in first..=r.end.row + 1 {
-        let cur = sh.value(CellRef::new(row, group_col)).display();
-        let prev = sh.value(CellRef::new(start, group_col)).display();
-        if row > r.end.row || cur != prev {
-            groups.push((start, row - 1, prev));
-            start = row;
-        }
+    let sh = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let groups = record_groups(sh, (first, r.end.row), (group_col, caption_col), &kept);
+    if groups.is_empty() {
+        return Err(bad("data.subtotal", "the list has no rows of data to subtotal; nothing was changed"));
+    }
+    if !kept.is_empty() && groups.iter().any(|group| group.is_at_deepest_level(sh)) {
+        return Err(bad("data.subtotal", "the outline has no level left for these subtotals; nothing was changed"));
     }
     // The steps run in one undo group: a step that fails part way (the grand total past the last
     // row, say) restores the sheet, so nothing is left changed that the journal doesn't hold.
     s.grouped("Subtotal", |s| {
         // When the grouping field is itself summarised its total cells can't hold the captions, so,
         // as Excel does, a caption column goes in front of the list and the list moves one right.
-        let (label_col, cols, end_col) = if !cols.contains(&group_col) {
-            (group_col, cols, r.end.col)
-        } else if let Some(caption_col) = caption_col {
+        let (label_col, cols, end_col) = if let Some(caption_col) = caption_col {
             (caption_col, cols, r.end.col)
         } else {
             let at = RangeRef::cols(r.start.col, r.start.col).a1();
@@ -266,7 +261,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         };
         // Insert a total row after each group, bottom-up so indices stay valid.
         let mut inserted = 0;
-        for (g0, g1, name) in groups.iter().rev() {
+        for Group { start: g0, end: g1, name, level, joins_kept } in groups.iter().rev() {
             s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", g1 + 2, g1 + 2)}))?;
             let row = g1 + 1;
             let lbl = CellRef::new(row, label_col).a1();
@@ -279,12 +274,15 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
                 "home.bold",
                 json!({"sheet": sheet, "range": RangeRef::new(CellRef::new(row, r.start.col), CellRef::new(row, end_col)).a1(), "on": true}),
             )?;
-            s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", g0 + 1, g1 + 1)}))?;
+            set_row_outline(s, sheet, row, *level)?;
+            if !joins_kept {
+                s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", g0 + 1, g1 + 1)}))?;
+            }
             inserted += 1;
         }
         let last = r.end.row + inserted + 1;
         let lbl = CellRef::new(last, label_col).a1();
-        if !grand_row_kept {
+        if !matches!(grand_row, GrandRow::Blank) {
             s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
         }
         s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
@@ -292,9 +290,67 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
             let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
             s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(last, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
         }
+        if let GrandRow::Kept { level } = grand_row {
+            set_row_outline(s, sheet, last, level)?;
+            return Ok(json!({"groups": inserted}));
+        }
         // One outer group over every data and subtotal row, summarised by the grand total, as in
         // Excel: outline level 1 then shows only the grand total, and level 2 the subtotals.
         s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", first + 1, last)}))?;
         Ok(json!({"groups": inserted}))
+    })
+}
+
+/// A run of records with one label, which gets a total row below it.
+struct Group {
+    start: u32,
+    end: u32,
+    name: String,
+    /// The outline level of its total row.
+    level: u8,
+    /// A kept total of the same group is right below: the new one goes beside it, not inside.
+    joins_kept: bool,
+}
+
+impl Group {
+    fn is_at_deepest_level(&self, sh: &Sheet) -> bool {
+        !self.joins_kept && sh.rows.range(self.start..=self.end).any(|(_, line)| line.outline >= outline::MAX_LEVEL)
+    }
+}
+
+/// The groups between two rows, by the labels of a column and where their captions go. A kept total ends the group above it, unless it is inside a group
+/// that has a total of its own already.
+fn record_groups(sh: &Sheet, (first, last): (u32, u32), (group_col, caption_col): (u32, Option<u32>), kept: &KeptTotals) -> Vec<Group> {
+    let label = |row: u32| sh.value(CellRef::new(row, group_col)).display();
+    let level = |row: u32| sh.rows.get(&row).map_or(0, |line| line.outline);
+    let mut groups = Vec::new();
+    let mut start = first;
+    while start <= last {
+        if kept.has(start) {
+            start += 1;
+            continue;
+        }
+        let name = label(start);
+        let own_total = caption_col.and_then(|col| kept.of_group(col, &name, start));
+        let is_inside = |row: u32| if kept.has(row) { own_total.is_some_and(|total| row < total) } else { label(row) == name };
+        let next = (start + 1..=last).find(|&row| !is_inside(row)).unwrap_or(last + 1);
+        let joins_kept = own_total == Some(next);
+        // Totals inside a group that no longer reaches its own total stay below the new one.
+        let end = if joins_kept { next - 1 } else { (start..next).rev().find(|&row| !kept.has(row)).unwrap_or(start) };
+        let lowest = if kept.is_empty() { 0 } else { (start..=end).map(level).min().unwrap_or(0) };
+        groups.push(Group { start, end, name, level: if joins_kept { level(next) } else { lowest }, joins_kept });
+        start = next;
+    }
+    groups
+}
+
+fn set_row_outline(s: &mut Session, sheet: usize, row: u32, level: u8) -> Result<()> {
+    if level == 0 {
+        return Ok(()); // as it was inserted
+    }
+    edit(s, |cx| {
+        cx.sheet_mut(sheet)?.rows.entry(row).or_default().outline = level;
+        cx.structural = true;
+        Ok(())
     })
 }
