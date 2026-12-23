@@ -1790,6 +1790,39 @@ fn subtotal_skips_filtered_rows() {
     }
 }
 
+/// AGGREGATE's reference form (functions 1 to 13) takes references only, so an array there is
+/// `#VALUE!`. The array form (14 to 19) takes both.
+#[test]
+fn aggregate_functions_1_to_13_refuse_arrays() {
+    let mut t = T::new();
+    for (at, input) in [("A1", "1"), ("A2", "2"), ("A3", "4")] {
+        t.set(at, input);
+    }
+    let value = Value::Error(CellError::Value);
+    for (i, (formula, want)) in [
+        ("=AGGREGATE(9,0,{1,2})", value.clone()),
+        ("=AGGREGATE(1,6,A1:A3*2)", value.clone()),
+        ("=AGGREGATE(9,0,A1:A3,{1})", value.clone()),
+        ("=AGGREGATE(9,0,A1:A3)", Value::Number(7.0)),
+        ("=AGGREGATE(9,0,INDEX(A1:A3,0))", Value::Number(7.0)),
+        ("=AGGREGATE(9,0,IF(TRUE,A1:A3))", Value::Number(7.0)),
+        ("=AGGREGATE(9,0,OFFSET(A1,0,0,3))", Value::Number(7.0)),
+        ("=LET(x,A1:A3,AGGREGATE(9,0,x))", Value::Number(7.0)),
+        ("=LET(x,A1:A3*2,AGGREGATE(9,0,x))", value.clone()),
+        // A row BYROW takes from a reference is a reference.
+        ("=SUM(BYROW(A1:A3,LAMBDA(r,AGGREGATE(9,0,(r)))))", Value::Number(7.0)),
+        ("=AGGREGATE(14,6,A1:A3*2,1)", Value::Number(8.0)),
+        ("=SUBTOTAL(9,A1:A3*2)", Value::Number(14.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = format!("C{}", i + 1);
+        t.set(&at, formula);
+        assert_eq!(t.get(&at), want, "{formula}");
+    }
+}
+
 #[test]
 fn aggregate_without_data_argument_is_an_error() {
     let mut t = T::new();

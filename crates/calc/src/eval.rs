@@ -301,6 +301,9 @@ pub struct Evaluator<'h> {
     pub sheet: usize,
     pub at: CellRef,
     env: Vec<(String, Ev)>,
+    /// The BYROW and BYCOL parameters in scope that hold a line of a reference. The line is passed
+    /// as values, and AGGREGATE's reference form has to take it all the same.
+    line_params: Vec<String>,
     depth: usize,
     /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
     track_unavailable: bool,
@@ -377,6 +380,7 @@ impl Ctx for FnCtx<'_, '_> {
             sheet: area.sheet,
             at,
             env,
+            line_params: Vec::new(),
             depth: self.ev.depth,
             track_unavailable: false,
             calls: self.ev.calls,
@@ -422,6 +426,7 @@ impl<'h> Evaluator<'h> {
             sheet,
             at,
             env: Vec::new(),
+            line_params: Vec::new(),
             depth: 0,
             track_unavailable: false,
             calls: 0,

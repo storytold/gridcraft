@@ -227,7 +227,9 @@ impl<'h> Evaluator<'h> {
                 if args.len() != 2 {
                     return err(CellError::Value);
                 }
-                let arr = as_array(self.value(&args[0]));
+                let source = self.eval(&args[0]);
+                let of_reference = matches!(source, Ev::R(_));
+                let arr = as_array(self.deref(source));
                 let Some(l) = self.lambda_arg(args.get(1), 1) else { return err(CellError::Value) };
                 let Some(p) = l.params.first().cloned() else { return err(CellError::Value) };
                 if l.params.len() != 1 {
@@ -236,6 +238,10 @@ impl<'h> Evaluator<'h> {
                 let by_row = name == "BYROW";
                 let n = if by_row { arr.rows } else { arr.cols };
                 let mut out = Vec::with_capacity(n);
+                let outer = self.line_params.len();
+                if of_reference {
+                    self.line_params.push(p.clone());
+                }
                 for i in 0..n {
                     let slice: Vec<Value> = if by_row {
                         (0..arr.cols).map(|c| arr.get(i, c).cloned().unwrap_or_default()).collect()
@@ -244,8 +250,12 @@ impl<'h> Evaluator<'h> {
                     };
                     let a = if by_row { Array::row(slice) } else { Array::column(slice) };
                     let r = self.call_lambda_values(&l, vec![(p.clone(), Ev::V(a.into()))]);
-                    let Some(one) = single(self.deref(r)) else { return err(CellError::Calc) };
+                    let Some(one) = single(self.deref(r)) else { break };
                     out.push(one);
+                }
+                self.line_params.truncate(outer);
+                if out.len() < n {
+                    return err(CellError::Calc);
                 }
                 let a = if by_row { Array::column(out) } else { Array::row(out) };
                 Ev::V(a.into())
