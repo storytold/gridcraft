@@ -7488,6 +7488,45 @@ fn paste_special_validation_moves_relative_references() {
     assert!(ok(&mut s, "C3", "20"));
 }
 
+/// #5874: Insert and Delete Cells move some cells of the rows they reach. The rows that a filter
+/// leaves out are the hidden ones wherever they are then, in a list and in a table that a file
+/// brought with its own criteria, and a row hidden by hand stays where it is.
+#[test]
+fn a_filter_hides_the_same_rows_after_cells_shift() {
+    let mut s = s();
+    for (command, params) in [
+        ("range.setValues", json!({"range": "A4", "values": [["Region"], ["East"], ["West"], ["East"], ["North"]]})),
+        ("range.setValues", json!({"range": "A11", "values": [["Region"], ["West"], ["East"]]})),
+        ("range.setValues", json!({"range": "C4", "values": [["Region"], ["East"], ["West"]]})),
+        ("insert.table", json!({"range": "A11:A13"})),
+        ("insert.table", json!({"range": "C4:C6"})),
+        ("data.filter", json!({"range": "A4:A8"})),
+        ("data.filterBy", json!({"column": "A", "values": ["East"]})),
+        ("home.hideRows", json!({"rows": "12:12"})),
+        ("home.hideRows", json!({"rows": "20:20"})),
+    ] {
+        s.execute(command, params).unwrap();
+    }
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let criteria = sheet.autofilter.as_ref().unwrap().criteria.clone();
+    sheet.tables.iter_mut().for_each(|t| t.filter = criteria.clone());
+    // Row 6 also holds a filtered-out row of the table in column C, whose cells stay.
+    for (command, params, hidden) in [
+        ("home.insertCells", json!({"range": "A1:A2", "shift": "down"}), vec![6, 8, 10, 14, 20]),
+        ("home.deleteCells", json!({"range": "A1:A2", "shift": "up"}), vec![4, 6, 10, 20]),
+        ("home.insertCells", json!({"range": "A6", "shift": "down"}), vec![6, 7, 9, 13, 20]),
+        ("home.deleteCells", json!({"range": "A5", "shift": "up"}), vec![5, 6, 7, 11, 20]),
+        ("home.deleteCells", json!({"range": "A6", "shift": "up"}), vec![6, 7, 11, 20]),
+        ("home.deleteCells", json!({"range": "A4:A8", "shift": "up"}), vec![6, 7, 20]),
+        ("home.insertCells", json!({"range": "A1:A20", "shift": "right"}), vec![6, 8, 12, 20]),
+    ] {
+        s.execute(command, params.clone()).unwrap();
+        let rows = &s.doc().unwrap().wb.active().unwrap().rows;
+        assert_eq!(rows.iter().filter(|(_, line)| line.hidden).map(|(row, _)| row + 1).collect::<Vec<_>>(), hidden, "{command} {params}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// A dropdown label is the region's text; the canonical spelling a script passes still works,
 /// unless it is the label of another cell.
 #[test]

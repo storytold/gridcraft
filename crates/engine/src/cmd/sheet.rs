@@ -954,9 +954,32 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
         .unwrap_or(c)
 }
 
+/// Hides the rows that hold the cells of filtered-out rows after `e`, instead of the ones that held
+/// them before. Whole rows bring their own hidden flag; here only some of their cells move. A hidden
+/// row that two lists share counts as filtered out in both.
+fn shift_filtered_rows(sh: &mut Sheet, e: &Edit) {
+    let sheet = sh.autofilter.iter().filter(|af| !af.criteria.is_empty()).map(|af| af.range);
+    let tables = sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| t.range);
+    let mut moves: Vec<(u32, Option<u32>)> = Vec::new();
+    for list in sheet.chain(tables) {
+        for (&row, _) in sh.rows.range(list.start.row..=list.end.row).filter(|(row, line)| line.hidden && **row > list.start.row) {
+            let cells = RangeRef::new(CellRef::new(row, list.start.col), CellRef::new(row, list.end.col));
+            moves.push((row, map_range(cells, e).map(|r| r.start.row)));
+        }
+    }
+    for (from, _) in &moves {
+        sh.rows.entry(*from).or_default().hidden = false;
+    }
+    for to in moves.into_iter().filter_map(|(_, to)| to) {
+        sh.rows.entry(to).or_default().hidden = true;
+    }
+}
+
 /// Shifts what Insert/Delete Cells moves along with the cells: merged areas, conditional
-/// format, validation, table, filter and print-area ranges, notes, links and sparklines.
+/// format, validation, table, filter and print-area ranges, the rows a filter hides, notes, links
+/// and sparklines.
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
+    shift_filtered_rows(sh, e);
     let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start);
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
