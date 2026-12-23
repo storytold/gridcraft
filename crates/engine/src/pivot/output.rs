@@ -38,7 +38,7 @@ pub struct OutCell {
     pub value: Value,
     pub kind: CellKind,
     pub indent: u8,
-    pub num_fmt: Option<String>,
+    pub num_fmt: Option<NumFmt>,
 }
 
 impl OutCell {
@@ -90,7 +90,7 @@ impl Grid {
         self.kinds.push(kind);
         Ok(self.rows.len() - 1)
     }
-    pub(super) fn set(&mut self, r: usize, c: usize, value: Value, kind: CellKind, indent: u8, fmt: Option<String>) {
+    pub(super) fn set(&mut self, r: usize, c: usize, value: Value, kind: CellKind, indent: u8, fmt: Option<NumFmt>) {
         if let Some(cell) = self.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
             *cell = OutCell { value, kind, indent, num_fmt: fmt };
         }
@@ -111,7 +111,7 @@ pub(super) struct Line {
     pub(super) path: Vec<u32>,
     pub(super) values: bool,
     /// (column, value, indent, number format)
-    pub(super) labels: Vec<(usize, Value, u8, Option<String>)>,
+    pub(super) labels: Vec<(usize, Value, u8, Option<NumFmt>)>,
     /// The value field of the line when Σ Values sits in Rows (`None`: one per data column).
     pub(super) vi: Option<usize>,
 }
@@ -144,7 +144,7 @@ pub(super) struct Ctx<'a> {
     pub(super) pt: &'a PivotTable,
     pub(super) rows: Vec<&'a PivotField>,
     pub(super) row_items: Vec<FieldItems>,
-    pub(super) row_fmts: Vec<String>,
+    pub(super) row_fmts: Vec<NumFmt>,
     /// Depth of Σ Values among the row fields when it sits in Rows (two or more value fields).
     pub(super) vpos: Option<usize>,
     /// Value field captions.
@@ -152,7 +152,7 @@ pub(super) struct Ctx<'a> {
 }
 
 /// A label cell of a report line: (column, value, indent, number format).
-type Label = (usize, Value, u8, Option<String>);
+type Label = (usize, Value, u8, Option<NumFmt>);
 
 /// Whether an axis field shows subtotals (its own setting, else the table's).
 pub(super) fn shows_subtotals(pt: &PivotTable, f: Option<&&PivotField>) -> bool {
@@ -161,7 +161,7 @@ pub(super) fn shows_subtotals(pt: &PivotTable, f: Option<&&PivotField>) -> bool 
 
 impl Ctx<'_> {
     /// (shown value, number format, item label, shown label) of a row item.
-    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<String>, String, String) {
+    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<NumFmt>, String, String) {
         let Some(it) = self.row_items.get(depth).and_then(|fi| fi.get(item)) else {
             return (Value::Empty, None, String::new(), String::new());
         };
@@ -475,7 +475,7 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     }
     s.align.indent = cell.indent.min(15);
     if let Some(f) = &cell.num_fmt {
-        s.num_fmt = NumFmt::new(f);
+        s.num_fmt = f.clone();
     }
     s
 }

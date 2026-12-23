@@ -87,8 +87,9 @@ pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTabl
                             let code = code.unwrap_or("General");
                             let format = codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone();
                             Some(match id {
-                                Some(id) => format.with_xlsx_builtin_id(id),
-                                None => format,
+                                // An id the file declares itself is a custom format.
+                                Some(id) if !custom_formats.contains_key(&id) => format.with_xlsx_builtin_id(id),
+                                _ => format,
                             })
                         });
                         // The new list has SpreadsheetML as its default. Keep a different source default on this fragment.

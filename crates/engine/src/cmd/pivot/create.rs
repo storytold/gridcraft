@@ -260,7 +260,7 @@ pub(super) fn show_details(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .map(|f| {
                 let mut st = base.clone();
-                st.num_fmt = NumFmt::new(f);
+                st.num_fmt = f.clone();
                 cx.wb.styles.intern(st)
             })
             .collect();
@@ -272,7 +272,7 @@ pub(super) fn show_details(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .enumerate()
             .map(|(c, h)| {
-                let fmt = src.formats.get(c).map(String::as_str).unwrap_or("General");
+                let fmt = src.formats.get(c).map(NumFmt::as_str).unwrap_or("General");
                 let texts = records.iter().take(1_000).filter_map(|i| src.rows.get(*i).and_then(|r| r.get(c)));
                 let widest = texts
                     .map(|v| crate::cmd::format::approx_text_width(&crate::display::format(v, fmt, &cx.wb).text, font.size, false))
