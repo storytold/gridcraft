@@ -65,7 +65,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
             let doc = s.documents()[i].uid;
-            return Ok(json!({"index": i, "alreadyOpen": true, "doc": doc, "window": s.active_window()}));
+            let title = s.documents()[i].display_title();
+            return Ok(json!({"index": i, "title": title, "alreadyOpen": true, "doc": doc, "window": s.active_window()}));
         }
         let bytes = crate::io::read_file(path)?;
         // Only an existing empty .xlsx on disk is a placeholder for a new workbook.

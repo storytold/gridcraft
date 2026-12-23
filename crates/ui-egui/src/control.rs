@@ -555,10 +555,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 app.after_open(Some(path), r);
             }
             app.after_engine();
-            match (r, app.message.take()) {
-                (Err(e), _) => err(crate::clean_error(&e)),
-                (Ok(_), Some((_, m))) => err(m),
-                (Ok(result), None) => ok(result),
+            match r {
+                Err(e) => err(crate::clean_error(&e)),
+                Ok(result) => {
+                    let _ = app.message.take();
+                    ok(result)
+                }
             }
         }
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
