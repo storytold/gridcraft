@@ -578,7 +578,8 @@ pub(crate) fn parse_tsv(text: &str) -> Vec<Vec<String>> {
             }
         }
     }
-    if !field.is_empty() || !row.is_empty() {
+    // A field that is there can be empty: `""`.
+    if !field.is_empty() || !row.is_empty() || !at_start {
         row.push(field);
         rows.push(row);
     }
