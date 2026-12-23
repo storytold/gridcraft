@@ -59,8 +59,9 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut text = crate::display::range_text(&wb, sheet, range);
     // One cell is often pasted into a field of another program, where the line break that ends a
     // row would become a part of the value. An empty cell keeps it, so that the copy still puts
-    // something on the clipboard.
-    if range.is_single() && text.len() > 1 {
+    // something on the clipboard. (Rows hidden by hand aren't in the text.)
+    let one_row = wb.sheet(sheet).is_some_and(|sh| (range.start.row..=range.end.row).filter(|&row| !sh.is_row_hidden(row)).nth(1).is_none());
+    if one_row && range.width() == 1 && text.len() > 1 {
         text.pop();
     }
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and

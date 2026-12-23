@@ -1748,6 +1748,12 @@ fn one_copied_cell_has_no_line_break_after_its_text() {
             assert_eq!(s.execute(command, json!({"range": range})).unwrap()["text"], text, "{command} {range}");
         }
     }
+    // A row hidden by hand isn't in the text.
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    for (range, text) in [("A1:A2", "AB-1234"), ("A2:A3", "\n"), ("A1:A3", "AB-1234\n\n"), ("A1:B2", "AB-1234\t\"two\nlines\"\n")] {
+        assert_eq!(s.execute("edit.copy", json!({"range": range})).unwrap()["text"], text, "{range}, row 2 hidden");
+    }
+    s.execute("home.unhideRows", json!({"rows": "1:3"})).unwrap();
     // It is still recognized as the cut cell when it comes back from the system clipboard.
     let text = s.execute("edit.cut", json!({"range": "A2"})).unwrap()["text"].clone();
     s.execute("edit.paste", json!({"at": "D4", "text": text})).unwrap();
