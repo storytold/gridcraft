@@ -306,7 +306,7 @@ impl<'h> Evaluator<'h> {
             _ => return err(CellError::Value),
         };
         let Some(area) = areas.first() else { return err(CellError::Ref) };
-        let range = self.trim_lines(area);
+        let range = self.trim_lines(area, is_row);
         if is_row {
             let values: Vec<Value> = (range.start.row..=range.end.row).map(|row| Value::number(row as f64 + 1.0)).collect();
             if values.len() == 1 { Ev::V(values.into_iter().next().unwrap_or_default()) } else { Ev::V(Array::column(values).into()) }
