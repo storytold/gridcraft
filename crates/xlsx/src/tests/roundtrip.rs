@@ -2918,3 +2918,51 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
 }
+
+/// A one-table file whose table part names its columns `names` while row 1 holds `headers` (cell
+/// elements for A1 onwards), saved and reopened.
+fn resave_table(names: &[&str], headers: &str) -> Workbook {
+    let last = char::from(b'A' + names.len() as u8 - 1);
+    let columns: String = names.iter().enumerate().map(|(i, n)| format!(r#"<tableColumn id="{}" name="{n}"/>"#, i + 1)).collect();
+    let table = format!(
+        r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:{last}2"><tableColumns count="{}">{columns}</tableColumns></table>"#,
+        names.len()
+    );
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
+    let body = format!(
+        r#"<sheetData><row r="1">{headers}</row><row r="2"><c r="A2"><v>1</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#
+    );
+    let file = super::minimal(&body, &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/tables/table1.xml", &table)], "", "");
+    let (wb, _) = read_xlsx(&file).unwrap();
+    read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0
+}
+
+fn header_and_column_names(wb: &Workbook) -> (Vec<Value>, Vec<&str>) {
+    let sheet = wb.sheet(0).unwrap();
+    let table = &sheet.tables[0];
+    let headers = (table.range.start.col..=table.range.end.col).map(|c| sheet.value(CellRef::new(0, c))).collect();
+    (headers, table.columns.iter().map(|c| c.name.as_str()).collect())
+}
+
+/// Some writers name table columns `Column1`, `Column2`, … and keep the real names in the header
+/// cells only. Saving must not write the placeholder over a header, and formulas need the names.
+#[test]
+fn a_placeholder_column_name_yields_to_the_header_text() {
+    let wb = resave_table(
+        &["Column1", "Column2", "Column3", "Column9"],
+        r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1"><v>2024</v></c><c r="D1" t="inlineStr"><is><t>Other</t></is></c>"#,
+    );
+    let (headers, names) = header_and_column_names(&wb);
+    // An empty header (C1) and a placeholder of another position (D1) leave the table's name.
+    assert_eq!(names, ["Amount", "2024", "Column3", "Column9"]);
+    assert_eq!(headers, names.iter().map(|n| Value::text(*n)).collect::<Vec<_>>());
+}
+
+#[test]
+fn placeholder_names_stay_when_the_header_texts_would_repeat_a_name() {
+    let wb = resave_table(
+        &["Column1", "Column2"],
+        r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>AMOUNT</t></is></c>"#,
+    );
+    assert_eq!(header_and_column_names(&wb).1, ["Column1", "Column2"]);
+}

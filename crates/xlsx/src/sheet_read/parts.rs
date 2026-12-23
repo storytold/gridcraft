@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gridcraft_model::CommentThread;
@@ -72,6 +72,32 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
         table_type: xml_table.then(|| "xml".to_string()),
         connection_id: t.connection_id.filter(|_| xml_table),
         query_table: None,
+    }
+}
+
+/// Some writers name a table part's columns `Column1`, `Column2`, … by position while the header
+/// cells carry the real names, which the formulas use. Such a column takes its header's text, so
+/// that saving doesn't write the placeholder over it. When that would repeat a name (compared
+/// without case), the table stays as read.
+pub(super) fn name_placeholder_columns(sheet: &Sheet, t: &mut Table) {
+    if !t.header_row {
+        return;
+    }
+    let mut taken = HashSet::new();
+    let mut names = Vec::new();
+    for (i, (column, col)) in t.columns.iter().zip(t.range.start.col..=t.range.end.col).enumerate() {
+        let header = (column.name == format!("Column{}", i + 1))
+            .then(|| sheet.value(CellRef::new(t.range.start.row, col)).to_text().ok())
+            .flatten()
+            .filter(|text| !text.trim().is_empty());
+        let name = header.unwrap_or_else(|| column.name.clone());
+        if !taken.insert(name.to_lowercase()) {
+            return;
+        }
+        names.push(name);
+    }
+    for (column, name) in t.columns.iter_mut().zip(names) {
+        column.name = name;
     }
 }
 
