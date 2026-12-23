@@ -23,3 +23,6 @@ log = { workspace = true }
 craft-automation = { workspace = true, features = ["agents", "ui"] }
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436" }
 egui = { workspace = true }
+
+[features]
+wingman = ["gridcraft-engine/wingman"]

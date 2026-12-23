@@ -35,3 +35,7 @@ clap = { workspace = true }
 # The completions and man pages (examples/man-and-completions.rs), generated from the clap definition.
 clap_complete = { workspace = true }
 clap_mangen = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = ["gridcraft-engine/wingman", "gridcraft-mcp/wingman"]

@@ -3,6 +3,7 @@
 //! `header_autofit_fonts.rs` and `keytips.rs` stay separate binaries: they set process-wide state
 //! (the installed-font catalog, a registered test command) that would leak into these tests.
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 #[path = "../common/mod.rs"]
 mod common;
 
@@ -141,3 +142,4 @@ mod whole_line_shortcuts;
 mod widgets;
 mod worksheet_density;
 mod zoom_dialog;
+}} // wingman:host
