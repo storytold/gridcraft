@@ -435,7 +435,7 @@ pub fn is_emboldened(family: &str, italic: bool) -> bool {
 pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -604,6 +604,12 @@ mod tests {
 
     const EN: u16 = 0x0409;
     const KO: u16 = 0x0412;
+
+    /// A font that has nothing but its family's name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn named_font(family: &str) -> Vec<u8> {
+        font_with_names(&[(EN, 1, family)])
+    }
 
     fn face(family: &str, names: &[&str], path: &str, weight: f32) -> Face {
         Face { family: family.into(), names: names.iter().map(|s| s.to_string()).collect(), path: path.into(), index: 0, weight, italic: false }

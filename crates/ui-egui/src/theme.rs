@@ -7,7 +7,8 @@
 //! `CRAFT_FONTS_DIR` also embeds the permitted OFL craft-fonts faces (barred Adobe/Source/Noto CJK
 //! families never enter it, and a web build keeps only its explicit allowlist). Native builds opt
 //! into craft-fonts' OFL LXGW Chinese face, so a host without a Han system face still draws Chinese
-//! interface text; no font file is stored in this repo.
+//! interface text, and into its OFL Carlito, so cells in Calibri keep that font's widths on a host
+//! without it; no font file is stored in this repo.
 //!
 //! Chrome colours belong in [`Tokens`], each with a light and a dark value; colours
 //! drawn on the sheet keep their light value in both themes, because the sheet stays white. The

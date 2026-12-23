@@ -63,6 +63,27 @@ fn barred_faces_never_enter_the_font_set() {
 }
 
 #[test]
+/// Without the font on the machine, each style of Calibri draws in the bundled face of that style, in front of everything that the cell role draws
+/// with: no weight, slant or glyph is lost. No other font draws in that face, not even a glyph that nothing else has.
+fn a_missing_calibri_draws_in_the_bundled_face_of_its_style() {
+    use skrifa::MetadataProvider;
+    if !craft_fonts_loaded() {
+        assert!(!craft_fonts_required(), "CRAFT_FONTS_REQUIRED=1 but no craft-fonts faces were embedded");
+        return;
+    }
+    let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fonts = pinned_font_definitions();
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let [calibri, other] = ["Calibri", "Made Up"].map(|name| &fonts.families[&cell_family(name, bold, italic)]);
+        assert_eq!(calibri[1..], other[..], "bold {bold}, italic {italic}");
+        assert!(!other.iter().any(|key| key.contains("Carlito")), "{other:?}");
+        let data = &fonts.font_data[&calibri[0]];
+        let style = skrifa::FontRef::from_index(data.bytes(), data.index).expect("an embedded face parses").attributes();
+        assert_eq!((style.weight.value() >= 600.0, style.style != skrifa::attribute::Style::Normal), (bold, italic), "{}", calibri[0]);
+    }
+}
+
+#[test]
 /// Skips when craft fonts are absent unless required mode is set; otherwise the required faces and their exact script tags are embedded.
 fn the_required_craft_faces_keep_their_exact_scripts() {
     if !craft_fonts_loaded() {

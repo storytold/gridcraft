@@ -171,6 +171,9 @@ has.
   native builds require the Chinese manifest, ordinary builds tolerate an older checkout without
   it, and `WEB_ALLOWED` excludes it. The Chinese samples join the strict script test only when the
   face is embedded.
+- Native builds embed Carlito (four styles, 2.7 MB) from craft-fonts' `fonts/latin-manifest.txt`, under
+  the same rules, and nothing else of that catalog. It is the one craft face that leads a chain: cells
+  in Calibri draw in it where the system has neither font. It is in no other chain.
 - Native also embeds every other non-barred manifest row (for example `BIZ UDMincho`,
   `Shippori Mincho`, `Noto Sans Arabic/Georgian/Hebrew/Thai`). They are OFL and asset-policy safe,
   but the actual set is wider than the five required faces; the size gate must measure it rather

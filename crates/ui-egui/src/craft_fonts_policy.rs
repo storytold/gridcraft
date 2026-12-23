@@ -33,6 +33,14 @@ pub const REQUIRED_FACES: &[(&str, &str, &[&str])] = &[
 /// the manifest, so only `CRAFT_FONTS_REQUIRED=1` builds demand it.
 pub const CHINESE_FACES: &[(&str, &str, &[&str])] = &[("LXGW WenKai Lite", "Regular", &["Hani", "Hans"])];
 
+/// The one family that native builds embed from craft-fonts' opt-in `fonts/latin-manifest.txt`: it
+/// has Calibri's advance widths, so cells in Calibri draw in it where the machine has neither font.
+/// Like the Chinese face it stays out of web bundles, and only `CRAFT_FONTS_REQUIRED=1` demands it.
+pub const CARLITO: &str = "Carlito";
+
+/// The styles of [`CARLITO`] a required native build must contain, one for each cell role.
+pub const CARLITO_STYLES: [&str; 4] = ["Regular", "Bold", "Italic", "Bold Italic"];
+
 /// The explicit web allowlist. Browser builds embed only these faces; the Noto CJK collection and
 /// the document-only faces stay off the wasm bundle. `Noto Sans Symbols` supplies `⌃`, and
 /// `Noto Sans Symbols 2` supplies `✕`, `◀` and `✓`; `📋` still comes from egui's bundled emoji.
@@ -168,6 +176,13 @@ pub fn check_chinese_required(rows: &[ManifestRow]) -> Result<(), String> {
     } else {
         Err(format!("the simplified-Chinese craft-fonts manifest is missing required faces: {}", missing.join(", ")))
     }
+}
+
+/// Every style of [`CARLITO`] must be present in a `CRAFT_FONTS_REQUIRED=1` native build; an
+/// ordinary build embeds none of them when one is missing.
+pub fn check_carlito_required(rows: &[ManifestRow]) -> Result<(), String> {
+    let missing: Vec<&str> = CARLITO_STYLES.into_iter().filter(|style| !rows.iter().any(|r| r.family == CARLITO && r.style == *style)).collect();
+    if missing.is_empty() { Ok(()) } else { Err(format!("the Latin craft-fonts manifest is missing {CARLITO} {}", missing.join(", "))) }
 }
 
 /// The rows this build should embed, in manifest order. Barred families are always excluded; a
