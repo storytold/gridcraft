@@ -27,25 +27,46 @@ def _engine_calls(server):
     return calls
 
 
-def test_auth_is_first_line_and_no_jsonrpc(server_factory):
+def _is_hex256(value):
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdefABCDEF" for char in value)
+    )
+
+
+def test_auth_challenge_handshake_first_and_no_token(server_factory):
     server = server_factory()
     with _make_client(server) as client:
         client.list_commands()
 
-    assert server.requests[0] == {
-        "id": 0,
-        "method": "auth",
-        "params": {"token": server.token},
-    }
+    assert server.requests[0]["method"] == "auth.challenge"
+    assert _is_hex256(server.requests[0]["params"]["clientNonce"])
+    assert server.requests[1]["method"] == "auth"
+    proof = server.requests[1]["params"]["proof"]
+    assert _is_hex256(proof)
+    assert "token" not in server.requests[1]["params"]
+    assert server.token not in json.dumps(server.requests)
+    assert server.requests[2]["method"] == "engine.commands"
     assert all("jsonrpc" not in request for request in server.requests)
-    assert server.requests[1]["method"] == "engine.commands"
 
 
-def test_auth_failure_raises_connection_error(server_factory):
+def test_auth_rejects_bad_server_proof_before_client_proof(server_factory):
+    server = server_factory(bad_server_proof=True)
+    client = _make_client(server)
+    with pytest.raises(ConnectionError, match="could not prove"):
+        client.start()
+    assert len(server.requests) == 1
+    assert server.requests[0]["method"] == "auth.challenge"
+    assert client._socket is None
+
+
+def test_auth_wrong_token_fails_before_sending_proof(server_factory):
     server = server_factory(token="b" * 64)
     client = _make_client(server, token="c" * 64)
-    with pytest.raises(ConnectionError, match="refused the control token"):
+    with pytest.raises(ConnectionError, match="could not prove"):
         client.start()
+    assert len(server.requests) == 1
     assert client._socket is None
 
 
@@ -56,6 +77,7 @@ def test_token_from_environment(server_factory, monkeypatch):
         assert client.list_commands() == [
             {"id": "cell.set", "label": "Set Cell"}
         ]
+    assert server.requests[0]["method"] == "auth.challenge"
 
 
 def test_token_from_file(server_factory, tmp_path, monkeypatch):
@@ -71,7 +93,8 @@ def test_token_from_file(server_factory, tmp_path, monkeypatch):
     ) as client:
         client.list_commands()
 
-    assert server.requests[0]["params"]["token"] == server.token
+    assert server.requests[0]["method"] == "auth.challenge"
+    assert server.requests[1]["method"] == "auth"
 
 
 def test_missing_token_raises_connection_error(tmp_path, monkeypatch):
@@ -103,6 +126,7 @@ def test_request_and_reply_match_protocol_doc(server_factory):
         if line.startswith('{"id": 1, "ok": true')
     )
     assert "sheet.read" in doc and "cell.get" in doc
+    assert "auth.challenge" in doc
 
     def handler(request):
         if request.get("method") == "engine.execute":
@@ -116,7 +140,7 @@ def test_request_and_reply_match_protocol_doc(server_factory):
             **example_request["params"]["params"],
         )
 
-    assert server.requests[1] == example_request
+    assert server.requests[2] == example_request
     assert result == example_reply["result"]
 
 
@@ -125,7 +149,7 @@ def test_read_range_uses_sheet_read_documented_shape(server_factory):
     with _make_client(server) as client:
         values = client.read_range("A1:B2", sheet="Sheet1")
 
-    assert server.requests[1] == {
+    assert server.requests[2] == {
         "id": 1,
         "method": "sheet.read",
         "params": {"range": "A1:B2", "sheet": "Sheet1"},
@@ -133,24 +157,64 @@ def test_read_range_uses_sheet_read_documented_shape(server_factory):
     assert values == [["Product", "Sales"], ["Widget", 100]]
 
 
-def test_command_error_on_error_reply(server_factory):
+def test_command_error_keeps_connection_usable(server_factory):
+    calls = {"count": 0}
+
     def handler(request):
-        return False, "no sheet named `Missing`"
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return False, "no sheet named `Missing`"
+        return True, [{"id": "cell.set", "label": "Set Cell"}]
 
     server = server_factory(handler=handler)
     with _make_client(server) as client:
         with pytest.raises(CommandError) as excinfo:
             client.read_range("A1", sheet="Missing")
+        assert client.list_commands() == [
+            {"id": "cell.set", "label": "Set Cell"}
+        ]
 
     assert excinfo.value.command == "sheet.read"
     assert excinfo.value.response["ok"] is False
     assert "Missing" in str(excinfo.value)
 
 
-def test_public_methods_send_expected_commands(server_factory):
+def test_transport_failure_clears_connection_and_allows_reconnect(server_factory):
+    calls = {"count": 0}
+
+    def handler(request):
+        if request.get("method") == "engine.execute":
+            params = request.get("params", {})
+            if params.get("command") == "cell.set":
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    return "drop", None
+                return True, {"cell": "A1", "value": "2"}
+        return True, None
+
+    server = server_factory(handler=handler)
+    client = _make_client(server)
+    client.start()
+    try:
+        with pytest.raises(ConnectionError):
+            client.set_cell("A1", "1")
+        assert client._socket is None
+        client.start()
+        assert client.set_cell("A1", "2") is True
+    finally:
+        client.stop()
+
+    assert sum(
+        request.get("method") == "auth.challenge"
+        for request in server.requests
+    ) == 2
+
+
+def test_public_methods_send_expected_commands_and_target(server_factory):
     server = server_factory()
     with _make_client(server) as client:
         assert client.new_workbook() is True
+        assert client.doc == 1
         client.open_workbook("book.xlsx")
         client.save_workbook("out.xlsx")
         client.export_csv("out.csv")
@@ -158,7 +222,10 @@ def test_public_methods_send_expected_commands(server_factory):
         cell = client.get_cell("A1")
         assert cell["cell"] == "A1"
         client.write_range("A1:A3", [[10], [20], [30]])
-        assert client.read_range("A1:B2") == [["Product", "Sales"], ["Widget", 100]]
+        assert client.read_range("A1:B2") == [
+            ["Product", "Sales"],
+            ["Widget", 100],
+        ]
         assert client.evaluate_formula("=SUM(A1:A3)") == 60
         client.format_range(
             "B2:B4",
@@ -190,6 +257,7 @@ def test_public_methods_send_expected_commands(server_factory):
         )
         assert sorted_info["sorted"] == "A1:B4"
         assert client.inspect_workbook()["title"] == "Book1"
+        assert client.list_windows()[0]["active"] is True
 
     calls = _engine_calls(server)
     commands = [command for command, _ in calls]
@@ -234,13 +302,38 @@ def test_public_methods_send_expected_commands(server_factory):
         "keys": [{"column": "B", "order": "desc"}],
     }
 
+    # Calls after new_workbook target the document it created.
+    engine_requests = [
+        request
+        for request in server.requests
+        if request.get("method") == "engine.execute"
+    ]
+    assert "doc" not in engine_requests[0]["params"]
+    assert engine_requests[1]["params"]["doc"] == 1
+    assert engine_requests[1]["params"]["command"] == "file.exportCsv"
+
     methods = [request["method"] for request in server.requests]
-    assert "app.open" in methods and "app.save" in methods
+    assert "file.save" in methods
+    save_request = next(
+        request
+        for request in server.requests
+        if request.get("method") == "file.save"
+    )
+    assert save_request["params"] == {"path": "out.xlsx", "doc": 1}
     assert "cell.get" in methods and "sheet.read" in methods
-    assert "document.inspect" in methods
-    # File exports and cell writes still go through engine.execute.
+    assert "document.inspect" in methods and "window.list" in methods
     assert ("file.exportCsv", {"path": "out.csv"}) in calls
     assert ("cell.set", {"cell": "A1", "input": "=1+1"}) in calls
+
+
+def test_save_workbook_without_path_rejects_untitled(server_factory):
+    server = server_factory()
+    with _make_client(server) as client:
+        with pytest.raises(ValueError, match="requires a path"):
+            client.save_workbook()
+    assert all(
+        request.get("method") != "file.save" for request in server.requests
+    )
 
 
 def test_stop_closes_connection(server_factory):

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from gridcraft_mcp import GridCraftClient
+from gridcraft_mcp import ConnectionError, GridCraftClient
 
 TOKEN = "f" * 64
 
@@ -26,12 +26,13 @@ def _find_gridcraft(config) -> str | None:
     explicit = config.getoption("--gridcraft-path") or os.environ.get(
         "GRIDCRAFT_BIN"
     )
-    if explicit:
-        path = Path(explicit)
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
+    candidate = explicit or shutil.which("gridcraft")
+    if not candidate:
         return None
-    return shutil.which("gridcraft")
+    path = Path(candidate).expanduser()
+    if path.is_file() and os.access(path, os.X_OK):
+        return str(path.resolve())
+    return None
 
 
 def _free_port() -> int:
@@ -106,10 +107,21 @@ def test_real_control_port_round_trip(pytestconfig, tmp_path):
         if not _wait_for_port(port, process):
             if process.poll() is not None:
                 stderr = process.stderr.read() if process.stderr else ""
-                pytest.skip(f"GridCraft did not start: {stderr.strip()[:300]}")
+                pytest.fail(f"GridCraft did not start: {stderr.strip()[:500]}")
             pytest.fail("GridCraft control port did not open")
 
-        with GridCraftClient(port=port, token=TOKEN, timeout=15.0) as client:
+        client = GridCraftClient(port=port, token=TOKEN, timeout=15.0)
+        try:
+            client.start()
+        except ConnectionError as exc:
+            message = str(exc)
+            if "wrong auth challenge" in message or "challenge" in message:
+                pytest.skip(
+                    "Installed GridCraft does not support auth.challenge; "
+                    "build the current GridCraft or set GRIDCRAFT_BIN"
+                )
+            raise
+        try:
             client.new_workbook()
             client.write_range(
                 "A1:B3",
@@ -145,6 +157,8 @@ def test_real_control_port_round_trip(pytestconfig, tmp_path):
             output = work / "integration.xlsx"
             client.save_workbook(str(output))
             assert output.is_file() and output.stat().st_size > 0
+        finally:
+            client.stop()
     finally:
         if process.poll() is None:
             process.terminate()
