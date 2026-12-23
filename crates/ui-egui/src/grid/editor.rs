@@ -126,8 +126,12 @@ const TOTAL_MENU: [(&str, &str, TotalsFn); 9] = [
     ("Var", "var", TotalsFn::Var),
 ];
 
-/// The row of [`TOTAL_MENU`] that a cell shows now; none for a formula of another kind.
-fn total_shown(sh: &Sheet, c: CellRef) -> Option<usize> {
+/// The row of [`TOTAL_MENU`] that a cell shows now; none for a formula of another kind, or one
+/// that must not be shown.
+fn total_shown(wb: &Workbook, sh: &Sheet, c: CellRef) -> Option<usize> {
+    if gridcraft_engine::display::formula_hidden(wb, sh, c) {
+        return None;
+    }
     let code = match sh.cell(c).and_then(|c| c.formula.as_ref()) {
         None => None,
         Some(f) => Some(f.with_expr(|e| match e {
@@ -332,7 +336,7 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         (true, true) => (geo.mirror_pos(r.left_top()), Align2::RIGHT_BOTTOM),
     };
     // The function a Total Row shows is marked, and has the keyboard when the menu opens.
-    let shown = if matches!(dropdown, Dropdown::Total(..)) { total_shown(sh, c) } else { None };
+    let shown = if matches!(dropdown, Dropdown::Total(..)) { total_shown(&wb, sh, c) } else { None };
     let focus = (matches!(dropdown, Dropdown::Total(..)) && !was_open).then(|| shown.unwrap_or(0));
     let mut close = false;
     let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {

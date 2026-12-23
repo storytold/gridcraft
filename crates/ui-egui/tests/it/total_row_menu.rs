@@ -90,6 +90,15 @@ fn the_menu_works_from_the_keyboard() {
     assert_eq!(total(&h), "=SUBTOTAL(104,T[Amount])");
     assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "B5", "the keys stay in the menu");
 
+    // The menu doesn't tell the function of a formula that a protected sheet hides.
+    let run = |h: &mut Harness, command: &str, params| h.state_mut().session.execute(command, params).unwrap();
+    run(&mut h, "home.formatCells", json!({"range": "B5", "style": {"protection": {"locked": false, "hidden": true}}}));
+    run(&mut h, "review.protectSheet", json!({}));
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.get_by_label("None").is_focused());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    run(&mut h, "review.unprotectSheet", json!({}));
+
     // Nothing is marked for a formula that isn't in the menu.
     h.state_mut().session.execute("cell.set", json!({"cell": "B5", "input": "=SUBTOTAL(109,T[Amount])*2"})).unwrap();
     key(&mut h, Key::ArrowDown, Modifiers::ALT);
