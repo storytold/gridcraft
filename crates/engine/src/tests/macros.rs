@@ -2725,3 +2725,22 @@ fn a_late_reply_keeps_a_current_question_about_other_inputs() {
     assert_eq!(v(&session, "A2"), gridcraft_core::Value::text("one"));
     assert_eq!(v(&session, "B2"), gridcraft_core::Value::text("new"));
 }
+
+#[test]
+fn an_outdated_reply_does_not_approve_the_macro_that_replaced_the_one_asked_about() {
+    let (mut session, dir) = (s(), tempfile::tempdir().unwrap());
+    let export = |file: &str| {
+        let path = dir.path().join(file);
+        json!({"name":"Fill","permissions":["file.exportCsv"],"steps":[
+            {"command":"cell.set","params":{"cell":"B1","input":"new"}},
+            {"command":"file.exportCsv","params":{"path":path}}]})
+    };
+    put(&mut session, export("asked.csv"));
+    set(&mut session, "B1", "old");
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill","approve":true})), Err(EngineError::Confirm(_))));
+    let id = session.overwrite_question_id(session.doc().unwrap().uid, "Fill").unwrap();
+    session.execute("macro.delete", json!({"name":"Fill"})).unwrap();
+    put(&mut session, export("other.csv"));
+    refused(session.execute("macro.run", json!({"name":"Fill","approve":true,"onConflict":"overwrite","confirmReply":true,"confirmId":id})));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Approve(_))));
+}
