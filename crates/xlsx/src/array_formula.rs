@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use gridcraft_core::CellRef;
 use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel, StructItem, UnOp};
-use gridcraft_model::{Formula, Workbook};
+use gridcraft_model::{DefinedName, Formula, Workbook};
 
 use crate::FunctionInfo;
 
@@ -262,6 +262,90 @@ pub(crate) struct NameCache {
     map: HashMap<NameKey, NameInfo>,
     /// How many names were analysed (not found in the cache).
     pub(crate) analyses: usize,
+    /// The workbook's defined names by lower-cased name and scope, built when the pass first
+    /// looks one up (names do not change during a pass).
+    index: Option<NameIndex>,
+    /// How many times the name list was scanned to build the index (once per pass).
+    pub(crate) index_builds: usize,
+    /// How many name lookups went through the index, whether for a mention or a function call.
+    pub(crate) lookups: usize,
+}
+
+impl NameCache {
+    /// [`Workbook::name`] through the index, built on first use: the name list is scanned once to
+    /// build the index, and every mention after that costs a lookup instead of a scan of the whole
+    /// list (#4438). The rest of the pass (analysing definitions, copying their closures) is
+    /// unchanged.
+    fn name<'w>(&mut self, wb: &'w Workbook, name: &str, sheet: usize) -> Option<&'w DefinedName> {
+        self.lookups += 1;
+        if self.index.is_none() {
+            self.index_builds += 1;
+        }
+        self.index.get_or_insert_with(|| NameIndex::build(wb)).get(wb, name, sheet)
+    }
+
+    /// [`Workbook::parsed_name_reference`] through the index: the bare name and the definition
+    /// visible for the spelling `n` of a parsed name seen from `sheet`. `[0]!Name` is the
+    /// workbook-wide name only; `Sheet1!Name` is looked up on that sheet (the parser has unquoted
+    /// it, so it is used as is and split at the last `!`); a bare name is looked up from `sheet`.
+    /// A qualifier that is no sheet gives `None`.
+    fn reference<'w, 'n>(&mut self, wb: &'w Workbook, sheet: usize, n: &'n str) -> Option<(&'n str, Option<&'w DefinedName>)> {
+        if let Some(bare) = n.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            self.lookups += 1;
+            if self.index.is_none() {
+                self.index_builds += 1;
+            }
+            let index = self.index.get_or_insert_with(|| NameIndex::build(wb));
+            return Some((bare, index.workbook(wb, bare)));
+        }
+        match n.rsplit_once('!') {
+            Some((qualifier, bare)) => {
+                let at = wb.sheet_index(qualifier)?;
+                Some((bare, self.name(wb, bare, at)))
+            }
+            None => Some((n, self.name(wb, n, sheet))),
+        }
+    }
+}
+
+/// Defined names by lower-cased name and scope, as [`Workbook::name`] finds them: the first name
+/// in workbook order for a key wins, sheet scope before workbook scope.
+#[derive(Default)]
+struct NameIndex {
+    /// By lower-cased name, then scope sheet.
+    sheet: HashMap<String, HashMap<usize, usize>>,
+    /// By lower-cased name, workbook scope.
+    book: HashMap<String, usize>,
+}
+
+impl NameIndex {
+    fn build(wb: &Workbook) -> Self {
+        let mut index = NameIndex::default();
+        for (i, n) in wb.names.iter().enumerate() {
+            // `Workbook::name` compares with `eq_ignore_ascii_case`, which this folding matches.
+            let key = n.name.to_ascii_lowercase();
+            match n.scope {
+                Some(scope) => {
+                    index.sheet.entry(key).or_default().entry(scope).or_insert(i);
+                }
+                None => {
+                    index.book.entry(key).or_insert(i);
+                }
+            }
+        }
+        index
+    }
+
+    fn get<'w>(&self, wb: &'w Workbook, name: &str, sheet: usize) -> Option<&'w DefinedName> {
+        let key = name.to_ascii_lowercase();
+        let i = self.sheet.get(&key).and_then(|scopes| scopes.get(&sheet)).or_else(|| self.book.get(&key))?;
+        wb.names.get(*i)
+    }
+
+    /// The workbook-wide name `name`, whatever the sheets define.
+    fn workbook<'w>(&self, wb: &'w Workbook, name: &str) -> Option<&'w DefinedName> {
+        wb.names.get(*self.book.get(&name.to_ascii_lowercase())?)
+    }
 }
 
 /// Names kept at most: the cache is bounded even when a workbook defines a great many.
@@ -508,7 +592,7 @@ impl<'a> Legacy<'a> {
         if !workbook_name && let Some((_, kind)) = self.locals.iter().rev().find(|(key, _)| key.eq_ignore_ascii_case(n)) {
             return *kind;
         }
-        let Some((_, bare, definition)) = self.wb.parsed_name_reference(sheet, n) else { return Kind::Scalar };
+        let Some((bare, definition)) = self.shared.reference(self.wb, sheet, n) else { return Kind::Scalar };
         if let Some(def) = definition {
             let scope = def.scope.unwrap_or(sheet);
             let key = (bare.to_ascii_uppercase(), def.scope, scope, self.collapsed);
@@ -591,7 +675,7 @@ impl<'a> Legacy<'a> {
         if name == "LET" && args.len() >= 3 {
             return self.let_(args, sheet, ctx, depth);
         }
-        let lambda_name = !(self.functions.is_builtin)(&name) && !host_function(&name) && self.wb.name(&name, sheet).is_some();
+        let lambda_name = !(self.functions.is_builtin)(&name) && !host_function(&name) && self.shared.name(self.wb, &name, sheet).is_some();
         if args.len() > 255
             || lambda_name
             || matches!(name.as_str(), "LAMBDA" | "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL" | "MAKEARRAY" | "ISOMITTED")
