@@ -197,10 +197,17 @@ fn merging_duplicate_texts_keeps_the_first_reading_and_warns_only_when_one_is_lo
 
 #[test]
 fn a_reading_that_covers_other_characters_is_a_different_reading() {
-    let sst = SST.replace("<si><t>大阪</t></si>", r#"<si><t>東京都</t><rPh sb="0" eb="3"><t>トウキョウ</t></rPh></si>"#);
-    let (wb, report) = read_xlsx(&package(&sst)).unwrap();
-    assert_eq!(wb.phonetics.iter().map(|p| p.runs.len()).collect::<Vec<_>>(), [2]);
-    assert!(report.warnings.iter().any(|w| w.contains("1 phonetic readings")), "{:?}", report.warnings);
+    let duplicates = [
+        r#"<rPh sb="0" eb="3"><t>トウキョウ</t></rPh>"#,
+        // The texts of the first entry, over other characters.
+        r#"<rPh sb="0" eb="1"><t>トウキョウ</t></rPh><rPh sb="1" eb="3"><t>ト &amp; &lt;x&gt;</t></rPh>"#,
+    ];
+    for runs in duplicates {
+        let sst = SST.replace("<si><t>大阪</t></si>", &format!("<si><t>東京都</t>{runs}</si>"));
+        let (wb, report) = read_xlsx(&package(&sst)).unwrap();
+        assert_eq!(wb.phonetics.iter().map(|p| p.runs.iter().map(|r| r.end).collect()).collect::<Vec<Vec<_>>>(), [[2, 3]], "{runs}");
+        assert!(report.warnings.iter().any(|w| w.contains("1 phonetic readings")), "{runs}: {:?}", report.warnings);
+    }
 }
 
 #[test]
