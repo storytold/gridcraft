@@ -709,6 +709,103 @@ mod font_binding_tests {
     }
 
     #[test]
+    fn role_chain_keeps_supplied_fallbacks_with_font_data() {
+        let fallback_key = "test-script-fallback".to_string();
+        let missing_key = "test-missing-fallback".to_string();
+
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert(
+            fallback_key.clone(),
+            Arc::new(FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT)),
+        );
+
+        let chain = build_role_chain(
+            &mut fonts,
+            UI,
+            &[],
+            &[],
+            &[fallback_key.clone(), missing_key],
+            None,
+            false,
+        );
+
+        assert!(
+            chain.contains(&fallback_key),
+            "the role chain dropped the supplied fallback: {chain:?}"
+        );
+        assert!(
+            !chain.contains(&"test-missing-fallback".to_string()),
+            "the role chain retained a fallback without font data: {chain:?}"
+        );
+    }
+
+    #[test]
+    fn installed_workbook_font_inherits_proportional_script_fallback() {
+        let fallback_key = "test-script-fallback".to_string();
+        let face_path = std::path::PathBuf::from("/synthetic/test-font.ttf");
+        let face_key = format!("fnt-src:{}:0", face_path.display());
+
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            fallback_key.clone(),
+            std::sync::Arc::new(egui::FontData::from_static(
+                epaint_default_fonts::UBUNTU_LIGHT,
+            )),
+        );
+        fonts.families.insert(
+            egui::FontFamily::Proportional,
+            vec![fallback_key.clone()],
+        );
+
+        // Pre-populate the synthetic face so bind_faces never reads the path.
+        fonts.font_data.insert(
+            face_key,
+            std::sync::Arc::new(egui::FontData::from_static(
+                epaint_default_fonts::UBUNTU_LIGHT,
+            )),
+        );
+
+        let face = crate::fonts::Face {
+            family: "Synthetic Workbook Font".to_string(),
+            names: vec!["Synthetic Workbook Font".to_string()],
+            path: face_path,
+            index: 0,
+            weight: 400.0,
+            italic: false,
+        };
+
+        let bound = crate::fonts::bind_faces(
+            &mut fonts,
+            "Synthetic Workbook Font",
+            &[face],
+        );
+
+        for (bold, italic) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+        ] {
+            let role = crate::fonts::role_key(
+                "Synthetic Workbook Font",
+                bold,
+                italic,
+            );
+            assert!(bound.contains(&role), "workbook role {role:?} was not bound");
+
+            let family = fonts
+                .families
+                .get(&egui::FontFamily::Name(role.clone().into()))
+                .unwrap_or_else(|| panic!("missing font family for {role:?}"));
+
+            assert!(
+                family.contains(&fallback_key),
+                "workbook role {role:?} lost the proportional script fallback: {family:?}"
+            );
+        }
+    }
+
+    #[test]
     fn arbitrary_names_never_yield_an_unbound_family() {
         let _g = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // A workbook can hold any font name; none may name a family egui has no data for.
