@@ -114,6 +114,39 @@ fn manual_breaks_follow_inserted_and_deleted_lines() {
 }
 
 #[test]
+fn manual_breaks_go_along_with_cut_lines() {
+    // Rows 2, 4 and the last one start a page, and so do columns B, D and the last one. Row 6 does on the other sheet.
+    let breaks_after = |cut: &str, sheet: &str, at: &str| {
+        let mut s = s();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let print = &mut wb.sheet_mut(0).unwrap().print;
+        (print.row_breaks, print.col_breaks) = (vec![1, 3, MAX_ROWS - 1], vec![1, 3, MAX_COLS - 1]);
+        wb.sheet_mut(1).unwrap().print.row_breaks = vec![5];
+        s.execute("edit.cut", json!({"range": cut, "sheet": "Sheet1"})).unwrap();
+        s.execute("home.insertCopiedCells", json!({"at": at, "sheet": sheet})).unwrap();
+        let lines = |breaks: &[u32]| breaks.iter().map(|line| line + 1).collect::<Vec<_>>();
+        let wb = &s.doc().unwrap().wb;
+        let print = &wb.sheet(0).unwrap().print;
+        (lines(&print.row_breaks), lines(&print.col_breaks), lines(&wb.sheet(1).unwrap().print.row_breaks))
+    };
+    let (rows, cols) = (vec![2, 4, MAX_ROWS], vec![2, 4, MAX_COLS]);
+    for (cut, at, rows, cols) in [
+        ("2:3", "A5", vec![2, 3, MAX_ROWS], cols.clone()),
+        ("4:4", "A2", vec![2, 3, MAX_ROWS], cols.clone()),
+        // There's no page break above the first row.
+        ("4:4", "A1", vec![3, MAX_ROWS], cols.clone()),
+        ("2:3", "A4", rows.clone(), cols.clone()),
+        ("B:C", "E1", rows.clone(), vec![2, 3, MAX_COLS]),
+        ("D:D", "B1", rows.clone(), vec![2, 3, MAX_COLS]),
+    ] {
+        assert_eq!(breaks_after(cut, "Sheet1", at), (rows, cols, vec![6]), "{cut} before {at}");
+    }
+    // Rows that go to the other sheet are deleted here and inserted there.
+    assert_eq!(breaks_after("2:3", "Two", "A5"), (vec![2, MAX_ROWS - 2], cols, vec![8]));
+}
+
+#[test]
 fn print_area_checks_explicit_targets_before_editing() {
     let mut s = three_print_sheets();
     let second_area = |s: &Session| s.doc().unwrap().wb.sheet(1).unwrap().print.print_area;

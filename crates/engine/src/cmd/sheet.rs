@@ -126,6 +126,24 @@ fn move_breaks(breaks: &mut Vec<u32>, end: u32, to: impl Fn(u32) -> u32) {
     breaks.dedup();
 }
 
+/// Moves the manual page breaks along with `count` whole rows or columns that went from `from` to
+/// `to`, starting with the breaks that `before`, the sheet before the move, had. All its rows and
+/// columns are still there, so their breaks are too: not as the steps of a move, which insert and
+/// delete lines, leave them.
+fn move_breaks_with_lines(sh: &mut Sheet, before: &Sheet, axis: Axis, from: u32, count: u32, to: u32) {
+    let (breaks, old, end) = match axis {
+        Axis::Rows => (&mut sh.print.row_breaks, &before.print.row_breaks, MAX_ROWS),
+        Axis::Cols => (&mut sh.print.col_breaks, &before.print.col_breaks, MAX_COLS),
+    };
+    breaks.clone_from(old);
+    move_breaks(breaks, end, |line| match line {
+        _ if (from..from + count).contains(&line) => to + (line - from),
+        _ if (from + count..to + count).contains(&line) => line - count,
+        _ if (to..from).contains(&line) => line + count,
+        _ => line,
+    });
+}
+
 /// Shifts everything that has a position on the sheet for an insert/delete.
 fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
     let map_line = |v: u32| -> Option<u32> {
@@ -566,15 +584,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(delete_at + count, -(count as i64));
             shift_sheet_features(sh, Axis::Cols, delete_at, count, false);
-            // Every column is still there, so its page break is too: not as the steps above, which
-            // insert and delete columns, leave them.
-            sh.print.col_breaks.clone_from(&original.print.col_breaks);
-            move_breaks(&mut sh.print.col_breaks, MAX_COLS, |col| match col {
-                _ if (from..end).contains(&col) => final_start + (col - from),
-                _ if (end..before).contains(&col) => col - count,
-                _ if (before..from).contains(&col) => col + count,
-                _ => col,
-            });
+            move_breaks_with_lines(sh, &original, Axis::Cols, from, count, final_start);
         }
         rewrite(cx, &name, &Edit::Delete { axis: Axis::Cols, at: delete_at, count })?;
         *cx.sel = crate::Selection {
@@ -715,6 +725,17 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     match result {
         Ok((final_range, out)) => {
+            if cut
+                && clip.sheet == sheet
+                && let (Some(sh), Some(old)) = (std::sync::Arc::make_mut(&mut d.wb).sheet_mut(sheet), before.0.sheet(sheet))
+            {
+                let (axis, from, count, to) = if rows {
+                    (Axis::Rows, sel.start.row, sel.height(), final_range.start.row)
+                } else {
+                    (Axis::Cols, sel.start.col, sel.width(), final_range.start.col)
+                };
+                move_breaks_with_lines(sh, old, axis, from, count, to);
+            }
             d.selection = crate::Selection { active: final_range.start, anchor: final_range.start, ranges: vec![final_range] };
             // Like inserting cells, this ends copy mode (the copied block may have moved).
             cancel_copy_mode(s);
