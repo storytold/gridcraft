@@ -341,10 +341,13 @@ it does not use.
 
 Each macro carries its format version, `v`. A macro saved without one gets the current version,
 2, which a build that knows only format 1 can't read. Otherwise a macro with `v` 1 keeps it, so
-this build doesn't write every macro as format 2. The exception is a `data.getData` step with an
-option that format 1 doesn't know, such as `replaceRange`, `sourceSheet`, `queryName`,
-`connectionOnly`, `steps` or `bytes`: saving that macro stamps it with `v` 2, so an older build
-refuses it instead of ignoring the option and running a plain import. When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
+this build doesn't write every macro as format 2. The exception is a `data.getData` step that a
+format-1 build would run differently: one with an option that format 1 doesn't know, such as
+`replaceRange`, `sourceSheet`, `queryName`, `connectionOnly`, `steps` or `bytes`, or one whose
+`path` names a file that format 1 reads as plain text, such as a workbook, XML, JSON or Parquet
+file (or is known only when the macro runs). Saving that macro stamps it with `v` 2, so an older
+build refuses it instead of running a plain text import. CSV and other text imports keep `v` 1.
+When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
 a warning: this version can't show or run it, and saving writes it back unchanged, so the newer
 version gets it back whole. It is never read in part. Kept macros count toward the 1,000-macro
 limit after the readable ones, and one too large for an xlsx file is left out. They count when a

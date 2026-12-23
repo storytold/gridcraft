@@ -326,6 +326,7 @@ fn pivot_fields(wb: &Workbook, source: &Source) -> Json {
 
 /// Importing a file copies values only, never executing a source workbook's formulas or macros.
 pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
+    connections::check_one_source(p)?;
     let saved = connections::resolve(&s.doc()?.wb, p)?;
     let p = saved.as_ref().unwrap_or(p);
     let query = !p["queryName"].is_null();
@@ -1384,6 +1385,32 @@ mod tests {
         dest.execute("data.getData", json!({"bytes": make(9), "format": "xlsx", "remote": remote, "refreshQuery": "Sales"})).unwrap();
         let sheet = dest.doc().unwrap().wb.sheet_index("Sales").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();
         assert_eq!(sheet.value(CellRef::parse("B2").unwrap()), Value::Number(9.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_saved_query_refuses_two_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,1\n").unwrap();
+        let bytes = crate::io::base64_encode(b"Region,Qty\nEast,3\n");
+        let remote = json!({"site": "files.example.invalid", "drive": "b!abc", "item": "01ITEM"});
+        let mut dest = s();
+        // Each would load one source and refresh from the other.
+        for params in [
+            json!({"path": path, "bytes": bytes, "format": "csv", "queryName": "Sales"}),
+            json!({"path": path, "remote": remote, "format": "csv", "queryName": "Sales"}),
+            json!({"path": path, "bytes": bytes, "remote": remote, "format": "csv", "queryName": "Sales"}),
+        ] {
+            let error = dest.execute("data.getData", params.clone()).unwrap_err().to_string();
+            assert!(error.contains("exactly one source"), "{params}: {error}");
+        }
+        assert_eq!(dest.execute("data.queries", json!({})).unwrap()["queries"], json!([]));
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), 1);
+        dest.execute("data.getData", json!({"path": path, "queryName": "Sales"})).unwrap();
+        let error = dest.execute("data.getData", json!({"path": path, "bytes": bytes, "format": "csv", "refreshQuery": "Sales"})).unwrap_err();
+        assert!(error.to_string().contains("exactly one source"), "{error}");
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

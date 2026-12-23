@@ -28,6 +28,19 @@ pub(in crate::cmd) fn definitions(wb: &Workbook) -> Result<Vec<Json>> {
     Ok(saved)
 }
 
+/// A saved query reloads from the source it names, so the load must read that
+/// source: a path alone, or a remote reference with the bytes the host fetched.
+pub(super) fn check_one_source(p: &Json) -> Result<()> {
+    if p["queryName"].is_null() && p["refreshQuery"].is_null() {
+        return Ok(());
+    }
+    let [path, bytes, remote] = ["path", "bytes", "remote"].map(|key| !p[key].is_null());
+    if path && (bytes || remote) {
+        return Err(problem("A saved query needs exactly one source: a file path, or a remote source with its file bytes."));
+    }
+    Ok(())
+}
+
 /// A remote source reference: stable identifiers
 /// only, never a download URL or credential. The host supplies fresh file
 /// bytes on every load; the workbook stores where they came from.

@@ -110,10 +110,10 @@ pub fn parse_macro(v: &Json) -> Result<Macro, String> {
     let mut m: Macro = serde_json::from_value(v).map_err(|e| format!("This isn't a valid macro: {e}"))?;
     m.name = m.name.trim().to_string();
     check(&m)?;
-    // A macro edited to use a newer import option is stamped with the
-    // current format, so an older engine refuses it instead of ignoring the
-    // option and importing the file as plain text. Other macros keep their v.
-    if m.v < gridcraft_model::MACRO_VERSION && uses_new_import_options(&m.steps) {
+    // A macro saved with an import that format 1 engines read differently is
+    // stamped with the current format, so an older engine refuses it instead
+    // of importing the file as plain text. Other macros keep their v.
+    if m.v < gridcraft_model::MACRO_VERSION && uses_newer_import(&m.steps) {
         m.v = gridcraft_model::MACRO_VERSION;
     }
     Ok(m)
@@ -138,17 +138,38 @@ const NEW_IMPORT_OPTIONS: &[&str] = &[
     "bytes",
 ];
 
-/// Whether any step, however deeply nested, calls `data.getData` with one of
-/// [`NEW_IMPORT_OPTIONS`].
-fn uses_new_import_options(steps: &[gridcraft_model::Step]) -> bool {
+/// Whether a `data.getData` path may name a file that format 1 engines read as
+/// plain text and this one reads by its type, such as a workbook or XML.
+fn may_need_newer_reader(params: &Json) -> bool {
+    use crate::io::FileKind;
+    if !params["text"].is_null() {
+        return false; // Text is read in place of the path.
+    }
+    let path = match &params["path"] {
+        Json::Null => return false,
+        Json::Object(o) if o.len() == 1 => o.get("$text").and_then(Json::as_str),
+        path => path.as_str(),
+    };
+    // A path known only at run time may name any type.
+    let Some(path) = path else { return true };
+    match FileKind::from_path(path) {
+        Some(FileKind::Csv | FileKind::Tsv) => false,
+        Some(_) => true,
+        None => params["path"].is_string() && path.contains("{{"),
+    }
+}
+
+/// Whether any step, however deeply nested, calls `data.getData` in a way that
+/// format 1 engines ignore or read differently.
+fn uses_newer_import(steps: &[gridcraft_model::Step]) -> bool {
     steps.iter().any(|step| match &step.kind {
         gridcraft_model::StepKind::Command { id, params } => {
             // Wrappers such as $ref and $text resolve only at run time.
             // Older engines must refuse any supplied non-null option.
-            id == "data.getData" && NEW_IMPORT_OPTIONS.iter().any(|key| !params[*key].is_null())
+            id == "data.getData" && (NEW_IMPORT_OPTIONS.iter().any(|key| !params[*key].is_null()) || may_need_newer_reader(params))
         }
-        gridcraft_model::StepKind::Repeat { body, .. } => uses_new_import_options(body),
-        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_new_import_options(then) || uses_new_import_options(otherwise),
+        gridcraft_model::StepKind::Repeat { body, .. } => uses_newer_import(body),
+        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_newer_import(then) || uses_newer_import(otherwise),
         _ => false,
     })
 }
