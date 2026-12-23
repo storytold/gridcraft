@@ -568,8 +568,21 @@ fn read_html_table(name: &str, kind: Option<FileKind>, bytes: &[u8], csv_as_text
     if !["<!doctype html", "<html", "<table", "<head", "<body", "<meta"].iter().any(|t| head.starts_with(t)) {
         return None;
     }
-    // Decoded as a CSV is (BOM, UTF-8, else Windows-1252/1256), so a legacy page keeps its letters.
-    let text = gridcraft_xlsx::decode_text(bytes);
+    // A BOM wins over a declaration. Keep the existing plain-text fallback for unlabelled
+    // pages and unknown charsets.
+    let encoding = if encoding_rs::Encoding::for_bom(bytes).is_none() {
+        craft_html::declared_charset(bytes).and_then(|label| encoding_rs::Encoding::for_label_no_replacement(label.as_bytes()))
+    } else {
+        None
+    };
+    // A stale declaration must not replace recoverable text with U+FFFD.
+    let text = encoding
+        .and_then(|encoding| {
+            // The HTML prescan treats a UTF-16 declaration without a BOM as UTF-8.
+            let encoding = if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE { encoding_rs::UTF_8 } else { encoding };
+            encoding.decode_without_bom_handling_and_without_replacement(bytes)
+        })
+        .map_or_else(|| gridcraft_xlsx::decode_text(bytes), std::borrow::Cow::into_owned);
     let rows = crate::clip_html::table_cells(&text, gridcraft_core::MAX_ROWS as usize, gridcraft_core::MAX_COLS as usize);
     if rows.iter().all(Vec::is_empty) {
         return None;
