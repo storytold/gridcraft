@@ -8,8 +8,11 @@ authenticates with the app token before any other request is sent. See
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import socket
 import sys
 from pathlib import Path
@@ -31,6 +34,9 @@ TOKEN_ENV = "GRIDCRAFT_CONTROL_TOKEN"
 TOKEN_FILE_NAME = "agent-control.token"
 DEFAULT_PORT = 7979
 MAX_REPLY_BYTES = 16 * 1024 * 1024
+TOKEN_HEX_LENGTH = 64
+_PROOF_LABEL_SERVER = b"photocraft-control-v1 server"
+_PROOF_LABEL_CLIENT = b"photocraft-control-v1 client"
 
 _NAMED_NUMBER_FORMATS = {
     "general": "General",
@@ -111,6 +117,31 @@ def discover_token(
     )
 
 
+def _is_hex256(value: Any) -> bool:
+    """Return whether value is a 64-character hexadecimal string."""
+    return isinstance(value, str) and len(value) == TOKEN_HEX_LENGTH and all(
+        char in "0123456789abcdefABCDEF" for char in value
+    )
+
+
+def _handshake_proof(
+    token: str,
+    label: bytes,
+    client_nonce: str,
+    server_nonce: str,
+) -> str:
+    """Compute an authentication proof as documented in control-protocol.md."""
+    message = (
+        label
+        + b"\n"
+        + client_nonce.lower().encode("ascii")
+        + b"\n"
+        + server_nonce.lower().encode("ascii")
+    )
+    key = token.lower().encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
 def _cell_input(value: Any) -> str:
     """Convert a Python value to the text ``cell.set`` expects as input."""
     if value is None:
@@ -147,12 +178,17 @@ class GridCraftClient:
         token: Optional[str] = None,
         token_file: Optional[Union[str, os.PathLike[str]]] = None,
         timeout: float = 65.0,
+        window: Optional[Any] = None,
+        doc: Optional[Any] = None,
     ) -> None:
         self.port = int(port)
         self.host = host
         self.token = token
         self.token_file = token_file
         self.timeout = float(timeout)
+        self.window = window
+        self.doc = doc
+        self._target_pinned = window is not None or doc is not None
         self.process = None
         self._request_id = 1
         self._socket: Optional[socket.socket] = None
@@ -171,6 +207,11 @@ class GridCraftClient:
             return self
 
         control_token = discover_token(self.port, self.token, self.token_file)
+        if not _is_hex256(control_token):
+            raise ConnectionError(
+                "The GridCraft control token must contain exactly "
+                "64 hexadecimal characters"
+            )
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
         try:
@@ -183,6 +224,7 @@ class GridCraftClient:
 
         self._socket = sock
         self._buffer = b""
+        self._request_id = 1
         try:
             self._authenticate(control_token)
         except Exception:
@@ -204,7 +246,12 @@ class GridCraftClient:
         if self._socket is None:
             raise ConnectionError("Not connected")
         while b"\n" not in self._buffer:
-            chunk = self._socket.recv(65536)
+            try:
+                chunk = self._socket.recv(65536)
+            except OSError as exc:
+                raise ConnectionError(
+                    f"Could not read reply from GridCraft: {exc}"
+                ) from exc
             if not chunk:
                 raise ConnectionError("GridCraft closed the connection")
             self._buffer += chunk
@@ -232,13 +279,58 @@ class GridCraftClient:
             raise ConnectionError(f"Could not send request to GridCraft: {exc}") from exc
 
     def _authenticate(self, token: str) -> None:
+        """Authenticate using the documented challenge/proof handshake."""
+        client_nonce = secrets.token_hex(32)
         self._send_line(
-            {"id": 0, "method": "auth", "params": {"token": token}}
+            {
+                "id": 0,
+                "method": "auth.challenge",
+                "params": {"clientNonce": client_nonce},
+            }
         )
         reply = self._read_reply()
+        if reply.get("id") != 0:
+            raise ConnectionError("GridCraft answered the wrong auth challenge")
         if reply.get("ok") is not True:
             error = reply.get("error", "authentication failed")
-            raise ConnectionError(f"GridCraft refused the control token: {error}")
+            raise ConnectionError(
+                f"GridCraft refused challenge authentication: {error}"
+            )
+        challenge = reply.get("result")
+        if not isinstance(challenge, dict):
+            raise ConnectionError(
+                "GridCraft answered the challenge without a proof; "
+                "nothing was sent to it"
+            )
+        server_nonce = challenge.get("serverNonce")
+        server_proof = challenge.get("serverProof")
+        if not (_is_hex256(server_nonce) and _is_hex256(server_proof)):
+            raise ConnectionError(
+                "GridCraft answered the challenge without a proof; "
+                "nothing was sent to it"
+            )
+        expected = _handshake_proof(
+            token, _PROOF_LABEL_SERVER, client_nonce, server_nonce
+        )
+        if not hmac.compare_digest(expected, server_proof.lower()):
+            raise ConnectionError(
+                "GridCraft could not prove it holds the control token; "
+                "nothing was sent to it"
+            )
+        proof = _handshake_proof(
+            token, _PROOF_LABEL_CLIENT, client_nonce, server_nonce
+        )
+        self._send_line(
+            {"id": 0, "method": "auth", "params": {"proof": proof}}
+        )
+        reply = self._read_reply()
+        if reply.get("id") != 0:
+            raise ConnectionError("GridCraft answered the wrong auth proof")
+        if reply.get("ok") is not True:
+            error = reply.get("error", "authentication failed")
+            raise ConnectionError(
+                f"GridCraft refused the control token: {error}"
+            )
 
     def _request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         """Send one control-protocol request and return its result."""
@@ -252,10 +344,15 @@ class GridCraftClient:
             "method": method,
             "params": params if params is not None else {},
         }
-        self._send_line(payload)
-        reply = self._read_reply()
+        try:
+            self._send_line(payload)
+            reply = self._read_reply()
+        except ConnectionError:
+            self.stop()
+            raise
 
         if reply.get("id") != request_id:
+            self.stop()
             raise ConnectionError(
                 f"GridCraft replied to request {reply.get('id')!r}, "
                 f"expected {request_id}"
@@ -265,11 +362,48 @@ class GridCraftClient:
             raise CommandError(str(error), method, reply)
         return reply.get("result")
 
-    def _engine(self, command: str, **params: Any) -> Any:
+    def _target_params(
+        self, params: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        targeted = dict(params or {})
+        if self.doc is not None:
+            targeted["doc"] = self.doc
+        elif self.window is not None:
+            targeted["window"] = self.window
+        return targeted
+
+    def _engine(
+        self, command: str, *, targeted: bool = True, **params: Any
+    ) -> Any:
         """Run one engine command through ``engine.execute``."""
-        return self._request(
-            "engine.execute", {"command": command, "params": params}
+        envelope: Dict[str, Any] = {"command": command, "params": params}
+        if targeted:
+            if self.doc is not None:
+                envelope["doc"] = self.doc
+            elif self.window is not None:
+                envelope["window"] = self.window
+        return self._request("engine.execute", envelope)
+
+    def _bind_active_window(self) -> None:
+        if self._target_pinned:
+            return
+        try:
+            windows = self._request("window.list", {})
+        except CommandError:
+            return
+        if not isinstance(windows, list):
+            return
+        active = next(
+            (
+                entry
+                for entry in windows
+                if isinstance(entry, dict) and entry.get("active")
+            ),
+            None,
         )
+        if active is not None:
+            self.window = active.get("window")
+            self.doc = active.get("doc")
 
     # ---- Protocol and workbook inspection ---------------------------------
 
@@ -285,35 +419,50 @@ class GridCraftClient:
         return self._request("engine.commands", params)
 
     def inspect_workbook(self) -> Dict[str, Any]:
-        """Return a summary of the active workbook."""
-        return self._request("document.inspect")
+        """Return a summary of the targeted workbook."""
+        return self._request("document.inspect", self._target_params())
+
+    def list_windows(self) -> List[Dict[str, Any]]:
+        """Return the open windows via the documented ``window.list`` method."""
+        return self._request("window.list", {})
 
     # ---- Files -------------------------------------------------------------
 
     def new_workbook(self, sample: Optional[str] = None) -> bool:
-        """Create a blank or sample workbook."""
+        """Create a blank or sample workbook and target its window."""
         params: Dict[str, Any] = {}
         if sample is not None:
             params["sample"] = sample
-        return bool(self._engine("file.new", **params))
+        result = self._engine("file.new", targeted=False, **params)
+        self._bind_active_window()
+        return bool(result)
 
     def open_workbook(
         self, path: Union[str, os.PathLike[str]], password: Optional[str] = None
     ) -> Any:
-        """Open a workbook or data file."""
+        """Open a workbook or data file and target its window."""
         params: Dict[str, Any] = {"path": str(path)}
         if password is not None:
             params["password"] = password
-        return self._request("app.open", params)
+        result = self._request("app.open", params)
+        self._bind_active_window()
+        return result
 
     def save_workbook(
         self, path: Optional[Union[str, os.PathLike[str]]] = None
     ) -> Any:
-        """Save the active workbook, optionally to ``path``."""
+        """Save the targeted workbook, requiring a path for untitled workbooks."""
         params: Dict[str, Any] = {}
         if path is not None:
             params["path"] = str(path)
-        return self._request("app.save", params)
+        else:
+            info = self.inspect_workbook()
+            if not info.get("path"):
+                raise ValueError(
+                    "save_workbook() requires a path for a workbook that "
+                    "has not been saved yet"
+                )
+        return self._request("file.save", self._target_params(params))
 
     def export_csv(
         self,
@@ -354,7 +503,7 @@ class GridCraftClient:
             params["cell"] = cell
         if sheet is not None:
             params["sheet"] = sheet
-        return self._request("cell.get", params)
+        return self._request("cell.get", self._target_params(params))
 
     def read_range(
         self,
@@ -373,7 +522,7 @@ class GridCraftClient:
             params["formulas"] = True
         if formatted:
             params["formatted"] = True
-        result = self._request("sheet.read", params)
+        result = self._request("sheet.read", self._target_params(params))
         if isinstance(result, dict):
             return result.get("values", [])
         return result
