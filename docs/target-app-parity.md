@@ -292,7 +292,7 @@ The inventory carried over from the 2026-10-07 ROADMAP.md, updated for what land
 - Engine: A1/R1C1 formula parser with reference adjustment, dependency-graph recalculation with
   dynamic arrays (spill + `#SPILL!`), cycle detection, LET/LAMBDA/MAP/REDUCE/SCAN/BYROW/BYCOL/
   MAKEARRAY, structured table references, defined names, INDIRECT/OFFSET/INDEX references,
-  505 worksheet functions (478 at M0) (math, statistics and distributions, text and regex, lookup incl.
+  506 worksheet functions (478 at M0) (math, statistics and distributions, text and regex, lookup incl.
   XLOOKUP/FILTER/SORT/UNIQUE/VSTACK, dates, financial incl. bonds, engineering incl. complex
   numbers and Bessel, database, information).
 - Number formats: Excel's full format-code language (sections, conditions, colours, dates and
