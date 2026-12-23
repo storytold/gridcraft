@@ -2540,6 +2540,12 @@ fn workbook_refresh_requires_approval_and_clears_stale_values() {
     assert_eq!(v(&inventory, "C4"), gridcraft_core::Value::text("Keep"));
 }
 
+/// A reply to a question that no longer stands fails without asking a new one: a prompt built
+/// from it would offer Overwrite without saying what is overwritten.
+fn refused(result: Result<serde_json::Value, EngineError>) {
+    assert!(matches!(&result, Err(EngineError::Other(m)) if m.contains("no longer current")), "{result:?}");
+}
+
 #[test]
 fn pending_overwrite_follows_renames_and_survives_other_macros() {
     for renamed in ["Fill", "FILL", "Fill Block"] {
@@ -2557,8 +2563,9 @@ fn pending_overwrite_follows_renames_and_survives_other_macros() {
         }
         set(&mut session, "B1", "edited");
         let retry = json!({"name":renamed,"onConflict":"overwrite","confirmReply":true});
-        assert!(matches!(session.execute("macro.run", retry.clone()), Err(EngineError::Confirm(_))), "{renamed}");
+        refused(session.execute("macro.run", retry.clone()));
         assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+        assert!(matches!(session.execute("macro.run", json!({"name":renamed})), Err(EngineError::Confirm(_))));
         let id = session.doc().unwrap().uid;
         let mut retry = retry;
         retry["confirmId"] = json!(session.overwrite_question_id(id, renamed).unwrap());
@@ -2568,7 +2575,7 @@ fn pending_overwrite_follows_renames_and_survives_other_macros() {
 }
 
 #[test]
-fn a_reply_naming_a_stale_question_reasks() {
+fn a_reply_naming_a_stale_question_is_refused() {
     let mut session = s();
     put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
     set(&mut session, "B1", "old");
@@ -2580,12 +2587,12 @@ fn a_reply_naming_a_stale_question_reasks() {
     assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
     assert_ne!(session.overwrite_question_id(id, "fill").unwrap(), first);
     let stale = json!({"name":"fill","onConflict":"overwrite","confirmReply":true,"confirmId":first});
-    assert!(matches!(session.execute("macro.run", stale), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", stale));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
 }
 
 #[test]
-fn a_reply_after_consumption_reasks() {
+fn a_repeated_reply_is_refused() {
     let mut session = s();
     put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
     set(&mut session, "B1", "old");
@@ -2595,8 +2602,8 @@ fn a_reply_after_consumption_reasks() {
     let reply = json!({"name":"fill","onConflict":"overwrite","confirmReply":true,"confirmId":confirm_id});
     session.execute("macro.run", reply.clone()).unwrap();
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
-    // Repeating the same reply finds no live question and re-asks.
-    assert!(matches!(session.execute("macro.run", reply), Err(EngineError::Confirm(_))));
+    // Repeating the same reply finds no live question.
+    refused(session.execute("macro.run", reply));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
 }
 
@@ -2617,7 +2624,7 @@ fn an_overwrite_answer_only_applies_to_its_workbook() {
     session.execute("macro.run", retry.clone()).unwrap();
     session.set_active(0);
     set(&mut session, "B1", "edited");
-    assert!(matches!(session.execute("macro.run", retry), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", retry));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
 }
 
@@ -2636,7 +2643,7 @@ fn overwrite_reply_cannot_change_the_output_anchor() {
     let id = s.overwrite_question_id(uid, "Demo").unwrap();
     let before = s.doc().unwrap().wb.clone();
     let retry = s.execute("macro.run", json!({"name":"Demo","output":"B1","confirmReply":true,"confirmId":id,"onConflict":"overwrite"}));
-    assert!(matches!(retry, Err(EngineError::Confirm(_))));
+    refused(retry);
     assert_eq!(before, s.doc().unwrap().wb);
 }
 
@@ -2652,7 +2659,8 @@ fn overwrite_reply_cannot_follow_the_selection() {
     let id = session.overwrite_question_id(doc, "Fill").unwrap();
     session.execute("selection.set", json!({"range":"B1"})).unwrap();
     let mut reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
-    assert!(matches!(session.execute("macro.run", reply.clone()), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", reply.clone()));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
     reply["confirmId"] = json!(session.overwrite_question_id(doc, "Fill").unwrap());
     session.execute("macro.run", reply).unwrap();
@@ -2672,7 +2680,7 @@ fn overwrite_reply_cannot_follow_an_unqualified_address_to_another_sheet() {
     let id = session.overwrite_question_id(session.doc().unwrap().uid, "Fill").unwrap();
     session.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
     let reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
-    assert!(matches!(session.execute("macro.run", reply), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", reply));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
 }
 
@@ -2691,7 +2699,7 @@ fn a_macro_that_switches_sheets_asks_once_and_a_late_reply_keeps_the_current_que
     };
     let (first, second) = (ask(), ask());
     let reply = |id: u64| json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
-    assert!(matches!(session.execute("macro.run", reply(first)), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", reply(first)));
     session.execute("macro.run", reply(second)).unwrap();
     assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("new"));
 }
@@ -2712,7 +2720,7 @@ fn a_late_reply_keeps_a_current_question_about_other_inputs() {
     };
     let (first, second) = (ask("A1"), ask("B1"));
     let reply = |cell: &str, id: u64| json!({"name":"Fill","inputs":{"Cell":cell},"onConflict":"overwrite","confirmReply":true,"confirmId":id});
-    assert!(matches!(session.execute("macro.run", reply("A1", first)), Err(EngineError::Confirm(_))));
+    refused(session.execute("macro.run", reply("A1", first)));
     session.execute("macro.run", reply("B1", second)).unwrap();
     assert_eq!(v(&session, "A2"), gridcraft_core::Value::text("one"));
     assert_eq!(v(&session, "B2"), gridcraft_core::Value::text("new"));

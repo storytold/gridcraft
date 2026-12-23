@@ -168,9 +168,10 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
 2. **Footprint.** Unless the conflict rule is `overwrite`, the macro first runs in dry-run mode on
    the real workbook, and everything is put back. Cells it would write outside its inputs that
    hold data, and sheets and objects it would delete, are conflicts, handled by `onConflict` (or
-   the macro's `output.onConflict`): `ask` (the call fails with `confirm: …`; `overwrite: true`
-   answers it), `fail`, `overwrite`, `shiftDown` or `shiftRight` (Insert Cells makes room, then
-   the footprint is checked again). Steps that touch files, and Solver, end the dry run early;
+   the macro's `output.onConflict`): `ask` (the call fails with `confirm: …`), `fail`, `overwrite`,
+   `shiftDown` or `shiftRight` (Insert Cells makes room, then the footprint is checked again).
+   `overwrite: true` is not tied to an earlier `confirm: …`: it writes over whatever the cells
+   hold when the call runs, so a program should send it only when that is what it means. Steps that touch files, and Solver, end the dry run early;
    the footprint then says it is partial. Unless the rule is `overwrite`, the run also checks
    every step as it goes, since the footprint can miss a write: it is partial, or a value such as
    RAND or NOW sends the run another way than the dry run. A step that writes over cells, sheets
@@ -407,7 +408,9 @@ other macros open; a macro that was left out is not in the saved file.
 - **Questions.** A macro that needs approval offers Run; a macro whose output would land on data
   offers Overwrite, Shift Down and Shift Right. Each button runs the command again with
   `approve: true` or the chosen `onConflict`, in the workbook that asked: an answer given while
-  another workbook is active does nothing and says why.
+  another workbook is active does nothing and says why. Overwrite answers only the question it
+  was shown for: if the workbook, the inputs, the output or the selection changed since, nothing
+  runs and the macro must be run again.
 - **Shortcuts.** Ctrl+Shift+letter (⌘⇧letter on a Mac) on the grid runs the macro with that
   letter. The letters GridCraft uses itself keep their own meaning.
 

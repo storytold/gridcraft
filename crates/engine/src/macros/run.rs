@@ -1482,31 +1482,20 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     machine.time_limit_ms = b.time_limit_ms;
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
     if rule == OnConflict::Overwrite {
-        // Only a reply naming a stored question may consume it: the entry
-        // must carry the reply's `confirmId` and still match the workbook.
-        // A missing or outdated entry is asked afresh, and a reply to
-        // another question leaves a current one to be answered, so a delayed or repeated reply never runs
-        // against a question it did not answer. A fresh overwrite request
-        // (no `confirmReply`) runs as before, pending entries untouched.
+        // A reply answers only the question it names, and only while that question still
+        // describes this run. Any other reply runs nothing and asks nothing: a new question
+        // needs a footprint, so the macro must be run again. A pending question stays for its
+        // own answer. A fresh overwrite request (no `confirmReply`) runs unasked.
         if b.confirm_reply {
-            let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
-                return Err(EngineError::NoDocument);
-            };
-            let pending = s.macro_confirmations.get(&key);
-            let named = pending.filter(|q| Some(q.id) == b.confirm_id);
-            if named.is_some_and(|q| q.matches(&current, &b.prepared)) {
-                s.macro_confirmations.remove(&key);
-            } else {
-                // The current question may be about other inputs than this reply's.
-                if named.is_some() || !pending.is_some_and(|q| q.is_current(&current)) {
-                    let question = s.next_overwrite_question(&current, &b.prepared);
-                    s.macro_confirmations.insert(key, question);
-                }
-                return Err(EngineError::Confirm(format!(
-                    "The question you answered about macro '{}' is no longer current. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
+            let current = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
+            let answered = s.macro_confirmations.get(&key).is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current, &b.prepared));
+            if !answered {
+                return Err(EngineError::Other(format!(
+                    "The question you answered about macro '{}' is no longer current, so nothing ran. Run the macro again to check what it would write over.",
                     m.name
                 )));
             }
+            s.macro_confirmations.remove(&key);
         }
         return Ok((machine, false));
     }

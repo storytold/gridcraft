@@ -928,7 +928,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn overwrite_consent_reasks_when_the_workbook_changed_since_the_question() {
+    fn overwrite_consent_is_refused_when_the_workbook_changed_since_the_question() {
         use gridcraft_core::{CellRef, Value};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.xlsx");
@@ -950,8 +950,8 @@ mod tests {
         .unwrap();
         let ask = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
         assert!(ask.to_string().contains("confirm:"), "{ask}");
-        // The workbook changes while the question is open: Overwrite re-asks
-        // instead of clearing the new data sight unseen.
+        // The workbook changes while the question is open: Overwrite is
+        // refused instead of clearing the new data sight unseen.
         dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
         let again =
             dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap_err();
@@ -967,6 +967,7 @@ mod tests {
             Value::Number(99.0)
         );
         // Consent given for the current state runs the refresh.
+        dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
         let uid = dest.doc().unwrap().uid;
         let confirm_id = dest.overwrite_question_id(uid, "RefreshStock").unwrap();
         dest.execute(

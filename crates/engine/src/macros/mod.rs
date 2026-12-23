@@ -50,12 +50,9 @@ impl OverwriteQuestion {
     }
 
     pub(super) fn matches(&self, wb: &Workbook, run: &run::Prepared) -> bool {
-        self.inputs == run.inputs && self.output == run.output && self.sheet == run.sheet && self.selection == run.selection && self.is_current(wb)
-    }
-
-    /// Whether the workbook is still as it was when the question was asked.
-    pub(super) fn is_current(&self, wb: &Workbook) -> bool {
-        self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+        self.inputs == run.inputs && self.output == run.output && self.sheet == run.sheet && self.selection == run.selection
+            // The workbook is still as it was when the question was asked.
+            && self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
     }
 }
 
