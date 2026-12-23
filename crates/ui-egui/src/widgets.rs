@@ -328,11 +328,12 @@ pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f3
         ui.data_mut(|d| d.remove::<(String, String)>(draft));
         return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
-    // The workbook's value may become the typed text and change again, so equal text alone doesn't end an edit.
-    if r.has_focus() && (text != current || start != current) {
-        ui.data_mut(|d| d.insert_temp(draft, (text, start)));
-    } else {
+    // Only the user can take an edit back: the workbook's value may become the typed text and change again.
+    let taken_back = r.changed() && text == current && start == current;
+    if !r.has_focus() || taken_back {
         ui.data_mut(|d| d.remove::<(String, String)>(draft));
+    } else if r.changed() {
+        ui.data_mut(|d| d.insert_temp(draft, (text, start)));
     }
     None
 }
