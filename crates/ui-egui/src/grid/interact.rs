@@ -537,9 +537,10 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     if app.editor.is_some() && !app.commit_edit(0, 0, false, false) {
         return;
     }
-    // After the draft is entered, so Enter and Esc go to the list, and after the clicks that pick a
-    // reference, which take the cell under the button.
-    if let Some(button) = sh.pivot_button(c).filter(|_| filter_button_rect(geo, sh, c).contains(p)) {
+    // After the draft is entered, so Enter and Esc go to the list. A click that picks a reference
+    // takes the cell under the button.
+    let picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
+    if let Some(button) = sh.pivot_button(c).filter(|_| !picks && filter_button_rect(geo, sh, c).contains(p)) {
         crate::pivot_filter::open(app, button, geo.mirror_pos(p));
         return;
     }

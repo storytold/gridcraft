@@ -7,7 +7,7 @@
 //! closes without changes.
 
 use egui::{EventFilter, Id, Key, Modifiers, Pos2, Ui, vec2};
-use gridcraft_engine::model::{PivotButton, PivotTable, SheetViewMode};
+use gridcraft_engine::model::{PivotButton, SheetViewMode};
 use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
@@ -31,9 +31,9 @@ struct Item {
 /// An open item list and its ticks, not applied yet.
 pub struct PivotFilterMenu {
     button: PivotButton,
-    /// The report the items were read from. A command can change, delete or replace it while the
-    /// list is open; the list closes then, as its ticks are about the old one.
-    report: PivotTable,
+    /// The workbook state the items were read from. A command can change the report or its source
+    /// while the list is open; the list closes then, as its ticks are about the old items.
+    read_from: Option<(u64, u64, usize)>,
     field: String,
     at: Pos2,
     items: Vec<Item>,
@@ -65,7 +65,6 @@ impl PivotFilterMenu {
 
     fn load(app: &mut SheetApp, button: PivotButton, field: String, at: Pos2) -> Result<Self, String> {
         let answer = app.session.run("pivot.fieldItems", json!({"pivot": button.pivot, "field": field})).map_err(|e| crate::clean_error(&e))?;
-        let report = report(app, button.pivot).cloned().ok_or_else(|| "There's no such PivotTable.".to_string())?;
         let items: Vec<Item> = answer["items"]
             .as_array()
             .into_iter()
@@ -78,7 +77,7 @@ impl PivotFilterMenu {
             .collect();
         Ok(Self {
             button,
-            report,
+            read_from: state(app),
             field,
             at,
             listed: (0..items.len()).collect(),
@@ -168,7 +167,7 @@ impl PivotFilterMenu {
     fn reveal(&self, app: &mut SheetApp) {
         let scroll = app.view().scroll;
         let Some(sh) = app.session.active().and_then(|d| d.wb.active()) else { return };
-        let Some(report) = report(app, self.button.pivot).and_then(|p| p.last_range) else { return };
+        let Some(report) = sh.pivots.iter().find(|p| p.id == self.button.pivot).and_then(|p| p.last_range) else { return };
         // Page Layout view scrolls over pages, not rows.
         if sh.view != SheetViewMode::Normal {
             return;
@@ -285,9 +284,9 @@ impl PivotFilterMenu {
     }
 }
 
-/// The report with id `pivot` on the active sheet.
-fn report(app: &SheetApp, pivot: u32) -> Option<&PivotTable> {
-    app.session.active()?.wb.active()?.pivots.iter().find(|p| p.id == pivot)
+/// The active document, its revision and its active sheet.
+fn state(app: &SheetApp) -> Option<(u64, u64, usize)> {
+    app.session.active().map(|d| (d.uid, d.revision, d.wb.active_sheet()))
 }
 
 /// Opens the item list of a report's field button at `at`.
@@ -302,7 +301,7 @@ pub(crate) fn open(app: &mut SheetApp, button: PivotButton, at: Pos2) {
 /// Draws the open item list; OK applies it, and Cancel, Esc or a click elsewhere close it.
 pub(crate) fn show(app: &mut SheetApp, ui: &Ui) {
     let Some(mut menu) = app.grid.pivot_filter.take() else { return };
-    if report(app, menu.button.pivot) != Some(&menu.report) {
+    if state(app) != menu.read_from {
         return;
     }
     let lang = crate::i18n::current(ui.ctx());

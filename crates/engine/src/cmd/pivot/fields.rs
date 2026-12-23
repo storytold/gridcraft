@@ -344,17 +344,17 @@ pub(super) fn field_items(s: &mut Session, p: &Json) -> Result<Json> {
         .find(|f| f.source_col.eq_ignore_ascii_case(&name))
         .and_then(|f| f.selected.as_ref())
         .map(|s| s.iter().map(|l| l.to_lowercase()).collect());
-    let labels = pv::distinct_labels(&d.wb, &src, col, group, pv::MAX_FIELD_ITEMS + 1);
+    // The filter goes by label, so items that share one (an empty cell and the text "(blank)", the
+    // number 3 and the text "3") are one choice.
+    let mut listed = HashSet::new();
+    let mut labels = pv::distinct_labels(&d.wb, &src, col, group, usize::MAX);
+    labels.retain(|l| listed.insert(l.to_lowercase()));
     // A list cut short would drop the rest from the report once it is applied.
     if labels.len() > pv::MAX_FIELD_ITEMS {
         return Err(other(format!("This field has more than {} items, too many to list.", pv::MAX_FIELD_ITEMS)));
     }
-    // The filter goes by label, so items that share one (an empty cell and the text "(blank)", the
-    // number 3 and the text "3") are one choice.
-    let mut listed = HashSet::new();
     let items: Vec<Json> = labels
         .into_iter()
-        .filter(|l| listed.insert(l.to_lowercase()))
         .map(|l| {
             let shown = selected.as_ref().is_none_or(|s| s.contains(&l.to_lowercase()));
             json!({"label": l, "shown": shown})

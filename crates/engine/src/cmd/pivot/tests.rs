@@ -2532,6 +2532,12 @@ fn a_field_with_too_many_items_to_list_is_refused() {
     };
     assert_eq!(listed(n + 1).unwrap(), n);
     assert!(listed(n + 2).is_err());
+    // Numbers the format shows alike are one item to list, however many there are.
+    s.execute("home.numberFormat", json!({"range": format!("A2:A{}", n + 2), "code": "\"same\""})).unwrap();
+    let p = json!({"source": format!("Sheet1!A1:A{}", n + 2), "destination": "Sheet1!E3", "values": ["Id"], "filters": ["Id"]});
+    s.execute("insert.pivotTable", p).unwrap();
+    let got = s.execute("pivot.fieldItems", json!({"field": "Id"})).unwrap();
+    assert_eq!(got["items"].as_array().unwrap().len(), 1);
 }
 
 #[test]

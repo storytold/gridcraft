@@ -236,27 +236,30 @@ fn ok_goes_by_the_whole_choice_when_adding_to_the_filter() {
 }
 
 #[test]
-fn the_list_closes_when_its_report_changes_under_it() {
-    let changes = [
-        ("pivot.filter", json!({"field": "Seller", "selected": ["Ana"]})),
-        ("pivot.delete", json!({})),
-        ("insert.pivotTable", json!({"source": "Sheet1!A1:C4", "destination": "Sheet1!E3", "rows": ["Seller"], "values": ["Sales"]})),
-    ];
+fn the_list_closes_when_its_report_or_source_changes_under_it() {
     let mut h = harness(report());
     click_button(&mut h, "F1");
     h.run_steps(5);
     assert!(is_open(&h), "it stays while nothing changes");
-    h.state_mut().session.execute(changes[0].0, changes[0].1.clone()).unwrap();
-    h.run_steps(2);
-    assert!(!is_open(&h), "a new filter");
-    // The new report takes the id of the deleted one.
-    click_button(&mut h, "F1");
-    assert!(is_open(&h));
-    for (command, params) in &changes[1..] {
-        h.state_mut().session.execute(command, params.clone()).unwrap();
+    for changes in [
+        vec![("pivot.filter", json!({"field": "Seller", "selected": ["Ana"]}))],
+        vec![("cell.set", json!({"cell": "A3", "input": "Dora"})), ("pivot.refresh", json!({}))],
+        // The new report takes the id of the deleted one.
+        vec![
+            ("pivot.delete", json!({})),
+            ("insert.pivotTable", json!({"source": "Sheet1!A1:C4", "destination": "Sheet1!E3", "rows": ["Seller"], "values": ["Sales"]})),
+        ],
+    ] {
+        if !is_open(&h) {
+            click_button(&mut h, "F1");
+        }
+        assert!(is_open(&h));
+        for (command, params) in &changes {
+            h.state_mut().session.execute(command, params.clone()).unwrap();
+        }
+        h.run_steps(2);
+        assert!(!is_open(&h), "{changes:?}");
     }
-    h.run_steps(2);
-    assert!(!is_open(&h), "another report with the same id");
 }
 
 /// Opening the list enters the cell's draft, so Enter and Esc are the list's.

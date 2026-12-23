@@ -167,7 +167,7 @@ pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDate
                 fi.intern(wb, v, group, fmt, date, i);
             }
         }
-        if fi.items.len() > MAX_FIELD_ITEMS {
+        if fi.items.len() > limit.max(MAX_FIELD_ITEMS) {
             break;
         }
     }
