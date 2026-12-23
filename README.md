@@ -411,9 +411,10 @@ This fork receives community contributions to the VBA integration, with the aim 
 preparing improvements for review by the original project. The paired repositories are
 [GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
 [craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
-Read the [VBA contribution guide](docs/vba-contributing.md). The latest increment is
-[VBA v60](docs/vba-v60.md), fixing numeric aggregate error/coercion rules,
-two-dimensional lookup arguments and typed Range.Formula reads.
+Read the [VBA contribution guide](docs/vba-contributing.md). The latest local increment is
+[VBA v61](docs/vba-v61.md), with real calculation modes and explicit application,
+worksheet and range recalculation. See the [current roadmap](docs/vba-status-v61.md).
+The [v60 fixes](docs/vba-v60.md) cover aggregate rules, matrix lookups and Formula reads.
 The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
 
 See [standalone setup and validation](docs/vba-integration-v58.md), the

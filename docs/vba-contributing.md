@@ -28,15 +28,17 @@ the repository licenses and the clean-room rules in AGENTS.md where applicable.
 ## Current priorities
 
 The implementation includes the supported v58 subset, [v59](vba-v59.md) and
-[the v60 Excel object fixes](vba-v60.md). See [the contract](vba-v58.md),
+[the v60 Excel object fixes](vba-v60.md) and [local v61 calculation work](vba-v61.md).
+See the [updated project roadmap](vba-status-v61.md). See [the contract](vba-v58.md),
 [the historical compatibility audit](vba-audit-v58.md) and
 [the subsequent reproducible review](vba-review-v58.md).
 The v59 increment fixes Weekday first-day handling and CountA text counting.
 The v60 increment fixes numeric aggregate errors/coercions, two-dimensional lookup
 arguments and typed Range.Formula reads. Known follow-up work includes MsgBox choices,
-InputBox, Application calculation state, broader WorksheetFunction support, VBA UDFs
+InputBox, remaining Application state, broader WorksheetFunction support, VBA UDFs
 in cells and more complete Range operations. Formula localization and full Index
-reference/array-result behavior remain pending.
+reference/array-result behavior remain pending. v61 implements core manual/explicit
+calculation with the limits documented in its contract.
 
 The public MCP module deletion command is implemented for standard and ordinary class
 modules. Community suggestions on the roadmap include code validation without execution, module import/export and synchronization with an

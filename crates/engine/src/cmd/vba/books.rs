@@ -98,11 +98,49 @@ fn metadata(s: &Session, owner: u64) -> Result<Json> {
     }
     Ok(json!({"owner":owner.to_string(),"active":active.to_string(),"books":books,"eventsEnabled":enabled(s)}))
 }
+fn calculation_mode(s: &Session) -> Result<gridcraft_model::CalcMode> {
+    let owner = root(s)?;
+    s.documents().iter().find(|d| d.uid == owner).map(|d| d.wb.calc.mode).ok_or_else(|| bad("host/workbooks", "project workbook closed"))
+}
+fn calculate(s: &mut Session, p: &Json, setting: bool) -> Result<Json> {
+    use gridcraft_model::CalcMode;
+    let mode = if setting {
+        match p.get("mode") {
+            None => {
+                return Ok(
+                    json!({"mode": match calculation_mode(s)? { CalcMode::Automatic => -4105, CalcMode::Manual => -4135, CalcMode::AutomaticExceptTables => 2 }}),
+                );
+            }
+            Some(v) => match v.as_i64() {
+                Some(-4105) => "automatic",
+                Some(-4135) => "manual",
+                Some(2) => "automaticExceptTables",
+                _ => return Err(bad("host/workbooks", "unsupported calculation mode")),
+            },
+        }
+    } else {
+        ""
+    };
+    let owner = root(s)?;
+    let ids = s.documents().iter().filter(|d| !closed(s, owner, d.uid)).map(|d| d.uid).collect::<Vec<_>>();
+    if ids.len() > 64 {
+        return Err(bad("host/workbooks", "workbook collection exceeds 64 entries"));
+    }
+    transaction(s, owner);
+    for id in ids {
+        scoped(s, owner, id, |s| {
+            if setting { s.execute("formulas.calculationOptions", json!({"mode":mode})) } else { s.execute("formulas.calculateNow", json!({})) }
+        })?;
+    }
+    Ok(json!({}))
+}
 pub(super) fn call(s: &mut Session, p: &Json) -> Result<Json> {
     let project = s.doc()?.uid;
     let owner = root(s)?;
     let result = match p.get("op").and_then(Json::as_str).unwrap_or("") {
         "list" => metadata(s, project),
+        "calculation" => calculate(s, p, true),
+        "calculate" => calculate(s, p, false),
         "events" => {
             let value = p.get("enabled").and_then(Json::as_bool).ok_or_else(|| bad("host/workbooks", "invalid EnableEvents"))?;
             transaction(s, owner);
@@ -137,6 +175,7 @@ fn open_or_add(s: &mut Session, owner: u64, p: &Json) -> Result<Json> {
     if s.documents().len() >= 64 {
         return Err(bad("host/workbooks", "workbook collection exceeds 64 entries"));
     }
+    let mode = calculation_mode(s)?;
     let op = p.get("op").and_then(Json::as_str).unwrap_or("");
     if op == "open" {
         let path = p
@@ -161,6 +200,7 @@ fn open_or_add(s: &mut Session, owner: u64, p: &Json) -> Result<Json> {
             return Err(bad("host/workbooks", "Open supports explicitly authorized XLSX/XLSM workbooks"));
         }
         let (mut wb, _) = crate::io::open_bytes_with(&name, &bytes, p.get("password").and_then(Json::as_str), false)?;
+        wb.calc.mode = mode;
         wb.source_dir = crate::io::source_dir(&name);
         wb.source_path = crate::io::source_path(&name);
         let title = canonical.file_name().and_then(|v| v.to_str()).unwrap_or("Book.xlsx").to_owned();
@@ -181,6 +221,7 @@ fn open_or_add(s: &mut Session, owner: u64, p: &Json) -> Result<Json> {
         return Ok(json!({"uid":id.to_string()}));
     }
     let index = s.new_workbook();
+    std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).calc.mode = mode;
     let id = s.documents().get(index).ok_or_else(|| bad("host/workbooks", "cannot add workbook"))?.uid;
     s.set_active(s.document_index(project).ok_or_else(|| bad("host/workbooks", "project workbook closed"))?);
     let t = transaction(s, owner);

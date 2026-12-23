@@ -3,6 +3,7 @@ use gridcraft_model::{Cell, Formula, Workbook};
 
 use crate::Calc;
 
+mod explicit_calculation;
 mod iterative_names;
 mod name_forms;
 mod names;

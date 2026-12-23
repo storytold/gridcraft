@@ -501,3 +501,12 @@ macros and editor intelligence coverage. See [the v59 contract](docs/vba-v59.md)
 - Added original regression macros and live host tests for aggregate coercion,
   Index/VLookup/HLookup matrix arguments, formula reads and dependent recalculation.
 - See [v60 behavior and limits](docs/vba-v60.md).
+
+## VBA local increment v61
+
+- Application calculation mode now controls the real engine settings. Explicit
+  Calculate supports application, worksheet and sparse rectangular range scopes.
+- Added original tests for cache invalidation, selected dependencies/spills,
+  multiple workbooks, undo and rollback after errors or cancellation.
+- See [v61 behavior and limits](docs/vba-v61.md) and the
+  [updated VBA roadmap](docs/vba-status-v61.md). This increment remains local.

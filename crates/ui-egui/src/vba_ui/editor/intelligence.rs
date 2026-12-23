@@ -313,6 +313,7 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
             ("AlertStyle", "Long"),
         ],
         "range" => &[
+            ("Calculate", ""),
             ("Comment", "Comment"),
             ("AddComment", "Comment"),
             ("ClearComments", ""),
@@ -366,6 +367,7 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
             ("Clear", ""),
         ],
         "worksheet" | "activesheet" => &[
+            ("Calculate", ""),
             ("Shapes", "Shapes"),
             ("Comments", "Comments"),
             ("Hyperlinks", "Hyperlinks"),
@@ -392,6 +394,8 @@ fn host_members(ty: &str) -> &'static [(&'static str, &'static str)] {
             ("ShowAllData", ""),
         ],
         "application" => &[
+            ("Calculate", ""),
+            ("Calculation", "Long"),
             ("ChartObjects", "ChartObjects"),
             ("Workbooks", "Workbooks"),
             ("ActiveWorkbook", "Workbook"),
@@ -730,6 +734,10 @@ pub(super) fn candidates(modules: &[Module], name: &str, source: &str, caret: us
             "Workbooks",
             "Application",
             "WorksheetFunction",
+            "Calculate",
+            "xlCalculationAutomatic",
+            "xlCalculationManual",
+            "xlCalculationSemiautomatic",
             "Debug",
             "Err",
             "xlWBATWorksheet",
@@ -1098,6 +1106,20 @@ mod tests {
             assert!(items.iter().any(|i| i.name == name), "{source}");
         }
     }
+    #[test]
+    fn calculation_v61_completion_resolves_each_scope() {
+        for (source, names) in [
+            ("Application.Cal", vec!["Calculate", "Calculation"]),
+            ("Worksheets(1).Cal", vec!["Calculate"]),
+            ("Range(\"A1\").Cal", vec!["Calculate"]),
+        ] {
+            let (_, items) = candidates(&project(), "Module1", source, source.chars().count()).unwrap();
+            for name in names {
+                assert!(items.iter().any(|item| item.name == name), "{source}: {name}");
+            }
+        }
+    }
+
     #[test]
     fn objects_v31_completion_follows_indexed_collections_and_new_range_methods() {
         let ms = project();

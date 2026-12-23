@@ -741,6 +741,18 @@ fn action(s: &mut Session, a: &Json) -> Result<Json> {
             _ => Err(bad("host/sync", "unsupported property assignment")),
         },
         Some("call") => match (t, a.get("method").and_then(Json::as_str)) {
+            (Target::Sheet(si), Some("calculate")) => {
+                if a.get("args") != Some(&json!([])) {
+                    return Err(bad("host/sync", "Calculate takes no arguments"));
+                }
+                s.execute("formulas.calculateSheet", json!({"sheet":si}))
+            }
+            (Target::Range(si, range), Some("calculate")) => {
+                if a.get("args") != Some(&json!([])) {
+                    return Err(bad("host/sync", "Calculate takes no arguments"));
+                }
+                s.execute("formulas.calculateRange", json!({"sheet":si,"range":range.a1()}))
+            }
             (target @ (Target::Workbook | Target::Sheet(_) | Target::Range(..)), Some("printout")) => {
                 printing::print(s, target, a.get("args").unwrap_or(&Json::Null))
             }

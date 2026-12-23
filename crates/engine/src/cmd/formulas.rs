@@ -97,7 +97,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "formulas.evaluateFormula", "Evaluate Formula", ["Formulas", "Formula Auditing"], None, "{cell?, formula?} → steps", has_doc, evaluate_formula),
         cmd!(query "formulas.evaluate", "Evaluate", [], None, "{formula: \"=SUM(A1:A3)\", cell?} → value without changing the sheet; a formula that couldn't be entered in a cell is an error", has_doc, evaluate),
         cmd!(noundo "formulas.calculateNow", "Calculate Now", ["Formulas", "Calculation"], Some("F9"), "{}", has_doc, calc_now),
-        cmd!(noundo "formulas.calculateSheet", "Calculate Sheet", ["Formulas", "Calculation"], Some("Shift+F9"), "{}", has_doc, calc_now),
+        cmd!(noundo "formulas.calculateSheet", "Calculate Sheet", ["Formulas", "Calculation"], Some("Shift+F9"), "{sheet?}", has_doc, calc_sheet),
+        cmd!(noundo "formulas.calculateRange", "Calculate Range", [], None, "{sheet?, range?}", has_doc, calc_range),
         cmd!(
             "formulas.calculationOptions",
             "Calculation Options",
@@ -1140,6 +1141,30 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
     d.calc.recalc_all(&mut wb);
     d.wb = std::sync::Arc::new(wb);
     Ok(json!({"cells": d.calc.last_recalc_cells}))
+}
+
+fn calc_selection(s: &mut Session, sheet: usize, range: RangeRef) -> Result<Json> {
+    let d = s.doc_mut()?;
+    let mut wb = (*d.wb).clone();
+    d.calc.calculate_range(&mut wb, sheet, range);
+    d.wb = std::sync::Arc::new(wb);
+    Ok(json!({"cells":d.calc.last_recalc_cells}))
+}
+fn calc_sheet_index(s: &Session, p: &Json) -> Result<usize> {
+    if p.get("sheet").is_some_and(|v| !v.is_string() && v.as_u64().is_none()) {
+        return Err(bad("calculation", "sheet must be a name or nonnegative index"));
+    }
+    target_sheet(s, p)
+}
+fn calc_sheet(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = calc_sheet_index(s, p)?;
+    let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, gridcraft_core::MAX_COLS - 1));
+    calc_selection(s, sheet, range)
+}
+fn calc_range(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = calc_sheet_index(s, p)?;
+    let range = target_range(s, p)?;
+    calc_selection(s, sheet, range)
 }
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
