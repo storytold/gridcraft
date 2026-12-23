@@ -228,9 +228,12 @@ fn sample() -> Workbook {
             security_descriptor: None,
         },
     ];
-    s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true });
-    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false });
-    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true });
+    s.hyperlinks.insert(
+        at("A2"),
+        Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true, auto_pasted: false },
+    );
+    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false, auto_pasted: false });
+    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true, auto_pasted: false });
     s.comments.insert(
         at("B2"),
         Comment {
@@ -323,12 +326,15 @@ fn sample() -> Workbook {
         fit_to: Some((1, 0)),
         gridlines: true,
         headings: true,
+        draft: false,
         center_h: true,
         center_v: false,
+        error_print_mode: None,
         header: "&L&D&RPage &P".into(),
         footer: "&C&F".into(),
         row_breaks: vec![15, 30],
         col_breaks: vec![4],
+        black_and_white: Some(true),
         different_first: true,
         different_odd_even: true,
         first_header: "&CCover".into(),
@@ -416,7 +422,7 @@ fn sample() -> Workbook {
         fill: Color::Rgb(0x4472C4),
         line: Color::Rgb(0x000000),
         text: "Hi\nthere".into(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 30.0,
     });
     s.shapes.push(Shape {
@@ -427,7 +433,7 @@ fn sample() -> Workbook {
         fill: Color::Auto,
         line: Color::Rgb(0xFF0000),
         text: String::new(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 0.0,
     });
     s.shapes.push(Shape {
@@ -450,6 +456,7 @@ fn sample() -> Workbook {
             align: Some(ShapeTextAlign::Right),
             anchor: Some(ShapeTextAnchor::Bottom),
             rtl: true,
+            ..Default::default()
         },
         rotation: 0.0,
     });
@@ -549,9 +556,9 @@ fn sample() -> Workbook {
         },
     );
     wb.sheets.push(Arc::new(s3));
-    wb.names.push(DefinedName { name: "Rate".into(), scope: None, formula: "0.07".into(), comment: "c".into(), hidden: false });
-    wb.names.push(DefinedName { name: "Local".into(), scope: Some(1), formula: "Hidden!$A$1".into(), comment: String::new(), hidden: true });
-    wb.names.push(DefinedName {
+    wb.names_mut().push(DefinedName { name: "Rate".into(), scope: None, formula: "0.07".into(), comment: "c".into(), hidden: false });
+    wb.names_mut().push(DefinedName { name: "Local".into(), scope: Some(1), formula: "Hidden!$A$1".into(), comment: String::new(), hidden: true });
+    wb.names_mut().push(DefinedName {
         name: "Pick".into(),
         scope: None,
         formula: "XLOOKUP(1,Hidden!A:A,Hidden!A:A)".into(),
@@ -576,6 +583,28 @@ fn full_roundtrip() {
     assert_table_roundtrip(a, b);
     assert_drawing_and_chart_roundtrip(a, b);
     assert_eq!(back.sheet(1).unwrap().value(at("A1")), Value::Number(5.0));
+}
+
+/// The Insert hyperlinks permission survives a save: Excel reads a missing `insertHyperlinks`
+/// as "not allowed", so dropping it locks users out of inserting links on a protected sheet.
+#[test]
+fn insert_hyperlinks_permission_roundtrips() {
+    for allowed in [true, false] {
+        let mut wb = Workbook::new();
+        if let Some(s) = wb.sheet_mut(0) {
+            s.protection = Some(SheetProtection {
+                select_locked: true,
+                select_unlocked: true,
+                format_rows: true,
+                insert_hyperlinks: allowed,
+                ..Default::default()
+            });
+        }
+        let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        let p = back.sheet(0).and_then(|s| s.protection.clone()).unwrap();
+        assert_eq!(p.insert_hyperlinks, allowed);
+        assert!(p.format_rows, "other permissions are kept");
+    }
 }
 
 fn assert_workbook_metadata_roundtrip(wb: &Workbook, back: &Workbook) {
@@ -1492,7 +1521,7 @@ fn implied_intersection_made_redundant_by_an_edit_saves_legacy() {
     assert_eq!(text(&wb, "C5"), "SQRT(@Rng)");
     // What deleting rows 2:3 leaves.
     wb.sheet_mut(0).unwrap().cells.set(at("B5"), Cell::formula(Formula::new("SQRT(@A1:A1)")));
-    wb.names.iter_mut().find(|n| n.name == "Rng").unwrap().formula = "Data!$A$1:$A$1".into();
+    wb.names_mut().iter_mut().find(|n| n.name == "Rng").unwrap().formula = "Data!$A$1:$A$1".into();
     let bytes = write_xlsx(&wb).unwrap();
     assert_eq!(written_formula(&bytes, "B5"), (Some("SQRT(A1:A1)".into()), None));
     assert_eq!(written_formula(&bytes, "C5"), (Some("SQRT(Rng)".into()), None));
@@ -2590,6 +2619,47 @@ fn remove_personal_information_is_kept_and_honoured() {
     assert!(String::from_utf8(pkg.read("docProps/core.xml").unwrap().unwrap()).unwrap().contains("Jane Example"));
 }
 
+#[test]
+fn protection_edit_objects_and_scenarios_roundtrip() {
+    for (objects, scenarios) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().protection = Some(SheetProtection {
+            select_locked: true,
+            select_unlocked: true,
+            edit_objects: objects,
+            edit_scenarios: scenarios,
+            ..Default::default()
+        });
+        let saved = write_xlsx(&wb).unwrap();
+        // In the file, `1` prohibits editing: the attribute is written only when it is not allowed.
+        let mut pkg = Package::open(&saved).unwrap();
+        let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let prot = sheet.child("sheetProtection").unwrap();
+        assert_eq!(prot.attr("objects"), if objects { None } else { Some("1") });
+        assert_eq!(prot.attr("scenarios"), if scenarios { None } else { Some("1") });
+        let (back, _) = read_xlsx(&saved).unwrap();
+        let p = back.sheet(0).unwrap().protection.clone().unwrap();
+        assert_eq!((p.edit_objects, p.edit_scenarios), (objects, scenarios));
+    }
+}
+
+#[test]
+fn protection_reads_explicit_objects_and_scenarios() {
+    // `1` prohibits editing, `0` allows it, and an absent attribute allows it.
+    for (attrs, objects, scenarios) in [
+        (r#" objects="1" scenarios="1""#, false, false),
+        (r#" objects="0" scenarios="0""#, true, true),
+        (r#" objects="1" scenarios="0""#, false, true),
+        (r#" objects="0" scenarios="1""#, true, false),
+        ("", true, true),
+    ] {
+        let bytes = super::minimal(&format!(r#"<sheetData/><sheetProtection sheet="1"{attrs}/>"#), &[], "", "");
+        let (wb, _) = read_xlsx(&bytes).unwrap();
+        let p = wb.sheet(0).unwrap().protection.clone().unwrap();
+        assert_eq!((p.edit_objects, p.edit_scenarios), (objects, scenarios), "{attrs}");
+    }
+}
+
 /// A password set in GridCraft (both forms) is written as its Excel form, which reads back and
 /// verifies; a SHA-256 digest alone has no XLSX form, so its protection is kept without it.
 #[test]
@@ -2668,7 +2738,8 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     f.value = Value::Number(85.0);
     s.cells.set(at("B3"), f);
     s.merges.push(rr("A4:B4"));
-    s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com".into(), tooltip: Some("Example".into()), external: true });
+    s.hyperlinks
+        .insert(at("A2"), Hyperlink { target: "https://example.com".into(), tooltip: Some("Example".into()), external: true, auto_pasted: false });
     s.comments.insert(
         at("B2"),
         Comment {

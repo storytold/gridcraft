@@ -51,6 +51,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+mod namevolatile;
 pub mod objects;
 pub mod outline;
 pub mod panes;
@@ -60,6 +61,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+mod sparkcache;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;
@@ -273,6 +275,9 @@ pub struct SheetApp {
     pub notice: Option<Notice>,
     pub services: Services,
     pub printing: printing::State,
+    /// File › Print's page range (Pages … to …), set there or by `ui.printSettings`. Each window
+    /// has its own, parked with its other interface state while another window is active.
+    pub print_pages: printing::PageRange,
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
@@ -286,6 +291,9 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
+    /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
+    pub(crate) links_from_synthetic: bool,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
@@ -353,6 +361,11 @@ pub struct SheetApp {
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
+    /// Laid-out sparklines kept between frames ([`sparkcache`]).
+    pub(crate) spark_cache: std::sync::Mutex<sparkcache::SparkCache>,
+    /// Whether the active workbook has a volatile defined name, shared by charts and sparklines
+    /// ([`namevolatile`]).
+    pub(crate) name_volatility: std::sync::Mutex<namevolatile::NameVolatility>,
     /// The system clipboard's text when GridCraft last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, GridCraft's copy is the newer one and Paste uses it.
