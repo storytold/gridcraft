@@ -89,9 +89,19 @@ class FakeControlServer:
             if command == "cell.set":
                 return True, {"cell": args.get("cell"), "value": args.get("input")}
             if command == "file.new":
-                return True, {"index": 0, "title": "Book1"}
+                return True, {
+                    "index": 0,
+                    "title": "Book1",
+                    "doc": 1,
+                    "window": 1,
+                }
             if command == "file.open":
-                return True, {"index": 0, "title": "book.xlsx"}
+                return True, {
+                    "index": 0,
+                    "title": "book.xlsx",
+                    "doc": 1,
+                    "window": 1,
+                }
             if command == "range.setValues":
                 cells = sum(len(row) for row in args.get("values", []))
                 return True, {
@@ -137,7 +147,12 @@ class FakeControlServer:
         if method == "file.open":
             return True, {"index": 0, "title": "book.xlsx"}
         if method == "app.open":
-            return True, {"title": "book.xlsx"}
+            return True, {
+                "index": 0,
+                "title": "book.xlsx",
+                "doc": 1,
+                "window": 1,
+            }
         if method == "engine.commands":
             return True, [{"id": "cell.set", "label": "Set Cell"}]
         if method == "document.inspect":

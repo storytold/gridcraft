@@ -263,7 +263,6 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
     commands = [command for command, _ in calls]
     assert commands == [
         "file.new",
-        "file.open",
         "file.exportCsv",
         "cell.set",
         "range.setValues",
@@ -286,7 +285,6 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
     ]
     calls_by_command = {command: params for command, params in calls}
     assert calls_by_command["file.new"] == {}
-    assert calls_by_command["file.open"] == {"path": "book.xlsx"}
     assert calls_by_command["range.setValues"] == {
         "range": "A1:A3",
         "values": [[10], [20], [30]],
@@ -304,20 +302,19 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
         "keys": [{"column": "B", "order": "desc"}],
     }
 
-    # Calls after new_workbook target the window it created by its index.
+    # Calls after new_workbook target the stable window id from the reply.
     engine_requests = [
         request
         for request in server.requests
         if request.get("method") == "engine.execute"
     ]
     assert "window" not in engine_requests[0]["params"]
-    assert "window" not in engine_requests[1]["params"]
-    assert engine_requests[2]["params"]["window"] == 1
-    assert "doc" not in engine_requests[2]["params"]
-    assert engine_requests[2]["params"]["command"] == "file.exportCsv"
+    assert engine_requests[1]["params"]["window"] == 1
+    assert "doc" not in engine_requests[1]["params"]
+    assert engine_requests[1]["params"]["command"] == "file.exportCsv"
 
     methods = [request["method"] for request in server.requests]
-    assert "file.save" in methods
+    assert "file.save" in methods and "app.open" in methods
     save_request = next(
         request
         for request in server.requests
@@ -326,39 +323,24 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
     assert save_request["params"] == {"path": "out.xlsx", "window": 1}
     assert "cell.get" in methods and "sheet.read" in methods
     assert "document.inspect" in methods and "window.list" in methods
-    assert ("file.open", {"path": "book.xlsx"}) in calls
     assert ("file.exportCsv", {"path": "out.csv"}) in calls
     assert ("cell.set", {"cell": "A1", "input": "=1+1"}) in calls
 
 
-def test_new_workbook_binds_by_returned_index_not_active_window(server_factory):
+def test_new_workbook_binds_stable_identity_from_reply(server_factory):
     def handler(request):
         method = request.get("method")
         if method == "engine.execute":
             command = request.get("params", {}).get("command")
             if command == "file.new":
-                return True, {"index": 7, "title": "Report"}
-            if command == "cell.set":
-                return True, {"cell": "A1", "value": "1"}
-        if method == "window.list":
-            return True, [
-                {
-                    "window": 10,
-                    "doc": 100,
-                    "index": 0,
-                    "title": "Other",
-                    "active": True,
-                    "hidden": False,
-                },
-                {
-                    "window": 20,
-                    "doc": 200,
+                return True, {
                     "index": 7,
                     "title": "Report",
-                    "active": False,
-                    "hidden": False,
-                },
-            ]
+                    "doc": 200,
+                    "window": 20,
+                }
+            if command == "cell.set":
+                return True, {"cell": "A1", "value": "1"}
         return False, "unexpected"
 
     server = server_factory(handler=handler)
@@ -368,6 +350,10 @@ def test_new_workbook_binds_by_returned_index_not_active_window(server_factory):
         assert client.doc == 200
         client.set_cell("A1", 1)
 
+    assert all(
+        request.get("method") != "window.list"
+        for request in server.requests
+    )
     set_request = next(
         request
         for request in server.requests
@@ -377,25 +363,26 @@ def test_new_workbook_binds_by_returned_index_not_active_window(server_factory):
     assert set_request["params"]["window"] == 20
 
 
-def test_new_workbook_fails_if_binding_lookup_fails(server_factory):
-    calls = {"window_list": 0}
+def test_new_workbook_without_stable_identity_blocks_until_rebind(server_factory):
+    calls = {"new": 0}
 
     def handler(request):
         method = request.get("method")
         if method == "engine.execute":
-            return True, {"index": 0, "title": "Book1"}
-        if method == "window.list":
-            calls["window_list"] += 1
-            if calls["window_list"] == 1:
-                return True, [
-                    {
-                        "window": 1,
-                        "doc": 1,
-                        "index": 0,
-                        "active": True,
-                    }
-                ]
-            return False, "window.list failed"
+            params = request.get("params", {})
+            command = params.get("command")
+            if command == "file.new":
+                calls["new"] += 1
+                if calls["new"] == 2:
+                    return True, {"index": 0, "title": "Book1"}
+                return True, {
+                    "index": calls["new"] - 1,
+                    "title": f"Book{calls['new']}",
+                    "doc": calls["new"],
+                    "window": calls["new"],
+                }
+            if command == "cell.set":
+                return True, {"cell": "A1", "value": "1"}
         return False, "unexpected"
 
     server = server_factory(handler=handler)
@@ -403,16 +390,38 @@ def test_new_workbook_fails_if_binding_lookup_fails(server_factory):
     client.start()
     try:
         assert client.new_workbook() is True
-        assert client.window == 1
-        with pytest.raises(ConnectionError, match="Could not read window.list"):
+        assert client.window == 1 and client.doc == 1
+        with pytest.raises(ConnectionError, match="stable window and doc"):
             client.new_workbook()
         assert client.window is None and client.doc is None
+        with pytest.raises(ConnectionError, match="stable window and doc"):
+            client.set_cell("A1", 1)
+        assert client.new_workbook() is True
+        assert client.window == 3 and client.doc == 3
+        assert client.set_cell("A1", 1) is True
     finally:
         client.stop()
 
 
 def test_window_target_is_preferred_over_doc(server_factory):
-    server = server_factory()
+    def handler(request):
+        method = request.get("method")
+        if method == "window.list":
+            return True, [
+                {
+                    "window": 5,
+                    "doc": 6,
+                    "index": 0,
+                    "active": True,
+                }
+            ]
+        if method == "engine.execute":
+            return True, {"cell": "A1", "value": "1"}
+        if method == "cell.get":
+            return True, {"cell": "A1", "value": 1}
+        return False, "unexpected"
+
+    server = server_factory(handler=handler)
     client = _make_client(server, window=5, doc=6)
     with client:
         client.set_cell("A1", 1)
@@ -432,6 +441,66 @@ def test_window_target_is_preferred_over_doc(server_factory):
     )
     assert get_request["params"]["window"] == 5
     assert "doc" not in get_request["params"]
+
+
+def test_reconnect_invalidates_automatic_binding_until_rebound(server_factory):
+    calls = {"new": 0, "set": 0}
+
+    def handler(request):
+        if request.get("method") == "engine.execute":
+            params = request.get("params", {})
+            command = params.get("command")
+            if command == "file.new":
+                calls["new"] += 1
+                return True, {
+                    "index": calls["new"] - 1,
+                    "title": f"Book{calls['new']}",
+                    "doc": calls["new"],
+                    "window": calls["new"],
+                }
+            if command == "cell.set":
+                calls["set"] += 1
+                if calls["set"] == 1:
+                    return "drop", None
+                return True, {"cell": "A1", "value": "1"}
+        return False, "unexpected"
+
+    server = server_factory(handler=handler)
+    client = _make_client(server)
+    client.start()
+    try:
+        client.new_workbook()
+        assert client.window == 1 and client.doc == 1
+        with pytest.raises(ConnectionError):
+            client.set_cell("A1", 1)
+        assert client._socket is None
+        client.start()
+        assert client.window is None and client.doc is None
+        with pytest.raises(ConnectionError, match="re-established"):
+            client.set_cell("A1", 1)
+        assert client.new_workbook() is True
+        assert client.window == 2 and client.doc == 2
+        assert client.set_cell("A1", 1) is True
+    finally:
+        client.stop()
+
+
+def test_pinned_target_is_revalidated_and_invalidated(server_factory):
+    def handler(request):
+        if request.get("method") == "window.list":
+            return True, []
+        if request.get("method") == "engine.execute":
+            return True, {"cell": "A1", "value": "1"}
+        return False, "unexpected"
+
+    server = server_factory(handler=handler)
+    client = _make_client(server, window=5, doc=6)
+    client.start()
+    try:
+        with pytest.raises(ConnectionError, match="no longer open"):
+            client.set_cell("A1", 1)
+    finally:
+        client.stop()
 
 
 def test_save_workbook_without_path_rejects_untitled(server_factory):
