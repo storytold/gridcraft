@@ -19,6 +19,7 @@ mod dynamicmetadata;
 mod empty_xlsx_placeholder;
 mod extreme_selection_moves;
 mod filter_whitespace;
+mod filterxml;
 mod font_scheme_minor;
 mod format_as_table_restyle;
 mod hidden_sheet_navigation;
