@@ -1,12 +1,20 @@
-"""
-GridCraft MCP Client - Python wrapper for GridCraft's MCP server
+"""Python client for the GridCraft control channel."""
 
-This package provides a convenient Python interface to interact with GridCraft
-spreadsheet application through its Model Context Protocol (MCP) server.
-"""
-
-from .client import GridCraftClient
-from .exceptions import GridCraftError, ConnectionError, CommandError
+from .client import (
+    GridCraftClient,
+    default_settings_dir,
+    default_token_file,
+    discover_token,
+)
+from .exceptions import CommandError, ConnectionError, GridCraftError
 
 __version__ = "0.1.0"
-__all__ = ["GridCraftClient", "GridCraftError", "ConnectionError", "CommandError"]
+__all__ = [
+    "GridCraftClient",
+    "GridCraftError",
+    "ConnectionError",
+    "CommandError",
+    "default_settings_dir",
+    "default_token_file",
+    "discover_token",
+]

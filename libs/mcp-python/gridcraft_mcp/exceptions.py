@@ -1,36 +1,29 @@
-"""
-Custom exceptions for GridCraft MCP client.
-"""
+"""Exceptions raised by the GridCraft control-channel client."""
 
 
 class GridCraftError(Exception):
-    """Base exception for all GridCraft errors"""
-
-    pass
+    """Base exception for all GridCraft client errors."""
 
 
 class ConnectionError(GridCraftError):
-    """Raised when connection to MCP server fails"""
-
-    pass
+    """Raised when connecting or authenticating to GridCraft fails."""
 
 
 class CommandError(GridCraftError):
-    """
-    Raised when a command execution fails.
+    """Raised when GridCraft returns an ``ok: false`` reply.
 
     Attributes:
-        message: Error message
-        command: Command that failed
-        response: Full response from server
+        message: Error message from the server.
+        command: Method or command that failed.
+        response: Full reply payload from the server.
     """
 
-    def __init__(self, message: str, command: str, response: dict = None):
+    def __init__(self, message: str, command: str, response: dict = None) -> None:
         super().__init__(message)
         self.command = command
         self.response = response or {}
 
-    def __str__(self):
+    def __str__(self) -> str:
         base = super().__str__()
         if self.response:
             return f"{base}\nResponse: {self.response}"
@@ -38,24 +31,16 @@ class CommandError(GridCraftError):
 
 
 class RangeError(GridCraftError):
-    """Raised when range specification is invalid"""
-
-    pass
+    """Raised when a range specification is invalid."""
 
 
 class SheetError(GridCraftError):
-    """Raised when sheet operations fail"""
-
-    pass
+    """Raised when a sheet operation fails."""
 
 
 class FileError(GridCraftError):
-    """Raised when file operations fail"""
-
-    pass
+    """Raised when a file operation fails."""
 
 
 class FormulaError(GridCraftError):
-    """Raised when formula evaluation fails"""
-
-    pass
+    """Raised when formula evaluation fails."""
