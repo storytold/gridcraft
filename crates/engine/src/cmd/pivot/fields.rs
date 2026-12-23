@@ -192,7 +192,7 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
                 _ => auto_name(f, &field),
             };
             let nm = unique_value_name(pt, &base, None);
-            let v = PivotValue { source_col: field, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
+            let v = PivotValue { source_col: field, func: f, name: nm, show_as: PivotShowAs::Normal, ..PivotValue::default() };
             let at = position.unwrap_or(pt.values.len()).min(pt.values.len());
             pt.values.insert(at, v);
         }
@@ -597,6 +597,9 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(sa) = show {
             v.show_as = sa;
+        }
+        if fmt.is_some() {
+            v.xlsx_builtin_num_fmt = None;
         }
         match &fmt {
             Some(Json::String(f)) if !f.is_empty() && f.len() <= 255 => v.number_format = Some(f.clone()),

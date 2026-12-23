@@ -220,6 +220,9 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
         (r#"numFmtId="30""#, "165", Some("yyyy/m/d")),
         (r#"numFmtId="57" formatCode="0.0000""#, "166", Some("0.0000")),
         (r#"numFmtId="10""#, "10", Some("0.00%")),
+        // The bracket formats 37–40 follow the reader's locale too: a bare id and a code stay apart (#5894).
+        (r#"numFmtId="39""#, "39", Some("#,##0.00;(#,##0.00)")),
+        (r##"numFmtId="191" formatCode="#,##0.00;(#,##0.00)""##, "167", Some("#,##0.00;(#,##0.00)")),
         // Ids outside the locale ranges that nothing resolves still become General.
         (r#"numFmtId="26""#, "0", Some("General")),
         (r#"numFmtId="190""#, "0", Some("General")),
@@ -255,6 +258,6 @@ fn locale_number_formats_without_a_code_keep_their_id_in_table_styles() {
         }
         let declared: Vec<_> =
             styles.child("numFmts").unwrap().children("numFmt").map(|f| (f.attr("numFmtId").unwrap(), f.attr("formatCode").unwrap())).collect();
-        assert_eq!(declared, [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000")], "{save}");
+        assert_eq!(declared, [("164", "0.000"), ("165", "yyyy/m/d"), ("166", "0.0000"), ("167", "#,##0.00;(#,##0.00)")], "{save}");
     }
 }

@@ -355,6 +355,11 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
     }
 }
 
+/// The bracket format 37–40 a pivot field names without a code of the file's own.
+fn bare_builtin_id(cx: &Ctx<'_>, field: &El) -> Option<u32> {
+    field.attr_u32("numFmtId").filter(|id| matches!(id, 37..=40) && !cx.num_fmts.contains_key(id))
+}
+
 fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<PivotTable> {
     let mut pt = PivotTable { id, ..PivotTable::default() };
     if let Some(n) = x.attr("name").filter(|n| !n.trim().is_empty()) {
@@ -469,6 +474,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                         .attr_u32("numFmtId")
                         .filter(|id| *id != 0)
                         .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
+                    f.xlsx_builtin_num_fmt = bare_builtin_id(cx, e);
                 }
                 let items = items_of(e);
                 let lab = |it: &El| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned();
@@ -577,7 +583,8 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
             if let Some(last) = data_value.last_mut() {
                 *last = Some(pt.values.len());
             }
-            pt.values.push(PivotValue { source_col: f.name.clone(), func, name, show_as, number_format });
+            let xlsx_builtin_num_fmt = bare_builtin_id(cx, d);
+            pt.values.push(PivotValue { source_col: f.name.clone(), func, name, show_as, number_format, xlsx_builtin_num_fmt });
         }
     }
     // Sort scopes: each reference must name an item of a field on the other axis.

@@ -178,29 +178,29 @@ fn workbook() -> Workbook {
                 func: PivotFunc::Sum,
                 name: "Share".into(),
                 show_as: PivotShowAs::PercentOfGrandTotal,
-                number_format: None,
+                ..PivotValue::default()
             },
-            PivotValue { source_col: "Sales".into(), func: PivotFunc::Max, name: "Rank".into(), show_as: PivotShowAs::Rank, number_format: None },
+            PivotValue { source_col: "Sales".into(), func: PivotFunc::Max, name: "Rank".into(), show_as: PivotShowAs::Rank, ..PivotValue::default() },
             PivotValue {
                 source_col: "Sales".into(),
                 func: PivotFunc::Average,
                 name: "Running".into(),
                 show_as: PivotShowAs::RunningTotal,
-                number_format: None,
+                ..PivotValue::default()
             },
             PivotValue {
                 source_col: "Units".into(),
                 func: PivotFunc::StdDevP,
                 name: "Spread".into(),
                 show_as: PivotShowAs::PercentOfColumnTotal,
-                number_format: None,
+                ..PivotValue::default()
             },
             PivotValue {
                 source_col: "Units".into(),
                 func: PivotFunc::VarP,
                 name: "RowPct".into(),
                 show_as: PivotShowAs::PercentOfRowTotal,
-                number_format: None,
+                ..PivotValue::default()
             },
         ],
         filters: vec![
@@ -424,6 +424,45 @@ fn pivot_xml_details() {
     // The custom value format is registered in the styles part.
     let styles = String::from_utf8(parts.get("xl/styles.xml").unwrap().clone()).unwrap();
     assert!(styles.contains("formatCode=\"0.0&quot; u&quot;\""));
+}
+
+/// #5894: a field on an axis and a value field state one bracket format, one as the bare built-in id
+/// and the other as a custom format.
+#[test]
+fn a_pivot_bracket_format_keeps_the_built_in_id_or_the_custom_code_the_file_states() {
+    const CODE: &str = "#,##0.00;(#,##0.00)";
+    const TABLE: &str = "xl/pivotTables/pivotTable1.xml";
+    let mut wb = workbook();
+    let pivot = &mut Arc::make_mut(&mut wb.sheets[1]).pivots[0];
+    pivot.rows[0].number_format = Some(CODE.into());
+    pivot.values[0].number_format = Some(CODE.into());
+    let made = unzip(&write_xlsx(&wb).unwrap());
+    // Ids of the axis field and the value field, and the id the styles part declares for the code.
+    let ids = |parts: &HashMap<String, Vec<u8>>| {
+        let table = xml::parse(&parts[TABLE]).unwrap();
+        let id = |list: &str| table.child(list).unwrap().children.iter().find_map(|f| f.attr_u32("numFmtId")).unwrap();
+        let styles = xml::parse(&parts["xl/styles.xml"]).unwrap();
+        let custom = styles.child("numFmts").unwrap().kids("numFmt").find(|f| f.attr("formatCode") == Some(CODE));
+        (id("pivotFields"), id("dataFields"), custom.and_then(|f| f.attr_u32("numFmtId")).unwrap())
+    };
+    let (axis, value, custom) = ids(&made);
+    assert_eq!((axis, value), (custom, custom), "a code set here is a custom format");
+
+    let table = String::from_utf8(made[TABLE].clone()).unwrap();
+    let (fields, data) = table.split_once("<dataFields").unwrap();
+    let bare = |xml: &str| xml.replacen(&format!("numFmtId=\"{custom}\""), "numFmtId=\"39\"", 1);
+    for (axis_is_bare, table) in [(true, format!("{}<dataFields{data}", bare(fields))), (false, format!("{fields}<dataFields{}", bare(data)))] {
+        let mut parts = made.clone();
+        parts.insert(TABLE.into(), table.into_bytes());
+        // The second save starts from the file the first one wrote.
+        for save in ["first save", "second save"] {
+            let list: Vec<(&str, &[u8])> = parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+            parts = unzip(&write_xlsx(&read_xlsx(&super::make_zip(&list)).unwrap().0).unwrap());
+            let (axis, value, custom) = ids(&parts);
+            let expected = if axis_is_bare { (39, custom) } else { (custom, 39) };
+            assert_eq!((axis, value), expected, "{save}");
+        }
+    }
 }
 
 #[test]

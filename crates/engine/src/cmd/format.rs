@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless it is the code that ID shows as: General for 27–36 and 50–58, the en-US bracket format for 37–40; any other ID, or an ID without its numFmt, is refused)",
             has_doc,
             format_cells
         ),
@@ -622,21 +622,20 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     };
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
-            if !id
-                .as_u64()
-                .and_then(|id| u32::try_from(id).ok())
-                .is_some_and(|id| NumFmt::default().with_xlsx_builtin_id(id).xlsx_builtin_id().is_some())
-            {
-                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (27–36 or 50–58) or null"));
-            }
+            let Some(shown) = id.as_u64().and_then(|id| u32::try_from(id).ok()).and_then(NumFmt::xlsx_builtin_code) else {
+                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (27–40 or 50–58) or null"));
+            };
             match fields.get("num_fmt").and_then(Json::as_str) {
-                Some("General") => {}
+                Some(code) if code == shown => {}
                 // A whole style returned by cell.get carries the old ID even when the
                 // caller changes its code. Keep that round trip independent of selection.
                 Some(_) if serde_json::from_value::<Style>(Json::Object(fields.clone())).is_ok() => {
                     fields.insert("xlsx_builtin_num_fmt".into(), Json::Null);
                 }
-                _ => return Err(bad("home.formatCells", "A partial style can set xlsxBuiltinNumFmt only together with numFmt set to General")),
+                _ => {
+                    let message = format!("A partial style can set this xlsxBuiltinNumFmt only together with numFmt set to {shown}");
+                    return Err(bad("home.formatCells", message));
+                }
             }
         } else if fields.contains_key("num_fmt") {
             // A code-only edit replaces the retained ID, including when choosing General.
@@ -1186,6 +1185,31 @@ mod tests {
         // The style's own snake_case keys keep working.
         s.execute("home.formatCells", json!({"range": "A1", "style": {"num_fmt": "0.00"}})).unwrap();
         assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["num_fmt"], "0.00");
+    }
+
+    /// #5894: Format Cells sends back the whole style, so a bare built-in bracket format has to
+    /// survive an edit of something else, and a chosen code has to replace it.
+    #[test]
+    fn format_cells_keeps_a_built_in_bracket_format_until_its_code_changes() {
+        let (mut s, _) = book();
+        let code = "#,##0.00;(#,##0.00)";
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": {"numFmt": code, "xlsxBuiltinNumFmt": 39}})).unwrap();
+        let style = |s: &mut crate::Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["style"].clone();
+        let mut whole = style(&mut s, "A1");
+        whole["font"]["bold"] = json!(true);
+        s.execute("home.formatCells", json!({"range": "A1", "style": whole})).unwrap();
+        assert_eq!(style(&mut s, "A1")["xlsx_builtin_num_fmt"], 39);
+        // Another code in the whole style, or the same code chosen on its own, is a custom format.
+        whole["num_fmt"] = json!("0.00");
+        s.execute("home.formatCells", json!({"range": "A1", "style": whole})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "B1", "code": code})).unwrap();
+        for cell in ["A1", "B1"] {
+            assert!(style(&mut s, cell).get("xlsx_builtin_num_fmt").is_none(), "{cell}");
+        }
+        for wrong in ["General", "#,##0 ;(#,##0)"] {
+            let style = json!({"numFmt": wrong, "xlsxBuiltinNumFmt": 39});
+            assert!(s.execute("home.formatCells", json!({"range": "A1", "style": style})).is_err(), "{wrong}");
+        }
     }
 
     /// A table draws its header row bold; AutoFit measures that, not the cell's own plain font.

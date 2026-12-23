@@ -85,7 +85,11 @@ pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTabl
                                 return None;
                             }
                             let code = code.unwrap_or("General");
-                            Some(codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone())
+                            let format = codes.entry(code).or_insert_with(|| NumFmt::new(code)).clone();
+                            Some(match id {
+                                Some(id) => format.with_xlsx_builtin_id(id),
+                                None => format,
+                            })
                         });
                         // The new list has SpreadsheetML as its default. Keep a different source default on this fragment.
                         let mut fragment = (*dxf).clone();
@@ -139,9 +143,8 @@ pub(super) fn write_dxfs(styles: &PreservedTableStyles, xml: &mut String, format
                 .iter()
                 .position(|node| matches!(node, Node::El(e) if spreadsheet_name(e, "numFmt", |p| namespace(&dxf, p).or_else(|| list_ns(p)))));
             if let Some(Node::El(num_fmt)) = position.and_then(|i| dxf.children.get_mut(i)) {
-                let code = number_format.as_str();
-                num_fmt.set_attr("numFmtId", formats.id(code));
-                num_fmt.set_attr("formatCode", code);
+                num_fmt.set_attr("numFmtId", formats.format_id(number_format));
+                num_fmt.set_attr("formatCode", number_format.as_str());
                 dxf.write_xml(xml);
                 continue;
             }
