@@ -297,7 +297,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Financial" => "ਵਿੱਤੀ",
         "Logical" => "ਤਰਕ ਸੰਬੰਧੀ",
         "Sheet Options|View" => "ਵੇਖੋ",
-        "Print" => "ਪ੍ਰਿੰਟ ਕਰੋ",
+        "Print" => "ਪ੍ਰਿੰਟ",
         "Click to add data" => "ਡਾਟਾ ਜੋੜਨ ਲਈ ਕਲਿੱਕ ਕਰੋ",
         "Add header" => "ਹੈਡਰ ਜੋੜੋ",
         "Add footer" => "ਫੁੱਟਰ ਜੋੜੋ",
