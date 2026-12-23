@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::SheetApp;
+use gridcraft_ui_egui::{SheetApp, control};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -64,19 +64,51 @@ fn typing_a_chart_title_in_format_chart_area_sets_it() {
     assert_eq!(chart_title(&h, id).as_deref(), Some("Sales"));
 }
 
-#[test]
-/// The field holds the title that the chart shows; pressing Enter in it without an edit sets nothing.
-fn an_automatic_chart_title_left_unedited_stays_automatic() {
+/// A chart of the one series Qty with an automatic title, and the pane's field for that title.
+fn automatic_title() -> (Harness, u32, egui::Rect) {
     let mut session = session();
     let chart = session.execute("insert.chart", json!({"range": "A1:B3", "type": "column", "at": "D3"})).unwrap();
     let id = chart["chart"].as_u64().unwrap() as u32;
     session.execute("chart.set", json!({"chart": id, "title": null})).unwrap();
     let mut h = harness(session);
     let field = title_field(&mut h, id);
-    let shown = h.get_all_by_role(Role::TextInput).find(|n| n.rect() == field).unwrap().value();
-    assert_eq!(shown.as_deref(), Some("Qty"), "the name of the only series");
+    (h, id, field)
+}
+
+fn field_text(h: &Harness, field: egui::Rect) -> Option<String> {
+    h.get_all_by_role(Role::TextInput).find(|n| n.rect() == field).unwrap().value()
+}
+
+#[test]
+/// The field holds the title that the chart shows; pressing Enter in it without an edit sets nothing.
+fn an_automatic_chart_title_left_unedited_stays_automatic() {
+    let (mut h, id, field) = automatic_title();
+    assert_eq!(field_text(&h, field).as_deref(), Some("Qty"), "the name of the only series");
     retype(&mut h, field, "");
     assert_eq!(chart_title(&h, id), None);
+}
+
+#[test]
+/// A focused field follows the workbook until the user edits it, and then keeps what they typed.
+fn a_focused_chart_title_follows_the_workbook_until_it_is_edited() {
+    let (mut h, id, field) = automatic_title();
+    // Clicks the field, types `text`, renames the series through its cell and presses Enter: what
+    // the field showed before Enter, and the title that is set after it.
+    let mut rename_while_focused = |text: &str, series: &str| {
+        h.get_all_by_role(Role::TextInput).find(|n| n.rect() == field).unwrap().click();
+        h.run_steps(2);
+        h.input_mut().events.push(Event::Text(text.into()));
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        control::handle(h.state_mut(), &ctx, "cell.set", &json!({"cell": "B1", "input": series}));
+        h.run_steps(2);
+        let shown = field_text(&h, field);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        (shown, chart_title(&h, id))
+    };
+    assert_eq!(rename_while_focused("", "Units"), (Some("Units".into()), None));
+    assert_eq!(rename_while_focused("!", "Boxes"), (Some("Units!".into()), Some("Units!".into())));
 }
 
 #[test]

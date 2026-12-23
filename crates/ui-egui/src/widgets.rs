@@ -315,8 +315,9 @@ pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (R
     (m.on_hover_text(tip.clone()), a.on_hover_text(tip))
 }
 
-/// A one-line text field for a value stored in the workbook, which callers reload every frame. The text being typed is
-/// kept in egui memory until the field loses focus, then returned to commit (`None` when Escape cancels the edit).
+/// A one-line text field for a value stored in the workbook, which callers reload every frame. It shows that value until
+/// the user edits it. The text being typed is kept in egui memory until the field loses focus, then returned to commit
+/// (`None` when Escape cancels the edit).
 pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f32>) -> Option<String> {
     let width = width.unwrap_or(ui.spacing().text_edit_width);
     let draft = id.with("draft");
@@ -326,7 +327,7 @@ pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f3
         ui.data_mut(|d| d.remove::<String>(draft));
         return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
-    if r.has_focus() {
+    if r.has_focus() && text != current {
         ui.data_mut(|d| d.insert_temp(draft, text));
     } else {
         ui.data_mut(|d| d.remove::<String>(draft));

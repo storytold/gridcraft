@@ -470,7 +470,7 @@ fn a_title_without_text_is_automatic_only_for_a_lone_named_series() {
     }
     // Several series, a series without a name, and one named by an empty cell keep the placeholder.
     let placeholder = title(&format!("{cell}{literal}"), 0);
-    assert!(placeholder.as_deref().is_some_and(|t| !t.is_empty()));
+    assert_eq!(placeholder.as_deref(), Some("Chart Title"));
     let unnamed = literal.replace("<c:tx><c:v>Vehicles</c:v></c:tx>", "");
     let empty_cell = cell.replace(r#"<c:pt idx="0"><c:v>Vehicles</c:v></c:pt>"#, "");
     for lone in [&unnamed, &empty_cell] {

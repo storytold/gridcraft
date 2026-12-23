@@ -211,6 +211,10 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         let field = egui::Id::unique(("gridcraft.chart_title", id));
         // The field holds the title that the chart shows; an automatic one is text only once edited.
         let automatic = || {
+            // Only a lone series gives an automatic title: don't read the data of several in every frame.
+            if chart.series.len() != 1 {
+                return None;
+            }
             let wb = &app.session.active()?.wb;
             gridcraft_chart::chart_title(&chart, &gridcraft_chart::resolve(wb, wb.active_sheet(), &chart))
         };
