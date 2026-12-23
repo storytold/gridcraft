@@ -142,10 +142,10 @@ pub(crate) fn typed_style(wb: &mut Workbook, sheet: usize, at: CellRef, typed: O
 }
 
 /// What the format of a cell's next contents depends on besides them (see [`typed_style`]): its
-/// style, that of its line, and whether its formula makes it a link.
+/// style, that of its line, and whether only its formula makes it a link. A link of its own stays.
 pub(crate) fn typed_over(sh: &Sheet, at: CellRef) -> (StyleId, StyleId, bool) {
     let was_link = sh.cell(at).and_then(|c| c.formula.as_ref()?.with_expr(|e| link_target(e).is_some())).unwrap_or(false);
-    (sh.style_id(at), sh.inherited_style_id(at), was_link)
+    (sh.style_id(at), sh.inherited_style_id(at), was_link && !sh.hyperlinks.contains_key(&at))
 }
 
 /// The target of a formula that makes its cell a link: `HYPERLINK(target, …)` and nothing around it.

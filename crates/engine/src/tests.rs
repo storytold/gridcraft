@@ -10339,16 +10339,18 @@ fn a_typed_link_formula_looks_like_a_link() {
         assert_eq!(look(&s, cell), plain, "replaced by {input:?}");
     }
     for (command, params) in [
-        ("edit.clearContents", json!({"range": "B3"})),
+        ("edit.clearContents", json!({"range": "A1:B3"})),
         ("range.setValues", json!({"range": "B3", "values": [[5]]})),
         ("range.setValues", json!({"range": "B3", "values": [[true]]})),
         ("range.setValues", json!({"range": "B3", "values": [["text"]], "parse": false})),
-        // A1 has a link of its own, which stays.
         ("range.fill", json!({"range": "A1:B3", "input": "text"})),
         ("cell.set", json!({"input": "text", "array": true})),
         ("cell.set", json!({"input": "=1+1", "array": true})),
     ] {
-        set(&mut s, "B3", go);
+        // A1 also has a link of its own, which stays with its look.
+        for cell in ["A1", "B3"] {
+            set(&mut s, cell, go);
+        }
         s.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
         s.execute(command, params.clone()).unwrap();
         assert_eq!((look(&s, "A1"), look(&s, "B3")), (link, plain), "{command} {params}");
