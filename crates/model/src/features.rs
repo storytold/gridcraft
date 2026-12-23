@@ -1010,6 +1010,65 @@ pub struct Shape {
     pub math: EquationCache,
 }
 
+/// Pictures, charts and shapes that a file grouped together (a DrawingML `grpSp`). Each member
+/// keeps its own place on the sheet; the group only records which objects belong together, so
+/// saving as XLSX writes them back as one group. A member that is no longer on the sheet is left
+/// out when the group is written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ObjectGroup {
+    /// The group's name in the file (`cNvPr name`), kept for saving.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// The members, front-to-back order as the file listed them.
+    pub members: Vec<GroupMember>,
+}
+
+/// One member of an [`ObjectGroup`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum GroupMember {
+    /// A chart, picture or shape on the same sheet, by its object id.
+    Object(u32),
+    /// A group inside the group.
+    Group(ObjectGroup),
+}
+
+impl ObjectGroup {
+    /// The ids of the objects in the group, nested groups included, in the order listed.
+    pub fn object_ids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut stack: Vec<&GroupMember> = self.members.iter().rev().collect();
+        while let Some(m) = stack.pop() {
+            match m {
+                GroupMember::Object(id) => out.push(*id),
+                GroupMember::Group(g) => stack.extend(g.members.iter().rev()),
+            }
+        }
+        out
+    }
+
+    /// Changes each member id through `map`; an id `map` returns `None` for is dropped.
+    pub fn remap_ids(&mut self, map: &mut dyn FnMut(u32) -> Option<u32>) {
+        let mut stack: Vec<&mut ObjectGroup> = vec![self];
+        while let Some(g) = stack.pop() {
+            g.members.retain_mut(|m| match m {
+                GroupMember::Object(id) => match map(*id) {
+                    Some(new) => {
+                        *id = new;
+                        true
+                    }
+                    None => false,
+                },
+                GroupMember::Group(_) => true,
+            });
+            for m in &mut g.members {
+                if let GroupMember::Group(inner) = m {
+                    stack.push(inner);
+                }
+            }
+        }
+    }
+}
+
 /// The laid-out form of an equation's LaTeX source. It is derived data: rebuilt by
 /// [`EquationCache::refresh`] whenever the source changes, never saved, and ignored when shapes
 /// are compared. Painters read it and never lay equations out themselves, so nothing in a paint

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::{
-    Anchor, AutoFilter, Chart, Comment, CondFormat, FormControl, Hyperlink, Image, LineInfo, ObjKind, ObjRef, PivotTable, PrintSettings, Shape,
-    ShapeKind, SheetProtection, Slicer, Sparkline, Table, Validation,
+    Anchor, AutoFilter, Chart, Comment, CondFormat, FormControl, Hyperlink, Image, LineInfo, ObjKind, ObjRef, ObjectGroup, PivotTable, PrintSettings,
+    Shape, ShapeKind, SheetProtection, Slicer, Sparkline, Table, Validation,
 };
 use crate::store::CellStore;
 use crate::style::{Color, StyleId};
@@ -202,6 +202,10 @@ pub struct Sheet {
     pub charts: Vec<Chart>,
     pub images: Vec<Image>,
     pub shapes: Vec<Shape>,
+    /// Which of the sheet's charts, pictures and shapes a file grouped together. The members are
+    /// ordinary objects in `charts`, `images` and `shapes`; see [`ObjectGroup`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ObjectGroup>,
     pub sparklines: Vec<Sparkline>,
     /// On-sheet slicer widgets (filter a table column by clicking value tiles).
     #[serde(default)]
@@ -286,6 +290,7 @@ impl Sheet {
             charts: vec![],
             images: vec![],
             shapes: vec![],
+            groups: vec![],
             sparklines: vec![],
             slicers: vec![],
             controls: vec![],

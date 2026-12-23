@@ -50,13 +50,16 @@ fn validate_shape_obj(obj: &El) -> Option<&El> {
     Some(sp)
 }
 
-fn validate_xfrm(sp: &El, anchor: &Anchor) -> Option<()> {
+fn validate_xfrm(sp: &El, anchor: &Anchor, in_group: bool) -> Option<()> {
     let xf = one(sp, "xfrm")?;
     if !xf.attrs.is_empty() || !only_children(xf, &["off", "ext"]) {
         return None;
     }
+    // On its own the stroke's anchor places it, so the offset is zero; in a group the offset is
+    // where the group puts it, which the reader has already turned into the anchor.
     let off = one(xf, "off")?;
-    if off.attr_i64("x")? != 0 || off.attr_i64("y")? != 0 {
+    let (x, y) = (off.attr_i64("x")?, off.attr_i64("y")?);
+    if !in_group && (x != 0 || y != 0) {
         return None;
     }
     let ext = one(xf, "ext")?;
@@ -67,7 +70,9 @@ fn validate_xfrm(sp: &El, anchor: &Anchor) -> Option<()> {
     }
     let same_extent =
         |emu: i64, extent: f32| (emu as f64 / EMU_PER_PX - extent as f64).abs() <= 0.001_f64.max(extent as f64 * f32::EPSILON as f64 * 2.0);
-    if !same_extent(ew, anchor.width) || !same_extent(eh, anchor.height) {
+    // A group can scale its members (another application resizing it), so a member's own
+    // extent need not match the place the group gives it; the points follow the anchor.
+    if !in_group && (!same_extent(ew, anchor.width) || !same_extent(eh, anchor.height)) {
         return None;
     }
     Some(())
@@ -173,9 +178,10 @@ fn parse_points(path: &El, anchor: &Anchor, w: i64, h: i64) -> Option<String> {
 
 /// Do not partially import a path: losing a curve, subpath, transform or line effect changes
 /// the drawing. Accept only the explicit subset emitted below, including its line styling.
-pub(super) fn read(obj: &El, anchor: Anchor) -> Option<Shape> {
+/// `in_group`: the stroke is a group's member, whose offset is its place in the group.
+pub(super) fn read(obj: &El, anchor: Anchor, in_group: bool) -> Option<Shape> {
     let sp = validate_shape_obj(obj)?;
-    validate_xfrm(sp, &anchor)?;
+    validate_xfrm(sp, &anchor, in_group)?;
     let (path, w, h) = validate_cust_geom(sp)?;
     let (width, line) = validate_line(sp)?;
     let text = parse_points(path, &anchor, w, h)?;
