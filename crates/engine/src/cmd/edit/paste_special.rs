@@ -712,7 +712,7 @@ pub(crate) fn move_cut_rules(
 
 /// Takes the sparklines off the cells of `src` on sheet `from` and puts `moved` (the same ones)
 /// on the block at `at` on sheet `to`, in place of the sparklines there. A locked cell keeps its
-/// sparkline.
+/// sparkline, and gets none.
 fn place_moved_sparklines(
     cx: &mut crate::cmd::Ctx,
     (from, to): (usize, usize),
@@ -730,6 +730,7 @@ fn place_moved_sparklines(
     }
     for sp in &mut moved {
         sp.cell = CellRef::new(sp.cell.row - src.start.row + at.row, sp.cell.col - src.start.col + at.col);
+        cx.require_cell_editable(to, sp.cell)?;
     }
     cx.sheet_mut(to)?.sparklines.extend(moved);
     Ok(())

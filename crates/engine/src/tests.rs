@@ -5980,8 +5980,9 @@ fn shifting_cells_loses_no_sparkline() {
     }
 }
 
-/// The locked cells of a protected sheet keep their sparklines: cutting an empty one away, or
-/// putting another empty cell in its place, changes no contents, and is refused all the same.
+/// The locked cells of a protected sheet keep their sparklines: cutting an empty one away, putting
+/// another empty cell in its place, or bringing one to an empty locked cell, changes no contents,
+/// and is refused all the same.
 #[test]
 fn a_cut_leaves_the_sparklines_of_locked_cells() {
     for (from, to, after) in [("E6", "G6", ["E6", "E7"]), ("G1", "E6", ["E6", "E7"]), ("E7", "G6", ["E6", "G6"])] {
@@ -5998,6 +5999,16 @@ fn a_cut_leaves_the_sparklines_of_locked_cells() {
         let cells: Vec<_> = s.doc().unwrap().wb.active().unwrap().sparklines.iter().map(|sp| sp.cell.to_string()).collect();
         assert_eq!(cells, after, "{from} to {to}");
     }
+    // To a protected sheet, from one that isn't.
+    let mut s = s();
+    s.execute("insert.sparkline", json!({"range": "B6:D6", "location": "E6"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("edit.cut", json!({"range": "E6"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "H6"})).is_err());
+    assert!(s.doc().unwrap().wb.sheets.iter().map(|sh| sh.sparklines.len()).eq([1, 0]));
 }
 
 /// A "move but don't size" object follows its row across a sort but keeps its size.
