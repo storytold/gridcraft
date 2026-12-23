@@ -9629,6 +9629,11 @@ fn protected_sheet_refuses_layout_commands_its_permissions_do_not_allow() {
     ] {
         s.execute(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+    // The outline's dialog sends both settings. One that stays as it is needs no permission.
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"formatRows": true})).unwrap();
+    s.execute("data.outlineSettings", json!({"summaryBelow": true, "summaryRight": false})).unwrap();
+    assert!(s.execute("data.outlineSettings", json!({"summaryBelow": true, "summaryRight": true})).is_err());
 }
 
 #[test]

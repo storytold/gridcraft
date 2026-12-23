@@ -195,7 +195,9 @@ pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
     const SETTINGS: [(bool, &str); 2] = [(true, "summaryBelow"), (false, "summaryRight")];
     let si = target_sheet(s, p)?;
     for (rows, key) in SETTINGS {
-        if bool_param(p, key).is_some() {
+        // The dialog sends both, also the one that stays as it is.
+        let now = s.doc()?.wb.sheet(si).map(|sh| if rows { sh.summary_below } else { sh.summary_right });
+        if bool_param(p, key).is_some_and(|on| now != Some(on)) {
             refuse_unless_outline_allowed(s, si, rows)?;
         }
     }
