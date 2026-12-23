@@ -2397,6 +2397,38 @@ fn pdf_output_preserves_source_workbook_and_its_aliases() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn pdf_output_keeps_the_original_source_and_the_checked_parent() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let link = dir.path().join("open.xlsx");
+    s().execute("file.save", json!({"path": source})).unwrap();
+    symlink(&source, &link).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"path": link})).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    let output = dir.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    let params = json!({"path": source});
+    let err = session.execute("file.exportPdf", params.clone()).unwrap_err();
+    assert!(err.to_string().contains("source workbook"), "{err}");
+    let roots = crate::file_access::AutomationRoots::new(None, Some(&output)).unwrap();
+    let denied = crate::file_access::confine(roots.as_ref(), || session.execute("file.print", params)).unwrap_err();
+    assert!(denied.to_string().contains("outside the write root"), "{denied}");
+
+    let original = std::fs::read(&source).unwrap();
+    let destination = json!({"path": output.join("source.xlsx")});
+    let target = pdf_output_path(&session, &destination, "file.exportPdf").unwrap().unwrap();
+    let retained = dir.path().join("retained");
+    std::fs::rename(&output, &retained).unwrap();
+    symlink(dir.path(), &output).unwrap();
+    target.write(b"pdf").unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(retained.join("source.xlsx")).unwrap(), b"pdf");
+}
+
 #[test]
 fn printed_cells_are_formatted_once_with_the_same_text() {
     // A non-General cell was formatted for its colour and again for its text.

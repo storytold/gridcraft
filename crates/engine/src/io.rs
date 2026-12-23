@@ -1140,21 +1140,53 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    script_sandbox_check(path)?;
-    let roots = crate::file_access::current();
-    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
-    let metadata = dir.metadata(&name).or_else(|err| {
-        // A desktop save may replace a symlink to a file outside its immediate parent.
-        // Only follow that link with ambient authority when no automation roots are active.
-        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
-            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
-        } else {
-            Err(err)
-        }
-    });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    WriteTarget::prepare(path)?.write(bytes)
+}
+
+/// Authorize and pin the parent before checking a destination or rendering a PDF.
+pub(crate) struct WriteTarget<'a> {
+    pub(crate) path: &'a str,
+    #[cfg(not(target_arch = "wasm32"))]
+    dir: cap_std::fs::Dir,
+    #[cfg(not(target_arch = "wasm32"))]
+    name: std::ffi::OsString,
+    #[cfg(not(target_arch = "wasm32"))]
+    desktop: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> WriteTarget<'a> {
+    pub(crate) fn prepare(path: &'a str) -> Result<Self> {
+        script_sandbox_check(path)?;
+        let roots = crate::file_access::current();
+        let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+        Ok(Self { path, dir, name, desktop: roots.is_none() })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn metadata(&self) -> std::io::Result<cap_std::fs::Metadata> {
+        self.dir.metadata(&self.name)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle(&self) -> std::io::Result<same_file::Handle> {
+        same_file::Handle::from_file(self.dir.open(&self.name)?.into_std())
+    }
+
+    pub(crate) fn write(self, bytes: &[u8]) -> Result<()> {
+        let Self { path, dir, name, desktop } = self;
+        let metadata = dir.metadata(&name).or_else(|err| {
+            // A desktop save may replace a symlink to a file outside its immediate parent.
+            // Only follow that link with ambient authority when no automation roots are active.
+            if desktop && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+                std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
+            } else {
+                Err(err)
+            }
+        });
+        atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    }
 }
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
@@ -1277,9 +1309,14 @@ fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_file(path: &str, _bytes: &[u8]) -> Result<()> {
-    script_sandbox_check(path)?;
-    Err(EngineError::Other(format!("{path}: no file system in the browser")))
+impl<'a> WriteTarget<'a> {
+    pub(crate) fn prepare(path: &'a str) -> Result<Self> {
+        script_sandbox_check(path)?;
+        Err(EngineError::Other(format!("{path}: no file system in the browser")))
+    }
+    pub(crate) fn write(self, _bytes: &[u8]) -> Result<()> {
+        Err(EngineError::Other(format!("{}: no file system in the browser", self.path)))
+    }
 }
 
 pub fn base64_encode(data: &[u8]) -> String {

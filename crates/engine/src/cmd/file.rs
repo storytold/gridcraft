@@ -121,9 +121,11 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
-    doc.opened_from = opened_from.map(str::to_string);
+    // Remember the resolved source even if a link used to open it later changes.
+    doc.opened_from = opened_from
+        .map(|path| std::fs::canonicalize(path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_owned()));
     if read_only {
-        doc.read_only_source = doc.opened_from.clone();
+        doc.read_only_source = str_param(p, "path").map(str::to_owned);
     }
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
@@ -160,7 +162,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             return ok();
         }
     };
-    if s.active().and_then(|d| d.read_only_source.as_deref()).is_some_and(|src| same_file(src, &path)) {
+    if let Some(d) = s.active()
+        && let Some(reserved) = &d.read_only_source
+        && (same_file(reserved, &path) || d.opened_from.as_deref().is_some_and(|original| same_file(original, &path)))
+    {
         return Err(bad("file.save", "is reserved by its author and open read-only. Save As to another file."));
     }
     // A PDF is a print of the sheet (Page Setup applies), not a copy of the workbook: the

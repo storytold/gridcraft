@@ -261,22 +261,26 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     Ok((pdf.bytes, pdf.pages))
 }
 
-fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option<&'a str>> {
-    let path = str_param(p, "path").filter(|path| !path.is_empty());
-    if let Some(path) = path {
+fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option<crate::io::WriteTarget<'a>>> {
+    let output = str_param(p, "path").filter(|path| !path.is_empty()).map(crate::io::WriteTarget::prepare).transpose()?;
+    if let Some(target) = &output {
+        let path = target.path;
         let document = s.doc()?;
-        for source in [document.path.as_deref(), document.opened_from.as_deref()].into_iter().flatten() {
+        for source in [document.path.as_deref(), document.opened_from.as_deref(), document.read_only_source.as_deref()].into_iter().flatten() {
             if super::file::same_file(source, path) {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
             #[cfg(windows)]
-            if same_file::is_same_file(source, path).unwrap_or(false) {
+            if let (Ok(a), Ok(b)) = (same_file::Handle::from_path(source), target.handle())
+                && a == b
+            {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
             #[cfg(unix)]
             {
+                use cap_std::fs::MetadataExt as _;
                 use std::os::unix::fs::MetadataExt;
-                if let (Ok(source), Ok(target)) = (std::fs::metadata(source), std::fs::metadata(path))
+                if let (Ok(source), Ok(target)) = (std::fs::metadata(source), target.metadata())
                     && (source.dev(), source.ino()) == (target.dev(), target.ino())
                 {
                     return Err(bad(command, "PDF output cannot replace the source workbook."));
@@ -284,15 +288,16 @@ fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option
             }
         }
     }
-    Ok(path)
+    Ok(output)
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
     let path = pdf_output_path(s, p, "file.exportPdf")?;
     let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
     match path {
-        Some(path) => {
-            crate::io::write_file(path, &bytes)?;
+        Some(target) => {
+            let path = target.path;
+            target.write(&bytes)?;
             Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
         }
         None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
@@ -303,8 +308,9 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
     let path = pdf_output_path(s, p, "file.print")?;
     let (bytes, pages) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
-    if let Some(path) = path {
-        crate::io::write_file(path, &bytes)?;
+    if let Some(target) = path {
+        let path = target.path;
+        target.write(&bytes)?;
         out["path"] = json!(path);
     }
     Ok(out)

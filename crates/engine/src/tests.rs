@@ -7564,6 +7564,17 @@ fn a_read_only_open_never_saves_over_its_reserved_file() {
     let err = s.execute("file.save", json!({"path": path})).unwrap_err().to_string();
     assert!(err.contains("read-only"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    // Supplying bytes reserves the explicit path without making it a filesystem source.
+    let mut upload = Session::new();
+    upload.execute("file.open", json!({"base64": crate::io::base64_encode(&bytes), "path": path, "readOnly": true})).unwrap();
+    assert!(upload.doc().unwrap().opened_from.is_none());
+    for command in ["file.save", "file.print", "file.exportPdf"] {
+        let err = upload.execute(command, json!({"path": path})).unwrap_err().to_string();
+        let expected = if command == "file.save" { "read-only" } else { "source workbook" };
+        assert!(err.contains(expected), "{command}: {err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
     let dotted = dir.join(".").join("reserved.xlsx").to_string_lossy().into_owned();
     let err = s.execute("file.save", json!({"path": dotted})).unwrap_err().to_string();
     assert!(err.contains("read-only"), "the same file under another spelling: {err}");
