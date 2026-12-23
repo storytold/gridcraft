@@ -119,7 +119,7 @@ fn defined_name(name: &str, scope: Option<usize>, formula: &str) -> DefinedName 
 fn pivot_charts_keep_named_references_when_their_scoped_cells_hold_the_cache() {
     let mut wb = book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0)), ("B2", Value::Number(2.0))]);
     wb.sheets.extend(book(" Sales ", &[("A1", Value::text("Sales")), ("A2", Value::text("a")), ("A3", Value::text("b"))]).sheets);
-    wb.names = vec![
+    *wb.names_mut() = vec![
         defined_name("MyValues", None, "Graph!$A$1"),
         defined_name("MyValues", Some(0), "$B$1:$B$2"),
         defined_name("GlobalValues", None, "$B$1:$B$2"),
@@ -150,7 +150,7 @@ fn pivot_charts_keep_named_references_when_their_scoped_cells_hold_the_cache() {
 fn pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows() {
     let mut wb = book("First", &[]);
     wb.sheets.extend(book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]).sheets);
-    wb.names = vec![defined_name("MyValues", None, "Graph!$A$1"), defined_name("MyValues", Some(1), "$B$1")];
+    *wb.names_mut() = vec![defined_name("MyValues", None, "Graph!$A$1"), defined_name("MyValues", Some(1), "$B$1")];
 
     let global = ser("", "", &num_cache("[0]!MyValues", 1, &[(0, "9")]));
     let local = ser("", "", &num_cache("Graph!MyValues", 1, &[(0, "1")])).replace(r#"val="0""#, r#"val="1""#);
@@ -185,7 +185,7 @@ fn pivot_chart_workbook_and_sheet_names_stay_live_when_the_local_name_shadows() 
 #[test]
 fn pivot_charts_keep_the_cache_for_stale_missing_and_cyclic_names() {
     let mut wb = book("Graph", &[("A1", Value::Number(9.0)), ("B1", Value::Number(1.0))]);
-    wb.names = vec![
+    *wb.names_mut() = vec![
         defined_name("Stale", None, "$A$1"),
         // The local definition wins even though the workbook definition matches the cache.
         defined_name("Stale", Some(0), "$B$1"),
@@ -317,7 +317,7 @@ fn multi_level_pivot_categories_plot_their_innermost_level() {
 
     // A matching named block keeps the same innermost policy through cache emission and reload.
     let mut wb = wb;
-    wb.names.push(defined_name("Groups", None, "Graph!$A$4:$B$7"));
+    wb.names_mut().push(defined_name("Groups", None, "Graph!$A$4:$B$7"));
     let named = two_levels.replace("Graph!$A$4:$B$7", "[0]!Groups");
     let c = read_in(&wb, &named);
     assert_eq!((c.series[0].categories.as_deref(), c.series[0].innermost_categories), (Some("[0]!Groups"), true));
@@ -359,7 +359,7 @@ fn series_names_with_quotes_survive_a_save() {
 #[test]
 fn literal_parenthesized_series_titles_stay_literal_in_both_chart_formats() {
     let mut wb = book("Graph", &[("A1", Value::text("Live title"))]);
-    wb.names.push(defined_name("Title", None, "Graph!$A$1"));
+    wb.names_mut().push(defined_name("Title", None, "Graph!$A$1"));
     let s = ser("<c:v>(Title)</c:v>", "", &num_cache("Graph!$B$1", 1, &[(0, "1")]));
     let mut c = read_in(&wb, &chart_xml(false, &format!("<c:pieChart>{s}</c:pieChart>"), ""));
     let back = read_in(&wb, &crate::chart::write_chart(&wb, 0, &c, ""));

@@ -73,6 +73,8 @@ fn mirror_shape(shape: &mut egui::Shape, axis: f32) {
 ///
 /// Preserve the cell and viewport clip when every line fits. Otherwise,
 /// exclude overflowing lines while retaining the visible fitting lines.
+/// A single line keeps the full clip even when its logical line box (or
+/// its descenders) cross the cell bottom.
 fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, valign: VAlign) -> Rect {
     let mut clip = rect.intersect(p.clip_rect());
     if valign != VAlign::Top {
@@ -84,6 +86,12 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
     };
 
     if y + last_row.rect().bottom() <= rect.bottom() + 0.01 {
+        return clip;
+    }
+
+    // A lone line has no complete-line alternative to fall back on, so keep
+    // it clipped to the cell rather than hiding it, descenders included.
+    if galley.rows.len() == 1 {
         return clip;
     }
 
@@ -152,6 +160,8 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) tokens: &'a Tokens,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
+    /// Laid-out sparklines kept between frames.
+    pub(crate) sparks: crate::sparkcache::Sparks<'a>,
 }
 
 /// Paint a worksheet quadrant, including backgrounds, borders, and text.
@@ -230,21 +240,31 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
     let si = q.sheet_index;
     let sh = q.sheet;
     let cf = &mut *q.cf;
-    let (r0, _) = q.rows;
-    let c0 = q.cols.0;
-    let in_merge = |c: CellRef| merges.iter().find(|m| m.contains(c)).copied();
+    let (r0, r1) = q.rows;
+    let (c0, c1) = q.cols;
+    // Draw each merge once per quadrant, at its first visible cell. The stored
+    // origin still supplies the text and style, even when a filter hides its row.
+    let merge_cells: Vec<_> = merges
+        .iter()
+        .filter_map(|m| {
+            let row = geo.shown_rows(r0.max(m.start.row), r1.min(m.end.row)).next()?;
+            let col = geo.shown_cols(c0.max(m.start.col), c1.min(m.end.col)).next()?;
+            Some((m, CellRef::new(row, col)))
+        })
+        .collect();
     // Backgrounds.
     let mut looks: Vec<(CellRef, Rect, Look, Option<CfLook>)> = Vec::with_capacity(cells.len().min(20_000));
     for &c in cells {
-        let (rect, anchor) = match in_merge(c) {
-            Some(m) if m.start != c && !(c.row == r0.max(m.start.row) && c.col == c0.max(m.start.col)) => continue,
-            Some(m) => (geo.range_rect(sh, m), m.start),
+        let merge = merge_cells.iter().find(|(m, _)| m.contains(c));
+        let (rect, anchor) = match merge {
+            Some((_, first)) if *first != c => continue,
+            Some((m, _)) => (geo.range_rect(sh, **m), m.start),
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
-        } else if in_merge(c).is_some() {
+        } else if merge.is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
         }
         looks.push((anchor, rect, lk, cfl));
@@ -714,19 +734,13 @@ fn paint_sparklines(q: &QuadrantPaint<'_>, range: RangeRef) {
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    // Sparklines.
-    for sp in &sh.sparklines {
+    // Sparklines, laid out once per workbook and cell size (see `crate::sparkcache`).
+    for (i, sp) in sh.sparklines.iter().enumerate() {
         if !range.contains(sp.cell) {
             continue;
         }
         let rect = geo.cell_rect(sh, sp.cell).shrink(3.0);
-        let vals: Vec<Option<f64>> = match gridcraft_engine::calc::evaluate(wb, si, sp.cell, &sp.source) {
-            Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
-            v => vec![v.as_f64()],
-        };
-        let col = sp.color.resolve(&wb.theme).unwrap_or([0x2B, 0x7C, 0xD3]);
-        let prims = gridcraft_chart::render_sparkline(sp.kind, &vals, [col[0], col[1], col[2], 255], sp.markers, rect.width(), rect.height());
-        crate::chartview::paint_prims(p, rect.min, &prims, 1.0);
+        q.sparks.with_prims(wb, si, i, sp, (rect.width(), rect.height()), |prims| crate::chartview::paint_prims(p, rect.min, prims, 1.0));
     }
 }
 

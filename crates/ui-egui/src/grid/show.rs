@@ -397,9 +397,7 @@ fn show_grid_interactions(
         return;
     }
     if previous_popups.0 != app.grid.filter_menu && previous_popups.0.is_some() {
-        app.grid.filter_checks = None;
-        app.grid.filter_search.clear();
-        app.grid.filter_buttons.clear();
+        app.grid.clear_filter_menu_state();
     }
     update_cursor(app, ui, resp, geo, sh);
     crate::text_box::show(app, ui, geo, sh);
@@ -484,6 +482,7 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache, label_hit: &mut LabelHit
             label_hit,
             tokens: t,
             active_row,
+            sparks: crate::sparkcache::Sparks::of(app, wb),
         });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
     }

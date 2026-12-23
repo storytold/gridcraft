@@ -7,7 +7,9 @@
 //! drawn into a PDF with `gridcraft-pdf`: fills, gridlines, borders, formatted text (fonts mapped
 //! to the standard 14 PDF fonts), merged cells, wrapping, overflow into empty neighbours,
 //! conditional formats, table styles, charts, images, shapes and sparklines. Headers and footers
-//! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes.
+//! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes. A page range
+//! (`from`/`to`, File › Print's Pages … to …) prints some of the job's pages, each still numbered
+//! as in the whole job.
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 #[cfg(test)]
@@ -59,8 +61,24 @@ pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
+pub use text::cell_print_text_override;
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
+
+pub(super) struct PaperCommandParams {
+    pub(super) size: String,
+    setup: String,
+}
+
+pub(super) static PAPER_COMMAND_PARAMS: std::sync::LazyLock<PaperCommandParams> = std::sync::LazyLock::new(|| {
+    let papers = gridcraft_model::paper::PAPERS.map(|(name, _, _)| name).join("|");
+    PaperCommandParams {
+        size: format!("{{paper: {papers} (B4/B5/B6 are the JIS sizes)}}"),
+        setup: format!(
+            "{{sheet?, orientation?: portrait|landscape, paper?: {papers} (B4/B5/B6 are the JIS sizes), margins?: {{left,right,top,bottom,header,footer}} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, draft?: bool (omit worksheet graphics and gridlines), header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)}} → the sheet's print settings"
+        ),
+    }
+});
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -69,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
             has_doc,
             |s, p| super::file::reported(s, "file.exportPdf", p, export_pdf)
         ),
@@ -78,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{path?, sheets?: active|all, range?, fitToPage?: bool} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog",
+            "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
             has_doc,
             |s, p| super::file::reported(s, "file.print", p, print)
         ),
@@ -87,19 +105,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order",
+            "{page? (1-based), sheets?: active|all, range?, fitToPage?, from?: page, to?: page} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
             has_doc,
             print_preview
         ),
-        cmd!(
-            "pageLayout.pageSetup",
-            "Page Setup…",
-            ["Page Layout", "Page Setup"],
-            None,
-            "{sheet?, orientation?: portrait|landscape, paper?: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes), margins?: {left,right,top,bottom,header,footer} (inches; also accepted as top-level keys), scale?: 10..400, fitWidth?, fitHeight? (pages; 0 = automatic), fitToPage?: bool, centerH?, centerV?, gridlines?, headings?, header?: \"&L&A&RPage &P of &N\", footer?, printArea?: \"A1:F50\" (\"\" clears), titleRows?: \"1:2\", titleCols?: \"A:A\", rowBreaks?: [46, 91], colBreaks?: [\"K\"], pageOrder?: downThenOver|overThenDown, excluded?: bool (left out when the whole workbook prints, unless every visible sheet is)} → the sheet's print settings",
-            has_doc,
-            page_setup
-        ),
+        CommandSpec {
+            params: PAPER_COMMAND_PARAMS.setup.as_str(),
+            ..cmd!("pageLayout.pageSetup", "Page Setup…", ["Page Layout", "Page Setup"], None, "", has_doc, page_setup)
+        },
     ]
 }
 
@@ -119,12 +132,21 @@ const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this P
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
-/// to exercise the cap without building gigabytes of pictures).
-fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+/// to exercise the cap without building gigabytes of pictures), for the pages numbered `pages`
+/// (1-based, over the whole job). Pages outside it are skipped, and `&P` and `&N` keep the
+/// numbers of the whole job.
+fn render_pdf_with_image_budget(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    pages: std::ops::RangeInclusive<usize>,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -142,9 +164,14 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
+        // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
+        let gridlines = lay.settings.gridlines && !lay.settings.draft;
         let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
+            if !pages.contains(&page_no) {
+                continue;
+            }
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
@@ -160,7 +187,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
                     let b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
-                    draw_block(pg, &b, lay.settings.gridlines, &mut cf, &mut pics);
+                    draw_block(pg, &b, gridlines, &mut cf, &mut pics);
                     draw_block_links(pg, &b, page_index, &mut pending_links);
                     printed_blocks.push(PrintedBlock {
                         page: page_index,
@@ -182,7 +209,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 }
                 y += seg_size(sh, *rs, true) * k;
             }
-            if let Some(b) = &body {
+            if !lay.settings.draft
+                && let Some(b) = &body
+            {
                 draw_objects(pg, wb, lay.sheet, sh, b, &mut pics);
             }
             if lay.settings.headings {
@@ -223,8 +252,9 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
+    let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }
@@ -252,16 +282,24 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(out)
 }
 
+/// The pages a print would print, each with its number in the whole job: a page range lists only
+/// the pages in it, under their own numbers.
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
-    let opts = PrintOptions::from_params(p, "file.printPreview")?;
+    const CMD: &str = "file.printPreview";
+    let opts = PrintOptions::from_params(p, CMD)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
+    let total: usize = lays.iter().map(|l| l.pages.len()).sum();
+    let (first, last) = opts.page_span(total, CMD)?;
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
         let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
+            if !(first..=last).contains(&n) {
+                continue;
+            }
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
             list.push(json!({
@@ -280,11 +318,18 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     if let Some(page) = u32_param(p, "page") {
-        let one =
-            list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
-        return Ok(json!({"pages": n, "page": one}));
+        let page = (page as usize).max(1);
+        if page > total {
+            return Err(bad(CMD, format!("there are only {total} pages")));
+        }
+        let one = list
+            .iter()
+            .find(|pg| pg["page"].as_u64() == Some(page as u64))
+            .cloned()
+            .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print ({first} to {last})")))?;
+        return Ok(json!({"pages": list.len(), "total": total, "page": one}));
     }
-    Ok(json!({"pages": n, "pageList": list}))
+    Ok(json!({"pages": list.len(), "total": total, "pageList": list}))
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
@@ -427,6 +472,9 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
                     _ => pr.excluded = v,
                 }
             }
+        }
+        if let Some(draft) = bool_param(p, "draft") {
+            pr.draft = draft;
         }
         if let Some(h) = &header {
             pr.header = h.clone();
