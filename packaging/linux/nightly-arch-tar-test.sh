@@ -28,7 +28,7 @@ bin="$work/installed/bin"
 mv "$bin/gridcraft" "$bin/gridcraft-nightly"
 mv "$bin/gridcraft-cli" "$bin/gridcraft-nightly-cli"
 
-test ! -e "$stage/bin/.gridcraft-nightly"
+[[ ! -e "$stage/bin/.gridcraft-nightly" ]]
 cmp "$stage/bin/gridcraft" "$bin/.gridcraft-nightly/gridcraft"
 cmp "$stage/bin/gridcraft-cli" "$bin/gridcraft-nightly-cli"
 
@@ -59,7 +59,7 @@ expect "$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$work/laun
 status=0
 env -u XDG_DATA_HOME -u HOME PATH="$bin:$PATH" gridcraft-nightly book.xlsx >/dev/null 2>&1 || status=$?
 [[ "$status" -eq 2 ]] || { printf 'expected exit 2 without XDG_DATA_HOME/HOME, got %s\n' "$status" >&2; exit 1; }
-test ! -e "$data/gridcraft-nightly"
-test ! -e "$work/launcher"
+[[ ! -e "$data/gridcraft-nightly" ]]
+[[ ! -e "$work/launcher" ]]
 
 echo "PASS: Arch Nightly handoff preserves launcher layout, profile selection and arguments"
