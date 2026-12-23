@@ -2396,3 +2396,12 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+#[test]
+fn a_pdf_missing_both_faces_says_so_in_one_message() {
+    assert_eq!(missing_font_message(false, false), None);
+    assert_eq!(missing_font_message(true, false), Some(MISSING_ARABIC_FONT));
+    assert_eq!(missing_font_message(false, true), Some(MISSING_HEBREW_FONT));
+    let both = missing_font_message(true, true).unwrap();
+    assert!(both.contains("Arabic") && both.contains("Hebrew"), "{both}");
+}

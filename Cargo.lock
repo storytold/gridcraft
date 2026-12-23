@@ -3348,6 +3348,7 @@ dependencies = [
  "sha2 0.11.1",
  "skrifa 0.44.0",
  "unicode-bidi",
+ "unicode-general-category",
 ]
 
 [[package]]

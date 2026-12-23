@@ -121,14 +121,28 @@ pub(crate) const PX_TO_PT: f32 = 0.75;
 /// Most pages one export produces.
 pub const MAX_PAGES: usize = 2000;
 
-/// A rendered PDF and whether some of its Arabic text was set without an Arabic face.
+/// A rendered PDF and whether some of its Arabic or Hebrew text was set without a face for its script.
 pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    pub missing_hebrew_font: bool,
 }
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
+const MISSING_HEBREW_FONT: &str = "Some Hebrew text could not be drawn in this PDF because no Noto Sans Hebrew face was found for it.";
+const MISSING_ARABIC_AND_HEBREW_FONTS: &str =
+    "Some Arabic and Hebrew text could not be drawn in this PDF because no Noto Sans Arabic or Noto Sans Hebrew face was found for it.";
+
+/// The one message for a PDF that lost Arabic, Hebrew or both, so neither warning hides the other.
+fn missing_font_message(arabic: bool, hebrew: bool) -> Option<&'static str> {
+    match (arabic, hebrew) {
+        (true, true) => Some(MISSING_ARABIC_AND_HEBREW_FONTS),
+        (true, false) => Some(MISSING_ARABIC_FONT),
+        (false, true) => Some(MISSING_HEBREW_FONT),
+        (false, false) => None,
+    }
+}
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
@@ -241,9 +255,9 @@ fn render_pdf_with_image_budget(
         }
     }
     let pages = doc.page_count();
-    let missing_arabic_font = doc.missing_arabic_font();
+    let (missing_arabic_font, missing_hebrew_font) = (doc.missing_arabic_font(), doc.missing_hebrew_font());
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, missing_hebrew_font })
 }
 
 // ---------------------------------------------------------------- commands
@@ -255,8 +269,8 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
-    if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+    if let Some(message) = missing_font_message(pdf.missing_arabic_font, pdf.missing_hebrew_font) {
+        s.ui_requests.push(crate::UiRequest::Message(message.into()));
     }
     Ok((pdf.bytes, pdf.pages))
 }
