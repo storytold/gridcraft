@@ -90,6 +90,8 @@ class FakeControlServer:
                 return True, {"cell": args.get("cell"), "value": args.get("input")}
             if command == "file.new":
                 return True, {"index": 0, "title": "Book1"}
+            if command == "file.open":
+                return True, {"index": 0, "title": "book.xlsx"}
             if command == "range.setValues":
                 cells = sum(len(row) for row in args.get("values", []))
                 return True, {
@@ -132,6 +134,8 @@ class FakeControlServer:
             }
         if method == "file.save":
             return True, {"path": params.get("path"), "bytes": 10}
+        if method == "file.open":
+            return True, {"index": 0, "title": "book.xlsx"}
         if method == "app.open":
             return True, {"title": "book.xlsx"}
         if method == "engine.commands":

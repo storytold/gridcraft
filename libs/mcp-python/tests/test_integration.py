@@ -7,7 +7,9 @@ not available.
 
 from __future__ import annotations
 
+import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -17,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from gridcraft_mcp import ConnectionError, GridCraftClient
+from gridcraft_mcp import GridCraftClient
 
 TOKEN = "f" * 64
 
@@ -52,6 +54,47 @@ def _wait_for_port(port: int, process: subprocess.Popen, timeout: float = 15.0):
         except OSError:
             time.sleep(0.1)
     return False
+
+
+def _is_legacy_challenge_server(port: int) -> bool:
+    """Detect the pre-challenge protocol reply shape of older GridCraft builds.
+
+    Older builds answer ``auth.challenge`` with ``{"ok": false, "error":
+    "authentication required"}`` and no ``id`` field. Any other reply is left
+    to the client's normal protocol checks so regressions fail the test.
+    """
+    nonce = secrets.token_hex(32)
+    request = {
+        "id": 0,
+        "method": "auth.challenge",
+        "params": {"clientNonce": nonce},
+    }
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+            sock.settimeout(2.0)
+            sock.sendall(
+                (json.dumps(request, separators=(",", ":")) + "\n").encode(
+                    "utf-8"
+                )
+            )
+            data = b""
+            while b"\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+    except OSError:
+        return False
+    try:
+        reply = json.loads(data.decode("utf-8").strip())
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(reply, dict)
+        and reply.get("ok") is False
+        and reply.get("error") == "authentication required"
+        and "id" not in reply
+    )
 
 
 @pytest.mark.integration
@@ -110,18 +153,13 @@ def test_real_control_port_round_trip(pytestconfig, tmp_path):
                 pytest.fail(f"GridCraft did not start: {stderr.strip()[:500]}")
             pytest.fail("GridCraft control port did not open")
 
-        client = GridCraftClient(port=port, token=TOKEN, timeout=15.0)
-        try:
-            client.start()
-        except ConnectionError as exc:
-            message = str(exc)
-            if "wrong auth challenge" in message or "challenge" in message:
-                pytest.skip(
-                    "Installed GridCraft does not support auth.challenge; "
-                    "build the current GridCraft or set GRIDCRAFT_BIN"
-                )
-            raise
-        try:
+        if _is_legacy_challenge_server(port):
+            pytest.skip(
+                "Installed GridCraft predates auth.challenge; build the "
+                "current GridCraft or set GRIDCRAFT_BIN"
+            )
+
+        with GridCraftClient(port=port, token=TOKEN, timeout=15.0) as client:
             client.new_workbook()
             client.write_range(
                 "A1:B3",
@@ -157,8 +195,6 @@ def test_real_control_port_round_trip(pytestconfig, tmp_path):
             output = work / "integration.xlsx"
             client.save_workbook(str(output))
             assert output.is_file() and output.stat().st_size > 0
-        finally:
-            client.stop()
     finally:
         if process.poll() is None:
             process.terminate()
