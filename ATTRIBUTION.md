@@ -6,7 +6,7 @@ Every non-code asset in this repository (images, icons, fonts, example files, pr
 
 Generated-in-code art is original and has no file to list: the UI icon set (`crates/ui-egui/src/icons.rs`), themes (`crates/engine/src/cmd/view.rs`), cell styles (`crates/engine/src/cmd/format.rs`), table styles (`crates/engine/src/tables.rs`), chart palettes and the sample workbooks (`crates/engine/src/sample.rs`).
 
-The Windows engine uses [same-file 1.0.6](https://crates.io/crates/same-file/1.0.6) by Andrew Gallant to identify filesystem aliases. It is licensed under MIT or Unlicense.
+The native engine uses [same-file 1.0.6](https://crates.io/crates/same-file/1.0.6) by Andrew Gallant to identify filesystem aliases. It is licensed under MIT or Unlicense.
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|

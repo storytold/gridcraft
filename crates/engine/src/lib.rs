@@ -223,6 +223,11 @@ pub struct DocState {
     pub content_kind: Option<io::FileKind>,
     /// Original on-disk workbook, even when the document has a different save destination.
     pub opened_from: Option<String>,
+    /// The actual files read and most recently saved, even after an external rename.
+    #[cfg(not(target_arch = "wasm32"))]
+    opened_file: Option<Arc<same_file::Handle>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    saved_file: Option<Arc<same_file::Handle>>,
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
@@ -414,6 +419,10 @@ impl DocState {
             unlocked_ranges: vec![],
             content_kind: None,
             opened_from: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            opened_file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_file: None,
             read_only_source: None,
             scripts_trusted,
             trust,

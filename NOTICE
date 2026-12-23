@@ -9,7 +9,7 @@ docs/brand/LICENSE-brand.txt.
 
 Third-party material
 
-The Windows engine uses same-file 1.0.6 by Andrew Gallant to identify hard links.
+The native engine uses same-file 1.0.6 by Andrew Gallant to identify hard links.
 License: MIT or Unlicense.
 Source: https://github.com/BurntSushi/same-file/tree/1.0.6
 

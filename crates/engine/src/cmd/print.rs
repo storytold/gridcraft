@@ -266,22 +266,35 @@ fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option
     if let Some(target) = &output {
         let path = target.path;
         let document = s.doc()?;
+        #[cfg(any(unix, windows))]
+        let identity = target.pdf_identity()?;
+        #[cfg(any(unix, windows))]
+        if let Some(id) = &identity {
+            for file in [document.opened_file.as_deref(), document.saved_file.as_deref()].into_iter().flatten() {
+                #[cfg(unix)]
+                let matches = (file.dev(), file.ino()) == *id;
+                #[cfg(windows)]
+                let matches = file == id;
+                if matches {
+                    return Err(bad(command, "PDF output cannot replace the source workbook."));
+                }
+            }
+        }
         for source in [document.path.as_deref(), document.opened_from.as_deref(), document.read_only_source.as_deref()].into_iter().flatten() {
             if super::file::same_file(source, path) {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
             #[cfg(windows)]
-            if let (Ok(a), Ok(b)) = (same_file::Handle::from_path(source), target.handle())
-                && a == b
+            if let (Ok(a), Some(b)) = (same_file::Handle::from_path(source), &identity)
+                && &a == b
             {
                 return Err(bad(command, "PDF output cannot replace the source workbook."));
             }
             #[cfg(unix)]
             {
-                use cap_std::fs::MetadataExt as _;
                 use std::os::unix::fs::MetadataExt;
-                if let (Ok(source), Ok(target)) = (std::fs::metadata(source), target.metadata())
-                    && (source.dev(), source.ino()) == (target.dev(), target.ino())
+                if let (Ok(source), Some(id)) = (std::fs::metadata(source), identity)
+                    && (source.dev(), source.ino()) == id
                 {
                     return Err(bad(command, "PDF output cannot replace the source workbook."));
                 }

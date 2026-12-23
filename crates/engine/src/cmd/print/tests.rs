@@ -2448,3 +2448,53 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn pdf_output_tracks_opened_and_saved_files_after_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.xlsx");
+    let moved = dir.path().join("moved.xlsx");
+    let saved = dir.path().join("saved.xlsx");
+    s().execute("file.save", json!({"path": source})).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"path": source})).unwrap();
+    std::fs::rename(&source, &moved).unwrap();
+    session.execute("file.save", json!({})).unwrap();
+    session.execute("file.save", json!({})).unwrap();
+    std::fs::rename(&source, &saved).unwrap();
+    for path in [&moved, &saved] {
+        let original = std::fs::read(path).unwrap();
+        for command in ["file.print", "file.exportPdf"] {
+            let err = session.execute(command, json!({"path": path})).unwrap_err();
+            assert!(err.to_string().contains("source workbook"), "{err}");
+            assert_eq!(std::fs::read(path).unwrap(), original);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pdf_output_checks_desktop_links_outside_the_destination_parent() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    let source = dir.path().join("source.xlsx");
+    let alias = dir.path().join("copy.xlsx");
+    let link = output.join("report.pdf");
+    let mut session = s();
+    session.execute("file.save", json!({"path": source})).unwrap();
+    std::fs::hard_link(&source, &alias).unwrap();
+    symlink(&alias, &link).unwrap();
+    for command in ["file.print", "file.exportPdf"] {
+        let err = session.execute(command, json!({"path": link})).unwrap_err();
+        assert!(err.to_string().contains("source workbook"), "{err}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), alias);
+    }
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::write(&alias, b"other").unwrap();
+    session.execute("file.exportPdf", json!({"path": link})).unwrap();
+    assert!(std::fs::read(link).unwrap().starts_with(b"%PDF"));
+    assert_eq!(std::fs::read(alias).unwrap(), b"other");
+}

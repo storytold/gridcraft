@@ -50,6 +50,8 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut opened_file = None;
     let (name, bytes, empty_placeholder, opened_from) = if let Some(b) = str_param(p, "base64") {
         (
             str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
@@ -63,6 +65,13 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = {
+            let (bytes, file) = crate::io::read_with_file(path)?;
+            opened_file = Some(std::sync::Arc::new(same_file::Handle::from_file(file).map_err(|e| EngineError::Other(format!("{path}: {e}")))?));
+            bytes
+        };
+        #[cfg(target_arch = "wasm32")]
         let bytes = crate::io::read_file(path)?;
         // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
         let empty_placeholder = bytes.is_empty()
@@ -121,6 +130,10 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        doc.opened_file = opened_file;
+    }
     // Remember the resolved source even if a link used to open it later changes.
     doc.opened_from = opened_from
         .map(|path| std::fs::canonicalize(path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_owned()));
@@ -182,6 +195,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let saved_file = crate::io::WriteTarget::prepare(&path)?.write_identified(&bytes)?;
+    #[cfg(target_arch = "wasm32")]
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
@@ -200,6 +216,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             std::sync::Arc::make_mut(&mut d.wb).source_path = file;
         }
         d.saved = d.wb.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            d.saved_file = Some(std::sync::Arc::new(saved_file));
+        }
         d.path = Some(path.clone());
     }
     if distinct_notice {
