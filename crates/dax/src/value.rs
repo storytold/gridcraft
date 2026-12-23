@@ -356,7 +356,10 @@ pub fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
-        ScalarKey::Integer(number) if number.unsigned_abs() <= (1 << 53) => ScalarKey::Decimal(order_bits(*number as f64)),
+        ScalarKey::Integer(number) => {
+            let number_f = *number as f64;
+            if number.unsigned_abs() <= (1 << 53) || number_f as i64 == *number { ScalarKey::Decimal(order_bits(number_f)) } else { key.clone() }
+        }
         ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
             let major = *number as f64 / 10_000.0;
             // The division must land back on the stored amount. Past roughly 2^49 hundredths it
@@ -691,6 +694,18 @@ mod tests {
     fn relationship_keys_normalize_only_what_is_exact() {
         // Integer and currency amounts fold onto the decimal key a decimal column uses.
         assert_eq!(relationship_key_of(&ScalarKey::Integer(2)), relationship_key_of(&ScalarKey::Decimal(order_bits(2.0))));
+        let large = 9_007_199_254_740_994_i64;
+        assert_eq!(
+            relationship_key_of(&ScalarKey::Integer(large)),
+            relationship_key_of(&ScalarKey::Decimal(order_bits(large as f64))),
+            "a large integer that round-trips exactly matches its decimal key"
+        );
+        let inexact = 9_007_199_254_740_995_i64;
+        assert_ne!(
+            relationship_key_of(&ScalarKey::Integer(inexact)),
+            relationship_key_of(&ScalarKey::Decimal(order_bits(inexact as f64))),
+            "an integer that does not round-trip keeps its own key"
+        );
         assert_eq!(relationship_key_of(&ScalarKey::Currency(20_000)), relationship_key_of(&ScalarKey::Decimal(order_bits(2.0))));
         // A currency amount whose major-unit division cannot round-trip keeps its own key.
         let huge = 5_500_000_000_000_001_i64;
