@@ -414,3 +414,18 @@ fn answering_a_stale_overwrite_prompt_runs_nothing() {
         h.state().message
     );
 }
+
+#[test]
+fn overwriting_after_the_data_changed_shows_no_second_overwrite_button() {
+    let mut h = harness("Automate");
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "old"})).unwrap();
+    save(&mut h, json!({"name": "Put", "steps": [{"command": "cell.set", "params": {"cell": "B1", "input": "new"}}]}));
+    gridcraft_ui_egui::macro_ui::run_macro(h.state_mut(), "Put");
+    h.run_steps(2);
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+    h.get_by_label("Overwrite").click();
+    h.run_steps(3);
+    assert!(h.state().macros.question.is_none());
+    assert_eq!(value(&h, "B1"), Value::text("edited"));
+    assert!(h.state().message.is_some());
+}
