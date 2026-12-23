@@ -151,13 +151,16 @@ pub struct FunctionInfo {
     /// Whether parameter `i` of the built-in function `name` takes a single value, as opposed to
     /// a reference or array taken as a whole.
     pub is_scalar_arg: fn(&str, usize) -> bool,
+    /// Whether a bare `name` that nothing defines is a function passed by name (`SUM` in
+    /// `BYROW(A1:B2,SUM)`), which files mark.
+    pub is_function_name: fn(&str) -> bool,
 }
 
 impl Default for FunctionInfo {
-    /// Without the function library: every name counts as built in, and this crate's table of
-    /// reference- and array-taking parameters alone decides parameter types.
+    /// Without the function library: every called name counts as built in and no bare one does, and
+    /// this crate's table of reference- and array-taking parameters alone decides parameter types.
     fn default() -> Self {
-        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true }
+        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true, is_function_name: |_| false }
     }
 }
 

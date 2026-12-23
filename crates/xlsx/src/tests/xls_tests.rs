@@ -791,7 +791,7 @@ fn legacy_formulas_read_with_implicit_intersection() {
     assert_eq!(formula(&wb, "H4"), ("SQRT(@Data!$A$2:$A$3)".into(), None));
 
     // The caller's function facts decide: here SQRT takes its argument as a whole.
-    let library = crate::FunctionInfo { is_builtin: |_| true, is_scalar_arg: |n, _| n != "SQRT" };
+    let library = crate::FunctionInfo { is_scalar_arg: |n, _| n != "SQRT", ..Default::default() };
     let (custom, _) = crate::read_xls_with(&bytes, library).unwrap();
     assert_eq!(formula(&custom, "H4"), ("SQRT(Data!$A$2:$A$3)".into(), None));
     assert_eq!(formula(&custom, "A1"), ("@Data!A1:G1".into(), None));
