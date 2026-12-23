@@ -19,6 +19,7 @@ mod go_to;
 mod paste_special;
 mod selection;
 
+pub use cell::fixed_decimal_entry;
 use cell::{cell_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
@@ -40,7 +41,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.set",
+            "Enter Cell",
+            [],
+            None,
+            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, fixedDecimal?: places (as in range.fill: the cell editor's Ctrl+Shift+Enter passes it while the option is on)}",
+            has_doc,
+            cell_set
+        ),
         cmd!(
             "range.setValues",
             "Set Values",
@@ -55,7 +64,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fill Range With Input",
             [],
             Some("Ctrl+Enter"),
-            "{range?, input}: enters the same input in every selected cell (relative formulas adjust)",
+            "{range?, input, fixedDecimal?: places (-100 to 100: Automatically insert a decimal point, applied in each cell whose format isn't Text or a percentage, as typing there would; the cell editor's Ctrl+Enter passes it while the option is on)}: enters the same input in every selected cell (relative formulas adjust)",
             has_doc,
             range_fill
         ),
