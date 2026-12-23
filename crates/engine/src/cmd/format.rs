@@ -413,14 +413,14 @@ fn keep_plain_cells(sh: &mut gridcraft_model::Sheet, plain: std::collections::BT
             let shown = |col: u32| if bare { column(col) } else { StyleId::DEFAULT };
             (0..MAX_COLS).filter(|col| shown(*col) != format).collect()
         });
-        count += others.len();
-        if count > 4_000_000 {
-            return Err(bad("format", "selection too large to format cell by cell"));
-        }
         sh.rows.entry(row).or_default().style = (!bare).then_some(StyleId::DEFAULT);
         for col in others.iter().filter(|col| !cols.contains(col)) {
             let at = CellRef::new(row, *col);
             if sh.cells.get(at).is_none() {
+                count += 1;
+                if count > 4_000_000 {
+                    return Err(bad("format", "selection too large to format cell by cell"));
+                }
                 sh.set_style(at, format);
             }
         }
