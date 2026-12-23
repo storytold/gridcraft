@@ -22,6 +22,15 @@ use crate::spill_index::{SpillIndex, indexing_pays};
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
 
+/// The round from which the settling passes in `Calc::run` freeze the head of
+/// the still-changing anchors whether or not it reads itself (see the freeze
+/// in `run`). The settling budget is 8 rounds; this leaves 64 further passes
+/// — eight times the budget again — for a chain of dependent spill anchors
+/// to settle link by link, while a spill that can never settle (a volatile
+/// one) is frozen after a bounded number of passes instead of keeping the
+/// calculation going forever.
+const FREEZE_ALL_ROUND: usize = 8 + 64;
+
 /// Whether a sheet's spill areas are indexed for a batch of `batch` changed cells of which
 /// `on_sheet` are on that sheet: the batch must be a paste, and registering the areas must cost
 /// less than walking them once for each of the sheet's own changed cells.
@@ -754,6 +763,23 @@ impl Calc {
         false
     }
 
+    /// The head of the anchors whose spills changed in one round (the
+    /// `anchor_dependents` `write_back` returns): those no other changing
+    /// anchor feeds, an anchor's read of its own spill area aside. A
+    /// changing set with no head would be a cycle, each of whose members
+    /// reaches back to itself through the dependency graph.
+    fn spill_heads(anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
+        let mut fed: HashSet<Key> = HashSet::default();
+        for (anchor, dependents) in anchor_dependents {
+            for d in dependents {
+                if d != anchor {
+                    fed.insert(*d);
+                }
+            }
+        }
+        anchor_dependents.iter().map(|(anchor, _)| *anchor).filter(|anchor| !fed.contains(anchor)).collect()
+    }
+
     /// Evaluates the dirty set and writes results (and spills) back.
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
@@ -777,13 +803,17 @@ impl Calc {
                 // replaced. A frozen anchor is never evaluated again in this run,
                 // and every later round freezes the anchors whose own spill
                 // changes still reach back to themselves, so these rounds end.
-                // For an ordinary chain of dependent spill anchors the bound is
-                // the chain itself: no anchor in it is frozen, each pass runs
-                // the chain against the spills now published, so the settled
-                // value works its way along the chain and the passes end as
-                // soon as a round changes no spill. What the bound leaves
-                // behind is only a self-looping anchor, frozen on the value it
-                // last published; its dependents settle on that value.
+                // For an ordinary chain of dependent spill anchors no anchor in
+                // it is frozen: each pass runs the chain against the spills now
+                // published, so the settled value works its way along the chain
+                // and the passes end as soon as a round changes no spill. The
+                // passes are not unbounded, though: past FREEZE_ALL_ROUND the
+                // freeze below also takes the head of the anchors still
+                // changing, so what the passes leave behind is an anchor that
+                // could not settle — a self-looping one, or a volatile one
+                // whose spill changes on every evaluation without ever
+                // reaching back to itself — frozen on the value it last
+                // published; its dependents settle on that value.
                 dirty.retain(|k| !frozen.contains(k));
                 if dirty.is_empty() {
                     break;
@@ -874,19 +904,36 @@ impl Calc {
                 break;
             }
             if round >= 8 {
-                // Freeze only the anchors driving the settling loop: one whose own
+                // Freeze the anchors driving the settling loop: one whose own
                 // spill change reaches back to itself through the dependency graph
                 // (a self-reader, alone or in a cycle of spills) keeps the value it
                 // last published — the accepted limit. A downstream anchor that
                 // changed only because a spill it reads changed is not frozen: it
                 // runs again against the final published spill, as a scalar
                 // dependent does, instead of displaying the previous round's input.
-                // Only cycle members can sustain these rounds, so they still end.
                 // The reachability follows dependency edges alone, without the
                 // dynamic seeding dirty_closure applies for scheduling.
                 for (anchor, dependents) in &anchor_dependents {
                     if self.reachable_from(dependents, *anchor) {
                         frozen.insert(*anchor);
+                    }
+                }
+                // Past FREEZE_ALL_ROUND, freeze the head of the anchors still
+                // changing as well: the ones no other changing anchor feeds.
+                // A cycle member is not the only anchor that can sustain
+                // these rounds — a volatile one (a RANDARRAY spill, say)
+                // publishes new values on every evaluation with no edge back
+                // to itself, so the reachability freeze never takes it and
+                // no round is ever stable. Its downstream anchors are not
+                // frozen: with the head frozen on the value it last
+                // published, they settle against it over the following
+                // rounds as a self-reader's dependents do, and each of those
+                // rounds freezes the next head, so the passes still end. A
+                // changing set with no head would be a cycle, whose members
+                // the reachability freeze above already took.
+                if round >= FREEZE_ALL_ROUND {
+                    for anchor in Self::spill_heads(&anchor_dependents) {
+                        frozen.insert(anchor);
                     }
                 }
             }
