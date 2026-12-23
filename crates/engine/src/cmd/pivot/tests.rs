@@ -2482,12 +2482,18 @@ fn a_report_is_not_moved_where_a_refresh_cannot_write_it() {
     let another = "A PivotTable report cannot overlap another PivotTable report.";
     let source = "The PivotTable report can't overlap its source data. Choose a different location.";
     let locked = "The cell or chart you're trying to change is on a protected sheet.";
+    let table = "A PivotTable report cannot overlap a table.";
     for (block, sheet, at, refused) in [
         ("H1:I5", "Sheet1", "L5", Some(another)),
-        ("H1:I5", "Sheet1", "Q3", Some("A PivotTable report cannot overlap a table.")),
+        ("H1:I5", "Sheet1", "Q3", Some(table)),
+        // The table stays where it is, though its cells are cut too.
+        ("H1:R5", "Sheet1", "Q1", Some(table)),
         ("H1:I5", "Sheet1", "E13", Some(source)),
         ("H1:I5", "Two", "A1", Some(locked)),
         ("H1:I5", "Sheet1", "H3", None),
+        // Below the table, and right of it: a table that grew over the report would stop the refresh.
+        ("H1:I5", "Sheet1", "Q5", None),
+        ("H1:I5", "Sheet1", "S1", None),
         ("H1:M5", "Sheet1", "K2", None),
         ("G1:R9", "Sheet1", "H2", None),
         ("A1:I13", "Sheet1", "B1", None),

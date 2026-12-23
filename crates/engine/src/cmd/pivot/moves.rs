@@ -69,7 +69,8 @@ pub(crate) fn check_moved_reports(wb: &Workbook, (from, to): (usize, usize), blo
         if pv::resolve_source(wb, &pt.source, from).is_ok_and(|(sheet, source)| sheet == to && taken(&source)) {
             return Err(other("The PivotTable report can't overlap its source data. Choose a different location."));
         }
-        if new.tables.iter().any(|t| taken(&t.range)) {
+        // A cut takes a table's cells along, but the table itself stays where it is.
+        if new.tables.iter().any(|t| t.range.intersects(&area)) {
             return Err(other("A PivotTable report cannot overlap a table."));
         }
     }
