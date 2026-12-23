@@ -466,6 +466,8 @@ pub struct Machine {
     pub last_params: Option<Json>,
     /// Files the run wrote ("step 1 (file.exportCsv)"): rolling the run back doesn't take them back.
     pub wrote_files: Vec<String>,
+    /// The `warnings` of the steps' results, each text once, and whether the step wrote a file.
+    warnings: Vec<(String, bool)>,
     /// Repeat and If bodies by the path of their frame: a body is copied the first time its step
     /// runs, not on every pass.
     bodies: HashMap<String, Arc<Vec<Step>>>,
@@ -575,6 +577,7 @@ impl Machine {
             partial: None,
             last_params: None,
             wrote_files: Vec::new(),
+            warnings: Vec::new(),
             bodies: HashMap::new(),
             param_bytes: 0,
             guard: None,
@@ -666,6 +669,25 @@ impl Machine {
 
     fn item(&self) -> Option<(RepeatOf, Place)> {
         self.frames.iter().rev().find_map(|f| f.repeat).map(|l| (l.of, l.item()))
+    }
+
+    /// Keeps the `warnings` of a step's result (an export that lost the workbook's password).
+    fn keep_warnings(&mut self, r: &Json, wrote_file: bool) {
+        for w in r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str) {
+            if !self.warnings.iter().any(|(text, _)| text == w) {
+                self.warnings.push((w.to_string(), wrote_file));
+            }
+        }
+    }
+
+    /// `e`, which rolls the run back, with the warnings about the files it wrote: those stay.
+    fn with_file_warnings(&self, e: EngineError) -> EngineError {
+        let notes: String = self.warnings.iter().filter(|(_, wrote_file)| *wrote_file).map(|(text, _)| format!(" {text}")).collect();
+        match e {
+            EngineError::Confirm(text) => EngineError::Confirm(text + &notes),
+            EngineError::Other(text) => EngineError::Other(text + &notes),
+            e => e,
+        }
     }
 
     /// Runs every remaining step.
@@ -856,10 +878,11 @@ impl Machine {
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
             }
         }
-        r.map_err(|e| fail(e.to_string()))?;
+        let r = r.map_err(|e| fail(e.to_string()))?;
         if writes {
             self.wrote_files.push(format!("step {path} ({id})"));
         }
+        self.keep_warnings(&r, writes);
         if let Some(b) = blocked {
             return Err(fail(b));
         }
@@ -1505,9 +1528,12 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
             let name = &b.mac.name;
             // `ran` counts the run's own steps; the budget also holds the dry runs'.
             let before_run = machine.executed;
-            machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
-            match machine.stopped {
-                Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
+            machine.run_to_end(s).map_err(|e| machine.with_file_warnings(e.into_engine(name)))?;
+            match &machine.stopped {
+                Some((msg, true)) => {
+                    let e = EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)));
+                    Err(machine.with_file_warnings(e))
+                }
                 stopped => {
                     let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
                     if let Some((msg, _)) = stopped {
@@ -1515,6 +1541,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                     }
                     if shifted {
                         out["shifted"] = json!(b.rule.name());
+                    }
+                    if !machine.warnings.is_empty() {
+                        out["warnings"] = machine.warnings.iter().map(|(text, _)| text.as_str()).collect();
                     }
                     Ok(out)
                 }

@@ -161,8 +161,18 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
     true
 }
 
-/// After a macro command ran (directly or from a prompt's button): remember the macro and say
-/// what it did.
+/// Shows the `warnings` of a command that ran (an export that lost the workbook's password) in a
+/// message box called `title`.
+pub fn show_warnings(app: &mut SheetApp, title: &str, r: &Json) {
+    let warnings = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
+    let text = warnings.map(|w| app.ui.language.tr(w)).collect::<Vec<_>>().join("\n\n");
+    if !text.is_empty() {
+        app.message = Some((title.into(), text));
+    }
+}
+
+/// After a macro command ran (directly or from a prompt's button): remember the macro, say what
+/// it did and show what its steps warned about.
 pub fn note_result(app: &mut SheetApp, id: &str, params: &Json, v: &Json) {
     if id == "macro.debug" {
         app.macros.debug_result = Some(v.clone());
@@ -171,6 +181,7 @@ pub fn note_result(app: &mut SheetApp, id: &str, params: &Json, v: &Json) {
     if id != "macro.run" {
         return;
     }
+    show_warnings(app, "Run Macro", v);
     let name = v["macro"].as_str().or(params["name"].as_str()).unwrap_or_default().to_string();
     if name.is_empty() {
         return;

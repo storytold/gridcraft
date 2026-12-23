@@ -163,11 +163,7 @@ pub fn press(app: &mut SheetApp, params: Json) {
     let bound = press_binding(app, &params);
     let e = match app.run("control.press", params.clone()) {
         Ok(r) => {
-            let warnings = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
-            let text = warnings.map(|w| app.ui.language.tr(w)).collect::<Vec<_>>().join("\n\n");
-            if !text.is_empty() {
-                app.message = Some(("Button".into(), text));
-            }
+            crate::macro_ui::show_warnings(app, "Button", &r);
             return;
         }
         Err(e) => e,

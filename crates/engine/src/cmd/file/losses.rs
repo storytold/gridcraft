@@ -145,11 +145,6 @@ pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     format_losses(d, &d.wb, kind)
 }
 
-/// What encoding the active workbook as .xlsx (a download) would lose.
-pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
-    s.active().map(|d| format_losses(d, &d.wb, Some(FileKind::Xlsx))).unwrap_or_default()
-}
-
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
     let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
