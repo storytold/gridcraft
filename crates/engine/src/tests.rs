@@ -4443,6 +4443,30 @@ fn a_cell_watched_without_its_sheet_is_one_of_the_sheet_shown() {
     }
 }
 
+/// However a script writes the address, it takes the cell off by it, also after an edit elsewhere.
+#[test]
+fn a_watched_cell_is_listed_in_one_way() {
+    let mut s = s();
+    for cell in ["'Sheet1'!B4", "=Sheet1!B4", "Sheet1!b4"] {
+        for file in [false, true] {
+            s.execute("formulas.watchWindow", json!({"add": cell})).unwrap();
+            assert_eq!(watches(&mut s), [("Sheet1!B4".to_string(), String::new())], "{cell}");
+            if file {
+                // As a file saved before can have it.
+                let mut names = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut();
+                names.iter_mut().find(|n| n.name == "_sc_watch").unwrap().formula = format!(r#""[""{cell}""]""#);
+                drop(names);
+                assert_eq!(watches(&mut s)[0].0, cell);
+                s.execute("formulas.watchWindow", json!({"add": cell})).unwrap();
+                assert_eq!(watches(&mut s), [("Sheet1!B4".to_string(), String::new())], "{cell} again");
+            }
+            s.execute("home.insertRows", json!({"rows": "9:9"})).unwrap();
+            s.execute("formulas.watchWindow", json!({"remove": cell})).unwrap();
+            assert!(watches(&mut s).is_empty(), "{cell}");
+        }
+    }
+}
+
 #[test]
 fn merging_over_a_spill_blocks_it_and_unmerging_unblocks_it() {
     // Found by the command-sequence fuzzer: merges changed no cell the spill depended on, so the

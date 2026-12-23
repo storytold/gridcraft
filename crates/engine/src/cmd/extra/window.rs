@@ -321,20 +321,25 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
     let wb = &s.doc()?.wb;
     let mut list = watches(wb).unwrap_or_default();
     // A cell without a sheet is one of the sheet shown now. Listed like that, as in older files, it
-    // would be another sheet's cell when that one is shown, and wouldn't follow its own.
-    let named = |cell: &str| match (split_sheet(cell), wb.active()) {
-        ((None, body), Some(sh)) => format!("{}!{body}", quote_sheet(&sh.name)),
-        _ => cell.to_string(),
+    // would be another sheet's cell when that one is shown, and wouldn't follow its own. The address is
+    // written as `move_watches` writes it, so `'Sheet1'!B4` finds its entry after an edit too.
+    let named = |cell: &str| {
+        let cell = match (split_sheet(cell), wb.active()) {
+            ((None, body), Some(sh)) => format!("{}!{body}", quote_sheet(&sh.name)),
+            _ => cell.to_string(),
+        };
+        gridcraft_formula::parse(&cell).map_or(cell, |x| gridcraft_formula::print(&x))
     };
     let mut changes = Vec::new();
     if let Some(cell) = str_param(p, "add") {
-        if split_sheet(cell).0.is_none() {
+        // An entry of an older file, as it is written there, gives way to the new one.
+        if named(cell) != cell {
             changes.push((cell.to_string(), false));
         }
         changes.push((named(cell), true));
     }
     if let Some(cell) = str_param(p, "remove") {
-        // (The addition can have taken off the entry without a sheet.)
+        // (The addition can have taken off the entry of an older file.)
         let listed = list.iter().any(|(_, x)| x == cell) && !changes.iter().any(|(x, _)| x == cell);
         changes.push((if listed { cell.to_string() } else { named(cell) }, false));
     }
