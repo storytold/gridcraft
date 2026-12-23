@@ -184,7 +184,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             let mut at = ObjectAt { cx: &mut *cx, part, n, rels: &rels, in_group: false };
             if obj.name == "grpSp" {
                 // The anchor is the group's place on the sheet; its children are placed inside it.
-                if let Some(g) = read_group(&mut at, obj, placement_frame(&craft_a.placement, sheet, &anchor), anchor.mode, sheet, 0)? {
+                if let Some(g) = read_group(&mut at, obj, placement_frame(&craft_a.placement, sheet), anchor.mode, sheet, 0)? {
                     sheet.groups.push(g);
                 }
             } else {
@@ -321,18 +321,25 @@ fn frame_of(sheet: &Sheet, a: &Anchor) -> Frame {
     }
 }
 
-/// A group's frame from its placement: a two-cell one from its markers, in `f64`, as a group
-/// can span more of the sheet than an anchor's `f32` size holds to the pixel.
-fn placement_frame(p: &CraftPlacement, sheet: &Sheet, anchor: &Anchor) -> Frame {
+/// A group's frame from its placement, in `f64` and without the size cap of one object: a
+/// group can span more of the sheet than an anchor's `f32` size holds to the pixel, and its
+/// children get the cap when each is placed.
+fn placement_frame(p: &CraftPlacement, sheet: &Sheet) -> Frame {
+    let px = |emu: i64| (emu as f64 / EMU_PER_PX).clamp(0.0, 1e9);
+    let at = |m: &CraftMarker| {
+        let (cell, dx, dy) = craft_marker(*m);
+        (sheet.col_left(cell.col) + f64::from(dx), sheet.row_top(cell.row) + f64::from(dy))
+    };
     match p {
         CraftPlacement::TwoCell { from, to, .. } => {
-            let (from, dx, dy) = craft_marker(*from);
-            let (to, tdx, tdy) = craft_marker(*to);
-            let (x1, y1) = (sheet.col_left(from.col) + f64::from(dx), sheet.row_top(from.row) + f64::from(dy));
-            let (x2, y2) = (sheet.col_left(to.col) + f64::from(tdx), sheet.row_top(to.row) + f64::from(tdy));
+            let ((x1, y1), (x2, y2)) = (at(from), at(to));
             Frame { x: x1, y: y1, w: (x2 - x1).max(0.0), h: (y2 - y1).max(0.0) }
         }
-        _ => frame_of(sheet, anchor),
+        CraftPlacement::OneCell { from, cx, cy } => {
+            let (x, y) = at(from);
+            Frame { x, y, w: px(*cx), h: px(*cy) }
+        }
+        CraftPlacement::Absolute { x, y, cx, cy } => Frame { x: px(*x), y: px(*y), w: px(*cx), h: px(*cy) },
     }
 }
 
@@ -431,9 +438,9 @@ fn read_group(
         if matches!(child.name.as_str(), "nvGrpSpPr" | "grpSpPr") {
             continue;
         }
-        // A child without a transform fills the group.
-        let f = object_xfrm(child).map_or(frame, |x| child_frame(frame, &gx, &read_xfrm(x)));
         for obj in alternatives(child) {
+            // Each object by its own transform; one without a transform fills the group.
+            let f = object_xfrm(obj).map_or(frame, |x| child_frame(frame, &gx, &read_xfrm(x)));
             if obj.name == "grpSp" {
                 if let Some(g) = read_group(at, obj, f, mode, sheet, depth + 1)? {
                     members.push(GroupMember::Group(g));

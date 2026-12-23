@@ -311,3 +311,41 @@ fn ink_in_a_group_another_application_resized_stays_ink_and_grows() {
     let ink = back.shapes.iter().find(|s| s.kind == ShapeKind::Ink).expect("the stroke is still ink");
     assert!(ink.anchor.width > 1.9 * anchor.width && ink.anchor.height > 1.9 * anchor.height, "it grew with the group: {:?}", ink.anchor);
 }
+
+fn one_anchor(anchor_open: &str, anchor_close: &str, group_body: &str) -> String {
+    format!(
+        r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{anchor_open}<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="2" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="952500" cy="952500"/></a:xfrm></xdr:grpSpPr>{group_body}</xdr:grpSp><xdr:clientData/>{anchor_close}</xdr:wsDr>"#
+    )
+}
+
+#[test]
+fn an_absolute_group_far_down_the_sheet_is_read_in_its_place() {
+    // 15,000,000 px down: further than one object's size cap.
+    let y = 15_000_000i64 * 9525;
+    let drawing = one_anchor(
+        &format!(r#"<xdr:absoluteAnchor><xdr:pos x="0" y="{y}"/><xdr:ext cx="952500" cy="952500"/>"#),
+        "</xdr:absoluteAnchor>",
+        &sp(3, "rect", (0, 0), (952500, 952500)),
+    );
+    let (wb, _) = read_xlsx(&package(&drawing)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    let [_, top, _, _] = frame(sheet, &sheet.shapes[0].anchor);
+    assert!((top - 15_000_000.0).abs() < 0.5, "at the group's place: {top}");
+}
+
+#[test]
+fn objects_in_one_alternative_inside_a_group_keep_their_own_places() {
+    // The choice has nothing GridCraft reads instead, so the fallback's two shapes are read.
+    let body = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="x"><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="C"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/></xdr:sp></mc:Choice><mc:Fallback>{}{}</mc:Fallback></mc:AlternateContent>"#,
+        sp(4, "rect", (0, 0), (476250, 476250)),
+        sp(5, "ellipse", (476250, 476250), (476250, 476250))
+    );
+    let drawing = one_anchor(r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="952500" cy="952500"/>"#, "</xdr:absoluteAnchor>", &body);
+    let (wb, _) = read_xlsx(&package(&drawing)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    let at = |k: ShapeKind| frame(sheet, &sheet.shapes.iter().find(|s| s.kind == k).unwrap().anchor);
+    let (r, e) = (at(ShapeKind::Rectangle), at(ShapeKind::Ellipse));
+    assert!(e[0] > r[0] + r[2] - 0.01 && e[1] > r[1] + r[3] - 0.01, "the ellipse is below and right of the rectangle: {r:?} {e:?}");
+    assert_eq!(sheet.groups[0].object_ids().len(), 2);
+}
