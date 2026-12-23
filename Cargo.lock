@@ -1341,6 +1341,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-html"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
+
+[[package]]
 name = "craft-i18n"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
@@ -3244,7 +3249,9 @@ dependencies = [
  "cap-std",
  "craft-csv",
  "craft-gridcraft-format",
+ "craft-html",
  "craft-pages",
+ "encoding_rs",
  "getrandom 0.4.3",
  "gridcraft-calc",
  "gridcraft-chart",
