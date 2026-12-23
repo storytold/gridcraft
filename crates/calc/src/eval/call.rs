@@ -1,7 +1,7 @@
 use super::array::{Acc, Agg, zip2, zip3};
 use super::format::same_kind;
 use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
-use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
+use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, MAX_CELLS, Pipe, Value, compare, err};
 use std::sync::Arc;
 
 /// What a call of a function can evaluate to, by [`Evaluator::call`]'s dispatch (see
@@ -358,6 +358,8 @@ impl<'h> Evaluator<'h> {
         let mut criteria_shape = None;
         // Database functions: the criteria range (argument 2), whose formulas are computed criteria.
         let mut criteria = None;
+        // The single-area references among the arguments: (argument, height, width) as written.
+        let mut written: Vec<(usize, u32, u32)> = Vec::new();
         // GROUPBY/PIVOTBY: the LAMBDA given as their function.
         let mut lambda = None;
         let lambda_at = match name {
@@ -391,23 +393,41 @@ impl<'h> Evaluator<'h> {
                 }
             }
             let from_ref = matches!(ev, Ev::R(_));
+            let mut unread_blanks = 0u64;
             let value = match ev {
-                Ev::R(areas) if areas.len() > 1 => {
-                    // Multi-area references (unions): flatten into one row for aggregates.
-                    let mut vals = Vec::new();
-                    for ar in &areas {
-                        match self.area_value(ar) {
-                            Value::Array(a) => vals.extend(a.data.iter().cloned()),
-                            v => vals.push(v),
+                Ev::R(areas) => match areas.as_slice() {
+                    [area] => match self.read_area(area) {
+                        Ok((value, unread)) => {
+                            unread_blanks = unread;
+                            written.push((i, area.range.height(), area.range.width()));
+                            value
                         }
+                        Err(e) => Value::Error(e),
+                    },
+                    [] => Value::Error(CellError::Value),
+                    // Multi-area references (unions): flatten into one row for aggregates.
+                    areas => {
+                        let mut vals = Vec::new();
+                        for ar in areas {
+                            let (value, unread) = self.read_area(ar).unwrap_or_else(|e| (Value::Error(e), 0));
+                            unread_blanks = unread_blanks.saturating_add(unread);
+                            match value {
+                                Value::Array(a) => vals.extend(a.data.iter().cloned()),
+                                v => vals.push(v),
+                            }
+                        }
+                        Value::from(Array::row(vals))
                     }
-                    Value::from(Array::row(vals))
-                }
+                },
                 ev => self.deref(ev),
             };
             // Only an argument left out (`f(a,,b)`) is omitted; one that computes a blank is given.
             let blank_value = !from_ref && value == Value::Empty && lambda_at != Some(i) && !matches!(a, Expr::Missing);
-            evaluated.push(Arg { value, from_ref, blank_value });
+            evaluated.push(Arg { value, from_ref, blank_value, unread_blanks });
+        }
+        if pairs_ranges(spec.name) {
+            written.retain(|(i, _, _)| !spec.is_scalar_arg(*i));
+            align_ranges(&mut evaluated, &written);
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
@@ -493,7 +513,7 @@ impl<'h> Evaluator<'h> {
         let Some(count) = gridcraft_functions::lookup("COUNT") else {
             return Err(err(CellError::Name));
         };
-        let args = [Arg { value, from_ref, blank_value: false }];
+        let args = [Arg { value, from_ref, blank_value: false, unread_blanks: 0 }];
         if kind != Agg::Count {
             match gridcraft_functions::numbers(&args) {
                 Ok(ns) => ns.into_iter().for_each(|n| acc.add(n)),
@@ -519,6 +539,60 @@ impl<'h> Evaluator<'h> {
         }
         let u = n.to_ascii_uppercase();
         gridcraft_functions::lookup(&u).map(|_| u)
+    }
+}
+
+/// The functions that test one range's cells against criteria and take what they count or add at
+/// the same positions of their ranges.
+fn pairs_ranges(name: &str) -> bool {
+    matches!(name, "COUNTIFS" | "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS")
+}
+
+/// Ranges written at the same size can be read at different ones, each cut to its own sheet's used
+/// range. Fills each with blanks up to the largest block read for that written size, so they pair
+/// row by row. `written` holds (argument, height, width) of the references.
+fn align_ranges(args: &mut [Arg], written: &[(usize, u32, u32)]) {
+    let shape = |value: &Value| match value {
+        Value::Array(a) => (a.rows, a.cols),
+        _ => (1, 1),
+    };
+    let mut largest: std::collections::HashMap<(u32, u32), (usize, usize)> = std::collections::HashMap::new();
+    for &(i, height, width) in written {
+        let Some(arg) = args.get(i) else { continue };
+        let (rows, cols) = shape(&arg.value);
+        let max = largest.entry((height, width)).or_default();
+        *max = (max.0.max(rows), max.1.max(cols));
+    }
+    for &(i, height, width) in written {
+        let Some(&(rows, cols)) = largest.get(&(height, width)) else { continue };
+        let Some(arg) = args.get_mut(i) else { continue };
+        if shape(&arg.value) == (rows, cols) {
+            continue;
+        }
+        let cells = (rows as u64).saturating_mul(cols as u64);
+        arg.unread_blanks = (u64::from(height) * u64::from(width)).saturating_sub(cells);
+        if cells > MAX_CELLS {
+            arg.value = Value::Error(CellError::Num);
+            continue;
+        }
+        let mut data = vec![Value::Empty; rows * cols];
+        match &arg.value {
+            Value::Array(block) => {
+                for (to, from) in data.chunks_mut(cols).zip(block.data.chunks(block.cols.max(1))) {
+                    for (to, from) in to.iter_mut().zip(from) {
+                        *to = from.clone();
+                    }
+                }
+            }
+            value => {
+                if let Some(first) = data.first_mut() {
+                    *first = value.clone();
+                }
+            }
+        }
+        if let Some(block) = Array::new(rows, cols, data) {
+            arg.value = Value::from(block);
+        }
     }
 }
 

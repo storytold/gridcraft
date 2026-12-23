@@ -4163,3 +4163,65 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
 }
+
+/// `A:A` and `A2:A1048576` run to the end of the sheet: the rows below the data are blank cells of
+/// the range, though only the used range is read.
+#[test]
+fn conditional_counts_see_the_blank_rows_below_the_data() {
+    let mut t = T::new();
+    for (at, input) in [("A1", "x"), ("A2", "y"), ("A4", "=\"\""), ("B1", "1")] {
+        t.set(at, input);
+    }
+    let rows = f64::from(gridcraft_core::MAX_ROWS);
+    for (i, (formula, want)) in [
+        ("=COUNTBLANK(A:A)", rows - 2.0),
+        ("=COUNTBLANK(A2:A1048576)", rows - 2.0),
+        ("=COUNTBLANK(A:B)", 2.0 * rows - 3.0),
+        ("=COUNTIF(A:A,\"\")", rows - 2.0),
+        // `=` meets only cells holding nothing: A4 holds an empty text.
+        ("=COUNTIF(A:A,\"=\")", rows - 3.0),
+        ("=COUNTIF(A:A,\"<>x\")", rows - 1.0),
+        ("=COUNTIF(A:A,\"y\")", 1.0),
+        ("=SUM(COUNTIF(A:A,{\"\",\"x\"}))", rows - 1.0),
+        ("=COUNTIFS(A:A,\"<>x\",B:B,\"\")", rows - 1.0),
+        ("=COUNTIFS(A:A,\"<>x\",B:B,1)", 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = format!("E{}", i + 1);
+        t.set(&at, formula);
+        assert_eq!(t.get(&at), Value::Number(want), "{formula}");
+    }
+}
+
+/// Whole columns of two sheets have the same size as written, however far down each sheet holds
+/// data, so every row pairs with the same row of the other sheet.
+#[test]
+fn whole_columns_of_two_sheets_pair_row_by_row() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    for (row, n) in [1.0, 2.0, 4.0, 8.0, 16.0].into_iter().enumerate() {
+        t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(row as u32, 1), Value::Number(n));
+    }
+    // This sheet holds data down to row 2, `Data` down to row 5.
+    t.set("A1", "x");
+    t.set("A2", "y");
+    let cases = [
+        ("C1", "=SUMIF(A:A,\"\",Data!B:B)", 28.0),
+        ("D1", "=SUMIFS(Data!B:B,A:A,\"\")", 28.0),
+        ("E1", "=COUNTIFS(A:A,\"\",Data!B:B,\">0\")", 3.0),
+        ("F1", "=AVERAGEIF(A:A,\"<>x\",Data!B:B)", 7.5),
+        ("G1", "=AVERAGEIFS(Data!B:B,A:A,\"y\")", 2.0),
+        ("H1", "=MAXIFS(Data!B:B,A:A,\"\")", 16.0),
+        ("I1", "=MINIFS(Data!B:B,A:A,\"\")", 4.0),
+        ("J1", "=COUNTIFS(Data!B:B,\"\",A:A,\"\")", f64::from(gridcraft_core::MAX_ROWS) - 5.0),
+    ];
+    for (at, formula, _) in cases {
+        t.set(at, formula);
+    }
+    t.calc.recalc_all(&mut t.wb);
+    for (at, formula, want) in cases {
+        assert_eq!(t.get(at), Value::Number(want), "{formula}");
+    }
+}

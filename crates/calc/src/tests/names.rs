@@ -2558,11 +2558,12 @@ fn a_name_of_a_whole_column_read_for_its_shape_follows_the_used_extent() {
         define(&mut t, name, None, formula);
     }
     // Each reader with its value while the used range is Data!A1:A5 and once Data!B20 grows it to
-    // A1:B20: the rows of column A from row 1 (from row 2 for `edge_block`), the blanks among them,
-    // the columns of row 1, and for the static readers the sum of 1 to 5 and 20,000 rows read whole.
+    // A1:B20: the rows of column A from row 1 (from row 2 for `edge_block`), the columns of row 1,
+    // and for the static readers the sum of 1 to 5 and 20,000 rows read whole. COUNTBLANK counts the
+    // blanks of the whole column, so it gives the same number before and after.
     let dynamic_readers = [
         ("B1", "=ROWS(ROW(whole_input))", 5.0, 20.0),
-        ("B2", "=COUNTBLANK(whole_input)", 0.0, 15.0),
+        ("B2", "=COUNTBLANK(whole_input)", 1_048_571.0, 1_048_571.0),
         ("B3", "=ROWS(edge_block+0)", 4.0, 19.0),
         ("B4", "=LET(column,Data!$A:$A,ROWS(column+0))", 5.0, 20.0),
         ("B5", "=ROWS(BYROW(Data!$A:$A,LAMBDA(row,row)))", 5.0, 20.0),

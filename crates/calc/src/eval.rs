@@ -548,21 +548,32 @@ impl<'h> Evaluator<'h> {
     }
 
     pub fn area_value(&mut self, a: &Area) -> Value {
+        self.read_area(a).unwrap_or_else(|e| (Value::Error(e), 0)).0
+    }
+
+    /// [`Self::area_value`], with how many cells of `a` the block leaves out because it is cut to
+    /// the sheet's used range: all of them are blank. `Err` when the block can't be read.
+    pub(crate) fn read_area(&mut self, a: &Area) -> Result<(Value, u64), CellError> {
         if a.range.is_single() {
-            return self.host.cell_value(a.sheet, a.range.start);
+            return Ok((self.host.cell_value(a.sheet, a.range.start), 0));
         }
         // A reference keeps its size, so the array has its shape and its blanks count
         // (`=A1:A10`, `SUMPRODUCT(--(A1:A10=""))`).
         let range = self.read_range(a);
         let (h, w) = (range.height() as usize, range.width() as usize);
-        if (h as u64) * (w as u64) > MAX_CELLS {
-            return Value::Error(CellError::Num);
+        let cells = (h as u64) * (w as u64);
+        if cells > MAX_CELLS {
+            return Err(CellError::Num);
         }
-        if !self.spend((h as u64) * (w as u64)) {
-            return Value::Error(CellError::Calc);
+        if !self.spend(cells) {
+            return Err(CellError::Calc);
+        }
+        let unread = (u64::from(a.range.height()) * u64::from(a.range.width())).saturating_sub(cells);
+        if range.is_single() {
+            return Ok((self.host.cell_value(a.sheet, range.start), unread));
         }
         let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        Array::new(h, w, data).map(|block| (Value::from(block), unread)).ok_or(CellError::Value)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's
