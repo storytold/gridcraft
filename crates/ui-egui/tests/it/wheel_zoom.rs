@@ -256,6 +256,91 @@ fn a_trackpad_gesture_without_an_end_still_steps_on_after_the_idle_timeout() {
     assert_eq!(second.last(), Some(&140), "a stale trackpad gesture must not swallow the next notch: {second:?}");
 }
 
+/// The ⌘ key as winit reports it.
+const CMD: Modifiers = Modifiers { alt: false, ctrl: false, shift: false, mac_cmd: true, command: true };
+
+/// One frame of a macOS scroll: `points` down with `held` keys, from the fingers or their momentum.
+fn scroll_frame(h: &mut Harness, source: MouseWheelSource, phase: TouchPhase, points: f32, held: Modifiers) {
+    h.input_mut().events.push(Event::ModifiersChanged(held));
+    h.input_mut().events.push(wheel_event(MouseWheelUnit::Point, source, phase, vec2(0.0, -points), held));
+    h.step();
+}
+
+/// Fingers scroll with `fingers` keys and lift; the sheet begins to coast with `lifted` keys.
+fn swipe(h: &mut Harness, fingers: Modifiers, lifted: Modifiers) {
+    scroll_frame(h, MouseWheelSource::Trackpad, TouchPhase::Start, 0.0, fingers);
+    scroll_frame(h, MouseWheelSource::Trackpad, TouchPhase::Move, 30.0, fingers);
+    scroll_frame(h, MouseWheelSource::Trackpad, TouchPhase::End, 0.0, lifted);
+    scroll_frame(h, MouseWheelSource::Momentum, TouchPhase::Start, 30.0, lifted);
+}
+
+/// The rest of the coast with `held` keys, until it ends.
+fn coast(h: &mut Harness, held: Modifiers) {
+    for _ in 0..5 {
+        scroll_frame(h, MouseWheelSource::Momentum, TouchPhase::Move, 30.0, held);
+    }
+    scroll_frame(h, MouseWheelSource::Momentum, TouchPhase::End, 0.0, held);
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(60);
+}
+
+fn selection(h: &Harness) -> String {
+    h.state().session.active().unwrap().selection.a1()
+}
+
+#[test]
+/// Cmd pressed right after a scroll doesn't zoom: the sheet coasts as far as without a key (#3954).
+fn cmd_pressed_while_a_scroll_coasts_does_not_zoom() {
+    let coast_with = |held| {
+        let mut h = harness();
+        swipe(&mut h, Modifiers::NONE, Modifiers::NONE);
+        coast(&mut h, held);
+        (zoom(&h), h.state().view().scroll.y)
+    };
+    let (plain, with_cmd) = (coast_with(Modifiers::NONE), coast_with(CMD));
+    assert!(plain.1 > 0.0, "the scroll moves the sheet: {plain:?}");
+    assert_eq!(with_cmd, plain);
+}
+
+#[test]
+/// Cmd+A right after a scroll selects all and doesn't zoom (#3954).
+fn cmd_a_while_a_scroll_coasts_selects_without_zooming() {
+    let mut h = harness();
+    swipe(&mut h, Modifiers::NONE, Modifiers::NONE);
+    let before = selection(&h);
+    h.input_mut().events.push(Event::ModifiersChanged(CMD));
+    h.input_mut().events.push(Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: CMD });
+    coast(&mut h, CMD);
+    assert_ne!(selection(&h), before);
+    assert_eq!(zoom(&h), 100);
+}
+
+#[test]
+/// A scroll that zooms because Cmd was held goes on zooming while it coasts.
+fn a_cmd_scroll_zooms_while_it_coasts() {
+    let mut fingers_only = harness();
+    scroll_frame(&mut fingers_only, MouseWheelSource::Trackpad, TouchPhase::Start, 0.0, CMD);
+    scroll_frame(&mut fingers_only, MouseWheelSource::Trackpad, TouchPhase::Move, 30.0, CMD);
+    let mut h = harness();
+    swipe(&mut h, CMD, CMD);
+    coast(&mut h, CMD);
+    assert!(zoom(&fingers_only) < 100, "the fingers zoom out: {}", zoom(&fingers_only));
+    assert!(zoom(&h) < zoom(&fingers_only), "the coast zooms on: {}", zoom(&h));
+    assert_eq!(h.state().view().scroll.y, 0.0);
+}
+
+#[test]
+/// Cmd let go before the sheet coasts and pressed again meanwhile, for a shortcut, doesn't zoom any further.
+fn cmd_pressed_again_while_a_scroll_coasts_does_not_zoom() {
+    let mut h = harness();
+    swipe(&mut h, CMD, Modifiers::NONE);
+    let zoomed = zoom(&h);
+    assert!(zoomed < 100, "the fingers zoom out: {zoomed}");
+    coast(&mut h, CMD);
+    assert_eq!(zoom(&h), zoomed);
+    assert!(h.state().view().scroll.y > 0.0, "the sheet coasts: {}", h.state().view().scroll.y);
+}
+
 #[test]
 /// A page-unit scroll moves roughly a viewport, while 40 points scroll less than a page.
 fn page_and_point_units_scroll_the_grid_by_their_converted_distance() {

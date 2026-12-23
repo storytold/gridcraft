@@ -147,6 +147,7 @@ impl SheetApp {
             self.desktop_dark = Some(answer);
         }
         self.sync_theme_preference(ctx);
+        ctx.plugin_or_default::<crate::momentum_scroll::MomentumScroll>();
         // The geometry captures are bound to. Native frames recorded it from their fresh
         // `RawInput` in `raw_input_hook` (including hidden logic-only ticks); the epoch is
         // monotonic, so a resize back to the original values is still a new epoch and old pixels

@@ -51,6 +51,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+mod momentum_scroll;
 mod namevolatile;
 pub mod objects;
 pub mod outline;
