@@ -798,13 +798,18 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 /// filter hides.
 pub(crate) fn clear_advanced_filter(wb: &mut Workbook, sheet: usize) {
     let Some(filtered) = wb.sheet_mut(sheet).and_then(|sh| sh.advanced_filter.take()) else { return };
-    let hidden_by_others = rows_hidden_by_filters(wb, sheet);
     let Some(sh) = wb.sheet_mut(sheet) else { return };
-    let rows = filtered.start.row..=filtered.end.row;
-    for (_, info) in sh.rows.range_mut(rows.clone()) {
+    for (_, info) in sh.rows.range_mut(filtered.start.row..=filtered.end.row) {
         info.hidden = false;
     }
-    for row in hidden_by_others.into_iter().filter(|row| rows.contains(row)) {
+    hide_filtered_rows(wb, sheet, filtered);
+}
+
+/// Hides the rows of `range` that an AutoFilter or a filtered table excludes.
+fn hide_filtered_rows(wb: &mut Workbook, sheet: usize, range: RangeRef) {
+    let excluded = rows_hidden_by_filters(wb, sheet);
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for row in excluded.into_iter().filter(|row| (range.start.row..=range.end.row).contains(row)) {
         sh.rows.entry(row).or_default().hidden = true;
     }
 }
@@ -962,12 +967,15 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        if let Some(a) = sh.autofilter.as_mut() {
+        let cleared = cx.sheet_mut(sheet)?.autofilter.as_mut().map(|a| {
             a.criteria.clear();
-        }
+            a.range
+        });
         clear_advanced_filter(&mut cx.wb, sheet);
         apply_filter(&mut cx.wb, sheet);
+        if let Some(range) = cleared {
+            hide_filtered_rows(&mut cx.wb, sheet, range);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })

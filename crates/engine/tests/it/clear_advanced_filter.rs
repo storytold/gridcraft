@@ -47,6 +47,13 @@ fn reopen(s: &mut Session) -> Session {
     back
 }
 
+/// `xl/workbook.xml` of the saved file.
+fn workbook_part(s: &Session) -> String {
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    std::io::read_to_string(zip.by_name("xl/workbook.xml").unwrap()).unwrap()
+}
+
 #[test]
 fn clear_shows_the_rows_and_undo_hides_them_again() {
     let mut s = amounts();
@@ -139,22 +146,43 @@ fn a_second_advanced_filter_replaces_the_first() {
     assert!(hidden(&s).is_empty());
 }
 
-#[test]
-fn clear_keeps_what_a_table_filter_hides() {
+/// `amounts` beside a table whose saved filter hides row 4, as in a reopened file.
+fn amounts_beside_a_filtered_table() -> Session {
     let mut s = amounts();
     run(&mut s, "range.setValues", json!({"range": "H1", "values": [["Kind"], ["a"], ["a"], ["b"], ["a"]]}));
     run(&mut s, "insert.table", json!({"range": "H1:H5", "header": true}));
     let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
     let sh = wb.sheet_mut(0).unwrap();
-    // A reopened file keeps a table's criteria on the table.
     let criterion = gridcraft_engine::model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] };
     sh.tables[0].filter = vec![(0, criterion)];
     sh.rows.entry(3).or_default().hidden = true;
-    for list in ["A1:A3", "A1:A5"] {
+    s
+}
+
+#[test]
+fn a_table_filter_keeps_its_rows_hidden() {
+    let mut s = amounts_beside_a_filtered_table();
+    for (list, filtered) in [("A1:A3", vec![2, 4]), ("A1:A5", vec![2, 4])] {
         advanced_filter(&mut s, list);
+        assert_eq!(hidden(&s), filtered, "{list}");
         clear(&mut s);
         assert_eq!(hidden(&s), [4], "{list}");
     }
+    run(&mut s, "data.filter", json!({"range": "A1:A5"}));
+    clear(&mut s);
+    assert_eq!(hidden(&s), [4], "an AutoFilter without criteria");
+}
+
+#[test]
+fn the_list_is_saved_under_one_name() {
+    let mut s = amounts();
+    run(&mut s, "formulas.defineName", json!({"name": "_xlnm._FilterDatabase", "refersTo": "=Sheet1!$A$1:$A$2", "scope": "Sheet1"}));
+    advanced_filter(&mut s, "A1:A5");
+    let mut back = reopen(&mut s);
+    clear(&mut back);
+    assert!(hidden(&back).is_empty());
+    let names = workbook_part(&s);
+    assert_eq!(names.matches("_FilterDatabase").count(), 1, "{names}");
 }
 
 #[test]

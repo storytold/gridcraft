@@ -617,6 +617,11 @@ fn write_sheets(
     (sheets_xml, kept, pivots)
 }
 
+/// Whether the sheet's Advanced Filter is saved under this name, in place of what it holds.
+fn is_replaced_filter_name(name: &gridcraft_model::DefinedName, sheet: &gridcraft_model::Sheet) -> bool {
+    name.name.eq_ignore_ascii_case("_xlnm._FilterDatabase") && crate::sheet_write::saved_advanced_filter(sheet).is_some()
+}
+
 fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, chart_names: &[String]) -> String {
     // Defined names, then print areas and titles.
     let mut names = String::new();
@@ -626,7 +631,7 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
             continue;
         }
         if let Some(sc) = n.scope
-            && sc >= wb.sheets.len()
+            && (sc >= wb.sheets.len() || is_replaced_filter_name(n, &wb.sheets[sc]))
         {
             continue;
         }
