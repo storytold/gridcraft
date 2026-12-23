@@ -210,6 +210,11 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa);
     }
+    // A page starts at the line of a manual break. When that line is deleted, it starts at the one
+    // that takes its place, so what is left of the two pages stays on two.
+    let (breaks, end) = if axis == Axis::Rows { (&mut sh.print.row_breaks, MAX_ROWS) } else { (&mut sh.print.col_breaks, MAX_COLS) };
+    *breaks = breaks.iter().map(|line| map_line(*line).unwrap_or(at)).filter(|line| (1..end).contains(line)).collect();
+    breaks.dedup();
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
     for pt in sh.pivots.iter_mut() {

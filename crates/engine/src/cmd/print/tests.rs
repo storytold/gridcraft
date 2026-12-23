@@ -73,6 +73,36 @@ fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
     assert_eq!(d.wb.sheet(2).unwrap().print.col_breaks, [6]);
 }
 
+/// #5878: the row or column that starts a page at a manual break still does after rows and columns
+/// are inserted or deleted, and what is left of two pages stays on two.
+#[test]
+fn manual_breaks_follow_inserted_and_deleted_lines() {
+    let breaks_after = |rows: &[u32], command: &str, lines: &str| {
+        let mut s = s();
+        s.execute("pageLayout.pageSetup", json!({"rowBreaks": rows, "colBreaks": ["D"]})).unwrap();
+        s.execute(command, json!({"range": lines})).unwrap();
+        let print = &s.doc().unwrap().wb.sheet(0).unwrap().print;
+        (print.row_breaks.iter().map(|r| r + 1).collect::<Vec<_>>(), print.col_breaks.iter().map(|c| c + 1).collect::<Vec<_>>())
+    };
+    for (command, lines, rows, cols) in [
+        ("home.insertRows", "1:2", vec![17, 32], vec![4]),
+        ("home.insertRows", "15:15", vec![16, 31], vec![4]),
+        ("home.insertRows", "20:21", vec![15, 32], vec![4]),
+        ("home.insertRows", "40:40", vec![15, 30], vec![4]),
+        ("home.deleteRows", "2:4", vec![12, 27], vec![4]),
+        // The row that starts a page, a whole page, and all of the first page.
+        ("home.deleteRows", "14:16", vec![14, 27], vec![4]),
+        ("home.deleteRows", "15:29", vec![15], vec![4]),
+        ("home.deleteRows", "1:14", vec![16], vec![4]),
+        ("home.insertColumns", "A:B", vec![15, 30], vec![6]),
+        ("home.deleteColumns", "B:B", vec![15, 30], vec![3]),
+        ("home.deleteColumns", "A:C", vec![15, 30], vec![]),
+    ] {
+        assert_eq!(breaks_after(&[15, 30], command, lines), (rows, cols), "{command} {lines}");
+    }
+    assert!(breaks_after(&[MAX_ROWS], "home.insertRows", "1:1").0.is_empty(), "pushed off the sheet");
+}
+
 #[test]
 fn print_area_checks_explicit_targets_before_editing() {
     let mut s = three_print_sheets();
