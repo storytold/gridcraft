@@ -37,7 +37,7 @@ pub fn restore(app: &mut SheetApp, ui: Option<&str>, prefs: Option<&str>) {
 pub struct PrefsSync {
     ui: Option<String>,
     prefs: Option<String>,
-    /// The user name to store in place of the session's (see [`Self::keep_user_name`]).
+    /// The user name to store in place of the session's (see [`Self::host_author`]).
     user_name: Option<String>,
 }
 
@@ -47,10 +47,17 @@ impl PrefsSync {
         Self { ui, prefs, user_name: None }
     }
 
-    /// Stores `name` as the user name whatever the session's becomes: under `?host=parent` the
-    /// framing page names the author for this visit only, and must not replace the user's own.
-    pub fn keep_user_name(&mut self, name: String) {
-        self.user_name = Some(name);
+    /// Under a host (`?host=parent` or `data-host="page"`), `?author=` names the user for this
+    /// visit only. A usable `author`, taken as File › Options takes a name (`clean_user_name`),
+    /// becomes the session's name, and the name restored before it is stored whatever the
+    /// session's becomes, even when the two are the same: neither the host's name nor one set in
+    /// File › Options during the visit replaces the user's own. A missing or blank `author`
+    /// changes nothing and keeps nothing, so a name set in File › Options is stored as on any
+    /// visit.
+    pub fn host_author(&mut self, app: &mut SheetApp, author: Option<&str>) {
+        if let Some(name) = author.and_then(gridcraft_engine::cmd::file::clean_user_name) {
+            self.user_name = Some(std::mem::replace(&mut app.session.prefs.user_name, name));
+        }
     }
 
     /// The `(key, JSON)` pairs to store because they differ from what was last written.
@@ -125,8 +132,8 @@ mod tests {
         let mut hosted = app();
         restore(&mut hosted, None, stored_prefs.as_deref());
         let mut sync = PrefsSync::new(None, stored_prefs);
-        sync.keep_user_name(hosted.session.prefs.user_name.clone());
-        hosted.session.prefs.user_name = "Host Author".into();
+        sync.host_author(&mut hosted, Some("Host Author"));
+        assert_eq!(hosted.session.prefs.user_name, "Host Author", "the visit signs with the host's name");
         hosted.session.prefs.r1c1 = true;
         let writes = sync.changed(&hosted);
         let prefs = stored(&writes, PREFS_KEY).expect("other preferences are still stored");
@@ -135,6 +142,47 @@ mod tests {
         restore(&mut reloaded, None, Some(&prefs));
         assert_eq!(reloaded.session.prefs.user_name, "Ada");
         assert!(reloaded.session.prefs.r1c1);
+    }
+
+    /// A hosted visit over the stored name `own`, with `author` as `?author=`, in which the user
+    /// sets "Bob" in File › Options and turns R1C1 on: the user name the next visit starts with.
+    fn name_after_a_hosted_visit(own: &str, author: Option<&str>) -> String {
+        let mut first = app();
+        first.session.prefs.user_name = own.into();
+        let stored_prefs = stored(&PrefsSync::new(None, None).changed(&first), PREFS_KEY);
+
+        let mut hosted = app();
+        restore(&mut hosted, None, stored_prefs.as_deref());
+        let mut sync = PrefsSync::new(None, stored_prefs);
+        sync.host_author(&mut hosted, author);
+        hosted.run("options.userName", json!({"name": "Bob"})).unwrap();
+        hosted.session.prefs.r1c1 = true;
+        let prefs = stored(&sync.changed(&hosted), PREFS_KEY).expect("R1C1 is stored");
+
+        let mut reloaded = app();
+        restore(&mut reloaded, None, Some(&prefs));
+        assert!(reloaded.session.prefs.r1c1);
+        reloaded.session.prefs.user_name
+    }
+
+    /// A hosted visit whose host names no author (no `?author=`, or a blank one) keeps nothing in
+    /// place of the session's name: a name set in File › Options is stored.
+    #[test]
+    fn a_name_set_in_options_is_stored_when_the_host_names_no_author() {
+        for author in [None, Some(""), Some("   "), Some("\u{7}\t")] {
+            assert_eq!(name_after_a_hosted_visit("Ada", author), "Bob", "{author:?}");
+        }
+    }
+
+    /// Any usable `?author=` keeps a name set in File › Options to the visit, also one that is the
+    /// stored name, or becomes it once trimmed, cleaned of control characters or cut to length.
+    #[test]
+    fn a_name_set_in_options_stays_with_the_visit_whenever_the_host_names_an_author() {
+        for author in ["Host Author", "Ada", "  Ada ", "Ada\n", "\tAda"] {
+            assert_eq!(name_after_a_hosted_visit("Ada", Some(author)), "Ada", "{author:?}");
+        }
+        let long = "x".repeat(gridcraft_engine::cmd::file::MAX_USER_NAME_CHARS);
+        assert_eq!(name_after_a_hosted_visit(&long, Some(&format!("{long}yz"))), long, "an author cut to the stored name");
     }
 
     /// A stored `ui` without a language keeps the browser's, as the desktop keeps the system's.

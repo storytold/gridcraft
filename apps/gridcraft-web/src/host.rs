@@ -40,9 +40,6 @@ const APP: &str = "gridcraft";
 /// The largest workbook taken from the host page, refused before it is copied.
 const MAX_OPEN_BYTES: u64 = 512 << 20;
 
-/// The longest user name taken from `?author=`.
-const MAX_AUTHOR_CHARS: usize = 200;
-
 #[derive(Clone)]
 pub struct Bridge {
     host: Rc<Host>,
@@ -79,14 +76,6 @@ impl Bridge {
         services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
         let bridge = self.clone();
         services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
-    }
-
-    /// `?author=`: the host's name for the user signs new notes and comments.
-    pub fn set_author(app: &mut SheetApp, author: &str) {
-        let author: String = author.trim().chars().take(MAX_AUTHOR_CHARS).collect();
-        if !author.is_empty() {
-            app.session.prefs.user_name = author;
-        }
     }
 
     pub fn post_ready(&self) {

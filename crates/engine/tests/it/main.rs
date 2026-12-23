@@ -49,5 +49,6 @@ mod table_style_looks;
 mod table_total_row_last_row;
 mod trace_error;
 mod trace_error_order;
+mod user_name;
 mod workbook_author;
 mod wrap_row_height;
