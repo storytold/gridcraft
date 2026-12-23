@@ -79,7 +79,8 @@ fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
 fn manual_breaks_follow_inserted_and_deleted_lines() {
     let breaks_after = |rows: &[u32], command: &str, lines: &str| {
         let mut s = s();
-        s.execute("pageLayout.pageSetup", json!({"rowBreaks": rows, "colBreaks": ["D"]})).unwrap();
+        s.execute("pageLayout.pageSetup", json!({"colBreaks": ["D"]})).unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.row_breaks = rows.iter().map(|r| r - 1).collect();
         s.execute(command, json!({"range": lines})).unwrap();
         let print = &s.doc().unwrap().wb.sheet(0).unwrap().print;
         (print.row_breaks.iter().map(|r| r + 1).collect::<Vec<_>>(), print.col_breaks.iter().map(|c| c + 1).collect::<Vec<_>>())
@@ -101,6 +102,7 @@ fn manual_breaks_follow_inserted_and_deleted_lines() {
         assert_eq!(breaks_after(&[15, 30], command, lines), (rows, cols), "{command} {lines}");
     }
     assert!(breaks_after(&[MAX_ROWS], "home.insertRows", "1:1").0.is_empty(), "pushed off the sheet");
+    assert_eq!(breaks_after(&[15, 30, 16], "home.deleteRows", "15:16").0, [15, 28], "a file can list them in any order");
 }
 
 #[test]

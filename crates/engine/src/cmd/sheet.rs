@@ -214,6 +214,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // that takes its place, so what is left of the two pages stays on two.
     let (breaks, end) = if axis == Axis::Rows { (&mut sh.print.row_breaks, MAX_ROWS) } else { (&mut sh.print.col_breaks, MAX_COLS) };
     *breaks = breaks.iter().map(|line| map_line(*line).unwrap_or(at)).filter(|line| (1..end).contains(line)).collect();
+    breaks.sort_unstable();
     breaks.dedup();
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
