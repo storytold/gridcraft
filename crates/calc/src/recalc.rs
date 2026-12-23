@@ -30,6 +30,7 @@ fn index_spills<'a>(batch: usize, on_sheet: usize, areas: impl ExactSizeIterator
 }
 
 mod graph;
+mod images;
 mod pass_host;
 mod saved_formulas;
 
@@ -51,6 +52,10 @@ pub struct Calc {
     /// Cells whose formulas have errors from cycles.
     pub circular: Vec<Key>,
     pub last_recalc_cells: usize,
+    /// Answers IMAGE; without one it is `#BLOCKED!`.
+    images: Option<std::sync::Arc<dyn gridcraft_functions::ImageFetcher>>,
+    /// What IMAGE fetched, kept across recalculations.
+    image_cache: images::ImageCache,
     /// Which anchors held a spill when the current calculation started (see [`Standing`]).
     standing: Standing,
     /// The cells whose value is `#SPILL!`, kept so that finding the formulas an emptied cell or a
@@ -176,6 +181,8 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            images: None,
+            image_cache: images::ImageCache::default(),
             name_areas: 0,
             name_charges: HashMap::default(),
             iterative: false,
@@ -283,6 +290,29 @@ impl Calc {
             return n;
         }
         now_serial()
+    }
+
+    /// Installs (or with `None` removes) what answers IMAGE. Cells already calculated keep their
+    /// pictures until they next recalculate ([`Calc::image_cells`] lists the ones to refresh).
+    pub fn set_image_fetcher(&mut self, fetcher: Option<std::sync::Arc<dyn gridcraft_functions::ImageFetcher>>) {
+        self.images = fetcher;
+        self.image_cache.clear_fetched();
+    }
+
+    /// The formula cells that call IMAGE, to calculate again after the fetcher changes.
+    pub fn image_cells(wb: &Workbook) -> Vec<Key> {
+        let mut keys = Vec::new();
+        for (i, sheet) in wb.sheets.iter().enumerate() {
+            for (at, cell) in sheet.cells.iter() {
+                let Some(expr) = cell.formula.as_ref().and_then(|f| f.expr_arc()) else { continue };
+                let mut found = false;
+                expr.walk(&mut |e| found |= matches!(e, Expr::Call(name, _) if name == "IMAGE"));
+                if found {
+                    keys.push((i, at));
+                }
+            }
+        }
+        keys
     }
 
     /// Rebuilds the graph from scratch.
@@ -767,8 +797,10 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
+            let (results, spills, cycles, pictures) = {
                 let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+                host.images = self.images.clone();
+                host.image_cache = std::mem::take(&mut self.image_cache);
                 if !self.saved_formulas.is_empty() {
                     host.saved_formulas = Some(&self.saved_formulas);
                     host.retained = retained.as_deref_mut();
@@ -784,7 +816,8 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
-                (host.results, host.spills, host.cycles)
+                self.image_cache = std::mem::take(&mut host.image_cache);
+                (host.results, host.spills, host.cycles, host.pictures)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -798,7 +831,7 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            let mut spill_changes = self.write_back(wb, &dirty, results, pictures, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -832,12 +865,24 @@ impl Calc {
         wb: &mut Workbook,
         dirty: &[Key],
         results: HashMap<Key, Value>,
+        mut pictures: HashMap<Key, gridcraft_functions::ImagePicture>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
     ) -> Vec<Key> {
         let mut spill_changes = Vec::new();
         let mut freed = Vec::new();
         for (key, value) in results {
+            let picture = pictures.remove(&key).filter(|_| !matches!(value, Value::Error(_)));
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
+            // IMAGE shows its picture in the cell; the value it returned stays underneath.
+            match picture {
+                Some(p) => {
+                    let picture = gridcraft_model::CellPicture { data: p.data, mime: p.mime.to_string(), alt: p.alt, sizing: p.sizing };
+                    sheet.cell_pictures.insert(key.1, std::sync::Arc::new(picture));
+                }
+                None => {
+                    sheet.cell_pictures.remove(&key.1);
+                }
+            }
             if let Some(cell) = sheet.cells.get_mut(key.1) {
                 if value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert(key);
