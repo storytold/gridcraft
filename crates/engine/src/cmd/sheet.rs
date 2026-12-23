@@ -958,13 +958,19 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
 /// them before. Whole rows bring their own hidden flag; here only some of their cells move. A hidden
 /// row that two lists share counts as filtered out in both.
 fn shift_filtered_rows(sh: &mut Sheet, e: &Edit) {
-    let sheet = sh.autofilter.iter().filter(|af| !af.criteria.is_empty()).map(|af| af.range);
-    let tables = sh.tables.iter().filter(|t| !t.filter.is_empty()).map(|t| t.range);
+    // The data rows of each list, and where the sheet's own filter has its header after `e`: that row
+    // stays shown when the header is deleted and a filtered-out row takes its place, which a table
+    // refuses (see `check_table_shift`).
+    let sheet = sh.autofilter.iter().filter(|af| !af.criteria.is_empty() && af.range.height() > 1).map(|af| {
+        let data = RangeRef::new(CellRef::new(af.range.start.row + 1, af.range.start.col), af.range.end);
+        (data, map_range(af.range, e).map(|r| r.start.row))
+    });
+    let tables = sh.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| Some((t.data_range()?, None)));
     let mut moves: Vec<(u32, Option<u32>)> = Vec::new();
-    for list in sheet.chain(tables) {
-        for (&row, _) in sh.rows.range(list.start.row..=list.end.row).filter(|(row, line)| line.hidden && **row > list.start.row) {
+    for (list, header) in sheet.chain(tables) {
+        for (&row, _) in sh.rows.range(list.start.row..=list.end.row).filter(|(_, line)| line.hidden) {
             let cells = RangeRef::new(CellRef::new(row, list.start.col), CellRef::new(row, list.end.col));
-            moves.push((row, map_range(cells, e).map(|r| r.start.row)));
+            moves.push((row, map_range(cells, e).map(|r| r.start.row).filter(|to| Some(*to) != header)));
         }
     }
     for (from, _) in &moves {
