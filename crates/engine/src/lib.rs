@@ -356,6 +356,149 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
+/// Names the scan follows, deepest first: a chain longer than this is not followed (evaluation
+/// stops such a chain too).
+const WEB_NAME_DEPTH: usize = 64;
+
+/// A LET variable or LAMBDA parameter in scope, innermost first.
+struct Bound<'e> {
+    name: &'e str,
+    outer: Option<std::rc::Rc<Bound<'e>>>,
+}
+
+/// Finds the formulas that reach WEBSERVICE, resolving calls and names as evaluation does: a
+/// built-in before a name, a LET/LAMBDA binding before a defined name, a name of the formula's
+/// sheet (or of the sheet in `Sheet!Name`) before a workbook name, and a workbook-scoped
+/// definition read on the sheet of the formula that uses it.
+struct WebScan<'a> {
+    wb: &'a Workbook,
+    /// Per (definition, sheet it is read on): the answer, or `None` while it is being worked out
+    /// (a cycle of names reaches nothing by itself).
+    memo: HashMap<(usize, usize), Option<bool>>,
+}
+
+impl<'a> WebScan<'a> {
+    /// Whether evaluating `e` on `sheet` calls WEBSERVICE, directly or through a name. Text that only
+    /// spells the word does not count: the parsed calls and names are what is looked at.
+    fn reaches(&mut self, e: &gridcraft_formula::Expr, sheet: usize, depth: usize) -> bool {
+        use gridcraft_formula::Expr;
+        use std::rc::Rc;
+        let mut pending: Vec<(&Expr, Option<Rc<Bound>>)> = vec![(e, None)];
+        while let Some((x, env)) = pending.pop() {
+            match x {
+                Expr::Call(n, args) => {
+                    let up = n.to_ascii_uppercase();
+                    match up.as_str() {
+                        "WEBSERVICE" => return true,
+                        // LET(name, value, ..., result): each value sees the names before it.
+                        "LET" => {
+                            let mut env = env;
+                            let mut at = 0;
+                            while let (Some(var), Some(value)) = (args.get(at), args.get(at + 1)) {
+                                pending.push((value, env.clone()));
+                                if let Expr::Name(v) = var {
+                                    env = Some(Rc::new(Bound { name: v, outer: env.take() }));
+                                }
+                                at += 2;
+                            }
+                            if let Some(result) = args.get(at) {
+                                pending.push((result, env));
+                            }
+                        }
+                        // LAMBDA(param, ..., body): the body sees the parameters.
+                        "LAMBDA" => {
+                            let mut env = env;
+                            for (i, arg) in args.iter().enumerate() {
+                                match arg {
+                                    Expr::Name(v) if i + 1 < args.len() => env = Some(Rc::new(Bound { name: v, outer: env.take() })),
+                                    _ => pending.push((arg, env.clone())),
+                                }
+                            }
+                        }
+                        _ => {
+                            // Not a built-in: the callee is a LAMBDA held by a variable or a name.
+                            if !calc::is_known_function(&up) && self.name_reaches(n, sheet, env.as_deref(), depth) {
+                                return true;
+                            }
+                            pending.extend(args.iter().map(|a| (a, env.clone())));
+                        }
+                    }
+                }
+                Expr::Name(n) => {
+                    if self.name_reaches(n, sheet, env.as_deref(), depth) {
+                        return true;
+                    }
+                }
+                Expr::Array(rows) => pending.extend(rows.iter().flatten().map(|a| (a, env.clone()))),
+                Expr::Unary(_, a) | Expr::Paren(a) => pending.push((a, env)),
+                Expr::Binary(_, a, b) => {
+                    pending.push((a, env.clone()));
+                    pending.push((b, env));
+                }
+                Expr::Invoke(callee, args) => {
+                    pending.push((callee, env.clone()));
+                    pending.extend(args.iter().map(|a| (a, env.clone())));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether the name `n`, written on `sheet` with `env` in scope, is a defined name whose
+    /// definition reaches WEBSERVICE.
+    fn name_reaches(&mut self, n: &str, sheet: usize, env: Option<&Bound>, depth: usize) -> bool {
+        if gridcraft_formula::may_be_bound(n) {
+            let mut at = env;
+            while let Some(b) = at {
+                if gridcraft_formula::same_name(b.name, n) {
+                    return false;
+                }
+                at = b.outer.as_deref();
+            }
+        }
+        let wb = self.wb;
+        let position = match n.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            Some(bare) => wb.workbook_name_position(bare),
+            None => match n.rsplit_once('!') {
+                Some((qualifier, bare)) => wb.sheet_index(qualifier).and_then(|i| wb.name_position(bare, i)),
+                None => wb.name_position(n, sheet),
+            },
+        };
+        let Some(position) = position else { return false };
+        let Some(scope) = wb.names.get(position).map(|d| d.scope.unwrap_or(sheet)) else { return false };
+        match self.memo.get(&(position, scope)) {
+            Some(Some(known)) => return *known,
+            Some(None) => return false,
+            None => {}
+        }
+        let Some(definition) = wb.names.parsed(position).cloned() else { return false };
+        if depth >= WEB_NAME_DEPTH {
+            return false;
+        }
+        self.memo.insert((position, scope), None);
+        let reached = self.reaches(&definition, scope, depth + 1);
+        self.memo.insert((position, scope), Some(reached));
+        reached
+    }
+}
+
+/// The formula cells of `wb` that reach WEBSERVICE: they call it, or use a defined name or a named
+/// LAMBDA that does (through other names too), as evaluation resolves them.
+fn web_formula_cells(wb: &Workbook) -> Vec<calc::Key> {
+    let mut scan = WebScan { wb, memo: HashMap::new() };
+    let mut cells = vec![];
+    for (si, s) in wb.sheets.iter().enumerate() {
+        let Some(used) = s.used_range() else { continue };
+        for (at, c) in s.cells.iter_range(used) {
+            if c.formula.as_ref().and_then(|f| f.with_expr(|e| scan.reaches(e, si, 0))).unwrap_or(false) {
+                cells.push((si, at));
+            }
+        }
+    }
+    cells
+}
+
 /// A writer that only counts the bytes written to it.
 struct ByteCounter(usize);
 
@@ -604,6 +747,8 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
+    /// Answers WEBSERVICE in every workbook ([`Session::set_web_fetcher`]).
+    web_fetcher: Option<Arc<dyn calc::WebFetcher>>,
     /// Index in `docs` of the active window's workbook.
     active: usize,
     /// Windows on the open workbooks ([`windows`]); every workbook has at least one.
@@ -789,6 +934,16 @@ impl Session {
             }
         }
     }
+
+    /// Lets WEBSERVICE fetch through `fetcher` in every open and future workbook (`None`: it is
+    /// `#VALUE!`, which is the default). Without a host that installs one, no workbook can make a
+    /// network request. Formulas already calculated keep their values until they recalculate.
+    pub fn set_web_fetcher(&mut self, fetcher: Option<Arc<dyn calc::WebFetcher>>) {
+        for d in &mut self.docs {
+            d.calc.set_web_fetcher(fetcher.clone());
+        }
+        self.web_fetcher = fetcher;
+    }
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
@@ -837,6 +992,24 @@ impl Session {
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         d.apply_region(self.region());
         let uid = d.uid;
+        d.calc.set_web_fetcher(self.web_fetcher.clone());
+        // `DocState::new` calculated before the fetcher was here, so a WEBSERVICE formula answered
+        // `#VALUE!`. Calculate just the formulas that reach it, and what depends on them, so
+        // nothing else moves (an iterative loop elsewhere keeps its values). A document made by
+        // `DocState::from_saved` never calculated: it keeps the values its file holds until an
+        // edit reaches them, so it is left alone.
+        if self.web_fetcher.is_some() && d.calc.has_calculated_all() {
+            let cells = web_formula_cells(&d.wb);
+            if !cells.is_empty() {
+                let clean = !d.is_dirty();
+                let mut wb = (*d.wb).clone();
+                d.calc.recalc_cells(&mut wb, &cells);
+                d.wb = Arc::new(wb);
+                if clean {
+                    d.saved = d.wb.clone();
+                }
+            }
+        }
         self.docs.push(d);
         let w = self.push_window(uid);
         self.activate_window(w);
