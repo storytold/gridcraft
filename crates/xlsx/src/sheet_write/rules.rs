@@ -1,4 +1,8 @@
 use super::*;
+use crate::controls::NS_MC;
+use crate::quoted_list::QuotedList;
+
+const NS_X12AC: &str = "http://schemas.microsoft.com/office/spreadsheetml/2011/1/ac";
 
 fn cf_op_name(op: CfOperator) -> &'static str {
     match op {
@@ -243,6 +247,39 @@ fn validation_formula(f: &str) -> String {
         return esc(f);
     }
     esc(&text_to_file(f.strip_prefix('=').unwrap_or(f)))
+}
+
+/// Moves each list with quoted items in a written worksheet to `x12ac:list`, with its plain form as
+/// the fallback. Done on the text because the worksheet writer only knows `formula1`.
+pub(super) fn write_quoted_lists(xml: &mut String, validations: &[Validation]) {
+    const END: &str = "</dataValidations>";
+    if !validations.iter().any(|v| v.kind == ValidationKind::List && QuotedList::parse(&v.f1).is_some()) {
+        return;
+    }
+    let Some(start) = xml.find("<dataValidations") else { return };
+    let Some(end) = xml[start..].find(END).map(|p| start + p + END.len()) else { return };
+    let Some(mut rules) = parse_craft_fragment(&xml[start..end]) else { return };
+    rules.elements_mut().for_each(quoted_list_to_alternatives);
+    xml.replace_range(start..end, &rules.to_xml());
+}
+
+fn quoted_list_to_alternatives(rule: &mut craft_xml::El) {
+    if rule.attr("type") != Some("list") {
+        return;
+    }
+    let Some(formula) = rule.child_mut("formula1") else { return };
+    let source = formula.text().into_owned();
+    if let Some(alternatives) = QuotedList::parse(&source).and_then(|list| parse_craft_fragment(&alternatives_xml(&list))) {
+        *formula = alternatives;
+    }
+}
+
+fn alternatives_xml(list: &QuotedList<'_>) -> String {
+    format!(
+        "<mc:AlternateContent xmlns:mc=\"{NS_MC}\"><mc:Choice xmlns:x12ac=\"{NS_X12AC}\" Requires=\"x12ac\"><x12ac:list>{}</x12ac:list></mc:Choice><mc:Fallback><formula1>{}</formula1></mc:Fallback></mc:AlternateContent>",
+        esc(list.text),
+        esc(&list.plain_source())
+    )
 }
 
 pub(super) fn validation_xml(v: &Validation) -> String {

@@ -218,6 +218,15 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
     }
 }
 
+/// The source of a list whose items need quotes, kept in the `x12ac` choice of its alternatives.
+/// The parser has already given every namespace its usual prefix.
+fn quoted_list_source(alternatives: &El) -> Option<String> {
+    let choice =
+        alternatives.kids("Choice").find(|c| c.attr("Requires").is_some_and(|prefixes| prefixes.split_whitespace().any(|p| p == "x12ac")))?;
+    let text = choice.child("list")?.text.trim();
+    if text.is_empty() { None } else { crate::quoted_list::source_of(text) }
+}
+
 /// A `dataValidation` (main namespace, or x14 with `xm:f` formulas and an `xm:sqref` child).
 pub(super) fn read_validation(v: &El) -> Option<Validation> {
     let sq = v.attr("sqref").map(str::to_string).or_else(|| v.child("sqref").map(|s| s.text.clone()));
@@ -225,8 +234,9 @@ pub(super) fn read_validation(v: &El) -> Option<Validation> {
     if ranges.is_empty() {
         return None;
     }
+    let alternatives = v.child("AlternateContent");
     let formula = |n: &str| -> Option<String> {
-        let f = v.child(n)?;
+        let f = v.child(n).or_else(|| alternatives?.child("Fallback")?.child(n))?;
         let t = f.child("f").map(|x| x.text.as_str()).unwrap_or(f.text.as_str()).trim();
         if t.is_empty() { None } else { Some(t.to_string()) }
     };
@@ -240,7 +250,8 @@ pub(super) fn read_validation(v: &El) -> Option<Validation> {
         "custom" => ValidationKind::Custom,
         _ => ValidationKind::Any,
     };
-    let mut f1 = formula("formula1").unwrap_or_default();
+    let quoted_list = alternatives.filter(|_| kind == ValidationKind::List).and_then(quoted_list_source);
+    let mut f1 = quoted_list.or_else(|| formula("formula1")).unwrap_or_default();
     if kind == ValidationKind::List && !f1.is_empty() && !f1.starts_with('"') {
         f1 = format!("={}", from_file(&f1));
     } else if !f1.starts_with('"') && !f1.is_empty() {
