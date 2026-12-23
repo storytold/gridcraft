@@ -542,14 +542,18 @@ fn watch_list(wb: &Workbook) -> Option<Vec<String>> {
 /// that isn't an edit.
 fn kept_watch_list(wb: &Workbook, end: &Workbook) -> Option<Vec<String>> {
     watch_list(end)?;
-    let places = wb.watch_changes.entries.iter().copied().chain(wb.watch_changes.entries.len()..);
-    let mut list: Vec<(usize, String)> = places.zip(watch_list(wb).unwrap_or_default()).collect();
+    let entries = &wb.watch_changes.entries;
+    let places = entries.iter().cloned().chain((entries.len()..).map(|place| vec![place]));
+    let mut list: Vec<(Vec<usize>, String)> = places.zip(watch_list(wb).unwrap_or_default()).collect();
     for (place, change) in end.watch_changes.log.iter().enumerate().skip(wb.watch_changes.log.len()) {
         match change {
-            WatchChange::Added(cell) if !list.iter().any(|(_, c)| c == cell) => list.push((place, cell.clone())),
-            WatchChange::Added(_) => {}
-            WatchChange::TakenOff(entry) => list.retain(|(e, _)| e != entry),
+            WatchChange::Added(cell) => match list.iter_mut().find(|(_, c)| c == cell) {
+                Some((places, _)) => places.push(place),
+                None => list.push((vec![place], cell.clone())),
+            },
+            WatchChange::TakenOff(watch) => list.iter_mut().for_each(|(places, _)| places.retain(|p| p != watch)),
         }
+        list.retain(|(places, _)| !places.is_empty());
     }
     Some(list.into_iter().map(|(_, cell)| cell).collect())
 }

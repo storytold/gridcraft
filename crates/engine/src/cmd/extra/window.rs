@@ -39,25 +39,28 @@ pub(super) fn ruler(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"on": on}))
 }
 
-/// The entries of the Watch Window list, or `None` without a list: the place of each one's addition
-/// in the log (see [`WatchChanges`]), and its cell, as `Sheet1!B5`.
-fn watches(wb: &Workbook) -> Option<Vec<(usize, String)>> {
+/// An entry of the Watch Window list: the places of its additions in the log (see [`WatchChanges`]),
+/// and its cell, as `Sheet1!B5`.
+type Watch = (Vec<usize>, String);
+
+/// The entries of the Watch Window list, or `None` without a list.
+fn watches(wb: &Workbook) -> Option<Vec<Watch>> {
     let stash = stash_get(wb, WATCH_NAME);
     let cells: Vec<&str> = stash.as_array()?.iter().filter_map(Json::as_str).collect();
     // The list of a file has no log before its first change.
     let entries = Some(&wb.watch_changes.entries).filter(|entries| entries.len() == cells.len());
-    let entry = |i: usize| entries.and_then(|entries| entries.get(i)).copied().unwrap_or(i);
+    let entry = |i: usize| entries.and_then(|entries| entries.get(i)).cloned().unwrap_or_else(|| vec![i]);
     Some(cells.iter().enumerate().map(|(i, cell)| (entry(i), (*cell).to_string())).collect())
 }
 
-fn set_watches(wb: &mut Workbook, list: Vec<(usize, String)>) {
+fn set_watches(wb: &mut Workbook, list: Vec<Watch>) {
     let (entries, cells): (_, Vec<String>) = list.into_iter().unzip();
     stash_set(wb, WATCH_NAME, &json!(cells));
     wb.watch_changes.entries = entries;
 }
 
 /// The log of the changes to `list`, for the next one.
-fn watch_log<'a>(wb: &'a mut Workbook, list: &[(usize, String)]) -> &'a mut Vec<WatchChange> {
+fn watch_log<'a>(wb: &'a mut Workbook, list: &[Watch]) -> &'a mut Vec<WatchChange> {
     let log = std::sync::Arc::make_mut(&mut wb.watch_changes.log);
     if log.is_empty() {
         log.extend(list.iter().map(|(_, cell)| WatchChange::Added(cell.clone())));
@@ -65,48 +68,60 @@ fn watch_log<'a>(wb: &'a mut Workbook, list: &[(usize, String)]) -> &'a mut Vec<
     log
 }
 
-/// Puts `cell` on the list, once.
-fn add_watch(list: &mut Vec<(usize, String)>, entry: usize, cell: &str) {
-    if !list.iter().any(|(_, x)| x == cell) {
-        list.push((entry, cell.to_string()));
+/// Puts `cell` on the list. One entry stands for all the watches of a cell.
+fn add_watch(list: &mut Vec<Watch>, places: Vec<usize>, cell: &str) {
+    match list.iter_mut().find(|(_, x)| x == cell) {
+        Some((had, _)) => had.extend(places),
+        None => list.push((places, cell.to_string())),
     }
 }
 
-/// Carries the current Watch Window list into a restored workbook and returns the rewrite of its
-/// name there (`None` when it already held the list). The list isn't an edit: undo and redo keep
+/// Carries the current Watch Window list into the workbook that `d` restored and returns the rewrite
+/// of its name there (`None` when it already held the list). The list isn't an edit: undo and redo keep
 /// what was added to and taken off it when they swap in another snapshot of the workbook, whose own
 /// list has the other cells where they were (see [`move_watches`]). They recalculate the formulas
 /// reading the list's name from the returned rewrite: those depend on the name statically, so
 /// nothing else would. In manual mode the graph is rebuilt at once and their values wait for the
 /// next calculation (F9, Shift+F9, or leaving manual mode).
-pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>) -> Option<crate::cmd::name_readers::Rewrite> {
+pub(crate) fn keep_watch_list(d: &mut crate::DocState, from: &Workbook) -> Option<crate::cmd::name_readers::Rewrite> {
     let find = |wb: &Workbook| wb.names.iter().find(|n| n.name == WATCH_NAME).cloned();
-    let (log, known) = (&from.watch_changes.log, to.watch_changes.log.len());
+    let (log, known) = (&from.watch_changes.log, d.wb.watch_changes.log.len());
     let since = log.get(known..).unwrap_or_default();
     let mut entries = Vec::new();
     let keep = if watches(from).is_some() {
-        let mut list = watches(to).unwrap_or_default();
+        let mut list = watches(&d.wb).unwrap_or_default();
         for (place, change) in (known..).zip(since) {
             match change {
-                WatchChange::Added(cell) => add_watch(&mut list, place, cell),
-                WatchChange::TakenOff(entry) => list.retain(|(x, _)| x != entry),
+                WatchChange::Added(cell) => add_watch(&mut list, vec![place], cell),
+                WatchChange::TakenOff(watch) => list.retain_mut(|(places, _)| {
+                    places.retain(|x| x != watch);
+                    !places.is_empty()
+                }),
             }
         }
-        entries.extend(list.iter().map(|(entry, _)| *entry));
+        entries.extend(list.iter().map(|(places, _)| places.clone()));
         Some(stashed(WATCH_NAME, &list.into_iter().map(|(_, cell)| cell).collect()))
     } else {
         find(from)
     };
-    if since.is_empty() && keep == find(to) {
+    let same = keep == find(&d.wb);
+    if since.is_empty() && same {
         return None;
     }
-    let wb = std::sync::Arc::make_mut(to);
+    let dirty = d.is_dirty();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    wb.watch_changes = WatchChanges { log: log.clone(), entries };
+    if same {
+        if !dirty {
+            d.saved = d.wb.clone();
+        }
+        return None;
+    }
     let rewrite = crate::cmd::name_readers::Rewrite::before(&wb.names, WATCH_NAME);
     let mut names = wb.names_mut();
     names.retain(|n| n.name != WATCH_NAME);
     names.extend(keep);
     drop(names);
-    wb.watch_changes = WatchChanges { log: log.clone(), entries };
     Some(rewrite)
 }
 
@@ -115,11 +130,11 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
 pub(crate) fn move_watches(wb: &mut Workbook, f: &impl Fn(&str, Expr) -> Expr) {
     let Some(list) = watches(wb) else { return };
     let mut moved = Vec::new();
-    for (entry, w) in &list {
+    for (places, w) in &list {
         match gridcraft_formula::parse(w).map(|cell| f("", cell)) {
             Ok(Expr::Error(_)) => {}
-            Ok(cell) => add_watch(&mut moved, *entry, &gridcraft_formula::print(&cell)),
-            Err(_) => add_watch(&mut moved, *entry, w),
+            Ok(cell) => add_watch(&mut moved, places.clone(), &gridcraft_formula::print(&cell)),
+            Err(_) => add_watch(&mut moved, places.clone(), w),
         }
     }
     if moved != list {
@@ -334,16 +349,12 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
         let rewrite = crate::cmd::name_readers::Rewrite::before(&wb.names, WATCH_NAME);
         let log = watch_log(wb, &list);
         for (cell, on) in changes {
-            let listed = list.iter().find(|(_, x)| *x == cell).map(|(entry, _)| *entry);
-            match (listed, on) {
+            match (list.iter().position(|(_, x)| *x == cell), on) {
                 (None, true) => {
-                    list.push((log.len(), cell.clone()));
+                    list.push((vec![log.len()], cell.clone()));
                     log.push(WatchChange::Added(cell));
                 }
-                (Some(entry), false) => {
-                    list.retain(|(x, _)| *x != entry);
-                    log.push(WatchChange::TakenOff(entry));
-                }
+                (Some(i), false) => log.extend(list.remove(i).0.into_iter().map(WatchChange::TakenOff)),
                 _ => {}
             }
         }

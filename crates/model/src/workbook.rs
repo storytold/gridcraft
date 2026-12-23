@@ -556,16 +556,16 @@ pub struct WatchChanges {
     /// Oldest first. The list that the workbook was opened with counts as added. The snapshots of the
     /// undo history share it.
     pub log: std::sync::Arc<Vec<WatchChange>>,
-    /// What tells the entries of the list apart, in its order, as edits move their cells: the place
-    /// of each one's addition in the log.
-    pub entries: Vec<usize>,
+    /// What tells the entries of the list apart, in its order, as edits move their cells: the places
+    /// in the log of the additions that each one stands for. Two watches can come to one cell.
+    pub entries: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Debug)]
 pub enum WatchChange {
     /// A cell was added, such as `Sheet1!B5`.
     Added(String),
-    /// The entry with this place was taken off.
+    /// The watch added at this place was taken off.
     TakenOff(usize),
 }
 

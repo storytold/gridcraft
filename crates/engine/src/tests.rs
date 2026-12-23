@@ -4330,7 +4330,10 @@ fn undo_leaves_the_same_watch_off_the_list() {
         s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
         s.execute("formulas.watchWindow", json!({"add": "Sheet1!D9"})).unwrap();
         s.execute("formulas.watchWindow", json!({"remove": "Sheet1!D9"})).unwrap();
-        assert_eq!(watches(&mut s).len(), 2, "opened: {opened}");
+        for command in ["edit.undo", "edit.redo"] {
+            s.execute(command, json!({})).unwrap();
+            assert_eq!(watches(&mut s).len(), 2, "{command}, opened: {opened}");
+        }
         // The cell that was B4.
         s.execute("formulas.watchWindow", json!({"remove": "Sheet1!B5"})).unwrap();
         for (command, cell) in [("edit.undo", "Sheet1!B5"), ("edit.redo", "Sheet1!B6"), ("edit.undo", "Sheet1!B5")] {
@@ -4341,6 +4344,72 @@ fn undo_leaves_the_same_watch_off_the_list() {
         s.execute("edit.redo", json!({})).unwrap();
         assert!(watches(&mut s).is_empty(), "opened: {opened}");
     }
+}
+
+/// Two watches come to one cell when an edit is undone, or when a cut cell replaces another. The one
+/// entry stands for both: it's taken off with both, and stays while one of them is left.
+#[test]
+fn an_entry_stands_for_every_watch_of_its_cell() {
+    let request = |s: &mut Session, what: &str, cell: &str| s.execute("formulas.watchWindow", json!({what: cell})).unwrap();
+    let cells = |s: &mut Session| watches(s).into_iter().map(|(cell, _)| cell).collect::<Vec<_>>();
+    let insert = |s: &mut Session| s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    let step = |s: &mut Session, what: &str| s.execute(what, json!({})).unwrap();
+
+    // The first watch of B4 is taken off after it moved to B5, the second one isn't.
+    let mut s = s();
+    request(&mut s, "add", "Sheet1!B4");
+    insert(&mut s);
+    request(&mut s, "add", "Sheet1!B4");
+    request(&mut s, "remove", "Sheet1!B5");
+    step(&mut s, "edit.undo");
+    assert_eq!(cells(&mut s), ["Sheet1!B4"]);
+    step(&mut s, "edit.redo");
+    assert_eq!(cells(&mut s), ["Sheet1!B4"]);
+    // Two again; now the entry goes while it stands for both.
+    request(&mut s, "add", "Sheet1!B5");
+    step(&mut s, "edit.undo");
+    assert_eq!(cells(&mut s), ["Sheet1!B4", "Sheet1!B5"]);
+    request(&mut s, "remove", "Sheet1!B5");
+    request(&mut s, "remove", "Sheet1!B4");
+    insert(&mut s);
+    request(&mut s, "add", "Sheet1!B7");
+    insert(&mut s);
+    request(&mut s, "add", "Sheet1!B7");
+    step(&mut s, "edit.undo");
+    assert_eq!(cells(&mut s), ["Sheet1!B7"]);
+    request(&mut s, "remove", "Sheet1!B7");
+    step(&mut s, "edit.redo");
+    assert!(cells(&mut s).is_empty());
+
+    for cell in ["Sheet1!B4", "Sheet1!B5"] {
+        request(&mut s, "add", cell);
+    }
+    s.execute("edit.cut", json!({"range": "B4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B5"})).unwrap();
+    assert_eq!(cells(&mut s), ["Sheet1!B5"]);
+    request(&mut s, "remove", "Sheet1!B5");
+    step(&mut s, "edit.undo");
+    assert!(cells(&mut s).is_empty());
+}
+
+/// The list as the file has it isn't a change, whatever was added and taken off in between.
+#[test]
+fn undoing_to_the_saved_workbook_with_the_same_watches_leaves_it_unchanged() {
+    let mut s = s();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!B4"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.saved = d.wb.clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    for request in [json!({"add": "Sheet1!B5"}), json!({"remove": "Sheet1!B5"})] {
+        s.execute("formulas.watchWindow", request).unwrap();
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    // Another list is one, as it is saved with the file.
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!B5"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.doc().unwrap().is_dirty());
 }
 
 #[test]
