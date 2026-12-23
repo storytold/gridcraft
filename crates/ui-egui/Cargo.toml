@@ -39,6 +39,11 @@ web-time = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "=5.19.0"
 
+# Pure-Rust fontconfig and XDG font directory discovery for Linux/BSD role fallbacks (NixOS, Guix,
+# user font folders); already in Cargo.lock via craft-ui-contract without fontique.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+craft-font-catalog = { workspace = true }
+
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 epaint_default_fonts = { workspace = true }
