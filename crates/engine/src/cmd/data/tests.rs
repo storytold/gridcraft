@@ -544,6 +544,19 @@ fn subtotal_again_never_deletes_what_the_user_added() {
 }
 
 #[test]
+fn subtotal_again_refuses_to_shrink_an_object_whether_groups_are_collapsed_or_not() {
+    // The shape ends in row 4, a total. With the records hidden it reaches further down.
+    let shape = json!({"kind": "rect", "at": "H2", "width": 60, "height": 45});
+    for level in [3, 2, 1] {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s.execute("insert.shape", shape.clone()).unwrap();
+        s.execute("data.showLevels", json!({"rows": level})).unwrap();
+        assert_refused(&mut s, "A1:D9", "part of the object in H2", &format!("level {level}"));
+    }
+}
+
+#[test]
 fn subtotal_keeps_total_rows_the_user_typed() {
     // Without a grand total nothing was subtotalled yet, grouped or not: these rows are records.
     let blocks = json!([["Item", "Amount"], ["Rent", 10], ["Food", 20], ["Home Total", "=SUBTOTAL(9,B2:B3)"], ["Car", 5]]);

@@ -52,20 +52,29 @@ impl List<'_> {
         };
         self.end_at_grand_total(sh, grand)?;
         let totals = self.total_rows(sh)?;
-        self.refuse_losing_user_content(sh, &totals)?;
         let range = self.range_without(&totals)?;
         let caption_col = self.blank_caption_col(sh, &totals);
-        // The grand total keeps its row, so what refers to it still does.
+        s.grouped("Subtotal", |s| self.take_out(s, &totals))?;
+        Ok(Untotalled { range, caption_col, grand_row_kept: true })
+    }
+
+    /// Ungroups the list and takes its total rows out. The grand total, the last one, keeps its
+    /// row, so what refers to it still does.
+    fn take_out(&self, s: &mut Session, totals: &Totals) -> Result<()> {
+        let grand = self.range.end.row;
+        ungroup_totalled_rows(s, self.sheet, totals)?;
+        // Checked with the rows shown again: which rows an object reaches depends on it.
+        let sh = s.doc()?.wb.sheet(self.sheet).ok_or(EngineError::NoDocument)?;
+        self.refuse_losing_user_content(sh, totals)?;
         let grand_cells: Vec<String> = self.cells(sh, grand).map(|(col, _)| CellRef::new(grand, col).a1()).collect();
-        let deleted: Vec<String> = totals.keys().filter(|row| **row != grand).map(|&row| RangeRef::rows(row, row).a1()).collect();
-        ungroup_totalled_rows(s, self.sheet, &totals)?;
         for cell in grand_cells {
             s.execute("cell.set", json!({"sheet": self.sheet, "cell": cell, "input": ""}))?;
         }
+        let deleted: Vec<String> = totals.keys().filter(|row| **row != grand).map(|&row| RangeRef::rows(row, row).a1()).collect();
         if !deleted.is_empty() {
             s.execute("home.deleteRows", json!({"sheet": self.sheet, "rows": deleted.join(",")}))?;
         }
-        Ok(Untotalled { range, caption_col, grand_row_kept: true })
+        Ok(())
     }
 
     /// The row an earlier Subtotal captioned "Grand Total", the sign that the list has its totals.
