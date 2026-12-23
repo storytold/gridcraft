@@ -236,6 +236,7 @@ fn may_give_reference(formula: &str) -> bool {
             | Expr::Error(_)
             | Expr::Array(_)
             | Expr::Missing
+            | Expr::Optional(_)
             | Expr::Unary(UnOp::Neg | UnOp::Plus | UnOp::Percent, _)
             | Expr::Binary(..) => {}
         }
@@ -297,8 +298,7 @@ fn for_each_mention(e: &Expr, mut f: impl FnMut(&str)) {
                     // Parameters are bound inside the body only; the body is the last argument. A
                     // parameter that isn't a name makes the call #VALUE!, nothing evaluated.
                     ("LAMBDA", Some((body, parameters))) => {
-                        let names: Vec<&str> =
-                            parameters.iter().filter_map(|p| if let Expr::Name(pn) = p { Some(pn.as_str()) } else { None }).collect();
+                        let names: Vec<&str> = parameters.iter().filter_map(Expr::parameter_name).collect();
                         pending.push(Step::Unbind(names.len()));
                         pending.push(Step::Visit(body));
                         pending.extend(names.into_iter().map(Step::Bind));
@@ -332,7 +332,8 @@ fn for_each_mention(e: &Expr, mut f: impl FnMut(&str)) {
                 pending.extend(args.iter().rev().map(Step::Visit));
                 pending.push(Step::Visit(callee));
             }
-            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Ref(_) | Expr::Struct(_) | Expr::Missing => {}
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Ref(_) | Expr::Struct(_) | Expr::Missing | Expr::Optional(_) => {
+            }
         }
     }
 }

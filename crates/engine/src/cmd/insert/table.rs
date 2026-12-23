@@ -324,6 +324,8 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
                     gridcraft_formula::Expr::Struct(st)
                 }
                 gridcraft_formula::Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
+                // A LAMBDA's parameter of that name follows its uses.
+                gridcraft_formula::Expr::Optional(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Optional(name.clone()),
                 o => o,
             })
         };
@@ -483,9 +485,7 @@ fn map_scoped(
             let outer = bound.len();
             let mut out = Vec::with_capacity(args.len() + 1);
             for p in args {
-                if let Expr::Name(x) = &p {
-                    bound.push(x.clone());
-                }
+                bound.extend(p.parameter_name().map(str::to_string));
                 out.push(p);
             }
             out.push(map_scoped(body, bound, f));

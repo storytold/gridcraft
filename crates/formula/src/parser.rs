@@ -452,6 +452,9 @@ impl Parser {
             Tok::Func(name) => {
                 let name = normalize_function_name(&name);
                 let mut args = self.args()?;
+                if name == "LAMBDA" {
+                    declare_optional_parameters(&mut args);
+                }
                 // Files write `A1#` as `_xlfn.ANCHORARRAY(A1)`.
                 if name == "ANCHORARRAY"
                     && let [Expr::Ref(Reference { kind: RefKind::Cell(_), .. })] = args.as_slice()
@@ -617,6 +620,29 @@ impl Parser {
         }
         Ok(Expr::Array(rows))
     }
+}
+
+/// In a LAMBDA's arguments, `[y]` declares an optional parameter instead of naming a table column,
+/// except in the last one, the body.
+fn declare_optional_parameters(args: &mut [Expr]) {
+    let Some((_, parameters)) = args.split_last_mut() else { return };
+    for p in parameters {
+        if let Expr::Struct(StructRef { table, specifiers, col_start: Some(name), col_end: None }) = p
+            && table.is_empty()
+            && specifiers.is_empty()
+            && is_plain_name(name.trim())
+        {
+            *p = Expr::Optional(name.trim().to_string());
+        }
+    }
+}
+
+/// Whether `text` reads as one unqualified name, not as a cell, a constant or a function.
+fn is_plain_name(text: &str) -> bool {
+    // Not by parsing it: a bracket text can hold another LAMBDA, and so on without a depth limit.
+    let is_word = lexes_as(text, &Tok::Word(text.to_string()));
+    let is_function = text.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("_xleta."));
+    is_word && !is_function && word_is_cell(text).is_none() && !text.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// Folds `A1:B2`-like range operations of two plain refs into a single reference.

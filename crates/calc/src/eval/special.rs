@@ -207,7 +207,14 @@ pub fn references_in_order(wb: &Workbook, sheet: usize, e: &Expr) -> Vec<Area> {
                 pending.extend(args.iter().rev().map(Step::Visit));
                 pending.push(Step::Visit(callee));
             }
-            Expr::Name(_) | Expr::Struct(_) | Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+            Expr::Name(_)
+            | Expr::Optional(_)
+            | Expr::Struct(_)
+            | Expr::Number(_)
+            | Expr::Text(_)
+            | Expr::Bool(_)
+            | Expr::Error(_)
+            | Expr::Missing => {}
         }
         if let (Some(innermost), Some(added)) = (ranges.last_mut(), out.get(before..)) {
             for &area in added {
@@ -906,8 +913,7 @@ struct Site {
 }
 
 /// A LET/LAMBDA parameter, case-folded as the evaluator compares names (`same_name`, in any
-/// script). (An optional parameter written `[x]` parses as a structured reference, not a name, so
-/// it never reaches the walk as one.)
+/// script).
 fn bound_name(n: &str) -> String {
     gridcraft_formula::fold_name(n)
 }
@@ -1250,7 +1256,7 @@ impl Walk<'_, '_> {
                     state.pending.push(visit(callee, matches!(**callee, Expr::Invoke(..))));
                 }
                 Expr::Call(n, args) => self.visit_call(sheet, Site { depth, in_range }, n, args, ranges.last_mut().unwrap_or(&mut out), &mut state),
-                Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+                Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing | Expr::Optional(_) => {}
             }
         }
         (out, state.dynamic)
@@ -1281,12 +1287,10 @@ impl Walk<'_, '_> {
             // Parameters are bound inside the body only; the body is the last argument.
             ("LAMBDA", Some((body, parameters))) => {
                 let mut added = 0;
-                for p in parameters {
-                    if let Expr::Name(pn) = p {
-                        let spelling = self.bound_spelling(bound_name(pn));
-                        state.bound.push(spelling);
-                        added += 1;
-                    }
+                for pn in parameters.iter().filter_map(Expr::parameter_name) {
+                    let spelling = self.bound_spelling(bound_name(pn));
+                    state.bound.push(spelling);
+                    added += 1;
                 }
                 self.names_met |= added > 0;
                 state.pending.push(Step::Unbind(added));
