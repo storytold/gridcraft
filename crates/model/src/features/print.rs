@@ -296,12 +296,23 @@ pub struct SheetProtection {
     pub format_cells: bool,
     pub format_columns: bool,
     pub format_rows: bool,
+    /// Insert hyperlinks (XLSX `insertHyperlinks`).
+    #[serde(default)]
+    pub insert_hyperlinks: bool,
     pub insert_columns: bool,
     pub insert_rows: bool,
     pub delete_columns: bool,
     pub delete_rows: bool,
     pub sort: bool,
     pub autofilter: bool,
+    /// Edit objects (XLSX `objects="0"`). Only kept from and written to XLSX: the engine does not
+    /// honour it yet, and its object guards refuse on any protected sheet.
+    #[serde(default)]
+    pub edit_objects: bool,
+    /// Edit scenarios (XLSX `scenarios="0"`). Only kept from and written to XLSX: the engine does
+    /// not honour it yet.
+    #[serde(default)]
+    pub edit_scenarios: bool,
 }
 
 /// Review › Allow Edit Ranges: cells that stay editable on a protected sheet, with or without a

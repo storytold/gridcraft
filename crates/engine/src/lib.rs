@@ -152,6 +152,18 @@ pub struct Clipboard {
     pub trust: Trust,
 }
 
+impl Clipboard {
+    /// Where the copied sheet sits in `wb` now. `sheet` is its index when copied, and moving,
+    /// inserting or deleting tabs changes that, so a paste into the source workbook finds the
+    /// sheet by identity (#3867). `None` when the sheet is gone. Callers must pass the source
+    /// document's workbook (check `doc_uid` first): sheets are matched by uid alone, which a
+    /// clone of a workbook keeps, so this does not tell one workbook from another.
+    pub fn live_sheet(&self, wb: &Workbook) -> Option<usize> {
+        let uid = self.wb.sheet(self.sheet)?.uid.get();
+        wb.sheets.iter().position(|sh| sh.uid.get() == uid)
+    }
+}
+
 /// Whether a document's active content (macros) may run without asking the person first. There
 /// is no default: whoever makes a document says where it came from ([`DocState::new`]), so a new
 /// way of building one from bytes can't come out trusted by omission.
@@ -1469,7 +1481,8 @@ impl Session {
     pub fn execute_headless(&mut self, id: &str, params: Json) -> Result<Json> {
         let r = self.execute(id, params);
         let requests = self.take_ui_requests();
-        let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if name == "open" || name == "saveAs"));
+        let file_dialog = |name: &str| matches!(name, "open" | "saveAs" | "getData");
+        let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if file_dialog(name.as_str())));
         // A call that only opened a dialog is not recorded (see `execute`), so the recording
         // has no step to take back here.
         if r.is_ok() && asked_for_file {
