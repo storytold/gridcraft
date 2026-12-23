@@ -84,8 +84,14 @@ fn mark_text_groups(latex: &str) -> Result<String, MathError> {
                     out.extend(chars.next());
                 }
                 out.push_str(&word);
-                if matches!(word.as_str(), "operatorname" | "tag") && chars.next_if_eq(&'*').is_some() {
-                    out.push('*');
+                if matches!(word.as_str(), "operatorname" | "tag") {
+                    // The star may stand after white space.
+                    while let Some(space) = chars.next_if(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) {
+                        out.push(space);
+                    }
+                    if chars.next_if_eq(&'*').is_some() {
+                        out.push('*');
+                    }
                 }
                 text_next = inner.is_none() && TEXT_ARGUMENTS.contains(&word.as_str());
                 continue;
@@ -153,7 +159,12 @@ mod tests {
 
     #[test]
     fn groups_inside_text_show_no_braces_and_math_inside_text_falls_back() {
-        for (source, text) in [(r"\text{a{b{}}c}", ">abc</m:t>"), (r"\operatorname{d{e}}", ">de</m:t>"), (r"\text{\{f\}}", ">{f}</m:t>")] {
+        for (source, text) in [
+            (r"\text{a{b{}}c}", ">abc</m:t>"),
+            (r"\operatorname{d{e}}", ">de</m:t>"),
+            (r"\operatorname *{g{h}}", ">gh</m:t>"),
+            (r"\text{\{f\}}", ">{f}</m:t>"),
+        ] {
             let o = om(source);
             assert!(o.contains(text), "{source}: {o}");
         }
