@@ -22,10 +22,13 @@ with GridCraftClient(port=7979, token="...") as client:
     ...
 ```
 
-After `new_workbook()` or `open_workbook()` the client binds to the active window's `window`
-and `doc` ids (from `window.list()`) and passes them on later calls, so switching the active
-window in GridCraft does not redirect writes or saves. Pass `window=` or `doc=` to
-`GridCraftClient` to pin an explicit target for the whole session.
+After `new_workbook()` or `open_workbook()` the client takes the workbook index returned by
+`file.new`/`file.open`, finds the window with that index in `window.list()`, and passes its
+`window` selector on later calls (falling back to `doc` only when a client was configured with
+`doc=` alone). Switching the active window or workbook in GridCraft therefore does not redirect
+writes or saves. Pass `window=` or `doc=` to `GridCraftClient` to pin an explicit target for the
+whole session. If the binding lookup fails, the create/open call raises and clears any old
+binding.
 
 ## Workbooks and files
 
@@ -33,7 +36,7 @@ window in GridCraft does not redirect writes or saves. Pass `window=` or `doc=` 
 with GridCraftClient(port=7979) as client:
     client.new_workbook()              # file.new
     client.new_workbook(sample="sales")  # file.new {sample: "sales"}
-    client.open_workbook("book.xlsx")  # app.open
+    client.open_workbook("book.xlsx")  # file.open
     client.save_workbook("book.xlsx")  # file.save with an explicit path
     client.save_workbook()             # file.save to the existing path
     client.export_csv("data.csv")      # file.exportCsv for the active sheet
