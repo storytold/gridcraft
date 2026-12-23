@@ -456,9 +456,12 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
     if table_nodes > crate::xml::MAX_XML_NODES || cache_nodes > crate::xml::MAX_XML_NODES {
         return Err(IoError::TooLarge("the PivotTable item lists exceed the reader's XML-node budget".into()));
     }
+    let declared_columns: HashSet<(&str, &str)> =
+        spec.tables.iter().flat_map(|table| table.columns.iter().map(move |column| (table.name.as_str(), column.name.as_str()))).collect();
+    let declared_tables: HashSet<&str> = spec.tables.iter().map(|table| table.name.as_str()).collect();
     let mut seen = std::collections::HashSet::new();
     for f in spec.row_fields.iter().chain(&spec.column_fields) {
-        if !spec.tables.iter().any(|t| t.name == f.table && t.columns.iter().any(|c| c.name == f.column)) {
+        if !declared_columns.contains(&(f.table.as_str(), f.column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable refers to unknown column {}[{}]", f.table, f.column)));
         }
         if !seen.insert((&f.table, &f.column)) {
@@ -466,7 +469,7 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
         }
     }
     for m in &spec.measures {
-        if !m.table.is_empty() && !spec.tables.iter().any(|t| t.name == m.table) {
+        if !m.table.is_empty() && !declared_tables.contains(m.table.as_str()) {
             return Err(IoError::Format(format!("the model PivotTable measure \"{}\" is homed on unknown table {}", m.name, m.table)));
         }
     }
@@ -475,17 +478,16 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable value \"{}\" is not a declared measure", v.measure)));
         }
     }
-    let declared = |table: &str, column: &str| spec.tables.iter().any(|t| t.name == table && t.columns.iter().any(|c| c.name == column));
     for r in &spec.relationships {
-        if !declared(&r.from_table, &r.from_column) {
+        if !declared_columns.contains(&(r.from_table.as_str(), r.from_column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable relationship refers to unknown column {}[{}]", r.from_table, r.from_column)));
         }
-        if !declared(&r.to_table, &r.to_column) {
+        if !declared_columns.contains(&(r.to_table.as_str(), r.to_column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable relationship refers to unknown column {}[{}]", r.to_table, r.to_column)));
         }
     }
     for f in &spec.filters {
-        if !spec.tables.iter().any(|t| t.name == f.field.table && t.columns.iter().any(|c| c.name == f.field.column)) {
+        if !declared_columns.contains(&(f.field.table.as_str(), f.field.column.as_str())) {
             return Err(IoError::Format(format!("the model PivotTable filters unknown column {}[{}]", f.field.table, f.field.column)));
         }
         if spec.row_fields.contains(&f.field) || spec.column_fields.contains(&f.field) {
