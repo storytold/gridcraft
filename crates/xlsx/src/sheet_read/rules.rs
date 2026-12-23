@@ -219,10 +219,10 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
 }
 
 /// The source of a list whose items need quotes, kept in the `x12ac` choice of its alternatives.
-/// The parser has already given every namespace its usual prefix.
+/// The parser has already given every namespace it knows its usual prefix, and "?" to others.
 fn quoted_list_source(alternatives: &El) -> Option<String> {
-    let choice =
-        alternatives.kids("Choice").find(|c| c.attr("Requires").is_some_and(|prefixes| prefixes.split_whitespace().any(|p| p == "x12ac")))?;
+    let is_readable = |requires: &str| requires.split_whitespace().any(|p| p == "x12ac") && !requires.split_whitespace().any(|p| p == "?");
+    let choice = alternatives.kids("Choice").find(|c| c.attr("Requires").is_some_and(is_readable))?;
     let text = choice.child("list")?.text.trim();
     if text.is_empty() { None } else { crate::quoted_list::source_of(text) }
 }

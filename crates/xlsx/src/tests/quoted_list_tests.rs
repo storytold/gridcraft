@@ -7,6 +7,7 @@ use crate::package::Package;
 use crate::{read_xlsx, write_xlsx};
 
 const MC: &str = r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const X12AC: &str = "http://schemas.microsoft.com/office/spreadsheetml/2011/1/ac";
 
 fn choice(list: &str) -> String {
@@ -78,7 +79,12 @@ fn a_list_in_alternatives_keeps_its_items() {
         (choice("") + &fallback("Other!$A$1:$A$3"), "=Other!$A$1:$A$3".into()),
         (choice(r#""a,b""#).replace(X12AC, "urn:later") + &fallback(r#""c,d""#), r#""c,d""#.into()),
         (choice(r#""a,b" ,c"#) + &fallback(r#""a,b,c""#), r#""a,b,c""#.into()),
-        (choice(r#""a,b",c"#).replace(r#"="x12ac""#, r#"="x14 x12ac""#), r#"""a,b",c""#.into()),
+        (choice(r#""a,b",c"#).replace(r#"Requires="x12ac""#, &format!(r#"xmlns:x14="{X14}" Requires="x14 x12ac""#)), r#"""a,b",c""#.into()),
+        // A choice that also needs something unknown is not for this reader.
+        (
+            choice(r#""a,b",c"#).replace(r#"Requires="x12ac""#, r#"xmlns:later="urn:later" Requires="x12ac later""#) + &fallback(r#""c,d""#),
+            r#""c,d""#.into(),
+        ),
         (String::new(), String::new()),
     ];
     for (branches, expected) in cases {
