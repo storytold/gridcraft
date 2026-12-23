@@ -703,7 +703,8 @@ impl Calc {
     /// since one of them may read what changed; formulas whose only dynamic part is a clock or
     /// random function (`=RAND()`, `=NOW()+A1`) have static edges for everything they read, so
     /// they stay out and nothing unrelated moves, also through the rounds a spill needs. In manual
-    /// calculation only the cells themselves are evaluated.
+    /// calculation the first round evaluates only the cells themselves; as after a manual edit, a
+    /// result that spills (or frees a spill) still brings the formulas reading those cells.
     pub fn recalc_cells(&mut self, wb: &mut Workbook, cells: &[Key]) {
         let own: Vec<Key> = cells.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
         self.reading = Some(self.dynamic_readers(wb));
@@ -716,14 +717,28 @@ impl Calc {
     /// mark a formula dynamic but read no cell, so with those calls turned into SUM (their
     /// arguments stay), in the formulas and in the definitions of the names they use, a formula is
     /// still dynamic only if something else makes it so (INDIRECT, OFFSET, a name that resolves
-    /// late). The definitions are swapped for the masked ones while the formulas are resolved.
+    /// late). Every formula is resolved again as [`Calc::rebuild`] resolves them, in its order and
+    /// with one name cache, so a formula that is dynamic because the build's budgets ran out stays
+    /// so. Iterative calculation is off meanwhile: it makes formulas dynamic for the sake of loops,
+    /// not of what they read. The definitions and the setting are put back afterwards.
     fn dynamic_readers(&self, wb: &mut Workbook) -> HashSet<Key> {
         let mask = |e: Expr| {
             e.map(&mut |x| match x {
-                Expr::Call(n, args) if matches!(n.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY") => Expr::Call("SUM".into(), args),
+                // By the built-in's own name: a call may be written with a file prefix.
+                Expr::Call(n, args)
+                    if matches!(
+                        gridcraft_functions::lookup(&n).map_or(n.as_str(), |f| f.name),
+                        "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY"
+                    ) =>
+                {
+                    Expr::Call("SUM".into(), args)
+                }
                 other => other,
             })
         };
+        if self.graph.dynamic.is_empty() {
+            return HashSet::default();
+        }
         let mut masked = gridcraft_model::DefinedNames::default();
         for n in &wb.names {
             let mut n = n.clone();
@@ -733,19 +748,18 @@ impl Calc {
             masked.push(n);
         }
         let original = std::mem::replace(&mut wb.names, masked);
+        let iterative = std::mem::replace(&mut wb.calc.iterative, false);
         let mut readers = HashSet::default();
         let mut names = NameCache::default();
-        for &k in &self.graph.dynamic {
-            let reads = wb
-                .sheet(k.0)
-                .and_then(|sh| sh.cells.get(k.1))
-                .and_then(|c| c.formula.as_ref())
-                .and_then(|f| f.with_expr(|e| precedents_with(wb, k.0, &mask(e.clone()), &mut names).1))
-                .unwrap_or(true);
-            if reads {
-                readers.insert(k);
+        for (si, sheet) in wb.sheets.iter().enumerate() {
+            for (c, cell) in sheet.cells.iter() {
+                let reads = cell.formula.as_deref().and_then(|f| f.with_expr(|e| precedents_with(wb, si, &mask(e.clone()), &mut names).1));
+                if reads == Some(true) && self.graph.dynamic.contains(&(si, c)) {
+                    readers.insert((si, c));
+                }
             }
         }
+        wb.calc.iterative = iterative;
         wb.names = original;
         readers
     }
@@ -1093,20 +1107,41 @@ pub fn evaluate(wb: &Workbook, sheet: usize, at: CellRef, formula: &str) -> Valu
 }
 
 pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, true)
+    evaluate_expr_at(wb, sheet, at, expr, true, None)
+}
+
+/// [`evaluate_expr`] (`root`) or [`evaluate_inner_expr`] with `web` answering WEBSERVICE, for the
+/// previews that must show what the cell would.
+pub fn evaluate_expr_fetching(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    expr: &Expr,
+    root: bool,
+    web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+) -> Value {
+    evaluate_expr_at(wb, sheet, at, expr, root, web)
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
 /// snap to zero applies at a formula's root only, so an inner `A1-B1` keeps its IEEE residue.
 pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, false)
+    evaluate_expr_at(wb, sheet, at, expr, false, None)
 }
 
-fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
+fn evaluate_expr_at(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    expr: &Expr,
+    root: bool,
+    web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
     host.one_shot = true;
+    host.web = web;
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }

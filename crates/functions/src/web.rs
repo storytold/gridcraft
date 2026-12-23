@@ -23,7 +23,8 @@ pub trait WebFetcher: Debug + Send + Sync {
     fn get(&self, url: &str) -> Option<String>;
 }
 
-/// Whether `url` is an `http://` or `https://` URL with a host and no spaces or control characters.
+/// Whether `url` is an `http://` or `https://` URL with a well-formed authority (a host, and a
+/// port that is a number if there is one) and no spaces or control characters.
 fn is_http_url(url: &str) -> bool {
     let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     let rest = if lower.starts_with("https://") {
@@ -33,7 +34,31 @@ fn is_http_url(url: &str) -> bool {
     } else {
         None
     };
-    rest.is_some_and(|r| !r.starts_with(['/', '?', '#']) && !r.is_empty()) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    rest.is_some_and(|r| is_authority(r.split(['/', '?', '#']).next().unwrap_or_default()))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `[userinfo@]host[:port]`, the host a name, an address or a bracketed IPv6 address. A backslash is
+/// refused: URL libraries disagree on whether it ends the authority.
+fn is_authority(authority: &str) -> bool {
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host_ok, port) = match host_port.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((host, after)) => {
+                let ok = host.contains(':') && host.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+                match after.strip_prefix(':') {
+                    Some(port) => (ok, Some(port)),
+                    None => (ok && after.is_empty(), None),
+                }
+            }
+            None => (false, None),
+        },
+        None => {
+            let (host, port) = host_port.split_once(':').map_or((host_port, None), |(h, p)| (h, Some(p)));
+            (!host.is_empty() && !host.contains(['[', ']']), port)
+        }
+    };
+    host_ok && !authority.contains('\\') && port.is_none_or(|p| p.is_empty() || (p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()))
 }
 
 /// WEBSERVICE(url): the text a web service returns for `url`.
@@ -60,7 +85,34 @@ mod tests {
 
     #[test]
     fn accepts_only_plain_http_urls() {
-        for ok in ["http://a", "https://a.test/x?y=1#z", "HTTP://A.TEST", "https://[::1]:8080/", "https://a.test/a%20b"] {
+        for bad in [
+            "http://:80/x",
+            "https://@/x",
+            "http://user@:80",
+            "http://a:port/",
+            "http://a:65536",
+            "http://a:-1",
+            "http://[]/",
+            "http://[::1",
+            "http://[::1]x",
+            "http://[a]/",
+            "http://a]/",
+            "http://a\\b/",
+            "http://a:1:2/",
+        ] {
+            assert!(!super::is_http_url(bad), "{bad:?}");
+        }
+        for ok in [
+            "http://user:pw@a.test:80/x",
+            "http://a.test:/x",
+            "http://[2001:db8::1]/a%2Fb",
+            "http://a:65535?q=[1]",
+            "http://a",
+            "https://a.test/x?y=1#z",
+            "HTTP://A.TEST",
+            "https://[::1]:8080/",
+            "https://a.test/a%20b",
+        ] {
             assert!(super::is_http_url(ok), "{ok}");
         }
         for bad in [

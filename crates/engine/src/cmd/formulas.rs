@@ -1078,7 +1078,26 @@ fn error_checking(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"errors": out, "circular": circ}))
 }
 
+/// The session's fetcher asked once per URL: Evaluate Formula evaluates a call again for every step
+/// that holds it.
+#[derive(Debug)]
+struct OncePerUrl {
+    web: std::sync::Arc<dyn gridcraft_calc::WebFetcher>,
+    got: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+}
+
+impl gridcraft_calc::WebFetcher for OncePerUrl {
+    fn get(&self, url: &str) -> Option<String> {
+        let mut got = self.got.lock().unwrap_or_else(|e| e.into_inner());
+        got.entry(url.to_string()).or_insert_with(|| self.web.get(url)).clone()
+    }
+}
+
 fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
+    let web = s
+        .web_fetcher
+        .clone()
+        .map(|web| std::sync::Arc::new(OncePerUrl { web, got: Default::default() }) as std::sync::Arc<dyn gridcraft_calc::WebFetcher>);
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let sheet = d.wb.active_sheet();
@@ -1106,14 +1125,10 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
     for e in nodes.into_iter().rev().take(200) {
         // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
         // The root is the one node that is `expr` itself (compared by address, not walked again).
-        let v = if std::ptr::eq(e, &expr) {
-            gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e)
-        } else {
-            gridcraft_calc::recalc::evaluate_inner_expr(&d.wb, sheet, at, e)
-        };
+        let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, e, std::ptr::eq(e, &expr), web.clone());
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
-    let result = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &expr);
+    let result = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, &expr, true, web);
     Ok(json!({"formula": format!("={text}"), "steps": steps, "result": crate::cmd::inspect::value_json(&result)}))
 }
 
@@ -1121,12 +1136,13 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
 /// doesn't parse, or calls a function with the wrong number of arguments) is an error that says
 /// why, not `#NAME?`; an unknown function name still evaluates to `#NAME?`, as in Excel.
 fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
+    let web = s.web_fetcher.clone();
     let d = s.doc()?;
     let f = str_param(p, "formula").ok_or_else(|| bad("formulas.evaluate", "missing `formula`"))?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let expr = crate::cmd::edit::parse_typed_formula(f.strip_prefix('=').unwrap_or(f))?;
     crate::cmd::edit::check_arg_counts(&expr)?;
-    let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, d.wb.active_sheet(), at, &expr);
+    let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, d.wb.active_sheet(), at, &expr, true, web);
     Ok(crate::cmd::inspect::value_json(&v))
 }
 

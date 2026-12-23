@@ -356,9 +356,9 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
-/// Names the scan follows, deepest first: a chain longer than this is not followed (evaluation
-/// stops such a chain too).
-const WEB_NAME_DEPTH: usize = 64;
+/// Names the scan follows into one another, as deep as evaluation goes. A chain longer than this is
+/// taken to reach WEBSERVICE: calculating a formula that does not is harmless next to missing one.
+const WEB_NAME_DEPTH: usize = 400;
 
 /// A LET variable or LAMBDA parameter in scope, innermost first.
 struct Bound<'e> {
@@ -387,7 +387,8 @@ impl<'a> WebScan<'a> {
         while let Some((x, env)) = pending.pop() {
             match x {
                 Expr::Call(n, args) => {
-                    let up = n.to_ascii_uppercase();
+                    // A built-in goes by its own name: a call may be written with a file prefix.
+                    let up = gridcraft_functions::lookup(n).map_or_else(|| n.to_ascii_uppercase(), |f| f.name.to_string());
                     match up.as_str() {
                         "WEBSERVICE" => return true,
                         // LET(name, value, ..., result): each value sees the names before it.
@@ -474,7 +475,7 @@ impl<'a> WebScan<'a> {
         }
         let Some(definition) = wb.names.parsed(position).cloned() else { return false };
         if depth >= WEB_NAME_DEPTH {
-            return false;
+            return true;
         }
         self.memo.insert((position, scope), None);
         let reached = self.reaches(&definition, scope, depth + 1);
@@ -993,6 +994,8 @@ impl Session {
         d.apply_region(self.region());
         let uid = d.uid;
         d.calc.set_web_fetcher(self.web_fetcher.clone());
+        // In manual calculation only those formulas are calculated; their readers wait for
+        // Calculate Now, as after a manual edit.
         // `DocState::new` calculated before the fetcher was here, so a WEBSERVICE formula answered
         // `#VALUE!`. Calculate just the formulas that reach it, and what depends on them, so
         // nothing else moves (an iterative loop elsewhere keeps its values). A document made by

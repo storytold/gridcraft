@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_engine::calc::WebFetcher;
 use gridcraft_engine::{DocState, Session, Trust};
+use gridcraft_model::DefinedName;
 use serde_json::json;
 
 /// Answers by exact URL; any other URL fails like an unreachable host.
@@ -334,4 +335,116 @@ fn opening_resolves_workbook_aliases_per_calling_sheet() {
     assert_eq!(value(&s, "A1"), rand, "on Sheet1 the alias is RAND()");
     let two = s.doc().unwrap().wb.sheet(1).unwrap().value(CellRef::parse("A1").unwrap());
     assert_eq!(two, Value::from("hello"), "on Two it is WEBSERVICE");
+}
+
+/// A built-in written with a file prefix is the same built-in: a volatile one stays out of the
+/// open-time pass, and WEBSERVICE itself is found.
+#[test]
+fn opening_knows_built_ins_written_with_a_file_prefix() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "A2", "=_xlws._xlfn.RAND()");
+    let d = document(&w, "prefixed-rand");
+    let rand = cell_of(&d, "A2");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A2"), rand);
+
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=_xlws._xlfn.WEBSERVICE(\"https://api.test/hello\")");
+    let s = session_with_fetcher_for(&w, "prefixed");
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+}
+
+/// Iterative calculation makes a formula with a LET variable dynamic for the sake of loops; that is
+/// no reading of a fetched cell.
+#[test]
+fn opening_with_iterative_calculation_leaves_unrelated_volatile_formulas_alone() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "A2", "=LET(x,RAND(),x)");
+    let mut wb = (*w.doc().unwrap().wb).clone();
+    wb.calc.iterative = true;
+    let d = DocState::new(wb, None, "iterative".into(), Trust::FromFile);
+    let rand = cell_of(&d, "A2");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+    assert_eq!(value(&s, "A2"), rand);
+    assert!(s.doc().unwrap().wb.calc.iterative, "the setting is put back");
+}
+
+fn name(name: &str, formula: String) -> DefinedName {
+    DefinedName { name: name.into(), scope: None, formula, comment: String::new(), hidden: false }
+}
+
+/// A chain of names longer than the scan follows is calculated rather than skipped.
+#[test]
+fn opening_follows_a_long_chain_of_names() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=Link_0");
+    let mut wb = (*w.doc().unwrap().wb).clone();
+    for i in 0..70 {
+        wb.names.push(name(&format!("Link_{i}"), format!("Link_{}", i + 1)));
+    }
+    wb.names.push(name("Link_70", "WEBSERVICE(\"https://api.test/hello\")".into()));
+    let mut s = session_with_fetcher();
+    s.add_document(DocState::new(wb, None, "chain".into(), Trust::FromFile));
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+}
+
+/// Past the graph build's budget on names a formula is dynamic, with no edge to what its name
+/// reads; it stays a reader of the fetched cells.
+#[test]
+fn opening_keeps_readers_that_are_dynamic_by_the_name_budget() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    // 600 names of 8,000 characters spend the 4 MiB of definition text a build resolves.
+    for i in 0..600 {
+        set(&mut w, &format!("B{}", i + 1), &format!("=Big_{i}"));
+    }
+    set(&mut w, "C700", "=Tail");
+    let mut wb = (*w.doc().unwrap().wb).clone();
+    let filler = "x".repeat(250);
+    let long = vec![format!("\"{filler}\""); 31].join("&");
+    for i in 0..600 {
+        wb.names.push(name(&format!("Big_{i}"), long.clone()));
+    }
+    // As large as the others, so it no longer fits what is left.
+    wb.names.push(name("Tail", format!("IF(FALSE,{long},Sheet1!$A$1)")));
+    let mut s = session_with_fetcher();
+    s.add_document(DocState::new(wb, None, "budget".into(), Trust::FromFile));
+    assert_eq!(value(&s, "C700"), Value::from("hello"));
+}
+
+/// Canned answers, counting the requests made.
+#[derive(Debug, Default)]
+struct CountingWeb(std::sync::atomic::AtomicUsize);
+
+impl WebFetcher for CountingWeb {
+    fn get(&self, url: &str) -> Option<String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        CannedWeb.get(url)
+    }
+}
+
+/// The previews answer as the cell would, and the step-by-step one asks for each URL once.
+#[test]
+fn formula_previews_use_the_fetcher() {
+    let web = Arc::new(CountingWeb::default());
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(web.clone()));
+    s.execute("file.new", json!({})).unwrap();
+    let formula = "=LEN(WEBSERVICE(\"https://api.test/hello\"))+1";
+    let out = s.execute("formulas.evaluate", json!({"formula": formula})).unwrap();
+    assert!(out.to_string().contains('6'), "{out}");
+    web.0.store(0, std::sync::atomic::Ordering::SeqCst);
+    let out = s.execute("formulas.evaluateFormula", json!({"formula": formula})).unwrap();
+    assert!(!out.to_string().contains("#VALUE!"), "{out}");
+    assert_eq!(web.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
