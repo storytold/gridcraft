@@ -135,6 +135,7 @@ const NEW_IMPORT_OPTIONS: &[&str] = &[
     "sourceRange",
     "sourceColumns",
     "remote",
+    "bytes",
 ];
 
 /// Whether any step, however deeply nested, calls `data.getData` with one of

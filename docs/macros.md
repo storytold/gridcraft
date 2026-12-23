@@ -340,10 +340,11 @@ is someone's own name: opening a file leaves it alone, and saving stores the mac
 it does not use.
 
 Each macro carries its format version, `v`. A macro saved without one gets the current version,
-2, which a build that knows only format 1 can't read. A macro with `v` 1 keeps it, so this build
-doesn't write every macro as format 2. `replaceRange` needs a format-2 runner: saving a macro
-that uses it stamps it with `v` 2, so an older build refuses it instead of reading the refresh as
-a plain import. When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
+2, which a build that knows only format 1 can't read. Otherwise a macro with `v` 1 keeps it, so
+this build doesn't write every macro as format 2. The exception is a `data.getData` step with an
+option that format 1 doesn't know, such as `replaceRange`, `sourceSheet`, `queryName`,
+`connectionOnly`, `steps` or `bytes`: saving that macro stamps it with `v` 2, so an older build
+refuses it instead of ignoring the option and running a plain import. When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
 a warning: this version can't show or run it, and saving writes it back unchanged, so the newer
 version gets it back whole. It is never read in part. Kept macros count toward the 1,000-macro
 limit after the readable ones, and one too large for an xlsx file is left out. They count when a

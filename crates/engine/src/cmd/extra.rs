@@ -226,7 +226,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text, navigator?, preview?, queryName?, refreshQuery?: name with matching path, connectionOnly?, steps?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
+            "{path | text, delimiter?, navigator?, preview?, queryName?, refreshQuery?: name with matching path, connectionOnly?, steps?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
             has_doc,
             data::get_data
         ),

@@ -446,7 +446,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("Use File > Open for a GridCraft workbook.".into()));
     }
     let (wb, mut warnings) = if p["sourceColumns"].is_null() {
-        crate::io::open_bytes_values_only(&read_name, &bytes, s.doc()?.wb.date_system)?
+        crate::io::open_bytes_values_only(&read_name, &bytes, s.doc()?.wb.date_system, delimiter_param(p)?)?
     } else {
         #[cfg(target_arch = "wasm32")]
         return Err(bad("sourceColumns", "Use the desktop app for Parquet."));
@@ -1236,6 +1236,41 @@ mod tests {
         let mut dest = s();
         std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).date_system = DateSystem::D1904;
         assert!(dest.execute("data.getData", json!({"path": book, "queryName": "In"})).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_chosen_delimiter_applies_to_the_preview_the_query_and_its_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rows.tsv");
+        std::fs::write(&path, "Name,Qty\nEast,3\n").unwrap();
+        let mut dest = s();
+        let preview = dest.execute("data.getData", json!({"path": path, "delimiter": ",", "preview": true})).unwrap();
+        assert_eq!(preview["cols"], 2, "{preview}");
+        dest.execute("data.getData", json!({"path": path, "delimiter": ",", "queryName": "Rows"})).unwrap();
+        std::fs::write(&path, "Name,Qty\nEast,7\n").unwrap();
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Rows"})).unwrap();
+        let wb = &dest.doc().unwrap().wb;
+        let sheet = wb.sheet(wb.sheet_index("Rows").unwrap()).unwrap();
+        assert_eq!(sheet.value(gridcraft_core::CellRef::parse("B2").unwrap()), gridcraft_core::Value::Number(7.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_reads_a_report_that_shares_a_sheet_with_another_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,3\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Base"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Reader", "steps": [{"op": "append", "sheet": "Base"}]})).unwrap();
+        let reads_report = |s: &mut Session| {
+            let listed = s.execute("data.queries", json!({})).unwrap();
+            listed["queries"].as_array().unwrap().iter().find(|q| q["name"] == "Reader").unwrap()["readsReport"] == true
+        };
+        assert!(!reads_report(&mut dest));
+        dest.execute("insert.pivotTable", json!({"source": "Base!A1:B2", "destination": "Base!A8", "rows": ["Region"], "values": ["Qty"]})).unwrap();
+        assert!(reads_report(&mut dest));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

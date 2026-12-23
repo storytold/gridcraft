@@ -8,7 +8,7 @@ use gridcraft_model::{Sheet, Visibility};
 use std::sync::Arc;
 
 const KEY: &str = "file_queries";
-const OPTIONS: &[&str] = &["sourceSheet", "sourceTable", "sourceRange", "sourceColumns", "steps", "connectionOnly"];
+const OPTIONS: &[&str] = &["sourceSheet", "sourceTable", "sourceRange", "sourceColumns", "delimiter", "steps", "connectionOnly"];
 
 fn problem(text: &str) -> EngineError {
     bad("data.getData", text)
@@ -139,10 +139,9 @@ pub(in crate::cmd::extra) fn list(s: &mut Session, _: &Json) -> Result<Json> {
     let wb = &s.doc()?.wb;
     let mut queries = ordered(definitions(wb)?);
     let reports = report_sheets(wb);
-    let loaded: Vec<String> = queries.iter().filter_map(|q| str_param(q, "sheet").map(str::to_owned)).collect();
     for q in &mut queries {
-        let names = |list: &[String], name: &str| list.iter().any(|n| n.eq_ignore_ascii_case(name));
-        let reads = related_sheets(q).any(|name| names(&reports, name) && !names(&loaded, name));
+        // A step reads the whole sheet, so a report there counts even beside a query's results.
+        let reads = related_sheets(q).any(|name| reports.iter().any(|n| n.eq_ignore_ascii_case(name)));
         if reads {
             // Refresh All rebuilds reports after the queries, so this query would load old values.
             q["readsReport"] = json!(true);
