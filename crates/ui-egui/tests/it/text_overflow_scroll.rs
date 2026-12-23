@@ -545,6 +545,37 @@ fn set_row_3_height(h: &mut Harness, points: f32) {
     h.run_steps(4);
 }
 
+/// Several wrapped lines have no complete line to fall back on either when
+/// not even the first one's line box fits. That line shows while the
+/// baseline of its letters is inside the cell, and nothing of the second.
+#[test]
+fn first_wrapped_line_visible_in_row_lower_than_its_line_box() {
+    const TEXT: &str = "Boxes for the quay\nand jugs for the gym";
+
+    let mut h = harness(|s| {
+        s.execute("home.columnWidth", json!({"cols": "B:B", "chars": 30})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": TEXT})).unwrap();
+        s.execute("home.wrapText", json!({"range": "B3", "on": true})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B3", "style": {"align": {"v": "Top"}}})).unwrap();
+    });
+
+    // 90% of the way down the first line box is below the baseline.
+    let (text, _) = painted_in(&h, "B3", TEXT);
+    let line_bottom = text.pos.y + text.galley.rows[0].rect().bottom() - cell_rect(&h, "B3").top();
+    set_row_3_height(&mut h, line_bottom * 0.9);
+
+    let cell = cell_rect(&h, "B3");
+    let (text, clip) = painted_in(&h, "B3", TEXT);
+    let [first, second] = text.galley.rows.as_slice() else { panic!("text must be two lines") };
+    assert!(text.pos.y + first.rect().bottom() > cell.bottom() + 0.01, "test setup must cross the cell bottom with the first line box");
+
+    let baseline = text.pos.y + first.pos.y + first.glyphs[0].pos.y;
+    let first_top = text.pos.y + first.pos.y + first.visuals.mesh_bounds.top();
+    let second_top = text.pos.y + second.pos.y + second.visuals.mesh_bounds.top();
+    assert!(clip.top() <= first_top && clip.bottom() >= baseline, "the first line's letters must be visible: clip={clip:?}, baseline={baseline:.2}");
+    assert!(clip.bottom() <= second_top, "nothing of the second line may be visible: clip={clip:?}, second line from {second_top:.2}");
+}
+
 const JOLLY: &str = "Jolly gypsy";
 
 /// Row 3 is lower than the line box of its text. Besides the grid's insets

@@ -74,7 +74,8 @@ fn mirror_shape(shape: &mut egui::Shape, axis: f32) {
 /// Preserve the cell and viewport clip when every line fits. Otherwise,
 /// exclude overflowing lines while retaining the visible fitting lines.
 /// A single line keeps the full clip even when its logical line box (or
-/// its descenders) cross the cell bottom.
+/// its descenders) cross the cell bottom. So does the first of several
+/// lines, as long as its baseline is inside the cell.
 fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, valign: VAlign) -> Rect {
     let mut clip = rect.intersect(p.clip_rect());
     if valign != VAlign::Top {
@@ -96,6 +97,17 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
     }
 
     let last_full_bottom = galley.rows.iter().map(|row| y + row.rect().bottom()).rfind(|bottom| *bottom <= rect.bottom() + 0.01);
+
+    // Not even the first of several lines fits with its whole box. Show it
+    // clipped, like a lone line, while the baseline its letters stand on is
+    // inside the cell. A row lower than that shows nothing (#2752).
+    if last_full_bottom.is_none()
+        && let Some(first) = galley.rows.first()
+        && let Some(glyph) = first.glyphs.first()
+        && y + first.pos.y + glyph.pos.y <= rect.bottom()
+    {
+        return clip;
+    }
 
     clip.max.y = last_full_bottom.map(|bottom| clip.bottom().min(bottom)).unwrap_or(clip.top()).max(clip.top());
 
