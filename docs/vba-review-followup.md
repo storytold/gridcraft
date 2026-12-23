@@ -1,7 +1,9 @@
 # VBA integration review follow-up
 
-Prepared locally in response to the review on GridCraft #5892. Nothing in this
-document claims that the PR, its draft state or GitHub Actions has been updated.
+Prepared locally in response to the review on GridCraft #5892. That PR is already
+a draft. Only the pinned WinSafe SDK branch has been published; GridCraft and
+craft-vba follow-up commits, CI, scoped claim and RFC remain pending authorization.
+No new PR or comment was posted. Local test evidence is not a GitHub Actions run.
 
 ## Native clock lint exemptions
 
@@ -105,8 +107,8 @@ historical protocol numbers remain explicitly historical.
 | Formatting, layers and asset attribution | Passed |
 
 Selections overlap. These results are local. The proposed Linux/Windows GitHub
-jobs have not run and cannot use the unpublished SDK/runtime pins until those
-commits are published. Native Windows/Excel/COM execution, platform assistive
+jobs have not run. The exact SDK pin is now public; the paired runtime pin and
+CI change remain unpublished pending user approval. Native Windows/Excel/COM execution, platform assistive
 technology, full-workspace clippy and the full CI entry point were not run here.
 The enabled UI suite first exposed an asynchronous debugger-test assumption:
 three UI frames did not guarantee the renewed inspect RPC had paused again. The
@@ -128,5 +130,7 @@ owns the reusable bridge, project reader, editor and runtime. In particular,
 `vba-bridge` is a candidate craft-libs crate, not a settled app-local library.
 The local RFC draft covers ownership, release/version pinning, split sequencing,
 the native-clock policy and confined-automation policy. Its status is proposed.
-Keep #5892 as a draft while that decision and the split remain open; changing the
-actual PR state and posting the scoped claim require publication authorization.
+#5892 is already a draft and stays that way while the architecture and split
+remain open. Posting the scoped claim, opening an RFC/child PR or pushing either
+application still requires the user's approval; none was done in the SDK-only
+publication step.

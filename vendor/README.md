@@ -1,8 +1,9 @@
 # WinSafe 0.0.29 — pinned SDK extension
 
 The SDK source is no longer copied into this repository. `[patch.crates-io]`
-selects the proposed `https://github.com/Matheus-TestUser1/winsafe.git` fork at
-`218684b13b39991b90abc0814ee159029e4e35a2`. This revision is local and unpublished pending user review.
+selects the `https://github.com/Matheus-TestUser1/winsafe.git` fork at
+`218684b13b39991b90abc0814ee159029e4e35a2`. This exact revision is published on the fork's `gridcraft-0.0.29` branch.
+The consuming application changes remain local pending user approval.
 
 - [Full migration audit, source comparison and validation](../docs/winsafe-migration.md)
 - [Original crate provenance and all ten changed code files](upstream.json)

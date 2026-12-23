@@ -9,12 +9,15 @@ The former `vendor/winsafe` source directory is replaced by a shared Git patch:
 winsafe = { git = "https://github.com/Matheus-TestUser1/winsafe.git", rev = "218684b13b39991b90abc0814ee159029e4e35a2" }
 ```
 
-This revision is prepared locally and has not been pushed. The proposed URL is
-not a claim that the commit is available on GitHub. Ordinary builds from another
-checkout require publication of that exact commit first. No PR was modified by
-this migration. Local verification redirects only this URL to the local SDK Git
-repository using process-scoped Git configuration; the manifests and generated
-lockfiles retain the proposed HTTPS URL and exact revision.
+The exact SDK revision is published on the community fork's `gridcraft-0.0.29`
+branch. Its remote ref and commit endpoint were verified without rewriting the
+commit. Only the SDK branch was pushed; the consuming application changes remain
+local pending user approval. GridCraft #5892 is already a draft. No new PR or
+comment was posted as part of this publication.
+
+The earlier local build/test verification redirected only this SDK URL to the
+local Git repository using process-scoped Git configuration. The manifests and
+lockfiles retain the published HTTPS URL and exact revision.
 
 The community SDK fork is outside `storytold`, departing from the recommendation
 that Git dependencies SHOULD come from that organization. This is the operator's
@@ -108,9 +111,11 @@ source files and tests are unchanged by the dependency move.
 
 ## Verification
 
-All checks below used Rust 1.100.1 on Linux and the complete pinned SDK fork.
-The process-scoped local Git redirect described above was active; the proposed
-SDK revision has not been fetched from GitHub or published there.
+All checks below used Rust 1.100.1 on Linux and the complete pinned SDK fork
+before publication. The process-scoped local Git redirect described above was
+active for those runs. The same SDK commit has since been published and its
+remote ref/commit verified. That publication does not establish a successful
+GitHub Actions run or native Windows/Excel execution.
 
 | Check | Result |
 | --- | --- |

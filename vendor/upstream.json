@@ -24,7 +24,7 @@
   "fork": {
     "url": "https://github.com/Matheus-TestUser1/winsafe.git",
     "rev": "218684b13b39991b90abc0814ee159029e4e35a2",
-    "publication": "pending user review; prepared locally"
+    "publication": "published on gridcraft-0.0.29; exact rev verified on GitHub"
   },
   "archiveComparison": {
     "crateFiles": 515,
