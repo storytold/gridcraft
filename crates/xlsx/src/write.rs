@@ -652,6 +652,15 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
         let q = quote_sheet(&sheet.name);
+        if let Some(list) = crate::sheet_write::saved_advanced_filter(sheet) {
+            let _ = write!(
+                names,
+                "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{}\" hidden=\"1\">{}!{}</definedName>",
+                kept.file_index(i),
+                esc(&q),
+                abs_range(&list)
+            );
+        }
         if let Some(pa) = &sheet.print.print_area {
             let _ = write!(
                 names,

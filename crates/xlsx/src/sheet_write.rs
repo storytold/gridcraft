@@ -88,6 +88,20 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
     }
 }
 
+/// The sheet AutoFilter to save: one over a table is saved with the table instead.
+fn saved_autofilter(sheet: &Sheet) -> Option<&gridcraft_model::AutoFilter> {
+    sheet.autofilter.as_ref().filter(|af| !sheet.tables.iter().any(|t| t.range.intersects(&af.range)))
+}
+
+/// The Advanced Filter's list, header included, to save. A file holds one filter range per sheet,
+/// so a sheet AutoFilter over other cells goes first.
+pub(crate) fn saved_advanced_filter(sheet: &Sheet) -> Option<RangeRef> {
+    let rows = sheet.advanced_filter?;
+    let header = CellRef::new(rows.start.row.checked_sub(1)?, rows.start.col);
+    let list = RangeRef::new(header, rows.end);
+    saved_autofilter(sheet).is_none_or(|af| af.range == list).then_some(list)
+}
+
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
@@ -150,8 +164,12 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     // sheetPr
     let fit = sheet.print.fit_to.is_some();
     let summary = !sheet.summary_below || !sheet.summary_right;
-    if sheet.tab_color.is_some() || fit || summary {
+    let advanced_filter = saved_advanced_filter(sheet).is_some();
+    if sheet.tab_color.is_some() || fit || summary || advanced_filter {
         let mut pr = craft_xml::El::new("sheetPr");
+        if advanced_filter {
+            pr.set_attr("filterMode", "1");
+        }
         if let Some(c) = &sheet.tab_color {
             let xml = format!("<tabColor {}/>", color_attrs(c));
             if let Some(el) = parse_craft_fragment(&xml) {
@@ -667,9 +685,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         frag.push_str("/>");
     }
     frag.push_str(&protected_ranges_xml(sheet));
-    if let Some(af) = &sheet.autofilter
-        && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
-    {
+    if let Some(af) = saved_autofilter(sheet) {
         frag.push_str(&autofilter_xml(af.range, &af.criteria, out));
     }
 

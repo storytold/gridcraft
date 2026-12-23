@@ -47,6 +47,8 @@ pub struct Ctx<'a> {
     pub pivot_charts: Vec<(u32, Vec<crate::chart::PivotSeriesCache>)>,
     /// Shared point-expansion budget across all charts in the workbook.
     pub chart_budget: crate::chart::ChartReadBudget,
+    /// Whether the current sheet has rows hidden by a filter (`sheetPr filterMode`).
+    pub filter_mode: bool,
     /// Kept extensions of the current sheet's `<extLst>` (URI, rebuilt XML), until attached.
     pub sheet_exts: Vec<(String, String)>,
     /// URIs of the current sheet's extensions that were dropped.
@@ -451,6 +453,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         cell_pictures: vec![],
         cf_ext_ids: vec![],
         pivot_charts: vec![],
+        filter_mode: false,
         chart_budget: crate::chart::ChartReadBudget::new(),
         sheet_exts: vec![],
         sheet_exts_dropped: vec![],
@@ -517,6 +520,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let mut file_to_model: Vec<Option<usize>> = vec![];
     // Legacy formula cells per model sheet, rewritten once names and tables are known.
     let mut legacy_formulas: Vec<(usize, Vec<gridcraft_core::CellRef>)> = vec![];
+    // Whether an Advanced Filter hides rows of each model sheet; a defined name holds its list.
+    let mut advanced_filters: Vec<bool> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
     pivot_caches.read_connections(&mut cx, &wb_rels);
     let sheet_els: Vec<&El> = wb_xml.child("sheets").map(|s| s.kids("sheet").collect()).unwrap_or_default();
@@ -558,6 +563,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 (Sheet::new(name.clone()), Default::default())
             }
         };
+        advanced_filters.push(std::mem::take(&mut cx.filter_mode) && !autofilter_hides_rows(&sheet));
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
@@ -602,6 +608,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             let text = d.text.trim();
             let lname = name.to_ascii_lowercase();
             if lname == "_xlnm._filterdatabase" {
+                read_advanced_filter(&mut wb, scope, &advanced_filters, text);
                 continue;
             }
             if lname.starts_with("_xlchart.") {
@@ -723,6 +730,25 @@ pub fn parse_print_area(text: &str) -> Option<RangeRef> {
     let first = text.split(',').next()?;
     let r = strip_sheet(first.trim()).replace('$', "");
     RangeRef::parse(&r)
+}
+
+fn autofilter_hides_rows(sheet: &Sheet) -> bool {
+    sheet.autofilter.as_ref().is_some_and(|af| !af.criteria.is_empty())
+}
+
+/// Puts the Advanced Filter whose list `text` names back on its sheet, when that sheet has one.
+fn read_advanced_filter(wb: &mut Workbook, scope: Option<usize>, advanced_filters: &[bool], text: &str) {
+    let filtered = scope.filter(|si| advanced_filters.get(*si) == Some(&true));
+    if let Some(sheet) = filtered.and_then(|si| wb.sheet_mut(si)) {
+        sheet.advanced_filter = advanced_filter_rows(text);
+    }
+}
+
+/// The rows below the header of the list a `_FilterDatabase` name holds, if it has any.
+fn advanced_filter_rows(text: &str) -> Option<RangeRef> {
+    let list = RangeRef::parse(&strip_sheet(text).replace('$', ""))?;
+    let first = gridcraft_core::CellRef::new(list.start.row + 1, list.start.col);
+    (first.row <= list.end.row).then(|| RangeRef::new(first, list.end))
 }
 
 /// A print-titles span: the first and last row (or column) repeated on each page.

@@ -264,7 +264,9 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
     edit(s, |cx| {
+        crate::cmd::data::clear_advanced_filter(&mut cx.wb, si);
         let shm = cx.sheet_mut(si)?;
+        shm.advanced_filter = (hidden > 0).then_some(RangeRef::new(CellRef::new(first_data, list.start.col), list.end));
         for (row, k) in &keep {
             if *k {
                 if let Some(e) = shm.rows.get_mut(row) {
