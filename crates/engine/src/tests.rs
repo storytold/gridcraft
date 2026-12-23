@@ -3480,10 +3480,10 @@ fn table_rename_rejects_overlong_rewrites_without_changing_workbook() {
     s.execute("cell.set", json!({"cell": "D1", "input": "=SUM(Prices[Amount])"})).unwrap();
     let prefix = "LET(Orders,11,SUM(Prices)+Orders+LEN(\"";
     let suffix = "\"))";
-    let count = gridcraft_formula::MAX_FORMULA_LEN - prefix.len() - suffix.len();
+    let fits = gridcraft_formula::MAX_FORMULA_LEN - prefix.len() - suffix.len() - 2;
     let formula = |n: usize| format!("={prefix}{}{suffix}", "é".repeat(n));
-    s.execute("cell.set", json!({"cell": "D2", "input": formula(count)})).unwrap();
-    assert_eq!(v(&s, "D2"), Value::Number(16.0 + count as f64));
+    s.execute("cell.set", json!({"cell": "D2", "input": formula(fits + 1)})).unwrap();
+    assert_eq!(v(&s, "D2"), Value::Number(16.0 + (fits + 1) as f64));
     s.execute("cell.set", json!({"cell": "D3", "input": "temporary"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     let before = workbook(&s);
@@ -3496,12 +3496,14 @@ fn table_rename_rejects_overlong_rewrites_without_changing_workbook() {
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(v(&s, "D3"), Value::text("temporary"));
 
-    // Two fewer characters leave room for the explicit reference. UTF-8 byte length does not matter.
-    s.execute("cell.set", json!({"cell": "D2", "input": formula(count - 2)})).unwrap();
+    // One fewer character leaves exactly enough room for the explicit reference.
+    s.execute("cell.set", json!({"cell": "D2", "input": formula(fits)})).unwrap();
     s.execute("table.rename", rename).unwrap();
     let saved = s.execute("file.saveBytes", json!({"format": "json"})).unwrap();
     s.execute("file.open", json!({"name": "table-rename.json", "base64": saved["base64"]})).unwrap();
-    assert_eq!(v(&s, "D2"), Value::Number(16.0 + (count - 2) as f64));
+    // Changing the referenced data makes the reopened formula recalculate from its parsed tree.
+    s.execute("cell.set", json!({"cell": "A2", "input": "4"})).unwrap();
+    assert_eq!(v(&s, "D2"), Value::Number(18.0 + fits as f64));
 }
 
 #[test]
