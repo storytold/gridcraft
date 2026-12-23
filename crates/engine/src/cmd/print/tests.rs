@@ -103,6 +103,14 @@ fn manual_breaks_follow_inserted_and_deleted_lines() {
     }
     assert!(breaks_after(&[MAX_ROWS], "home.insertRows", "1:1").0.is_empty(), "pushed off the sheet");
     assert_eq!(breaks_after(&[15, 30, 16], "home.deleteRows", "15:16").0, [15, 28], "a file can list them in any order");
+    // Whole columns that are moved take their breaks along. B, D and the last column have one.
+    for (cols, before, after) in [("B:C", 4, vec![2, 3, MAX_COLS]), ("D:D", 1, vec![2, 3, MAX_COLS]), ("D:D", 0, vec![3, MAX_COLS])] {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.col_breaks = vec![1, 3, MAX_COLS - 1];
+        s.execute("sheet.moveColumns", json!({"cols": cols, "before": before})).unwrap();
+        let breaks: Vec<_> = s.doc().unwrap().wb.sheet(0).unwrap().print.col_breaks.iter().map(|c| c + 1).collect();
+        assert_eq!(breaks, after, "{cols} before {before}");
+    }
 }
 
 #[test]
