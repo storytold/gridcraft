@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Automation example using the GridCraft control-channel client."""
 
+from pathlib import Path
+
 from gridcraft_mcp import GridCraftClient
 
 
@@ -52,7 +54,7 @@ def create_monthly_report(client: GridCraftClient, month: str, year: int, sales_
     )
     print(f"Chart created: {chart.get('chart')}")
 
-    filename = f"{month.lower()}_{year}_sales_report.xlsx"
+    filename = Path.cwd() / f"{month.lower()}_{year}_sales_report.xlsx"
     client.save_workbook(filename)
     print(f"Report created: {filename}")
     return filename
@@ -103,7 +105,7 @@ def main() -> int:
             client.format_range("B2:C5", number_format="Currency")
             client.format_range("A5:C5", bold=True)
 
-            quarterly_report = "Q1_2024_Summary.xlsx"
+            quarterly_report = Path.cwd() / "Q1_2024_Summary.xlsx"
             client.save_workbook(quarterly_report)
             reports.append(quarterly_report)
 

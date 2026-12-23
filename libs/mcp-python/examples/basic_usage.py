@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Basic usage example for the GridCraft control-channel client."""
 
+from pathlib import Path
+
 from gridcraft_mcp import GridCraftClient
 
 
@@ -48,8 +50,9 @@ def main() -> int:
             )
             print(f"\nChart created: {chart.get('chart')}")
 
-            client.save_workbook("basic_example.xlsx")
-            print("Workbook saved as basic_example.xlsx")
+            output = Path.cwd() / "basic_example.xlsx"
+            client.save_workbook(output)
+            print(f"Workbook saved as {output}")
 
         print("\nAll operations completed successfully")
         return 0

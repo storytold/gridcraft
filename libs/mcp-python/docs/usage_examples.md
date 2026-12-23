@@ -13,12 +13,19 @@ with GridCraftClient(port=7979) as client:
     print(client.inspect_workbook())
 ```
 
-Use an explicit token or token file when GridCraft runs with a custom token:
+The client authenticates with the `auth.challenge` handshake and verifies the server proof
+before sending its own proof; the token never crosses the wire. Use an explicit token or token
+file when GridCraft runs with a custom token:
 
 ```python
 with GridCraftClient(port=7979, token="...") as client:
     ...
 ```
+
+After `new_workbook()` or `open_workbook()` the client binds to the active window's `window`
+and `doc` ids (from `window.list()`) and passes them on later calls, so switching the active
+window in GridCraft does not redirect writes or saves. Pass `window=` or `doc=` to
+`GridCraftClient` to pin an explicit target for the whole session.
 
 ## Workbooks and files
 
@@ -27,10 +34,14 @@ with GridCraftClient(port=7979) as client:
     client.new_workbook()              # file.new
     client.new_workbook(sample="sales")  # file.new {sample: "sales"}
     client.open_workbook("book.xlsx")  # app.open
-    client.save_workbook("book.xlsx")  # app.save
-    client.save_workbook()             # save to the current path
+    client.save_workbook("book.xlsx")  # file.save with an explicit path
+    client.save_workbook()             # file.save to the existing path
     client.export_csv("data.csv")      # file.exportCsv for the active sheet
 ```
+
+`save_workbook()` without a path raises `ValueError` for an untitled workbook instead of
+opening GridCraft's interactive Save As dialog. `list_windows()` returns the open windows and
+`inspect_workbook()` returns the workbook summary.
 
 ## Cells and ranges
 

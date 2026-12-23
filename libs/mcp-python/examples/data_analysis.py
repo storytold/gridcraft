@@ -3,6 +3,7 @@
 
 import random
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from gridcraft_mcp import GridCraftClient
 
@@ -91,12 +92,14 @@ def main() -> int:
             )
             print(f"Chart created: {chart.get('chart')}")
 
-            client.export_csv("sales_analysis.csv")
-            print("Exported sheet to sales_analysis.csv")
+            csv_path = Path.cwd() / "sales_analysis.csv"
+            client.export_csv(csv_path)
+            print(f"Exported sheet to {csv_path}")
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            client.save_workbook(f"sales_analysis_{timestamp}.xlsx")
-            print("Workbook saved")
+            output = Path.cwd() / f"sales_analysis_{timestamp}.xlsx"
+            client.save_workbook(output)
+            print(f"Workbook saved as {output}")
 
         return 0
     except Exception as exc:  # noqa: BLE001 - example reports the failure

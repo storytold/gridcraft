@@ -21,18 +21,23 @@ pip install -e "libs/mcp-python[dev]"
 
 ## Quick start
 
-Start GridCraft with a control port in one terminal:
+From the repository root, change into the library directory and start GridCraft with a control
+port. Grant it read/write access to the current directory so the examples can save their outputs
+there:
 
 ```sh
-gridcraft --control 7979
+cd libs/mcp-python
+gridcraft --control 7979 --automation-read-root "$PWD" --automation-write-root "$PWD"
 ```
 
 The control server requires the app token. The client reads `GRIDCRAFT_CONTROL_TOKEN` when set,
 otherwise `agent-control.token` in the GridCraft settings folder
 (`~/.config/gridcraft` on Linux, `~/Library/Application Support/GridCraft` on macOS,
 `%APPDATA%\GridCraft` on Windows). You can also pass `token=` or `token_file=` explicitly.
+The client authenticates with the challenge handshake and verifies the server proof before
+sending its own proof; the token never crosses the wire.
 
-Then use the client:
+Then use the client from another terminal:
 
 ```python
 from gridcraft_mcp import GridCraftClient
@@ -52,10 +57,12 @@ with GridCraftClient(port=7979) as client:
 
 ## Examples
 
-Runnable scripts live in [`examples/`](examples) and require a GridCraft instance with a control
-port on `7979`:
+Runnable scripts live in [`examples/`](examples). Keep GridCraft running from the same directory
+with `--automation-write-root "$PWD"` as in the quick start, then run them from
+`libs/mcp-python`; the scripts save absolute paths into their current working directory:
 
 ```sh
+cd libs/mcp-python
 python3 examples/basic_usage.py
 python3 examples/data_analysis.py
 python3 examples/charts_and_tables.py
@@ -65,12 +72,14 @@ python3 examples/automation.py
 ## Tests
 
 ```sh
+cd libs/mcp-python
 pytest
 ```
 
 Unit and protocol tests use a real TCP control port implemented in the test suite. The
 integration test starts `gridcraft --control` when the binary is available (`GRIDCRAFT_BIN` or
-`gridcraft` on `PATH`) and is skipped otherwise.
+`gridcraft` on `PATH`) and is skipped when the executable is missing, there is no display, or
+the installed binary predates the `auth.challenge` handshake.
 
 ## Licence
 

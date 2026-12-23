@@ -2,6 +2,7 @@
 """Charts and tables example using the GridCraft control-channel client."""
 
 import random
+from pathlib import Path
 
 from gridcraft_mcp import GridCraftClient
 
@@ -48,8 +49,9 @@ def main() -> int:
             )
             print(f"Chart created: {chart.get('chart')}")
 
-            client.save_workbook("charts_and_tables.xlsx")
-            print("Workbook saved as charts_and_tables.xlsx")
+            output = Path.cwd() / "charts_and_tables.xlsx"
+            client.save_workbook(output)
+            print(f"Workbook saved as {output}")
 
         return 0
     except Exception as exc:  # noqa: BLE001 - example reports the failure
