@@ -28,7 +28,7 @@ pub use filter::{
 };
 pub(crate) use filter::{
     apply_filter, clear_overlapping_autofilter, grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, restore_filter_rows,
-    rows_hidden_by_filters, slicer_identity_token, slicer_tile_text, sort_changes_filter,
+    rows_hidden_by_criteria, rows_hidden_by_filters, rows_hidden_by_table_filter, slicer_identity_token, slicer_tile_text, sort_changes_filter,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};

@@ -166,17 +166,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     if src.contains_range(&t.range) {
                         let hosted_autofilter =
                             source.autofilter.as_ref().filter(|af| af.range.start.row == t.range.start.row && af.range.intersects(&t.range)).cloned();
-                        let mut filter_hidden_rows = Vec::new();
-                        if !t.filter.is_empty()
-                            && let Some(data) = t.data_range()
-                        {
-                            filter_hidden_rows.extend((data.start.row..=data.end.row).filter(|&r| source.is_row_hidden(r)));
-                        }
+                        let mut filter_hidden_rows = crate::cmd::data::rows_hidden_by_table_filter(&before_wb, src_index, &t);
                         if let Some(af) = &hosted_autofilter {
-                            if !af.criteria.is_empty() {
-                                filter_hidden_rows
-                                    .extend((af.range.start.row.saturating_add(1)..=af.range.end.row).filter(|&r| source.is_row_hidden(r)));
-                            }
+                            filter_hidden_rows.extend(crate::cmd::data::rows_hidden_by_criteria(&before_wb, src_index, af.range, &af.criteria));
                             source.autofilter = None;
                         }
                         moved_tables.push(MovedTable { table: t, hosted_autofilter, filter_hidden_rows });
@@ -1023,7 +1015,7 @@ fn move_pasted_tables(
             af.range = RangeRef::new(fa, fb);
             moved_autofilter = Some(af);
         }
-        crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, dest_sheet, dest_range);
+        crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, before_wb, dest_sheet, dest_range);
         let sh = cx.sheet_mut(dest_sheet)?;
         sh.merges.retain(|m| !m.intersects(&dest_range));
         sh.tables.push(t);
@@ -1098,7 +1090,7 @@ fn copy_pasted_tables(
                 copy.table_type = None;
                 copy.connection_id = None;
                 copy.query_table = None;
-                crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, dest_sheet, dest_range);
+                crate::cmd::data::clear_overlapping_autofilter(&mut cx.wb, before_wb, dest_sheet, dest_range);
                 let sh = cx.sheet_mut(dest_sheet)?;
                 rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed)?;
                 sh.merges.retain(|m| !m.intersects(&dest_range));

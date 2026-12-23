@@ -1804,3 +1804,75 @@ fn table_copy_clears_overlapping_worksheet_autofilter() {
     let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("E10:F12").unwrap()).unwrap();
     assert!(copy.filter.is_empty(), "cloned table must start unfiltered");
 }
+
+#[test]
+fn table_copy_clearing_overlapping_autofilter_preserves_manually_hidden_rows_inside_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "E10:F14", "values": [["Name", "Val"], ["X", 1], ["Y", 2], ["X", 3], ["X", 4]]})).unwrap();
+    s.execute("data.filter", json!({"range": "E10:F14"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["X"]})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        // Manually hide two rows inside E10:F14 that pass the AutoFilter ("X"):
+        // row 11 (0-based 10, overwritten by the pasted table with "A") and row 14 (0-based 13, below the paste).
+        sh.rows.entry(10).or_default().hidden = true;
+        sh.rows.entry(13).or_default().hidden = true;
+    }
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.is_row_hidden(10));
+    assert!(sh.is_row_hidden(11));
+    assert!(sh.is_row_hidden(13));
+
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "overlapping worksheet AutoFilter must be cleared");
+    assert!(!sh.is_row_hidden(11), "row hidden by the cleared AutoFilter criteria must be restored");
+    assert!(sh.is_row_hidden(10), "manually hidden row inside the AutoFilter range (overwritten by paste) must stay hidden");
+    assert!(sh.is_row_hidden(13), "manually hidden row inside the AutoFilter range must stay hidden");
+}
+
+#[test]
+fn table_move_preserves_manually_hidden_rows_inside_filtered_table() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C8", "values": [["Item", "Amount"], ["A", 10], ["B", 20], ["A", 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C8", "name": "Sales", "header": true})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter.push((0, gridcraft_model::FilterCriterion::Values { values: vec!["A".into()], blanks: false, identities: vec![] }));
+        // Row 7 (0-based 6, "B") is excluded by the imported filter; row 8 (0-based 7, "A") passes it and is manually hidden.
+        sh.rows.entry(6).or_default().hidden = true;
+        sh.rows.entry(7).or_default().hidden = true;
+    }
+
+    s.execute("edit.cut", json!({"range": "B5:C8"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(!sh.is_row_hidden(6), "row hidden by the moved table's imported filter must be restored");
+    assert!(sh.is_row_hidden(7), "manually hidden row inside the moved table that passes its filter must stay hidden");
+
+    // Same check for a hosted interactive AutoFilter on the moved table.
+    s.execute("data.filter", json!({"range": "E10:F13"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["A"]})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        // Row 12 (0-based 11, "B") is hidden by the hosted AutoFilter; row 13 (0-based 12, "A") passes it and is manually hidden.
+        sh.rows.entry(12).or_default().hidden = true;
+    }
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(11));
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(12));
+
+    s.execute("edit.cut", json!({"range": "E10:F13"})).unwrap();
+    s.execute("edit.paste", json!({"at": "H15"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "vertical move must clear the old hosted AutoFilter");
+    assert!(!sh.is_row_hidden(11), "row hidden by the cleared hosted AutoFilter must be restored");
+    assert!(sh.is_row_hidden(12), "manually hidden row inside the hosted AutoFilter that passes its filter must stay hidden");
+}
