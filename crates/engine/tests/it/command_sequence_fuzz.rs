@@ -856,6 +856,7 @@ const CURATED: &[(&str, usize)] = &[
     ("data.removeDuplicates", 1),
     ("formulas.defineName", 2),
     ("formulas.deleteName", 1),
+    ("formulas.watchWindow", 3),
     ("edit.replace", 1),
     ("python.set", 3),
     ("python.output", 2),
@@ -1024,6 +1025,16 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
             let r = near_range(rng);
             let abs = format!("${}${}:${}${}", letter(r.start.col), r.start.row + 1, letter(r.end.col), r.end.row + 1);
             json!({"name": rng.pick(&["Rate", "Totals", "my_list", "Q"]), "refersTo": format!("={sheet}!{abs}")})
+        }
+        "formulas.watchWindow" => {
+            let listed = watch_list(wb).unwrap_or_default();
+            if !listed.is_empty() && rng.chance(30) {
+                json!({"remove": rng.pick(&listed)})
+            } else if rng.chance(20) {
+                json!({"add": near_cell(rng).a1()})
+            } else {
+                json!({"add": format!("{}!{}", other_sheet(rng, wb), near_cell(rng).a1())})
+            }
         }
         "formulas.deleteName" => match wb.names.get(rng.below(wb.names.len() + 1)) {
             Some(n) => json!({"name": n.name}),
