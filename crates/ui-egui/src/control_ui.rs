@@ -157,11 +157,21 @@ fn press_binding(app: &SheetApp, params: &Json) -> Option<String> {
 
 /// Presses a button (`control.press` with `params`). A question (approve the action, or make
 /// room for a macro's output) opens a prompt whose buttons press it again with the answer, bound
-/// to what the question was about (see [`press_binding`]); any other error shows in a message
-/// box.
+/// to what the question was about (see [`press_binding`]); any other error, and the `warnings` of
+/// a command that ran (an export that lost the workbook's password), show in a message box.
 pub fn press(app: &mut SheetApp, params: Json) {
     let bound = press_binding(app, &params);
-    let Err(e) = app.run("control.press", params.clone()) else { return };
+    let e = match app.run("control.press", params.clone()) {
+        Ok(r) => {
+            let warnings = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
+            let text = warnings.map(|w| app.ui.language.tr(w)).collect::<Vec<_>>().join("\n\n");
+            if !text.is_empty() {
+                app.message = Some(("Button".into(), text));
+            }
+            return;
+        }
+        Err(e) => e,
+    };
     let (text, choices) = if let Some(q) = approve_text(&e) {
         (q, json!([["Run", {"approve": true}]]))
     } else if let Some(q) = confirm_text(&e) {
