@@ -148,10 +148,10 @@ class FakeControlServer:
             return True, {"index": 0, "title": "book.xlsx"}
         if method == "app.open":
             return True, {
-                "index": 0,
+                "index": 1,
                 "title": "book.xlsx",
-                "doc": 1,
-                "window": 1,
+                "doc": 2,
+                "window": 2,
             }
         if method == "engine.commands":
             return True, [{"id": "cell.set", "label": "Set Cell"}]

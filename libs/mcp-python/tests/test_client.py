@@ -216,6 +216,7 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
         assert client.new_workbook() is True
         assert client.doc == 1
         client.open_workbook("book.xlsx")
+        assert client.window == 2 and client.doc == 2
         client.save_workbook("out.xlsx")
         client.export_csv("out.csv")
         assert client.set_cell("A1", "=1+1") is True
@@ -309,7 +310,7 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
         if request.get("method") == "engine.execute"
     ]
     assert "window" not in engine_requests[0]["params"]
-    assert engine_requests[1]["params"]["window"] == 1
+    assert engine_requests[1]["params"]["window"] == 2
     assert "doc" not in engine_requests[1]["params"]
     assert engine_requests[1]["params"]["command"] == "file.exportCsv"
 
@@ -320,7 +321,7 @@ def test_public_methods_send_expected_commands_and_target(server_factory):
         for request in server.requests
         if request.get("method") == "file.save"
     )
-    assert save_request["params"] == {"path": "out.xlsx", "window": 1}
+    assert save_request["params"] == {"path": "out.xlsx", "window": 2}
     assert "cell.get" in methods and "sheet.read" in methods
     assert "document.inspect" in methods and "window.list" in methods
     assert ("file.exportCsv", {"path": "out.csv"}) in calls
@@ -501,6 +502,37 @@ def test_pinned_target_is_revalidated_and_invalidated(server_factory):
             client.set_cell("A1", 1)
     finally:
         client.stop()
+
+
+def test_open_workbook_with_warnings_binds_new_identity(server_factory):
+    def handler(request):
+        method = request.get("method")
+        if method == "app.open":
+            return True, {
+                "index": 1,
+                "title": "Legacy.xls",
+                "sheets": ["Sheet1"],
+                "warnings": ["Formatted text was not imported"],
+                "doc": 20,
+                "window": 21,
+            }
+        if method == "engine.execute":
+            return True, {"cell": "A1", "value": "1"}
+        return False, "unexpected"
+
+    server = server_factory(handler=handler)
+    with _make_client(server) as client:
+        result = client.open_workbook("Legacy.xls")
+        assert result["warnings"] == ["Formatted text was not imported"]
+        assert client.window == 21 and client.doc == 20
+        client.set_cell("A1", 1)
+
+    set_request = next(
+        request
+        for request in server.requests
+        if request.get("method") == "engine.execute"
+    )
+    assert set_request["params"]["window"] == 21
 
 
 def test_save_workbook_without_path_rejects_untitled(server_factory):
