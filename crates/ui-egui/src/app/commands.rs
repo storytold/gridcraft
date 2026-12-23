@@ -37,7 +37,11 @@ impl SheetApp {
                     continue;
                 }
                 self.show_window(window);
-                self.settle_drafts()?;
+                if let Err(e) = self.settle_drafts() {
+                    // A hidden window is not drawn: show it, so the refused edit can be corrected.
+                    self.session.unhide_window(window);
+                    return Err(e);
+                }
             }
             self.show_window(home);
         }
