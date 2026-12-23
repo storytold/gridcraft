@@ -326,8 +326,8 @@ impl Harness {
         if let Some(diff) = workbook_diff(&self.floor, &undone) {
             return Err(fail(i, "undo", format!("undoing all {n} steps doesn't give back the starting workbook: {diff}")));
         }
-        if watch_list(&end) != watch_list(&undone) {
-            return Err(fail(i, "undo", format!("undoing all {n} steps changed the Watch Window list (not an edit)")));
+        if watch_list(&end).is_some() != watch_list(&undone).is_some() {
+            return Err(fail(i, "undo", format!("undoing all {n} steps lost the Watch Window list (not an edit)")));
         }
         self.check_state(i)?;
         // Only the steps undone here: an `edit.undo {steps}` in the sequence may have left more.
@@ -340,6 +340,10 @@ impl Harness {
         if let Some(diff) = workbook_diff(&target, &self.wb()) {
             let what = if Arc::ptr_eq(&target, &end) { "the final workbook" } else { "the newest step the redo history kept" };
             return Err(fail(i, "redo", format!("redoing all {n} steps doesn't give back {what}: {diff}")));
+        }
+        // The edits move the cells on the Watch Window list, so only redoing them all gives it back.
+        if Arc::ptr_eq(&target, &end) && watch_list(&end) != watch_list(&self.wb()) {
+            return Err(fail(i, "redo", format!("redoing all {n} steps doesn't give back the Watch Window list")));
         }
         self.check_state(i)?;
         guarded(i, "xlsx roundtrip", || roundtrip_diff(&end))?;

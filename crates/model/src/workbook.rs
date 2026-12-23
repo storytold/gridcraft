@@ -544,6 +544,20 @@ pub struct Workbook {
     /// the links in memory are still written for the old one. Not in JSON.
     #[serde(skip)]
     pub source_path: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub watch_changes: WatchChanges,
+}
+
+/// The cells added to (`true`) and taken off the Watch Window since the workbook was opened, oldest
+/// first: undo and redo, which don't undo these, do them again on the workbook they restore. Never
+/// saved, and not content: any two compare equal, as [`crate::SheetUid`]s do.
+#[derive(Clone, Debug, Default)]
+pub struct WatchChanges(pub Vec<(String, bool)>);
+
+impl PartialEq for WatchChanges {
+    fn eq(&self, _: &WatchChanges) -> bool {
+        true
+    }
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -884,6 +898,7 @@ impl Workbook {
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
+            watch_changes: WatchChanges::default(),
         }
     }
     /// The defined names for writing. Every write to them goes through here, which moves

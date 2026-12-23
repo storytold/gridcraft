@@ -4234,6 +4234,73 @@ fn undo_and_redo_keep_the_watch_window_list() {
     assert_eq!(watched(&mut s), ["Sheet1!A1"], "kept after redo");
 }
 
+/// The cells the Watch Window lists with the values it shows.
+fn watches(s: &mut Session) -> Vec<(String, String)> {
+    let rows = s.execute("formulas.watchWindow", json!({})).unwrap();
+    rows.as_array().unwrap().iter().map(|r| (r["cell"].as_str().unwrap().into(), r["value"].as_str().unwrap().into())).collect()
+}
+
+#[test]
+fn a_watch_follows_its_cell() {
+    let shown = |cells: &[(&str, &str)]| -> Vec<(String, String)> { cells.iter().map(|(cell, value)| ((*cell).into(), (*value).into())).collect() };
+    let start = shown(&[("Sheet1!B4", "42")]);
+    // What each step of commands leaves on the list: B4 where it went, or nothing. The cells
+    // around it hold 7, as B4 of the other sheet does.
+    for (step, after) in [
+        (vec![("home.insertRows", json!({"rows": "1:2"}))], Some("Sheet1!B6")),
+        (vec![("home.deleteRows", json!({"rows": "2:2"}))], Some("Sheet1!B3")),
+        (vec![("home.insertColumns", json!({"cols": "A:A"}))], Some("Sheet1!C4")),
+        (vec![("home.deleteColumns", json!({"cols": "A:A"}))], Some("Sheet1!A4")),
+        (vec![("home.insertCells", json!({"range": "B2", "shift": "down"}))], Some("Sheet1!B5")),
+        (vec![("home.deleteCells", json!({"range": "A4", "shift": "left"}))], Some("Sheet1!A4")),
+        (vec![("range.move", json!({"range": "A3:B4", "to": "D8", "overwrite": true}))], Some("Sheet1!E9")),
+        (
+            vec![("edit.cut", json!({"range": "B4"})), ("sheet.activate", json!({"sheet": "Two"})), ("edit.paste", json!({"at": "C3"}))],
+            Some("Two!C3"),
+        ),
+        (vec![("sheet.rename", json!({"sheet": "Sheet1", "name": "My sums"}))], Some("'My sums'!B4")),
+        (vec![("home.deleteRows", json!({"rows": "3:4"}))], None),
+        (vec![("home.deleteSheet", json!({"sheet": "Sheet1", "confirm": true}))], None),
+    ] {
+        let mut s = s();
+        s.execute("range.fill", json!({"range": "A1:F9", "input": "7"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B4", "input": "42"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("range.fill", json!({"range": "A1:F9", "input": "7"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("formulas.watchWindow", json!({"add": "Sheet1!B4"})).unwrap();
+        let what = format!("{step:?}");
+        for (cmd, params) in step {
+            s.execute(cmd, params).unwrap();
+        }
+        let after: Vec<_> = after.iter().flat_map(|cell| shown(&[(cell, "42")])).collect();
+        assert_eq!(watches(&mut s), after, "{what}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(watches(&mut s), start, "{what}, undone");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(watches(&mut s), after, "{what}, redone");
+    }
+}
+
+#[test]
+fn watch_list_changes_outlast_an_undone_move() {
+    // B1 is watched when a row goes in above it. A1 is watched after that, then B1 no longer.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2]]})).unwrap();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!B1"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!D9"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let pair = |cell: &str, value: &str| (cell.to_string(), value.to_string());
+    assert_eq!(watches(&mut s), [pair("Sheet1!B1", "2"), pair("Sheet1!D9", "")]);
+    s.execute("formulas.watchWindow", json!({"remove": "Sheet1!D9"})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(watches(&mut s), [pair("Sheet1!B2", "2")]);
+    // An entry that names no cell of the workbook, as an older file can hold, shows no other cell.
+    s.execute("formulas.watchWindow", json!({"add": "Gone!B2"})).unwrap();
+    assert_eq!(watches(&mut s), [pair("Sheet1!B2", "2"), pair("Gone!B2", "#REF!")]);
+}
+
 #[test]
 fn merging_over_a_spill_blocks_it_and_unmerging_unblocks_it() {
     // Found by the command-sequence fuzzer: merges changed no cell the spill depended on, so the
