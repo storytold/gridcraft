@@ -1,5 +1,6 @@
 use gridcraft_core::{CellError, Value, quote_sheet};
 use gridcraft_formula::Expr;
+use gridcraft_model::{WatchChange, WatchChanges};
 
 use super::{
     CellRef, EngineError, Json, Result, Session, SheetViewMode, VIEWS_NAME, WATCH_NAME, Workbook, bad, bool_param, edit, json, ok, split_sheet,
@@ -38,17 +39,36 @@ pub(super) fn ruler(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"on": on}))
 }
 
-/// The cells the Watch Window lists, each as `Sheet1!B5`, or `None` without a list.
-fn watches(wb: &Workbook) -> Option<Vec<String>> {
-    stash_get(wb, WATCH_NAME).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+/// The entries of the Watch Window list, or `None` without a list: the place of each one's addition
+/// in the log (see [`WatchChanges`]), and its cell, as `Sheet1!B5`.
+fn watches(wb: &Workbook) -> Option<Vec<(usize, String)>> {
+    let stash = stash_get(wb, WATCH_NAME);
+    let cells: Vec<&str> = stash.as_array()?.iter().filter_map(Json::as_str).collect();
+    // The list of a file has no log before its first change.
+    let entries = Some(&wb.watch_changes.entries).filter(|entries| entries.len() == cells.len());
+    let entry = |i: usize| entries.and_then(|entries| entries.get(i)).copied().unwrap_or(i);
+    Some(cells.iter().enumerate().map(|(i, cell)| (entry(i), (*cell).to_string())).collect())
 }
 
-/// Puts `cell` on the Watch Window list, or takes it off.
-fn change_watch(list: &mut Vec<String>, cell: &str, on: bool) {
-    if !on {
-        list.retain(|x| x != cell);
-    } else if !list.iter().any(|x| x == cell) {
-        list.push(cell.to_string());
+fn set_watches(wb: &mut Workbook, list: Vec<(usize, String)>) {
+    let (entries, cells): (_, Vec<String>) = list.into_iter().unzip();
+    stash_set(wb, WATCH_NAME, &json!(cells));
+    wb.watch_changes.entries = entries;
+}
+
+/// The log of the changes to `list`, for the next one.
+fn watch_log<'a>(wb: &'a mut Workbook, list: &[(usize, String)]) -> &'a mut Vec<WatchChange> {
+    let log = std::sync::Arc::make_mut(&mut wb.watch_changes.log);
+    if log.is_empty() {
+        log.extend(list.iter().map(|(_, cell)| WatchChange::Added(cell.clone())));
+    }
+    log
+}
+
+/// Puts `cell` on the list, once.
+fn add_watch(list: &mut Vec<(usize, String)>, entry: usize, cell: &str) {
+    if !list.iter().any(|(_, x)| x == cell) {
+        list.push((entry, cell.to_string()));
     }
 }
 
@@ -61,13 +81,19 @@ fn change_watch(list: &mut Vec<String>, cell: &str, on: bool) {
 /// next calculation (F9, Shift+F9, or leaving manual mode).
 pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>) -> Option<crate::cmd::name_readers::Rewrite> {
     let find = |wb: &Workbook| wb.names.iter().find(|n| n.name == WATCH_NAME).cloned();
-    let since = from.watch_changes.0.get(to.watch_changes.0.len()..).unwrap_or_default();
+    let (log, known) = (&from.watch_changes.log, to.watch_changes.log.len());
+    let since = log.get(known..).unwrap_or_default();
+    let mut entries = Vec::new();
     let keep = if watches(from).is_some() {
         let mut list = watches(to).unwrap_or_default();
-        for (cell, on) in since {
-            change_watch(&mut list, cell, *on);
+        for (place, change) in (known..).zip(since) {
+            match change {
+                WatchChange::Added(cell) => add_watch(&mut list, place, cell),
+                WatchChange::TakenOff(entry) => list.retain(|(x, _)| x != entry),
+            }
         }
-        Some(stashed(WATCH_NAME, &json!(list)))
+        entries.extend(list.iter().map(|(entry, _)| *entry));
+        Some(stashed(WATCH_NAME, &list.into_iter().map(|(_, cell)| cell).collect()))
     } else {
         find(from)
     };
@@ -80,7 +106,7 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
     names.retain(|n| n.name != WATCH_NAME);
     names.extend(keep);
     drop(names);
-    wb.watch_changes = from.watch_changes.clone();
+    wb.watch_changes = WatchChanges { log: log.clone(), entries };
     Some(rewrite)
 }
 
@@ -89,15 +115,16 @@ pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>
 pub(crate) fn move_watches(wb: &mut Workbook, f: &impl Fn(&str, Expr) -> Expr) {
     let Some(list) = watches(wb) else { return };
     let mut moved = Vec::new();
-    for w in &list {
+    for (entry, w) in &list {
         match gridcraft_formula::parse(w).map(|cell| f("", cell)) {
             Ok(Expr::Error(_)) => {}
-            Ok(cell) => change_watch(&mut moved, &gridcraft_formula::print(&cell), true),
-            Err(_) => change_watch(&mut moved, w, true),
+            Ok(cell) => add_watch(&mut moved, *entry, &gridcraft_formula::print(&cell)),
+            Err(_) => add_watch(&mut moved, *entry, w),
         }
     }
     if moved != list {
-        stash_set(wb, WATCH_NAME, &json!(moved));
+        watch_log(wb, &list);
+        set_watches(wb, moved);
     }
 }
 
@@ -278,19 +305,24 @@ pub(super) fn switch_windows(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
     let wb = &s.doc()?.wb;
     let mut list = watches(wb).unwrap_or_default();
-    // A cell without a sheet is one of the sheet shown now. Listed like that, it would be another
-    // sheet's cell when that one is shown, and wouldn't follow its own.
+    // A cell without a sheet is one of the sheet shown now. Listed like that, as in older files, it
+    // would be another sheet's cell when that one is shown, and wouldn't follow its own.
     let named = |cell: &str| match (split_sheet(cell), wb.active()) {
-        ((None, body), Some(sh)) if !list.iter().any(|x| x == cell) => format!("{}!{body}", quote_sheet(&sh.name)),
+        ((None, body), Some(sh)) => format!("{}!{body}", quote_sheet(&sh.name)),
         _ => cell.to_string(),
     };
-    let changes: Vec<(String, bool)> =
-        [("add", true), ("remove", false)].into_iter().filter_map(|(key, on)| Some((named(str_param(p, key)?), on))).collect();
-    if !changes.is_empty() {
-        for (cell, on) in &changes {
-            change_watch(&mut list, cell, *on);
+    let mut changes = Vec::new();
+    if let Some(cell) = str_param(p, "add") {
+        if split_sheet(cell).0.is_none() {
+            changes.push((cell.to_string(), false));
         }
-        let v = json!(list.clone());
+        changes.push((named(cell), true));
+    }
+    if let Some(cell) = str_param(p, "remove") {
+        let listed = list.iter().any(|(_, x)| x == cell);
+        changes.push((if listed { cell.to_string() } else { named(cell) }, false));
+    }
+    if !changes.is_empty() {
         let d = s.doc_mut()?;
         // The watch list is view state: don't add an undo step. A formula that reads the name
         // is recalculated all the same (the list is stored as a defined name), and when that
@@ -299,8 +331,22 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
         // revision stays.
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         let rewrite = crate::cmd::name_readers::Rewrite::before(&wb.names, WATCH_NAME);
-        stash_set(wb, WATCH_NAME, &v);
-        wb.watch_changes.0.extend(changes);
+        let log = watch_log(wb, &list);
+        for (cell, on) in changes {
+            let listed = list.iter().find(|(_, x)| *x == cell).map(|(entry, _)| *entry);
+            match (listed, on) {
+                (None, true) => {
+                    list.push((log.len(), cell.clone()));
+                    log.push(WatchChange::Added(cell));
+                }
+                (Some(entry), false) => {
+                    list.retain(|(x, _)| *x != entry);
+                    log.push(WatchChange::TakenOff(entry));
+                }
+                _ => {}
+            }
+        }
+        set_watches(wb, list.clone());
         if crate::cmd::name_readers::recalc_after_rewrite(&mut d.calc, wb, rewrite) {
             d.revision += 1;
         }
@@ -308,7 +354,7 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let rows: Vec<Json> = list
         .iter()
-        .map(|w| {
+        .map(|(_, w)| {
             let (sheet, body) = split_sheet(w);
             let si = sheet.map_or(Some(d.wb.active_sheet()), |n| d.wb.sheet_index(&n));
             // An entry that is no cell of the workbook (its sheet is gone) must not show another one.

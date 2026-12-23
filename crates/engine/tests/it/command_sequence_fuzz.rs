@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, col_to_letters};
 use gridcraft_engine::calc::Calc;
-use gridcraft_engine::model::{CalcMode, Formula, Sheet, SheetViewMode, Workbook};
+use gridcraft_engine::model::{CalcMode, Formula, Sheet, SheetViewMode, WatchChange, Workbook};
 use gridcraft_engine::{EngineError, HistoryEntry, Session, command_specs, find_command, io};
 use serde_json::{Value as Json, json};
 
@@ -542,15 +542,16 @@ fn watch_list(wb: &Workbook) -> Option<Vec<String>> {
 /// that isn't an edit.
 fn kept_watch_list(wb: &Workbook, end: &Workbook) -> Option<Vec<String>> {
     watch_list(end)?;
-    let mut list = watch_list(wb).unwrap_or_default();
-    for (cell, on) in end.watch_changes.0.iter().skip(wb.watch_changes.0.len()) {
-        if !on {
-            list.retain(|c| c != cell);
-        } else if !list.contains(cell) {
-            list.push(cell.clone());
+    let places = wb.watch_changes.entries.iter().copied().chain(wb.watch_changes.entries.len()..);
+    let mut list: Vec<(usize, String)> = places.zip(watch_list(wb).unwrap_or_default()).collect();
+    for (place, change) in end.watch_changes.log.iter().enumerate().skip(wb.watch_changes.log.len()) {
+        match change {
+            WatchChange::Added(cell) if !list.iter().any(|(_, c)| c == cell) => list.push((place, cell.clone())),
+            WatchChange::Added(_) => {}
+            WatchChange::TakenOff(entry) => list.retain(|(e, _)| e != entry),
         }
     }
-    Some(list)
+    Some(list.into_iter().map(|(_, cell)| cell).collect())
 }
 
 /// The workbook with view state (active sheet, scroll, active cell, zoom, Normal / Page Layout /

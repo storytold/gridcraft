@@ -4301,6 +4301,48 @@ fn watch_list_changes_outlast_an_undone_move() {
     assert_eq!(watches(&mut s), [pair("Sheet1!B2", "2"), pair("Gone!B2", "#REF!")]);
 }
 
+/// A request that changes nothing on the list changes nothing after an undo either.
+#[test]
+fn undo_leaves_out_a_watch_request_that_changed_nothing() {
+    let mut s = s();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!B4"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("formulas.watchWindow", json!({"remove": "Sheet1!B4"})).unwrap();
+    s.execute("formulas.watchWindow", json!({"add": "Sheet1!B5"})).unwrap();
+    assert_eq!(watches(&mut s), [("Sheet1!B5".to_string(), String::new())]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(watches(&mut s), [("Sheet1!B4".to_string(), String::new())]);
+}
+
+/// An entry is taken off for good, whatever its address was then, and no other one with it.
+#[test]
+fn undo_leaves_the_same_watch_off_the_list() {
+    for opened in [false, true] {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "B4", "values": [[4], [5]]})).unwrap();
+        for cell in ["Sheet1!B4", "Sheet1!B5"] {
+            s.execute("formulas.watchWindow", json!({"add": cell})).unwrap();
+        }
+        if opened {
+            // What a file doesn't keep.
+            std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).watch_changes = Default::default();
+        }
+        s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+        s.execute("formulas.watchWindow", json!({"add": "Sheet1!D9"})).unwrap();
+        s.execute("formulas.watchWindow", json!({"remove": "Sheet1!D9"})).unwrap();
+        assert_eq!(watches(&mut s).len(), 2, "opened: {opened}");
+        // The cell that was B4.
+        s.execute("formulas.watchWindow", json!({"remove": "Sheet1!B5"})).unwrap();
+        for (command, cell) in [("edit.undo", "Sheet1!B5"), ("edit.redo", "Sheet1!B6"), ("edit.undo", "Sheet1!B5")] {
+            s.execute(command, json!({})).unwrap();
+            assert_eq!(watches(&mut s), [(cell.to_string(), "5".to_string())], "{command}, opened: {opened}");
+        }
+        s.execute("formulas.watchWindow", json!({"remove": "Sheet1!B5"})).unwrap();
+        s.execute("edit.redo", json!({})).unwrap();
+        assert!(watches(&mut s).is_empty(), "opened: {opened}");
+    }
+}
+
 #[test]
 fn a_cell_watched_without_its_sheet_is_one_of_the_sheet_shown() {
     let mut s = s();
@@ -4316,13 +4358,16 @@ fn a_cell_watched_without_its_sheet_is_one_of_the_sheet_shown() {
     s.execute("sheet.activate", json!({"sheet": "My sums"})).unwrap();
     s.execute("formulas.watchWindow", json!({"remove": "B2"})).unwrap();
     assert!(watches(&mut s).is_empty());
-    // An entry of an older file can have no sheet. It's taken off by the name it's listed with.
-    let mut names = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut();
-    names.iter_mut().find(|n| n.name == "_sc_watch").unwrap().formula = r#""[""B2""]""#.into();
-    drop(names);
-    assert_eq!(watches(&mut s), [("B2".to_string(), "42".to_string())]);
-    s.execute("formulas.watchWindow", json!({"remove": "B2"})).unwrap();
-    assert!(watches(&mut s).is_empty());
+    // An entry of an older file can have no sheet. It's taken off by the name it's listed with, and
+    // gets its sheet when the cell is added again.
+    for (change, after) in [("remove", vec![]), ("add", vec![("'My sums'!B2".to_string(), "42".to_string())])] {
+        let mut names = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).names_mut();
+        names.iter_mut().find(|n| n.name == "_sc_watch").unwrap().formula = r#""[""B2""]""#.into();
+        drop(names);
+        assert_eq!(watches(&mut s), [("B2".to_string(), "42".to_string())]);
+        s.execute("formulas.watchWindow", json!({change: "B2"})).unwrap();
+        assert_eq!(watches(&mut s), after, "{change}");
+    }
 }
 
 #[test]
