@@ -349,3 +349,33 @@ fn objects_in_one_alternative_inside_a_group_keep_their_own_places() {
     assert!(e[0] > r[0] + r[2] - 0.01 && e[1] > r[1] + r[3] - 0.01, "the ellipse is below and right of the rectangle: {r:?} {e:?}");
     assert_eq!(sheet.groups[0].object_ids().len(), 2);
 }
+
+#[test]
+fn a_group_past_the_last_row_keeps_its_size_through_a_save() {
+    // 40,000,000 px down: past the last row, so the saved markers carry it in their offsets.
+    let y = 40_000_000i64 * 9525;
+    let drawing = one_anchor(
+        &format!(r#"<xdr:absoluteAnchor><xdr:pos x="0" y="{y}"/><xdr:ext cx="952500" cy="952500"/>"#),
+        "</xdr:absoluteAnchor>",
+        &sp(3, "rect", (0, 0), (952500, 952500)),
+    );
+    let (wb, _) = read_xlsx(&package(&drawing)).unwrap();
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let (before, after) = (wb.sheet(0).unwrap(), back.sheet(0).unwrap());
+    let (a, b) = (frame(before, &before.shapes[0].anchor), frame(after, &after.shapes[0].anchor));
+    assert!(near(a, b), "{a:?} moved to {b:?}");
+}
+
+#[test]
+fn a_group_member_with_only_a_choice_is_read_and_an_empty_one_is_reported() {
+    let body = format!(
+        r#"<mc:AlternateContent><mc:Choice Requires="x">{}</mc:Choice></mc:AlternateContent><mc:AlternateContent><mc:Choice Requires="x"/></mc:AlternateContent>"#,
+        sp(4, "ellipse", (0, 0), (476250, 476250))
+    );
+    let drawing = one_anchor(r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="952500" cy="952500"/>"#, "</xdr:absoluteAnchor>", &body);
+    let (wb, report) = read_xlsx(&package(&drawing)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    assert!(sheet.shapes.iter().any(|s| s.kind == ShapeKind::Ellipse), "the choice's shape is read");
+    assert_eq!(sheet.groups[0].object_ids().len(), 1);
+    assert!(report.warnings.iter().any(|w| w.contains("no content")), "{:?}", report.warnings);
+}

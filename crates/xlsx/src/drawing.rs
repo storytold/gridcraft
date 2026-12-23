@@ -180,8 +180,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
         let obj_el = from_craft_el(&craft_a.object);
-        for obj in alternatives(&obj_el) {
-            let mut at = ObjectAt { cx: &mut *cx, part, n, rels: &rels, in_group: false };
+        let mut at = ObjectAt { cx: &mut *cx, part, n, rels: &rels, in_group: false };
+        for obj in alternatives_or_warn(&mut at, &obj_el) {
             if obj.name == "grpSp" {
                 // The anchor is the group's place on the sheet; its children are placed inside it.
                 if let Some(g) = read_group(&mut at, obj, placement_frame(&craft_a.placement, sheet), anchor.mode, sheet, 0)? {
@@ -196,19 +196,29 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
 }
 
 /// The objects an anchor's element stands for: itself, or the chosen branch of an
-/// `mc:AlternateContent` (the choice for a chart or an equation, else the fallback).
+/// `mc:AlternateContent` (the choice for a chart or an equation, else the fallback, else the
+/// choice when there is no fallback with anything in it).
 fn alternatives(obj_el: &El) -> Vec<&El> {
     match obj_el.name.as_str() {
-        "AlternateContent" => obj_el
-            .child("Choice")
-            .filter(|c| {
+        "AlternateContent" => {
+            let choice = obj_el.child("Choice");
+            let preferred = choice.filter(|c| {
                 c.child("graphicFrame").is_some() || c.child("sp").and_then(|sp| sp.child("txBody")).and_then(crate::omml::equation_source).is_some()
-            })
-            .or_else(|| obj_el.child("Fallback"))
-            .map(|c| c.children.iter().collect())
-            .unwrap_or_default(),
+            });
+            let fallback = obj_el.child("Fallback").filter(|f| !f.children.is_empty());
+            preferred.or(fallback).or(choice).map(|c| c.children.iter().collect()).unwrap_or_default()
+        }
         _ => vec![obj_el],
     }
+}
+
+/// `alternatives`, with a message when an `mc:AlternateContent` has nothing to read.
+fn alternatives_or_warn<'e>(at: &mut ObjectAt<'_, '_>, obj_el: &'e El) -> Vec<&'e El> {
+    let objs = alternatives(obj_el);
+    if objs.is_empty() {
+        at.cx.warn(format!("an object with no content this application reads was skipped ({}, object {})", at.part, at.n));
+    }
+    objs
 }
 
 /// Where in the package an object is read from, for messages and relationships.
@@ -326,9 +336,11 @@ fn frame_of(sheet: &Sheet, a: &Anchor) -> Frame {
 /// children get the cap when each is placed.
 fn placement_frame(p: &CraftPlacement, sheet: &Sheet) -> Frame {
     let px = |emu: i64| (emu as f64 / EMU_PER_PX).clamp(0.0, 1e9);
+    // The cell clamped as for any object, but the offset uncapped: a group saved past the
+    // sheet's last row or column keeps its size in the offsets.
     let at = |m: &CraftMarker| {
-        let (cell, dx, dy) = craft_marker(*m);
-        (sheet.col_left(cell.col) + f64::from(dx), sheet.row_top(cell.row) + f64::from(dy))
+        let (cell, _, _) = craft_marker(*m);
+        (sheet.col_left(cell.col) + px(m.col_off), sheet.row_top(cell.row) + px(m.row_off))
     };
     match p {
         CraftPlacement::TwoCell { from, to, .. } => {
@@ -438,7 +450,7 @@ fn read_group(
         if matches!(child.name.as_str(), "nvGrpSpPr" | "grpSpPr") {
             continue;
         }
-        for obj in alternatives(child) {
+        for obj in alternatives_or_warn(at, child) {
             // Each object by its own transform; one without a transform fills the group.
             let f = object_xfrm(obj).map_or(frame, |x| child_frame(frame, &gx, &read_xfrm(x)));
             if obj.name == "grpSp" {
