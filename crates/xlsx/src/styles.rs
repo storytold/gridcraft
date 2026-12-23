@@ -103,6 +103,37 @@ fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
     }
 }
 
+/// The font of the Normal style: the built-in style 0, whatever its name (ECMA-376 Part 1, 18.8.7).
+/// In a file without that style, cell format 0 is Normal.
+fn normal_font(root: &El) -> Option<&El> {
+    let xf = |list: &str, id: u32| root.child(list).and_then(|x| x.kids("xf").nth(id as usize));
+    let style = root.child("cellStyles").and_then(|s| s.kids("cellStyle").find(|s| s.attr_u32("builtinId") == Some(0)));
+    let normal = style.and_then(|s| xf("cellStyleXfs", s.attr_u32("xfId")?)).or_else(|| xf("cellXfs", 0));
+    let id = normal.and_then(|xf| xf.attr_u32("fontId")).unwrap_or(0);
+    root.child("fonts")?.kids("font").nth(id as usize)
+}
+
+/// A cell font. Its size and its name are optional and have no default in the format (ECMA-376
+/// Part 1, 18.8.22 and A.2), and Normal applies by default (18.8.7): what the font leaves out of
+/// them is as in `normal`, the Normal style's font.
+fn read_cell_font(e: &El, palette: &[u32], normal: &Font, minor_font: &str) -> Font {
+    let stated = craft_xlsx::Font::read(&crate::chart::to_craft_el(e));
+    let mut f = model_font(&stated, palette);
+    if stated.size.is_none() {
+        f.size = normal.size;
+    }
+    if stated.name.is_none() {
+        if f.minor {
+            // It states only that it follows the theme's body font.
+            f.name = minor_font.to_string();
+        } else {
+            // The family, the character set and the theme link belong to the name.
+            f = Font { name: normal.name.clone(), family: normal.family, charset: normal.charset, minor: normal.minor, ..f };
+        }
+    }
+    f
+}
+
 fn pattern_from(s: &str) -> PatternType {
     match s {
         "solid" => PatternType::Solid,
@@ -364,9 +395,10 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
         );
     }
     let shared_fmts: HashMap<u32, NumFmt> = fmts.iter().filter(|(id, _)| used.contains(id)).map(|(&id, code)| (id, NumFmt::new(code))).collect();
+    let normal = normal_font(root).map_or_else(Font::default, |e| read_font(e, &palette));
     // The scheme link only means something on a font in the body face; elsewhere it stays as a new font has it.
     let body_font = |e: &El| {
-        let mut f = read_font(e, &palette);
+        let mut f = read_cell_font(e, &palette, &normal, minor_font);
         f.minor |= f.name != minor_font;
         f
     };
@@ -899,6 +931,56 @@ mod tests {
             let align = read_alignment(&crate::xml::parse(xml.as_bytes()).unwrap());
             assert_eq!(align, Alignment::default(), "{attribute}");
             assert_eq!(alignment_xml(&align), None);
+        }
+    }
+
+    /// Cell formats 1 to 3 have a font without a size, one without a name, and one that states only
+    /// that it follows the theme's body font. Font 0, that of cell format 0 (font 1) and that of the
+    /// second style format (font 2) differ; `cell_styles` names the style formats.
+    fn read_partial_fonts(cell_styles: &str) -> StylesIn {
+        let xml = format!(
+            r#"<styleSheet><fonts><font><sz val="20"/><name val="Georgia"/></font>
+            <font><sz val="16"/><name val="Calibri"/><scheme val="minor"/></font>
+            <font><sz val="10"/><name val="Cambria"/><family val="1"/><charset val="204"/></font>
+            <font><b/><name val="Arial"/></font><font><i/><sz val="14"/></font><font><strike/><scheme val="minor"/></font></fonts>
+            <cellStyleXfs><xf fontId="0"/><xf fontId="2"/></cellStyleXfs>
+            <cellXfs><xf fontId="1"/><xf fontId="3"/><xf fontId="4"/><xf fontId="5"/></cellXfs>{cell_styles}</styleSheet>"#
+        );
+        read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri")
+    }
+
+    /// Normal is the built-in style 0, whatever it is called and wherever it stands.
+    const NORMAL_LISTED_LAST: &str =
+        r#"<cellStyles><cellStyle name="Title" xfId="0" builtinId="15"/><cellStyle name="Standard" xfId="1" builtinId="0"/></cellStyles>"#;
+
+    #[test]
+    fn a_cell_font_takes_the_size_and_name_it_leaves_out_from_the_normal_style() {
+        // A file that lists no Normal style has cell format 0 for it.
+        for (cell_styles, name, size) in [(NORMAL_LISTED_LAST, "Cambria", 10.0), ("", "Calibri", 16.0)] {
+            let styles = read_partial_fonts(cell_styles);
+            let fonts: Vec<_> = styles.xfs[1..].iter().map(|s| (s.font.name.as_str(), s.font.size)).collect();
+            assert_eq!(fonts, [("Arial", size), (name, 14.0), ("Calibri", size)], "{cell_styles}");
+        }
+    }
+
+    #[test]
+    fn a_save_states_the_size_and_face_that_a_cell_font_left_out() {
+        // Of each saved font: size, name, family, character set and scheme.
+        for (cell_styles, expected) in [
+            (NORMAL_LISTED_LAST, ["10 Arial 2 - -", "14 Cambria 1 204 -", "10 Calibri 2 - minor"]),
+            ("", ["16 Arial 2 - -", "14 Calibri 2 - minor", "16 Calibri 2 - minor"]),
+        ] {
+            let read = read_partial_fonts(cell_styles);
+            let mut wb = Workbook::new();
+            wb.styles = gridcraft_model::StyleTable::with_default(read.xfs[0].clone());
+            for style in &read.xfs[1..] {
+                wb.styles.intern(style.clone());
+            }
+            let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+            let root = crate::xml::parse(xml.as_bytes()).unwrap();
+            let parts = |f: &El| ["sz", "name", "family", "charset", "scheme"].map(|c| f.child_val(c).unwrap_or("-").to_string()).join(" ");
+            let saved: Vec<_> = root.child("fonts").unwrap().kids("font").skip(1).map(parts).collect();
+            assert_eq!(saved, expected, "{cell_styles}");
         }
     }
 
