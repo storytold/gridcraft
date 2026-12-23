@@ -189,6 +189,9 @@ class GridCraftClient:
         self.window = window
         self.doc = doc
         self._target_pinned = window is not None or doc is not None
+        self._target_invalid = False
+        self._target_error: Optional[str] = None
+        self._connected_once = False
         self.process = None
         self._request_id = 1
         self._socket: Optional[socket.socket] = None
@@ -225,8 +228,18 @@ class GridCraftClient:
         self._socket = sock
         self._buffer = b""
         self._request_id = 1
+        first_connection = not self._connected_once
         try:
             self._authenticate(control_token)
+            if self.window is not None or self.doc is not None:
+                if not first_connection and not self._target_pinned:
+                    self._invalidate_target(
+                        "The connection was re-established after a disconnect; "
+                        "call new_workbook() or open_workbook() to bind again"
+                    )
+                else:
+                    self._revalidate_target()
+            self._connected_once = True
         except Exception:
             self.stop()
             raise
@@ -362,9 +375,57 @@ class GridCraftClient:
             raise CommandError(str(error), method, reply)
         return reply.get("result")
 
+    def _invalidate_target(self, reason: str) -> None:
+        self.window = None
+        self.doc = None
+        self._target_pinned = False
+        self._target_invalid = True
+        self._target_error = reason
+
+    def _ensure_target(self) -> None:
+        if self._target_invalid:
+            raise ConnectionError(
+                self._target_error or "The workbook target is not bound"
+            )
+
+    def _revalidate_target(self) -> None:
+        try:
+            windows = self._request("window.list", {})
+        except CommandError as exc:
+            self._invalidate_target(
+                f"Could not verify the target window: {exc}"
+            )
+            return
+        if not isinstance(windows, list):
+            self._invalidate_target(
+                "GridCraft returned an invalid window.list reply while "
+                "verifying the target window"
+            )
+            return
+
+        def matches(entry: Any) -> bool:
+            if not isinstance(entry, dict):
+                return False
+            if (
+                self.window is not None
+                and entry.get("window") != self.window
+            ):
+                return False
+            if self.doc is not None and entry.get("doc") != self.doc:
+                return False
+            return True
+
+        if not any(matches(entry) for entry in windows):
+            self._invalidate_target(
+                "The bound window or workbook is no longer open in this "
+                "GridCraft session; call new_workbook() or open_workbook() "
+                "to bind again"
+            )
+
     def _target_params(
         self, params: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
+        self._ensure_target()
         targeted = dict(params or {})
         if self.window is not None:
             targeted["window"] = self.window
@@ -378,54 +439,40 @@ class GridCraftClient:
         """Run one engine command through ``engine.execute``."""
         envelope: Dict[str, Any] = {"command": command, "params": params}
         if targeted:
+            self._ensure_target()
             if self.window is not None:
                 envelope["window"] = self.window
             elif self.doc is not None:
                 envelope["doc"] = self.doc
         return self._request("engine.execute", envelope)
 
-    def _bind_window_for_index(self, index: Any) -> None:
-        """Bind to the window of the workbook whose index was just returned."""
+    def _bind_workbook_result(self, result: Any) -> None:
+        """Bind to the stable window and document ids returned by create/open."""
         if self._target_pinned:
             return
-        if not isinstance(index, int):
-            self.window = None
-            self.doc = None
-            raise ConnectionError(
-                "GridCraft did not return the created or opened workbook index"
+        if not isinstance(result, dict):
+            self._invalidate_target(
+                "GridCraft did not return the created or opened workbook "
+                "identity"
             )
-        try:
-            windows = self._request("window.list", {})
-        except CommandError as exc:
-            self.window = None
-            self.doc = None
-            raise ConnectionError(
-                f"Could not read window.list to bind workbook {index}: {exc}"
-            ) from exc
-        if not isinstance(windows, list):
-            self.window = None
-            self.doc = None
-            raise ConnectionError(
-                "GridCraft returned an invalid window.list reply"
+            raise ConnectionError(self._target_error)
+        window = result.get("window")
+        doc = result.get("doc")
+        if (
+            not isinstance(window, int)
+            or isinstance(window, bool)
+            or not isinstance(doc, int)
+            or isinstance(doc, bool)
+        ):
+            self._invalidate_target(
+                "GridCraft did not return stable window and doc ids for the "
+                "created or opened workbook"
             )
-        matching = [
-            entry
-            for entry in windows
-            if isinstance(entry, dict) and entry.get("index") == index
-        ]
-        if not matching:
-            self.window = None
-            self.doc = None
-            raise ConnectionError(
-                f"GridCraft did not list the workbook index {index} that was "
-                "just created or opened"
-            )
-        chosen = next(
-            (entry for entry in matching if entry.get("active")),
-            matching[0],
-        )
-        self.window = chosen.get("window")
-        self.doc = chosen.get("doc")
+            raise ConnectionError(self._target_error)
+        self.window = window
+        self.doc = doc
+        self._target_invalid = False
+        self._target_error = None
 
     # ---- Protocol and workbook inspection ---------------------------------
 
@@ -456,8 +503,7 @@ class GridCraftClient:
         if sample is not None:
             params["sample"] = sample
         result = self._engine("file.new", targeted=False, **params)
-        index = result.get("index") if isinstance(result, dict) else None
-        self._bind_window_for_index(index)
+        self._bind_workbook_result(result)
         return bool(result)
 
     def open_workbook(
@@ -467,9 +513,8 @@ class GridCraftClient:
         params: Dict[str, Any] = {"path": str(path)}
         if password is not None:
             params["password"] = password
-        result = self._engine("file.open", targeted=False, **params)
-        index = result.get("index") if isinstance(result, dict) else None
-        self._bind_window_for_index(index)
+        result = self._request("app.open", params)
+        self._bind_workbook_result(result)
         return result
 
     def save_workbook(

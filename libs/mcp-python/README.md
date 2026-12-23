@@ -71,8 +71,9 @@ python3 examples/automation.py
 
 ## Tests
 
+From `libs/mcp-python`:
+
 ```sh
-cd libs/mcp-python
 pytest
 ```
 
