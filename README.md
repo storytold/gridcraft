@@ -190,7 +190,9 @@ pointer and keyboard input, dialogs and screenshots. See [`docs/mcp.md`](docs/mc
 ## Python Integration
 
 [`libs/mcp-python`](libs/mcp-python) is a Python client for the GridCraft control channel, so
-scripts, notebooks and agents can drive a running workbook from Python.
+scripts, notebooks and agents can drive a running workbook from Python. It authenticates with
+the control token (`GRIDCRAFT_CONTROL_TOKEN` or the app's `agent-control.token` file) and speaks
+the protocol documented in [`docs/control-protocol.md`](docs/control-protocol.md).
 
 ```sh
 pip install -e libs/mcp-python
@@ -207,8 +209,7 @@ with GridCraftClient(port=7979) as client:
 ```
 
 See [`libs/mcp-python/docs/usage_examples.md`](libs/mcp-python/docs/usage_examples.md) for the
-full API, [`libs/mcp-python/docs/testing.md`](libs/mcp-python/docs/testing.md) for the test suite
-and [`libs/mcp-python/docs/development.md`](libs/mcp-python/docs/development.md) for contributing.
+full API and [`libs/mcp-python/README.md`](libs/mcp-python/README.md) for setup and tests.
 
 ## Architecture
 

@@ -1,70 +1,61 @@
+#!/usr/bin/env python3
+"""Charts and tables example using the GridCraft control-channel client."""
+
 import random
+
 from gridcraft_mcp import GridCraftClient
 
 
 def generate_financial_data():
     categories = ["Q1 2024", "Q2 2024", "Q3 2024", "Q4 2024"]
-    revenue_data = []
-    expenses_data = []
-    profit_data = []
+    rows = [["Quarter", "Revenue", "Expenses", "Profit"]]
     for category in categories:
         revenue = random.randint(100000, 500000)
         expenses = random.randint(50000, 300000)
-        profit = revenue - expenses
-        revenue_data.append(revenue)
-        expenses_data.append(expenses)
-        profit_data.append(profit)
-    return {
-        "categories": categories,
-        "revenue": revenue_data,
-        "expenses": expenses_data,
-        "profit": profit_data,
-    }
+        rows.append([category, revenue, expenses, revenue - expenses])
+    return rows
 
 
-def main():
-    print("📊 GridCraft MCP Client - Charts and Tables Example")
+def main() -> int:
+    print("GridCraft Python client - charts and tables")
     print("=" * 60)
+
     try:
         with GridCraftClient(port=7979) as client:
-            print("\n🚀 Starting charts and tables demonstration...")
             client.new_workbook()
             data = generate_financial_data()
-            client.set_cell("A1", "Quarter")
-            client.set_cell("B1", "Revenue")
-            client.set_cell("C1", "Expenses")
-            client.set_cell("D1", "Profit")
-            for i, (q, r, e, p) in enumerate(
-                zip(
-                    data["categories"],
-                    data["revenue"],
-                    data["expenses"],
-                    data["profit"],
-                ),
-                start=2,
-            ):
-                client.set_cell(f"A{i}", q)
-                client.set_cell(f"B{i}", r)
-                client.set_cell(f"C{i}", e)
-                client.set_cell(f"D{i}", p)
-            client.create_table(
-                range_str="A1:D6", name="FinancialData", has_headers=True
+            client.write_range("A1:D5", data)
+
+            table_info = client.create_table(
+                range="A1:D5", name="FinancialData", header=True
             )
-            client.format_range("B2:D6", "currency")
-            client.format_range("A1:D1", "bold")
-            client.format_range("A1:D1", "fill", {"color": "#DDEBF7"})
-            print("\n🖼️ Creating dashboard layout...")
-            client.set_cell("A8", "Financial Dashboard")
-            client.format_range("A8:D8", "bold")
-            client.format_range("A8:D8", "font_size", 16)
-            client.set_cell("A9", "Total Revenue")
-            client.set_cell("B9", "=SUM(B2:B5)")
-            print("\n✅ Charts and tables demonstration completed successfully!")
-    except Exception as e:
-        print(f"\n❌ Error: {e}")
+            print(f"Table created: {table_info.get('table')}")
+
+            client.format_range("B2:D5", number_format="Currency")
+            client.format_range("A1:D1", bold=True, fill_color="#DDEBF7")
+
+            client.set_cell("A7", "Financial Dashboard")
+            client.format_range("A7:D7", bold=True, font_size=16)
+
+            client.set_cell("A8", "Total Revenue")
+            client.set_cell("B8", "=SUM(B2:B5)")
+            client.format_range("A8:B8", bold=True)
+
+            chart = client.insert_chart(
+                range="A1:D5",
+                chart_type="column",
+                title="Quarterly Revenue and Expenses",
+            )
+            print(f"Chart created: {chart.get('chart')}")
+
+            client.save_workbook("charts_and_tables.xlsx")
+            print("Workbook saved as charts_and_tables.xlsx")
+
+        return 0
+    except Exception as exc:  # noqa: BLE001 - example reports the failure
+        print(f"Error: {exc}")
         return 1
-    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

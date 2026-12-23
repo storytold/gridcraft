@@ -1,8 +1,9 @@
-# GridCraft MCP Python Client
+# GridCraft Python Client
 
 A Python client for the [GridCraft](https://github.com/storytold/gridcraft) control channel.
-It drives a running GridCraft window over the JSON-lines TCP protocol, so scripts, notebooks
-and agents can create workbooks, write data, evaluate formulas and insert charts.
+It drives a running GridCraft window over the newline-delimited JSON control protocol, so
+scripts, notebooks and agents can create workbooks, write and read ranges, evaluate formulas,
+format cells, create tables and charts, and save files.
 
 ## Installation
 
@@ -12,7 +13,7 @@ From the repository root:
 pip install -e libs/mcp-python
 ```
 
-For development extras (pytest, coverage, linters):
+For development extras (pytest):
 
 ```sh
 pip install -e "libs/mcp-python[dev]"
@@ -20,11 +21,16 @@ pip install -e "libs/mcp-python[dev]"
 
 ## Quick start
 
-Start GridCraft with the control channel in one terminal:
+Start GridCraft with a control port in one terminal:
 
 ```sh
-cargo run --release -p gridcraft -- --sample sales --control 7979
+gridcraft --control 7979
 ```
+
+The control server requires the app token. The client reads `GRIDCRAFT_CONTROL_TOKEN` when set,
+otherwise `agent-control.token` in the GridCraft settings folder
+(`~/.config/gridcraft` on Linux, `~/Library/Application Support/GridCraft` on macOS,
+`%APPDATA%\GridCraft` on Windows). You can also pass `token=` or `token_file=` explicitly.
 
 Then use the client:
 
@@ -40,13 +46,14 @@ with GridCraftClient(port=7979) as client:
 
 ## Documentation
 
-- [Usage examples](docs/usage_examples.md) — the full API with runnable snippets
-- [Testing](docs/testing.md) — test suite, coverage and CI
-- [Development](docs/development.md) — contributing and project layout
+- [Usage examples](docs/usage_examples.md) — the full API with examples
+- [Control protocol](../../docs/control-protocol.md) — request, reply and authentication details
+- [MCP tools](../../docs/mcp.md) — the equivalent tools exposed by `gridcraft-cli mcp`
 
 ## Examples
 
-Runnable scripts live in [`examples/`](examples):
+Runnable scripts live in [`examples/`](examples) and require a GridCraft instance with a control
+port on `7979`:
 
 ```sh
 python3 examples/basic_usage.py
@@ -58,12 +65,12 @@ python3 examples/automation.py
 ## Tests
 
 ```sh
-./scripts/run_tests.sh            # unit + example tests
-./scripts/run_tests.sh coverage   # with a coverage report
-./scripts/run_ci.sh               # tests + lint + format + type check
+pytest
 ```
 
-Integration tests need `gridcraft-cli` on `PATH`; see [docs/testing.md](docs/testing.md).
+Unit and protocol tests use a real TCP control port implemented in the test suite. The
+integration test starts `gridcraft --control` when the binary is available (`GRIDCRAFT_BIN` or
+`gridcraft` on `PATH`) and is skipped otherwise.
 
 ## Licence
 
