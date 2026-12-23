@@ -379,3 +379,47 @@ fn a_group_member_with_only_a_choice_is_read_and_an_empty_one_is_reported() {
     assert_eq!(sheet.groups[0].object_ids().len(), 1);
     assert!(report.warnings.iter().any(|w| w.contains("no content")), "{:?}", report.warnings);
 }
+
+fn saved_and_read(sheet: Sheet) -> (Workbook, Workbook) {
+    let wb = Workbook { sheets: vec![Arc::new(sheet)], ..Default::default() };
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    (wb, back)
+}
+
+fn pair(a: Anchor, b: Anchor) -> Sheet {
+    let mut sheet = Sheet::new("Data");
+    sheet.shapes.push(rect(1, a));
+    sheet.shapes.push(Shape { kind: ShapeKind::Ellipse, ..rect(2, b) });
+    sheet.groups.push(ObjectGroup { name: String::new(), members: vec![GroupMember::Object(1), GroupMember::Object(2)] });
+    sheet
+}
+
+#[test]
+fn members_moving_with_the_cells_differently_each_keep_their_way() {
+    let a = Anchor { dx: 10.0, dy: 10.0, width: 50.0, height: 50.0, mode: AnchorMode::MoveOnly, ..Default::default() };
+    let b = Anchor { dx: 100.0, mode: AnchorMode::Absolute, ..a };
+    let (_, back) = saved_and_read(pair(a, b));
+    let modes: Vec<AnchorMode> = back.sheet(0).unwrap().shapes.iter().map(|s| s.anchor.mode).collect();
+    assert!(modes.contains(&AnchorMode::MoveOnly) && modes.contains(&AnchorMode::Absolute), "{modes:?}");
+}
+
+#[test]
+fn a_member_brought_forward_stays_in_front_after_a_save() {
+    let a = Anchor { dx: 10.0, dy: 10.0, width: 50.0, height: 50.0, mode: AnchorMode::Absolute, ..Default::default() };
+    let mut sheet = pair(a, Anchor { dx: 30.0, ..a });
+    // Bring Forward on the rectangle: the sheet's order changes, the group's list does not.
+    sheet.shapes.swap(0, 1);
+    let (_, back) = saved_and_read(sheet);
+    let kinds: Vec<ShapeKind> = back.sheet(0).unwrap().shapes.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [ShapeKind::Ellipse, ShapeKind::Rectangle], "the rectangle is still in front");
+}
+
+#[test]
+fn a_member_moved_past_the_sheet_edge_leaves_the_others_in_place() {
+    let inside = Anchor { dx: 100.0, dy: 100.0, width: 50.0, height: 50.0, mode: AnchorMode::Absolute, ..Default::default() };
+    let past = Anchor { dx: -40.0, dy: -30.0, ..inside };
+    let (wb, back) = saved_and_read(pair(past, inside));
+    let (before, after) = (wb.sheet(0).unwrap(), back.sheet(0).unwrap());
+    let at = |s: &Sheet| frame(s, &s.shapes.iter().find(|x| x.kind == ShapeKind::Ellipse).unwrap().anchor);
+    assert!(near(at(before), at(after)), "{:?} moved to {:?}", at(before), at(after));
+}

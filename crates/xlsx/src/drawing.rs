@@ -182,6 +182,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         let obj_el = from_craft_el(&craft_a.object);
         let mut at = ObjectAt { cx: &mut *cx, part, n, rels: &rels, in_group: false };
         for obj in alternatives_or_warn(&mut at, &obj_el) {
+            // A group before this object in the same branch has set it.
+            at.in_group = false;
             if obj.name == "grpSp" {
                 // The anchor is the group's place on the sheet; its children are placed inside it.
                 if let Some(g) = read_group(&mut at, obj, placement_frame(&craft_a.placement, sheet), anchor.mode, sheet, 0)? {
@@ -904,6 +906,17 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             }
         }
     }
+    // A group has one anchor, so one way of moving with the cells. When its members' ways differ
+    // (one was changed on its own), they are written as separate objects, each keeping its own:
+    // the change can be seen, the grouping cannot.
+    for g in 0..sheet.groups.len() {
+        let mut modes = (0..objs.len()).filter(|&i| owner[i] == Some(g)).map(|i| objs[i].anchor().mode);
+        if let Some(m) = modes.next()
+            && modes.any(|n| n != m)
+        {
+            owner.iter_mut().filter(|o| **o == Some(g)).for_each(|o| *o = None);
+        }
+    }
     let mut next_id = objs.len() + 2;
     let mut items = Vec::with_capacity(objs.len());
     for (i, o) in objs.iter().enumerate() {
@@ -1030,7 +1043,15 @@ fn write_group(cx: &mut GroupWrite<'_, '_>, g: &ObjectGroup, depth: usize) -> Op
 }
 
 fn collect_members(cx: &mut GroupWrite<'_, '_>, g: &ObjectGroup, depth: usize, out: &mut Vec<(Frame, craft_xml::El)>) {
-    for m in &g.members {
+    // In the sheet's stacking order, which Bring Forward and Send Backward change, not the
+    // order the group was read in; a nested group goes where its lowest member is.
+    let at = |m: &GroupMember| match m {
+        GroupMember::Object(id) => cx.index.get(id).copied().unwrap_or(usize::MAX),
+        GroupMember::Group(inner) => inner.object_ids().iter().filter_map(|id| cx.index.get(id).copied()).min().unwrap_or(usize::MAX),
+    };
+    let mut members: Vec<&GroupMember> = g.members.iter().collect();
+    members.sort_by_key(|m| at(m));
+    for m in members {
         match m {
             GroupMember::Object(id) => {
                 let Some(&i) = cx.index.get(id) else { continue };
@@ -1038,7 +1059,10 @@ fn collect_members(cx: &mut GroupWrite<'_, '_>, g: &ObjectGroup, depth: usize, o
                     continue;
                 }
                 let Some(mut el) = cx.els[i].take() else { continue };
-                let frame = frame_of(cx.sheet, cx.objs[i].anchor());
+                // Clipped to the sheet, as an object on its own is when saved: the group's anchor
+                // cannot start before it, and its child space must start where the anchor does.
+                let f = frame_of(cx.sheet, cx.objs[i].anchor());
+                let frame = Frame { x: f.x.max(0.0), y: f.y.max(0.0), ..f };
                 place(&mut el, emu(frame.x), emu(frame.y));
                 out.push((frame, el));
             }
