@@ -54,6 +54,13 @@ pub struct HfEdit {
     prev_tab: String,
 }
 
+impl HfEdit {
+    /// Whether a section differs from the header or footer as it was opened.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.texts != self.original
+    }
+}
+
 /// Rulers measure in inches for English, centimetres otherwise.
 fn metric(app: &SheetApp) -> bool {
     !matches!(app.ui.language, crate::i18n::Language::En)
@@ -430,7 +437,7 @@ pub fn commit(app: &mut SheetApp) {
     if app.ui.ribbon_tab == TAB {
         app.ui.ribbon_tab = e.prev_tab.clone();
     }
-    if e.texts == e.original {
+    if !e.is_changed() {
         return;
     }
     let spec = print::join_header_footer(&e.texts.clone().map(|s| print::fields_to_codes(&s)));

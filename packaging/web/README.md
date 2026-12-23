@@ -90,7 +90,7 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 | `gridcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a file now |
 | `gridcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
 | `gridcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (Save, Save As, Export as PDF). The page stores it and reports failures itself. |
-| `gridcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
+| `gridcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away. A changed cell, text box, header or footer that is still being typed counts as unsaved, and so do unsaved steps in the macro step editor; cancelling with Escape takes that back. Fields of side panes and other dialogs don't count until they are confirmed. |
 | `gridcraft:failed` | app → page | `error`: the app couldn't start |
 
 In host mode the app starts with an empty workbook instead of a sample, so the framing page
