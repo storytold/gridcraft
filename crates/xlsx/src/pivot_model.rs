@@ -1443,6 +1443,13 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<(u32, Str
         }
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
+        let connections = text
+            .match_indices("<connection")
+            .filter(|(at, _)| text.as_bytes().get(at + 11).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/'))
+            .count();
+        if connections >= 100_000 {
+            return Err("the connections part already holds the reader's limit of 100000 connections");
+        }
         let id = free_connection_id(&text, wanted).ok_or("no free connection id")?;
         let patched = patch_connections_xml(text, &model_connection_xml(id)).ok_or("xl/connections.xml holds no </connections> closing tag")?;
         if patched.len() as u64 > 64 * 1024 * 1024 {
@@ -2136,7 +2143,13 @@ fn stage_model_pivot(
             // The part's own relationship ids are kept: its bytes never name them.
             match part.rels.iter_mut().find(|r| !r.external && r.rel_type == cache_rel.rel_type) {
                 Some(rel) => rel.target = cache_part.clone(),
-                None => part.rels.push(cache_rel),
+                None => {
+                    let id = (1u32..)
+                        .map(|n| format!("rId{n}"))
+                        .find(|id| !part.rels.iter().any(|rel| rel.id == *id))
+                        .unwrap_or_else(|| format!("rId{}", part.rels.len() + 1));
+                    part.rels.push(PreservedRel { id, rel_type: cache_rel.rel_type, target: cache_rel.target, external: false });
+                }
             }
         }
         None => preserved(wb).parts.push(PreservedPart {

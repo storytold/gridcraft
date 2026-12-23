@@ -712,17 +712,30 @@ fn first_section_end(code: &str) -> usize {
 /// the format (currency sign, thousands separator, percent sign) unchanged.
 fn adjust_decimals(format: &str, delta: i32) -> String {
     let code = preset_code(format).unwrap_or(format).to_string();
-    let first_end = first_section_end(&code);
-    let (head, tail) = code.split_at(first_end);
-    let mut head = head.to_string();
-    for _ in 0..delta.unsigned_abs().min(10) {
-        if delta > 0 {
-            increase_decimal(&mut head);
-        } else {
-            decrease_decimal(&mut head);
+    let mut out = String::new();
+    let mut rest = code.as_str();
+    loop {
+        let end = first_section_end(rest);
+        let (section, tail) = rest.split_at(end);
+        let mut section = section.to_string();
+        let numeric = !section.contains('@') && !section.chars().any(|c| "ymdhsYMDHS".contains(c));
+        if numeric {
+            for _ in 0..delta.unsigned_abs().min(10) {
+                if delta > 0 {
+                    increase_decimal(&mut section);
+                } else {
+                    decrease_decimal(&mut section);
+                }
+            }
         }
+        out.push_str(&section);
+        if end == rest.len() {
+            break;
+        }
+        out.push(';');
+        rest = &tail[1..];
     }
-    format!("{head}{tail}")
+    out
 }
 
 // ---------------------------------------------------------------- implicit measures
