@@ -909,12 +909,17 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     // A group has one anchor, so one way of moving with the cells. When its members' ways differ
     // (one was changed on its own), they are written as separate objects, each keeping its own:
     // the change can be seen, the grouping cannot.
-    for g in 0..sheet.groups.len() {
-        let mut modes = (0..objs.len()).filter(|&i| owner[i] == Some(g)).map(|i| objs[i].anchor().mode);
-        if let Some(m) = modes.next()
-            && modes.any(|n| n != m)
-        {
-            owner.iter_mut().filter(|o| **o == Some(g)).for_each(|o| *o = None);
+    let mut mode: Vec<Option<AnchorMode>> = vec![None; sheet.groups.len()];
+    let mut mixed = vec![false; sheet.groups.len()];
+    for (i, o) in objs.iter().enumerate() {
+        if let Some(g) = owner[i] {
+            let m = o.anchor().mode;
+            mixed[g] |= *mode[g].get_or_insert(m) != m;
+        }
+    }
+    for o in owner.iter_mut() {
+        if o.is_some_and(|g| mixed[g]) {
+            *o = None;
         }
     }
     let mut next_id = objs.len() + 2;
