@@ -78,7 +78,7 @@ pub const MAX_KEPT_TOTAL: usize = 256 * 1024 * 1024;
 /// Largest single kept part.
 pub const MAX_KEPT_PART: u64 = 64 * 1024 * 1024;
 /// Most parts kept for one workbook.
-const MAX_KEPT_PARTS: usize = 4096;
+pub const MAX_KEPT_PARTS: usize = 4096;
 /// Most relationships read from one rels part.
 const MAX_RELS: usize = 10_000;
 /// Largest relationships, content-types or VML part read here.

@@ -427,6 +427,7 @@ impl Writes {
                 let lower = name.to_ascii_lowercase();
                 for key in [Key::MeasureFormula(lower.clone()), Key::MeasureFormat(lower)] {
                     if let Some(&id) = self.current.get(&key)
+                        && id < change.write
                         && let Some(formula) = self.history.get(&id).cloned()
                     {
                         retired.push(formula);

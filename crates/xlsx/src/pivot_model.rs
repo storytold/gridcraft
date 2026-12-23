@@ -2098,10 +2098,16 @@ fn stage_model_pivot(
     }
     let replaced = |name: &str| name.eq_ignore_ascii_case(&cache_part) || name.eq_ignore_ascii_case(&table_part);
     let mut kept_total: u64 = 0;
+    let mut kept_parts: usize = 0;
     for preserved in wb.preserved.iter().chain(wb.sheets.iter().filter_map(|sheet| sheet.preserved.as_ref())) {
         for part in preserved.parts.iter().filter(|part| !replaced(&part.name)) {
             kept_total = kept_total.saturating_add(part.data.len() as u64);
+            kept_parts = kept_parts.saturating_add(1);
         }
+    }
+    kept_parts = kept_parts.saturating_add(2);
+    if kept_parts > crate::passthrough::MAX_KEPT_PARTS {
+        return Err(IoError::TooLarge("the workbook would keep more than 4096 preserved parts".into()));
     }
     kept_total = kept_total.saturating_add(cache_xml.len() as u64).saturating_add(table_xml.len() as u64);
     if kept_total > crate::passthrough::MAX_KEPT_TOTAL as u64 {
