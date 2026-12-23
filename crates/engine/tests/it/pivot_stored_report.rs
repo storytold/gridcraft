@@ -16,8 +16,7 @@ const CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
 fn rels(list: &[(&str, &str)]) -> String {
     let mut s = format!(r#"<Relationships xmlns="{PKG_REL}">"#);
     for (i, (kind, target)) in list.iter().enumerate() {
-        let mode = if *kind == "externalLinkPath" { r#" TargetMode="External""# } else { "" };
-        s.push_str(&format!(r#"<Relationship Id="rId{}" Type="{REL}/{kind}" Target="{target}"{mode}/>"#, i + 1));
+        s.push_str(&format!(r#"<Relationship Id="rId{}" Type="{REL}/{kind}" Target="{target}"/>"#, i + 1));
     }
     s + "</Relationships>"
 }
@@ -40,7 +39,8 @@ fn sheet(rows: &[(u32, &[(&str, &str)])]) -> String {
 
 /// "Daten" is the source of the PivotTable at Bericht!A3:E6 (years and months in columns, the one
 /// value field named in the row area); the one at Bericht!H3:I7 has its source in another workbook.
-fn workbook() -> Vec<u8> {
+/// `link` is the relationship type of its cache's link to that workbook, and `target` the workbook.
+fn workbook(link: &str, target: &str) -> Vec<u8> {
     let workbook = format!(
         r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Daten" sheetId="1" r:id="rId1"/><sheet name="Bericht" sheetId="2" r:id="rId2"/></sheets><pivotCaches><pivotCache cacheId="1" r:id="rId3"/><pivotCache cacheId="2" r:id="rId4"/></pivotCaches></workbook>"#
     );
@@ -111,7 +111,12 @@ fn workbook() -> Vec<u8> {
         ("xl/pivotTables/_rels/pivotTable2.xml.rels", rels(&[("pivotCacheDefinition", "../pivotCache/pivotCacheDefinition2.xml")])),
         ("xl/pivotCache/pivotCacheDefinition1.xml", cache1),
         ("xl/pivotCache/pivotCacheDefinition2.xml", cache2),
-        ("xl/pivotCache/_rels/pivotCacheDefinition2.xml.rels", rels(&[("externalLinkPath", "file:///nowhere/liste.xlsx")])),
+        (
+            "xl/pivotCache/_rels/pivotCacheDefinition2.xml.rels",
+            format!(
+                r#"<Relationships xmlns="{PKG_REL}"><Relationship Id="rId1" Type="{link}" Target="{target}" TargetMode="External"/></Relationships>"#
+            ),
+        ),
     ];
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, xml) in parts {
@@ -136,6 +141,12 @@ fn eval(s: &mut Session, formula: &str) -> Value {
     let wb = &s.doc().unwrap().wb;
     wb.sheet(0).unwrap().value(gridcraft_engine::core::CellRef::parse("K1").unwrap())
 }
+
+/// A link to a saved workbook, and to one that had no path yet.
+const LINKS: [(&str, &str); 2] = [
+    ("http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath", "file:///nowhere/liste.xlsx"),
+    ("http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing", "Mappe1"),
+];
 
 const LOOKUPS: [(&str, f64); 6] = [
     (r#"=GETPIVOTDATA("Menge",Bericht!$A$3,"Jahr",2025,"Monat",1)"#, 10.0),
@@ -163,16 +174,18 @@ fn assert_lookups(s: &mut Session, when: &str) {
 
 #[test]
 fn getpivotdata_reads_a_report_stored_with_other_captions_or_an_outside_source() {
-    let mut s = open(&workbook());
-    assert_lookups(&mut s, "opened");
-    // Saved and opened again, without a refresh.
-    let saved = gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "bericht.xlsx").unwrap();
-    assert_lookups(&mut open(&saved), "saved and opened again");
+    for (link, target) in LINKS {
+        let mut s = open(&workbook(link, target));
+        assert_lookups(&mut s, "opened");
+        // Saved and opened again, without a refresh.
+        let saved = gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "bericht.xlsx").unwrap();
+        assert_lookups(&mut open(&saved), "saved and opened again");
+    }
 }
 
 #[test]
 fn getpivotdata_follows_a_stored_report_moved_by_an_inserted_row() {
-    let mut s = open(&workbook());
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
     let formula = LOOKUPS[3].0;
     assert_eq!(eval(&mut s, formula), Value::Number(5.0));
     s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();

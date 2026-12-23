@@ -37,6 +37,10 @@ struct CacheIn {
     kept: Option<KeptSource>,
 }
 
+/// The relationship types of a cache's link to a source workbook: one with a path, and
+/// [MS-OI29500]'s for a workbook without one, such as a book that wasn't saved yet.
+const WORKBOOK_LINKS: [&str; 2] = ["externalLinkPath", "xlPathMissing"];
+
 /// Where the data of a PivotTable GridCraft keeps unchanged (doesn't model) comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeptSource {
@@ -194,7 +198,8 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     // A source in another workbook: `r:id` names the cache's link to that workbook's path.
     let mut kept = None;
     if let Some(rid) = ws.and_then(|w| w.attr("id")) {
-        let linked = cx.pkg.rels(part).ok().is_some_and(|rels| rels.iter().any(|r| r.id == rid && r.external && r.kind == "externalLinkPath"));
+        let linked =
+            cx.pkg.rels(part).ok().is_some_and(|rels| rels.iter().any(|r| r.id == rid && r.external && WORKBOOK_LINKS.contains(&r.kind.as_str())));
         if !linked {
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
