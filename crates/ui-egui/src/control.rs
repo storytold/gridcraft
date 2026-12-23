@@ -558,7 +558,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             match (r, app.message.take()) {
                 (Err(e), _) => err(crate::clean_error(&e)),
                 (Ok(_), Some((_, m))) => err(m),
-                (Ok(_), None) => ok(json!({"title": app.session.active().map(|d| d.display_title())})),
+                (Ok(result), None) => ok(result),
             }
         }
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),

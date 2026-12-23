@@ -45,7 +45,11 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => s.new_workbook(),
     };
-    Ok(json!({"index": i, "title": s.doc()?.display_title()}))
+    let (title, doc) = {
+        let d = s.doc()?;
+        (d.display_title(), d.uid)
+    };
+    Ok(json!({"index": i, "title": title, "doc": doc, "window": s.active_window()}))
 }
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
@@ -60,7 +64,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
-            return Ok(json!({"index": i, "alreadyOpen": true}));
+            let doc = s.documents()[i].uid;
+            return Ok(json!({"index": i, "alreadyOpen": true, "doc": doc, "window": s.active_window()}));
         }
         let bytes = crate::io::read_file(path)?;
         // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
@@ -136,10 +141,18 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         }
         s.ui_requests.push(crate::UiRequest::Message(message));
     }
-    let d = s.doc()?;
-    Ok(
-        json!({"index": i, "title": d.display_title(), "sheets": d.wb.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "warnings": warnings}),
-    )
+    let (title, doc, sheets) = {
+        let d = s.doc()?;
+        (d.display_title(), d.uid, d.wb.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>())
+    };
+    Ok(json!({
+        "index": i,
+        "title": title,
+        "sheets": sheets,
+        "warnings": warnings,
+        "doc": doc,
+        "window": s.active_window(),
+    }))
 }
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).
