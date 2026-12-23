@@ -39,7 +39,6 @@ fn seed_sales(s: &mut Session) {
     .unwrap();
 }
 
-#[test]
 fn live_v55_pivot_create_fields_datafield_layout_getpivotdata_and_xlsm_roundtrip() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -136,7 +135,6 @@ End Sub
     assert_eq!(reopened.sheet(r_si).unwrap().pivots[0].values.len(), 1);
 }
 
-#[test]
 fn live_v55_pivot_items_filter_sort_calc_field_and_refresh() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -231,7 +229,6 @@ End Sub
     assert_eq!(sheet_val(&s, "Report", "G16"), Value::number(8.0));
 }
 
-#[test]
 fn live_v55_pivot_checkpoint_protection_clear_and_rollback() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -305,7 +302,6 @@ End Sub
     assert!(s.execute("vba.run", json!({"name":"Pivots55.MutateProtected"})).is_err());
 }
 
-#[test]
 fn live_v55_cache_source_tracks_assignments_aliases_and_checkpoints() {
     let mut s = ready();
     seed_sales(&mut s);
@@ -365,7 +361,6 @@ End Sub
     assert_eq!(sheet_val(&s, "Sheet1", "P10"), Value::number(2.0));
 }
 
-#[test]
 fn live_v55_sales_macro_runs_from_distributed_bas() {
     let mut s = ready();
     let demo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../validation/v55/Pivot55.bas")).unwrap();
@@ -376,4 +371,15 @@ fn live_v55_sales_macro_runs_from_distributed_bas() {
     assert_eq!(sheet_val(&s, "Sheet1", "D7"), Value::number(200.0));
     assert_eq!(sheet_val(&s, "PivotSummary", "H1"), Value::number(550.0));
     assert_eq!(sheet_val(&s, "PivotSummary", "H2"), Value::number(30.0));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v55_pivot_create_fields_datafield_layout_getpivotdata_and_xlsm_roundtrip => [],
+        live_v55_pivot_items_filter_sort_calc_field_and_refresh => [],
+        live_v55_pivot_checkpoint_protection_clear_and_rollback => [],
+        live_v55_cache_source_tracks_assignments_aliases_and_checkpoints => [],
+        live_v55_sales_macro_runs_from_distributed_bas => [],
+    );
 }

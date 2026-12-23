@@ -117,7 +117,6 @@ fn range_v28_merge_content_events_exclude_formatting_unmerge_and_row_anchors() {
     assert!(events::host_event(&s, &format).unwrap().is_empty());
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_range_v28_real_interpreter_cache_named_arguments_undo_and_rollback() {
     let mut s = session();
@@ -198,4 +197,11 @@ End Sub
     let mut named = path("D1:D2");
     named[2] = json!({"m":"getItem","a":["Dados ' 2026"]});
     assert_eq!(action(&mut s, &json!({"op":"load","path":named,"props":["values"]})).unwrap()["values"], json!([[1004.0], [1004.0]]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_range_v28_real_interpreter_cache_named_arguments_undo_and_rollback => [],
+    );
 }

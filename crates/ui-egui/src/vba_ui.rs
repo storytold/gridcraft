@@ -447,7 +447,13 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+        crate::vba_runtime_tests::cases!(out;
+            real_container_tabs_hide_children_dispatch_events_and_render => [],
+        );
+    }
+
     fn real_container_tabs_hide_children_dispatch_events_and_render() {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
@@ -573,4 +579,19 @@ mod tests {
         assert_eq!(list.state().list.index, 1);
         assert_eq!(list.state().list.selected, std::collections::BTreeSet::from([1]));
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    tests::runtime_cases(out);
+    editor::runtime_cases(out);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn live_vba_runtime_regressions() {
+    let mut cases = Vec::new();
+    runtime_cases(&mut cases);
+    let result = crate::vba_runtime_tests::run(cases).expect("invalid VBA test configuration");
+    assert!(!result.has_failed(), "VBA UI runtime cases failed; see the individual results above");
 }

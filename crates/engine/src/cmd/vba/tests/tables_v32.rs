@@ -19,7 +19,6 @@ fn data(s: &mut Session) {
     s.execute("sheet.activate", json!({"sheet":0})).unwrap();
     s.execute("selection.set", json!({"range":"Z8"})).unwrap();
 }
-#[test]
 fn live_v32_table_create_alias_rename_rows_columns_totals_and_inactive_sheet() {
     let mut s = ready();
     data(&mut s);
@@ -74,7 +73,6 @@ End Sub
     assert_eq!(s.doc().unwrap().selection.current().a1(), "Z8");
     assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().tables[0].name, "Orders");
 }
-#[test]
 fn live_v32_empty_table_last_row_delete_and_stale_objects_do_not_bind_to_new_tables() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:B1","values":[["a","b"]]})).unwrap();
@@ -120,7 +118,6 @@ End Sub
         assert_eq!(value(&s, a), Value::Number(n), "{a}");
     }
 }
-#[test]
 fn live_v32_table_filter_criteria_totals_exclusion_and_other_region_guard() {
     let mut s = ready();
     data(&mut s);
@@ -165,7 +162,6 @@ End Sub
     assert!(!sh.is_row_hidden(3));
     assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
 }
-#[test]
 fn live_v32_table_runtime_checkpoint_and_renamed_header_follow_identity() {
     let mut s = ready();
     data(&mut s);
@@ -198,7 +194,6 @@ End Sub
     assert_eq!(value(&s, "J4"), Value::Number(1.));
     assert_eq!(value(&s, "J5"), Value::Number(5.));
 }
-#[test]
 fn live_v32_failed_table_mutation_is_atomic_even_when_caught_and_macro_undo_is_grouped() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:B3","values":[["a","b"],[1,2],[3,4]]})).unwrap();
@@ -237,7 +232,6 @@ End Sub
     assert_eq!(value(&s, "J1"), Value::Empty);
     assert_eq!(s.doc().unwrap().wb.active().unwrap().tables.len(), 2);
 }
-#[test]
 fn live_v32_resize_unlist_protection_and_xlsm_roundtrip() {
     let mut s = ready();
     data(&mut s);
@@ -290,7 +284,6 @@ End Sub
     assert_eq!(value(&s, "J4"), Value::Number(2.));
     std::fs::remove_dir_all(dir).unwrap();
 }
-#[test]
 fn live_v32_no_headers_append_without_shift_column_leases_and_unlist_filter_cleanup() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:B2","values":[[1,2],[3,4]]})).unwrap();
@@ -336,7 +329,6 @@ End Sub
     assert_eq!(value(&s, "J7"), Value::Bool(false));
     assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(1));
 }
-#[test]
 fn live_v32_table_changes_fire_events_but_metadata_does_not() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:B2","values":[["a","b"],[1,2]]})).unwrap();
@@ -371,4 +363,18 @@ End Sub
     );
     run(&mut s, "Main");
     assert_eq!(value(&s, "J1"), Value::Number(2.));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v32_table_create_alias_rename_rows_columns_totals_and_inactive_sheet => [],
+        live_v32_empty_table_last_row_delete_and_stale_objects_do_not_bind_to_new_tables => [],
+        live_v32_table_filter_criteria_totals_exclusion_and_other_region_guard => [],
+        live_v32_table_runtime_checkpoint_and_renamed_header_follow_identity => [],
+        live_v32_failed_table_mutation_is_atomic_even_when_caught_and_macro_undo_is_grouped => [],
+        live_v32_resize_unlist_protection_and_xlsm_roundtrip => [],
+        live_v32_no_headers_append_without_shift_column_leases_and_unlist_filter_cleanup => [],
+        live_v32_table_changes_fire_events_but_metadata_does_not => [],
+    );
 }

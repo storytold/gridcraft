@@ -76,7 +76,6 @@ fn local_consent_can_be_revoked_and_close_drops_runtime_state() {
 
 const FORM: &str = "VERSION 5.00\nBegin VB.UserForm Entry\n Caption = \"Entry\"\n Begin MSForms.TextBox Amount\n Text = \"21\"\n End\n Begin MSForms.CommandButton Save\n Caption = \"Save\"\n Top = 600\n End\nEnd\nPrivate Sub UserForm_Initialize()\n Me.Amount.Value = \"21\"\nEnd Sub\nPrivate Sub Save_Click()\n Range(\"A2\").Value = CDbl(Me.Amount.Value)\nEnd Sub\nPrivate Sub Amount_Change()\n Range(\"C2\").Value = CDbl(Amount.Value) * 2\nEnd Sub\n";
 
-#[test]
 fn live_vba_and_userforms_roundtrip_events_and_rollback() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -148,7 +147,6 @@ fn form_host_indexes_duplicates_and_matrix_limits() {
     assert_eq!(call("get", "listcount", json!([]), Json::Null).unwrap(), 2);
 }
 
-#[test]
 fn live_vba_listbox_arrays_selection_events_and_cell_updates() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -249,7 +247,6 @@ fn designer_metadata_changes_remove_stale_runtime_forms() {
     assert!(!s.vba.forms.contains_key(&(uid, "entry".into())));
 }
 
-#[test]
 fn live_vba_native_forms_discovery_events_preservation_and_invalidation() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("set GRIDCRAFT_TEST_VBA").into());
@@ -330,7 +327,6 @@ fn finish_vba(s: &mut Session) {
     assert!(done.get("error").is_none(), "{done}");
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_persistent_variables_modal_lifecycle_nested_dialogs_and_cancellation() {
     let mut s = session();
@@ -512,7 +508,6 @@ fn option_groups_layout_and_text_metadata_have_bounded_host_state() {
     }
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_modal_order_more_controls_formatting_and_programmatic_change() {
     let mut s = session();
@@ -576,7 +571,6 @@ End Sub"#}),
     }
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_classes_keep_distinct_instances_and_byref_across_requests() {
     let mut s = session();
@@ -626,7 +620,6 @@ End Sub"#}),
     assert_eq!(s.vba.runtime, state);
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_document_events_cover_macro_writes_ui_edits_undo_consent_and_code_names() {
     let mut s = session();
@@ -756,7 +749,6 @@ fn document_code_names_survive_two_xlsx_roundtrips_renames_and_copies() {
     assert_eq!(s.doc().unwrap().wb.sheets.iter().filter(|sh| sh.code_name.as_deref() == Some("DataCode")).count(), 1);
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_scripting_dictionary_without_com_keeps_items_and_aliases() {
     let mut s = session();
@@ -812,7 +804,6 @@ fn start_without_a_project_keeps_editing_and_undo_available() {
     assert!(s.doc().unwrap().undo.is_empty());
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel() {
     let mut s = session();
@@ -869,7 +860,6 @@ fn live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel() {
     }
 }
 
-#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn live_vba_form_load_flushes_pending_cells_before_initialize_without_document_handlers() {
     let mut s = session();
@@ -950,3 +940,55 @@ mod calculation_v61;
 mod easy_v62;
 
 mod language_v63;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_vba_and_userforms_roundtrip_events_and_rollback => [],
+        live_vba_listbox_arrays_selection_events_and_cell_updates => [],
+        live_vba_native_forms_discovery_events_preservation_and_invalidation => ["GRIDCRAFT_TEST_NATIVE_PROJECT", "GRIDCRAFT_TEST_UNSUPPORTED_PROJECT"],
+        live_vba_persistent_variables_modal_lifecycle_nested_dialogs_and_cancellation => [],
+        live_vba_modal_order_more_controls_formatting_and_programmatic_change => [],
+        live_vba_classes_keep_distinct_instances_and_byref_across_requests => [],
+        live_vba_document_events_cover_macro_writes_ui_edits_undo_consent_and_code_names => [],
+        live_vba_scripting_dictionary_without_com_keeps_items_and_aliases => [],
+        live_vba_form_bindings_read_write_refresh_events_undo_and_modal_cancel => [],
+        live_vba_form_load_flushes_pending_cells_before_initialize_without_document_handlers => [],
+    );
+    ado::runtime_cases(out);
+    advanced_v58::runtime_cases(out);
+    books_v41::runtime_cases(out);
+    books_v42::runtime_cases(out);
+    calculation_v61::runtime_cases(out);
+    charts_v47::runtime_cases(out);
+    com::runtime_cases(out);
+    conditions_v57::runtime_cases(out);
+    containers::runtime_cases(out);
+    debugger::runtime_cases(out);
+    easy_v59::runtime_cases(out);
+    easy_v62::runtime_cases(out);
+    events_v30::runtime_cases(out);
+    features_v56::runtime_cases(out);
+    files::runtime_cases(out);
+    language::runtime_cases(out);
+    language_v63::runtime_cases(out);
+    objects_v29::runtime_cases(out);
+    objects_v31::runtime_cases(out);
+    objects_v40::runtime_cases(out);
+    pivots_v55::runtime_cases(out);
+    range_v28::runtime_cases(out);
+    reliability_v60::runtime_cases(out);
+    tables_v32::runtime_cases(out);
+}
+
+// The standard unit-test harness cannot report a runtime-dependent skip. This
+// group keeps private host fixtures here, lists every resource-backed case in
+// libtest-mimic and propagates any inner failure to the ordinary test runner.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn live_vba_runtime_regressions() {
+    let mut cases = Vec::new();
+    runtime_cases(&mut cases);
+    let result = crate::vba_runtime_tests::run(cases).expect("invalid VBA test configuration");
+    assert!(!result.has_failed(), "VBA runtime cases failed; see the individual results above");
+}

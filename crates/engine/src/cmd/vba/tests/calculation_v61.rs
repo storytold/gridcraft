@@ -16,7 +16,6 @@ fn check(s: &Session, owner: u64, expected: &[(&str, f64)]) {
         assert_eq!(sh.value(CellRef::parse(cell).unwrap()), Value::Number(*value), "{cell}");
     }
 }
-#[test]
 fn live_v61_manual_explicit_and_automatic_recalculation_read_fresh_values() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -39,7 +38,6 @@ fn live_v61_manual_explicit_and_automatic_recalculation_read_fresh_values() {
     );
     assert_eq!(s.doc().unwrap().wb.calc.mode, CalcMode::Automatic);
 }
-#[test]
 fn live_v61_sheet_row_and_whole_column_calculation_respect_scope() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -48,7 +46,6 @@ fn live_v61_sheet_row_and_whole_column_calculation_respect_scope() {
     check(&s, owner, &[("D1", 4.0), ("D2", 60.0), ("D3", 20.0), ("D4", 5.0), ("D5", 21.0), ("D6", -4135.0)]);
     assert_eq!(s.doc().unwrap().wb.calc.mode, CalcMode::Manual);
 }
-#[test]
 fn live_v61_application_affects_all_books_and_new_book_inherits_manual_mode() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -58,7 +55,6 @@ fn live_v61_application_affects_all_books_and_new_book_inherits_manual_mode() {
     assert!(s.documents().iter().all(|d| d.wb.calc.mode == CalcMode::Automatic));
     assert_ne!(s.doc().unwrap().uid, owner, "VBA active workbook is preserved");
 }
-#[test]
 fn live_v61_mode_persists_between_macros_and_undo_restores_the_real_setting() {
     let mut s = ready();
     run(&mut s, "SetManual");
@@ -71,7 +67,6 @@ fn live_v61_mode_persists_between_macros_and_undo_restores_the_real_setting() {
     run(&mut s, "ReadMode");
     check(&s, s.doc().unwrap().uid, &[("Z1", -4135.0)]);
 }
-#[test]
 fn live_v61_failure_and_cancellation_restore_all_workbooks_and_cached_results() {
     for cancel in [false, true] {
         let mut s = ready();
@@ -117,4 +112,15 @@ fn calculation_v61_invalid_sheet_selectors_do_not_calculate_the_active_sheet() {
             assert!(s.execute(command, json!({"sheet":sheet,"range":"A1"})).is_err());
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v61_manual_explicit_and_automatic_recalculation_read_fresh_values => [],
+        live_v61_sheet_row_and_whole_column_calculation_respect_scope => [],
+        live_v61_application_affects_all_books_and_new_book_inherits_manual_mode => [],
+        live_v61_mode_persists_between_macros_and_undo_restores_the_real_setting => [],
+        live_v61_failure_and_cancellation_restore_all_workbooks_and_cached_results => [],
+    );
 }

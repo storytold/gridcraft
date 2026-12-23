@@ -19,7 +19,6 @@ fn option_groups_are_scoped_to_their_container_and_invalid_page_updates_are_atom
     );
     assert_eq!(s.vba.forms[&(uid, "containerdemo".into())].definition, old);
 }
-#[test]
 fn live_container_collections_checkpoints_events_hidden_children_and_xlsm_roundtrip() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").unwrap().into());
@@ -51,7 +50,6 @@ fn live_container_collections_checkpoints_events_hidden_children_and_xlsm_roundt
     assert_eq!(reopened.execute("vba.formDesign", json!({"name":"ContainerDemo"})).unwrap()["source"], SOURCE);
 }
 
-#[test]
 fn live_vba_binary_container_import_events_and_xlsm_reopen() {
     let dir = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_TEST_FRM_FRX_DIR").unwrap());
     let source = std::fs::read_to_string(dir.join("NativeContainer.frm")).unwrap();
@@ -99,4 +97,12 @@ fn live_vba_binary_container_import_events_and_xlsm_reopen() {
     let forms = reopened.execute("vba.forms", json!({})).unwrap();
     assert_eq!(forms[0]["controls"].as_array().unwrap().len(), 8);
     assert_eq!(forms[0]["controls"][4]["parent"], "Tabs");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_container_collections_checkpoints_events_hidden_children_and_xlsm_roundtrip => [],
+        live_vba_binary_container_import_events_and_xlsm_reopen => ["GRIDCRAFT_TEST_FRM_FRX_DIR"],
+    );
 }

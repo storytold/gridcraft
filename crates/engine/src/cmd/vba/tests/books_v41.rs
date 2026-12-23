@@ -8,7 +8,6 @@ fn run(s: &mut Session, source: &str) {
     s.execute("vba.saveModule", json!({"name":"Books41","source":source})).unwrap();
     s.execute("vba.run", json!({"name":"Books41.Main"})).unwrap();
 }
-#[test]
 fn live_v41_add_keeps_thisworkbook_ranges_and_names_isolated() {
     let mut s = prepared();
     let owner = s.doc().unwrap().uid;
@@ -27,7 +26,6 @@ fn live_v41_add_keeps_thisworkbook_ranges_and_names_isolated() {
     assert_eq!(s.documents().iter().find(|d| d.uid != owner).unwrap().wb.active().unwrap().value(CellRef::new(0, 2)), Value::Number(44.));
 }
 
-#[test]
 fn live_v41_failure_rolls_back_all_books_and_new_books_and_undo_stays_per_document() {
     let mut s = prepared();
     let owner = s.doc().unwrap().uid;
@@ -51,7 +49,6 @@ fn live_v41_failure_rolls_back_all_books_and_new_books_and_undo_stays_per_docume
         assert!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)).is_empty());
     }
 }
-#[test]
 fn live_v41_open_needs_grant_is_readonly_and_closed_handles_do_not_rebind() {
     let root = std::env::temp_dir().join(format!("gridcraft-books41-open-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -91,7 +88,6 @@ fn live_v41_open_needs_grant_is_readonly_and_closed_handles_do_not_rebind() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(99.));
     let _ = std::fs::remove_dir_all(root);
 }
-#[test]
 fn live_v41_cross_copy_uses_native_styles_and_foreign_sheet_renames_keep_handles() {
     let mut s = prepared();
     let owner = s.doc().unwrap().uid;
@@ -113,7 +109,6 @@ fn live_v41_cross_copy_uses_native_styles_and_foreign_sheet_renames_keep_handles
         Value::Number(55.)
     );
 }
-#[test]
 fn live_v41_saveas_and_close_commit_only_after_success_and_collection_tracks_pending_name() {
     let root = std::env::temp_dir().join(format!("gridcraft-books41-save-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -163,7 +158,6 @@ End Sub
     assert_eq!(check.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(42.));
     let _ = std::fs::remove_dir_all(root);
 }
-#[test]
 fn live_v41_foreign_edits_do_not_fire_owner_handlers_but_copy_into_owner_does() {
     let mut s = prepared();
     s.execute(
@@ -195,7 +189,6 @@ End Sub
         s.documents().iter().find(|d| d.uid != s.doc().unwrap().uid).unwrap().wb.active().unwrap().value(CellRef::parse("Z1").unwrap()).is_empty()
     );
 }
-#[test]
 fn live_v41_cancel_cooperative_run_rolls_back_created_and_foreign_books() {
     let mut s = prepared();
     let owner = s.doc().unwrap().uid;
@@ -218,7 +211,6 @@ fn live_v41_cancel_cooperative_run_rolls_back_created_and_foreign_books() {
     assert!(s.documents().iter().find(|d| d.uid == foreign).unwrap().wb.active().unwrap().value(CellRef::new(0, 0)).is_empty());
 }
 
-#[test]
 fn live_v49_native_readonly_saveas_and_atomic_file_grant_stay_in_sync() {
     let directory = tempfile::tempdir().unwrap();
     let original = directory.path().join("original.xlsm");
@@ -254,7 +246,6 @@ fn live_v49_native_readonly_saveas_and_atomic_file_grant_stay_in_sync() {
     assert_eq!(std::fs::read(&original).unwrap(), before);
 }
 
-#[test]
 fn live_v52_doevents_yields_flushes_and_can_cancel() {
     let mut s = prepared();
     let source = r#"Sub Main()
@@ -298,4 +289,19 @@ End Sub"#;
         }
     }
     s.execute("vba.run", params).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v41_add_keeps_thisworkbook_ranges_and_names_isolated => [],
+        live_v41_failure_rolls_back_all_books_and_new_books_and_undo_stays_per_document => [],
+        live_v41_open_needs_grant_is_readonly_and_closed_handles_do_not_rebind => [],
+        live_v41_cross_copy_uses_native_styles_and_foreign_sheet_renames_keep_handles => [],
+        live_v41_saveas_and_close_commit_only_after_success_and_collection_tracks_pending_name => [],
+        live_v41_foreign_edits_do_not_fire_owner_handlers_but_copy_into_owner_does => [],
+        live_v41_cancel_cooperative_run_rolls_back_created_and_foreign_books => [],
+        live_v49_native_readonly_saveas_and_atomic_file_grant_stay_in_sync => [],
+        live_v52_doevents_yields_flushes_and_can_cancel => [],
+    );
 }

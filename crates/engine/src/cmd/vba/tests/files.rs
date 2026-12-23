@@ -16,7 +16,6 @@ fn file_authorization_is_explicit_and_not_replayable() {
     assert!(crate::record::NOT_RECORDED.contains(&"vba.files"));
     assert!(matches!(crate::macros::policy::macro_policy("vba.files", &json!({"path":"x"}), Trust::Local), crate::macros::policy::Policy::Deny(_)));
 }
-#[test]
 fn live_binary_udt_writes_disk_cells_and_reads_across_process_requests() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-binary-{}.bin", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -48,7 +47,6 @@ fn live_binary_udt_writes_disk_cells_and_reads_across_process_requests() {
     assert!(s.execute("vba.run", json!({"name":"BinaryDemo.LerNovamente"})).is_err());
     let _ = std::fs::remove_file(path);
 }
-#[test]
 fn live_exposed_records_box_and_restore_without_becoming_shared_values() {
     let mut s = prepared();
     for (name, kind, source) in [
@@ -67,7 +65,6 @@ fn live_exposed_records_box_and_restore_without_becoming_shared_values() {
     }
 }
 
-#[test]
 fn live_v43_text_files_write_input_width_and_locks() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text43-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -111,7 +108,6 @@ fn live_v43_text_files_write_input_width_and_locks() {
     std::fs::remove_file(path).unwrap();
 }
 
-#[test]
 fn live_v44_input_eof_preserves_variables_cursor_and_width_newlines() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text44-{}.txt", std::process::id()));
     let mut s = prepared();
@@ -151,7 +147,6 @@ End Sub"#,
     }
     std::fs::remove_file(path).unwrap();
 }
-#[test]
 fn live_v39_strconv_sequential_text_real_bytes_and_checkpoint() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-text39-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&path);
@@ -188,7 +183,6 @@ fn live_v39_strconv_sequential_text_real_bytes_and_checkpoint() {
     std::fs::remove_file(path).unwrap();
 }
 
-#[test]
 fn live_v48_range_locks_enforce_exact_reads_and_persist_until_close_or_reset() {
     let path = std::env::temp_dir().join(format!("gridcraft-live-ranges48-{}.bin", std::process::id()));
     std::fs::write(&path, b"0123456789abcdef").unwrap();
@@ -230,4 +224,16 @@ fn live_v48_range_locks_enforce_exact_reads_and_persist_until_close_or_reset() {
     s.execute("vba.run", json!({"name":"Locks48.Hold"})).unwrap();
     s.execute("vba.files", json!({"path":null})).unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_binary_udt_writes_disk_cells_and_reads_across_process_requests => [],
+        live_exposed_records_box_and_restore_without_becoming_shared_values => [],
+        live_v43_text_files_write_input_width_and_locks => [],
+        live_v44_input_eof_preserves_variables_cursor_and_width_newlines => [],
+        live_v39_strconv_sequential_text_real_bytes_and_checkpoint => [],
+        live_v48_range_locks_enforce_exact_reads_and_persist_until_close_or_reset => [],
+    );
 }

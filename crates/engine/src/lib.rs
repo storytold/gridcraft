@@ -1566,3 +1566,7 @@ thread_local! { static GROUP_ROLLBACK_REBUILDS: std::cell::Cell<usize> = const {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../test-support/vba_runtime.rs"]
+mod vba_runtime_tests;

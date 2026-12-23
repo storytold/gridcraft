@@ -128,7 +128,6 @@ fn every_supported_tool_inserts_a_named_selectable_control() {
     }
     assert_eq!(draft(&h).doc.form().controls.len(), 14);
 }
-#[test]
 fn real_designer_save_keeps_vba_runs_control_events_and_roundtrips() {
     let mut s = new_session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("interpreter").into());
@@ -185,4 +184,11 @@ fn real_designer_save_keeps_vba_runs_control_events_and_roundtrips() {
     let doc = Document::parse(value["source"].as_str().unwrap().into()).unwrap();
     assert_eq!(doc.form().controls[0].left, 56.0);
     assert_eq!(doc.form().controls[0].width, 124.0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        real_designer_save_keeps_vba_runs_control_events_and_roundtrips => [],
+    );
 }

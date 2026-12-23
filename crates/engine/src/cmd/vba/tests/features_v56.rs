@@ -12,7 +12,6 @@ fn val(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
 
-#[test]
 fn live_notes_links_validation_xlsm() {
     let mut s = ready(
         r#"Option Explicit
@@ -61,7 +60,6 @@ End Sub"#,
     assert_eq!(rule.f1, "\"Pago,Pendente\"");
 }
 
-#[test]
 fn live_collections_checkpoint_and_clear() {
     let mut s = ready(
         r#"Option Explicit
@@ -98,7 +96,6 @@ End Sub"#,
     assert_eq!(val(&s, "C1"), Value::text("Ir"));
 }
 
-#[test]
 fn live_modify_rule_partial_delete_and_undo() {
     let mut s = ready(
         r#"Sub Alterar()
@@ -122,7 +119,6 @@ End Sub"#,
     assert!(s.doc().unwrap().wb.active().unwrap().validations.is_empty());
 }
 
-#[test]
 fn live_protection_and_rollback() {
     let mut s = ready(
         r#"Sub Falhar()
@@ -140,4 +136,14 @@ End Sub"#,
     s.execute("review.protectSheet", json!({})).unwrap();
     assert!(s.execute("vba.run", json!({"name":"Cells56.Protegida"})).is_err());
     assert!(s.doc().unwrap().wb.active().unwrap().comments.is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_notes_links_validation_xlsm => [],
+        live_collections_checkpoint_and_clear => [],
+        live_modify_rule_partial_delete_and_undo => [],
+        live_protection_and_rollback => [],
+    );
 }

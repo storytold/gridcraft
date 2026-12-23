@@ -330,3 +330,8 @@ fn text_property(ui: &mut egui::Ui, d: &mut Draft, label: &str, key: &str, text:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    tests::runtime_cases(out);
+}

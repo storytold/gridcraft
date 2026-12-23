@@ -1,5 +1,4 @@
 use super::*;
-#[test]
 fn live_v25_currency_preserves_cents_between_requests_and_overflow_rolls_back() {
     let mut s = prepared();
     let source = r#"
@@ -53,7 +52,6 @@ fn prepared() -> Session {
 fn cell(s: &Session, at: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(at).unwrap())
 }
-#[test]
 fn live_vba_types_gosub_resume_update_cells_and_undo_as_one_action() {
     let mut s = prepared();
     s.execute("vba.saveModule", json!({"name":"Pedidos","source":DEMO})).unwrap();
@@ -67,7 +65,6 @@ fn live_vba_types_gosub_resume_update_cells_and_undo_as_one_action() {
         assert_eq!(cell(&s, c), Value::Empty);
     }
 }
-#[test]
 fn live_vba_records_survive_requests_and_type_errors_roll_back_cells_and_state() {
     let mut s = prepared();
     let source = "Private Type Item\nCount As Long\nEnd Type\nPrivate saved As Item\nSub Init()\nsaved.Count=3\nEnd Sub\nSub Tick()\nsaved.Count=saved.Count+1\nRange(\"A1\").Value=saved.Count\nEnd Sub\nSub Fail()\nsaved.Count=99\nRange(\"B1\").Value=99\nDim n As Item\nDim invalid As Long\ninvalid=n\nEnd Sub";
@@ -94,7 +91,6 @@ fn load_events(s: &mut Session) {
         s.execute("vba.saveModule", json!({"name":name,"kind":kind,"source":source})).unwrap();
     }
 }
-#[test]
 fn live_events_interfaces_fixed_strings_persist_and_fail_atomically() {
     let mut s = prepared();
     load_events(&mut s);
@@ -123,7 +119,6 @@ fn live_events_interfaces_fixed_strings_persist_and_fail_atomically() {
     assert_eq!(cell(&s, "B1"), Value::Number(2.));
 }
 
-#[test]
 fn live_v23_text_language_persists_rolls_back_recalculates_and_undoes() {
     let mut s = prepared();
     let source = r#"
@@ -172,7 +167,6 @@ End Sub
     assert_eq!(cell(&s, "C1"), Value::text("ITEM-123"));
 }
 
-#[test]
 fn live_v26_numeric_types_preserve_ids_decimal_state_recalculate_and_roll_back() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/numeric_v26/NumericDemo.bas"));
@@ -206,7 +200,6 @@ fn live_v26_numeric_types_preserve_ids_decimal_state_recalculate_and_roll_back()
     assert_eq!(s.vba.runtime[&uid].1["version"], 22);
 }
 
-#[test]
 fn live_v27_single_preserves_binary32_between_requests_and_rolls_back_overflow() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/single_v27/SingleDemo.bas"));
@@ -242,7 +235,6 @@ fn live_v27_single_preserves_binary32_between_requests_and_rolls_back_overflow()
     assert_eq!(s.vba.runtime[&uid].1["version"], 22);
 }
 
-#[test]
 fn live_v33_byte_arrays_and_overflow_across_requests() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/byte_v33/ByteDemo.bas"));
@@ -268,7 +260,6 @@ fn live_v33_byte_arrays_and_overflow_across_requests() {
     assert_eq!(cell(&s, "C1"), Value::Empty);
 }
 
-#[test]
 fn live_v33_excel_color_indexes_parents_and_mixed_values() {
     let mut s = prepared();
     let source = r#"Option Explicit
@@ -310,7 +301,6 @@ End Sub"#;
     assert!(super::super::action(&mut s, &json!({"op":"set","path":fontpath,"prop":"colorIndex","value":4})).is_err());
 }
 
-#[test]
 fn live_v34_borders_geometry_checkpoint_rollback_and_xlsm() {
     use gridcraft_model::BorderStyle;
     let mut s = prepared();
@@ -381,7 +371,6 @@ End Sub"#;
     assert!(s.execute("vba.run", json!({"name":"Borders34.Again"})).is_err());
 }
 
-#[test]
 fn live_v35_variant_error_cells_checkpoint_and_failed_coercion() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/error_v35/ErrorDemo.bas"));
@@ -415,7 +404,6 @@ fn live_v35_variant_error_cells_checkpoint_and_failed_coercion() {
     assert_eq!(wb.active().unwrap().value(CellRef::parse("A1").unwrap()), Value::Error(gridcraft_core::CellError::NA));
 }
 
-#[test]
 fn live_v36_variant_promotion_comparisons_null_and_rollback() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/variant_v36/VariantDemo.bas"));
@@ -446,7 +434,6 @@ fn live_v36_variant_promotion_comparisons_null_and_rollback() {
     assert_eq!(cell(&s, "B1"), Value::Number(60000.));
 }
 
-#[test]
 fn live_v37_date_functions_randomize_rng_checkpoint_and_rollback() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/date_random_v37/LanguageDemo.bas"));
@@ -475,7 +462,6 @@ fn live_v37_date_functions_randomize_rng_checkpoint_and_rollback() {
     assert_eq!(cell(&s, "D1"), Value::Empty);
 }
 
-#[test]
 fn live_v38_lset_rset_computed_branches_checkpoint_and_rollback() {
     let mut s = prepared();
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/trio_v38/TrioDemo.bas"));
@@ -500,4 +486,24 @@ fn live_v38_lset_rset_computed_branches_checkpoint_and_rollback() {
     assert_eq!(cell(&s, "D1"), Value::Empty);
     s.execute("vba.run", json!({"name":"Trio38.InspectSaved"})).unwrap();
     assert_eq!(cell(&s, "C1"), Value::text("     x"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v25_currency_preserves_cents_between_requests_and_overflow_rolls_back => [],
+        live_vba_types_gosub_resume_update_cells_and_undo_as_one_action => [],
+        live_vba_records_survive_requests_and_type_errors_roll_back_cells_and_state => [],
+        live_events_interfaces_fixed_strings_persist_and_fail_atomically => [],
+        live_v23_text_language_persists_rolls_back_recalculates_and_undoes => [],
+        live_v26_numeric_types_preserve_ids_decimal_state_recalculate_and_roll_back => [],
+        live_v27_single_preserves_binary32_between_requests_and_rolls_back_overflow => [],
+        live_v33_byte_arrays_and_overflow_across_requests => [],
+        live_v33_excel_color_indexes_parents_and_mixed_values => [],
+        live_v34_borders_geometry_checkpoint_rollback_and_xlsm => [],
+        live_v35_variant_error_cells_checkpoint_and_failed_coercion => [],
+        live_v36_variant_promotion_comparisons_null_and_rollback => [],
+        live_v37_date_functions_randomize_rng_checkpoint_and_rollback => [],
+        live_v38_lset_rset_computed_branches_checkpoint_and_rollback => [],
+    );
 }

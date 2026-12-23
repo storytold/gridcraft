@@ -13,7 +13,6 @@ fn run(s: &mut Session, n: &str) {
 fn value(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
-#[test]
 fn live_advanced_demo_roundtrip_and_shapes() {
     let mut s = ready(include_str!("../../../../../../validation/v58/Advanced58.bas"));
     run(&mut s, "Exemplo");
@@ -33,7 +32,6 @@ fn live_advanced_demo_roundtrip_and_shapes() {
     assert_eq!(opened.active().unwrap().shapes[0].text, sh.shapes[0].text);
     assert_eq!(opened.active().unwrap().shapes[0].fill, sh.shapes[0].fill);
 }
-#[test]
 fn live_advanced_checkpoint_children_and_types() {
     let mut s = ready(
         r#"Option Explicit
@@ -84,7 +82,6 @@ End Sub"#,
             .any(|r| matches!(&r.rule,CfRule::Top10{style,..} if style.borders.bottom.style==gridcraft_model::BorderStyle::MediumDashed))
     );
 }
-#[test]
 fn live_advanced_errors_do_not_corrupt_rules() {
     let mut s = ready(
         r#"Sub Main()
@@ -111,7 +108,6 @@ End Sub"#,
     assert_eq!(rules.len(), 1);
     assert!(matches!(rules[0].rule, CfRule::Top10 { rank: 150, percent: false, .. }));
 }
-#[test]
 fn live_advanced_average_unique_icons_and_priorities() {
     let mut s = ready(
         r#"Sub Main()
@@ -147,7 +143,6 @@ End Sub"#,
             .any(|r| matches!(&r.rule,CfRule::IconSet{show_value:false,reverse:true,thresholds,..} if thresholds[1]==CfValueKind::Number(20.0)))
     );
 }
-#[test]
 fn live_shapes_checkpoint_deleted_reference_and_undo() {
     let mut s = ready(
         r#"Private kept As Shape
@@ -184,7 +179,6 @@ End Sub"#,
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes[0].uid.get(), uid);
 }
-#[test]
 fn live_new_objects_protection_and_rollback() {
     let mut s = ready(
         r#"Sub Fail()
@@ -205,4 +199,16 @@ End Sub"#,
     s.execute("review.protectSheet", json!({})).unwrap();
     assert!(s.execute("vba.run", json!({"name":"Advanced58.Protected"})).is_err());
     assert!(s.doc().unwrap().wb.active().unwrap().shapes.is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_advanced_demo_roundtrip_and_shapes => [],
+        live_advanced_checkpoint_children_and_types => [],
+        live_advanced_errors_do_not_corrupt_rules => [],
+        live_advanced_average_unique_icons_and_priorities => [],
+        live_shapes_checkpoint_deleted_reference_and_undo => [],
+        live_new_objects_protection_and_rollback => [],
+    );
 }

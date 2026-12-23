@@ -2,7 +2,6 @@ use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn events_v30_save_as_ui_flag_tracks_the_actual_picker() {
     let dir = std::env::temp_dir().join(format!("gridcraft-v30-picker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -25,7 +24,6 @@ fn events_v30_save_as_ui_flag_tracks_the_actual_picker() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn events_v30_quit_clean_workbook_respects_veto_and_retries() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -63,7 +61,6 @@ fn events_v30_quit_clean_workbook_respects_veto_and_retries() {
     );
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn events_v30_save_veto_cannot_close_even_when_handler_marks_saved() {
     let dir = std::env::temp_dir().join(format!("gridcraft-v30-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -276,7 +273,6 @@ fn form_preview_is_accessible_and_selects_a_real_control_definition() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_interpreter_save_conflicts_and_sheet_bindings_survive_reordering() {
     let executable = std::env::var_os("GRIDCRAFT_TEST_VBA").expect("GRIDCRAFT_TEST_VBA");
     let mut session = gridcraft_engine::Session::new();
@@ -310,7 +306,6 @@ fn real_interpreter_save_conflicts_and_sheet_bindings_survive_reordering() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_editor_navigation_save_run_and_preview() {
     let executable = std::env::var_os("GRIDCRAFT_TEST_VBA").expect("GRIDCRAFT_TEST_VBA");
     let mut session = gridcraft_engine::Session::new();
@@ -396,7 +391,6 @@ fn real_editor_navigation_save_run_and_preview() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_debugger_gutter_step_stack_resume_cancel_and_render() {
     let source = "Sub Main()\nDim n As Long\nn=3\nRange(\"A1\").Value=n\nCall Add(n)\nRange(\"A2\").Value=n\nEnd Sub\nSub Add(ByRef n As Long)\nn=n+4\nEnd Sub";
     let mut session = gridcraft_engine::Session::new();
@@ -503,7 +497,6 @@ fn procedure_navigation_counts_unicode_characters_and_crlf() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_language_types_gosub_resume_debugger_preview_and_cells() {
     let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/vba/LanguageDemo.bas"));
     let mut session = gridcraft_engine::Session::new();
@@ -567,7 +560,6 @@ fn real_language_types_gosub_resume_debugger_preview_and_cells() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_events_interface_debugs_inside_handler_and_renders() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -668,7 +660,6 @@ fn binary_file_permission_controls_authorize_and_revoke_one_file() {
     let _ = std::fs::remove_file(path);
 }
 
-#[test]
 fn import_binary_files_from_editor_then_click_native_pages_and_controls() {
     let dir = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_TEST_FRM_FRX_DIR").unwrap());
     let mut session = gridcraft_engine::Session::new();
@@ -725,7 +716,6 @@ fn import_binary_files_from_editor_then_click_native_pages_and_controls() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_debugger_watch_immediate_condition_and_render() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -833,7 +823,6 @@ fn debugger_capture(h: &mut Harness<'_, SheetApp>, name: &str) {
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_debugger_fault_inspection_retry_and_set_next_ui() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -911,7 +900,6 @@ fn real_debugger_fault_inspection_retry_and_set_next_ui() {
     assert_eq!(cell(&h, 1), gridcraft_engine::core::Value::Number(1.));
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_debugger_pause_button_interrupts_cpu_loop() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -945,7 +933,6 @@ fn real_debugger_pause_button_interrupts_cpu_loop() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_editor_completion_mouse_keyboard_and_symbol_navigation() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -1029,7 +1016,6 @@ fn real_editor_completion_mouse_keyboard_and_symbol_navigation() {
     assert!(h.state().vba_ui.editor.docs[&uid].buffers.iter().any(|b| b.name == "Entry" && b.source.ends_with(".Value")));
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn real_editor_expanded_array_record_inspection() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -1088,7 +1074,6 @@ fn v24_editor_harness() -> Harness<'static, SheetApp> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn v25_real_editor_reopens_saved_workbook_and_offers_drafts_without_enabling_macros() {
     struct Files(std::path::PathBuf);
     impl Drop for Files {
@@ -1180,7 +1165,6 @@ fn v24_key(h: &mut Harness<'_, SheetApp>, key: egui::Key, modifiers: egui::Modif
     h.run_steps(4);
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn range_v28_real_editor_completion_and_named_across_help() {
     let mut h = v24_editor_harness();
     v24_edit(&mut h, "Sub Main()\nRange(\"A1\").Me");
@@ -1196,7 +1180,6 @@ fn range_v28_real_editor_completion_and_named_across_help() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn objects_v29_real_editor_find_completion_and_named_after_help() {
     let mut h = v24_editor_harness();
     v24_edit(&mut h, "Sub Main()\nRange(\"A1:B4\").Fi");
@@ -1211,7 +1194,6 @@ fn objects_v29_real_editor_find_completion_and_named_after_help() {
     assert!(!gridcraft_engine::vba::enabled(&h.state().session));
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn v24_real_parameter_help_tracks_named_arguments_and_escape_without_changing_source() {
     let mut h = v24_editor_harness();
     let source = "Sub Main()\nDim client As Customer\nclient.Add(1, ";
@@ -1235,7 +1217,6 @@ fn v24_real_parameter_help_tracks_named_arguments_and_escape_without_changing_so
     assert!(!gridcraft_engine::vba::enabled(&h.state().session));
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn v24_real_chained_and_with_completion_never_runs_a_property_getter() {
     let mut h = v24_editor_harness();
     v24_edit(&mut h, "Sub Main()\nDim client As Customer\nWith client\nWith .NextCustomer\n.Am");
@@ -1258,7 +1239,6 @@ fn v24_real_chained_and_with_completion_never_runs_a_property_getter() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn objects_v31_real_editor_completes_names_and_shows_refers_to_parameter() {
     let mut h = v24_editor_harness();
     v24_edit(&mut h, "Sub Main()\nThisWorkbook.Names(1).Re");
@@ -1273,7 +1253,6 @@ fn objects_v31_real_editor_completes_names_and_shows_refers_to_parameter() {
     assert!(!gridcraft_engine::vba::enabled(&h.state().session));
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn tables_v32_real_editor_completes_columns_and_shows_always_insert_parameter() {
     let mut h = v24_editor_harness();
     v24_edit(&mut h, "Sub Main()\nActiveSheet.ListObjects(1).ListColumns(2).Da");
@@ -1297,7 +1276,6 @@ fn v56_draft_navigation() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
 fn sales_editor_completion_and_theme() {
     let mut session = gridcraft_engine::Session::new();
     session.new_workbook();
@@ -1358,4 +1336,32 @@ End Sub"#;
     h.get_by_label("Complete Value").click();
     h.run_steps(4);
     assert!(h.state().vba_ui.editor.docs[&uid].active().unwrap().source.contains(r#"resumo.Range("B4").Value"#));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        events_v30_save_as_ui_flag_tracks_the_actual_picker => [],
+        events_v30_quit_clean_workbook_respects_veto_and_retries => [],
+        events_v30_save_veto_cannot_close_even_when_handler_marks_saved => [],
+        real_interpreter_save_conflicts_and_sheet_bindings_survive_reordering => [],
+        real_editor_navigation_save_run_and_preview => [],
+        real_debugger_gutter_step_stack_resume_cancel_and_render => [],
+        real_language_types_gosub_resume_debugger_preview_and_cells => [],
+        real_events_interface_debugs_inside_handler_and_renders => [],
+        import_binary_files_from_editor_then_click_native_pages_and_controls => ["GRIDCRAFT_TEST_FRM_FRX_DIR"],
+        real_debugger_watch_immediate_condition_and_render => [],
+        real_debugger_fault_inspection_retry_and_set_next_ui => [],
+        real_debugger_pause_button_interrupts_cpu_loop => [],
+        real_editor_completion_mouse_keyboard_and_symbol_navigation => [],
+        real_editor_expanded_array_record_inspection => [],
+        v25_real_editor_reopens_saved_workbook_and_offers_drafts_without_enabling_macros => [],
+        range_v28_real_editor_completion_and_named_across_help => [],
+        objects_v29_real_editor_find_completion_and_named_after_help => [],
+        v24_real_parameter_help_tracks_named_arguments_and_escape_without_changing_source => [],
+        v24_real_chained_and_with_completion_never_runs_a_property_getter => [],
+        objects_v31_real_editor_completes_names_and_shows_refers_to_parameter => [],
+        tables_v32_real_editor_completes_columns_and_shows_always_insert_parameter => [],
+        sales_editor_completion_and_theme => [],
+    );
 }

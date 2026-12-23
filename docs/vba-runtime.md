@@ -160,10 +160,13 @@ TextBox Change handlers should tolerate temporary empty/non-numeric input while 
 
 ## Verification
 
+See [native VBA test resources](vba-test-resources.md) for runtime skips,
+`GRIDCRAFT_VBA_REQUIRED=1`, fixture setup and filtering the live cases.
+
 ```sh
 cargo test -p gridcraft-vba-bridge
 cargo test -p gridcraft-engine cmd::vba::tests
-GRIDCRAFT_TEST_VBA=/absolute/path/craft-vba/target/debug/craft-vba cargo test -p gridcraft-engine live_vba_ -- --ignored
+GRIDCRAFT_TEST_VBA=/absolute/path/craft-vba/target/debug/craft-vba cargo test -p gridcraft-engine live_vba_
 cargo xtask ci
 ```
 

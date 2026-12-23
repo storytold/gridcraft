@@ -1,8 +1,9 @@
 # VBA integration review follow-up
 
 Prepared locally in response to the review on GridCraft #5892. That PR is already
-a draft. Only the pinned WinSafe SDK branch has been published; GridCraft and
-craft-vba follow-up commits, CI, scoped claim and RFC remain pending authorization.
+a draft. The pinned WinSafe SDK branch and the approved craft-vba follow-up
+commits are published. GridCraft, CI, scoped claim and RFC remain local pending
+authorization.
 No new PR or comment was posted. Local test evidence is not a GitHub Actions run.
 
 ## Native clock lint exemptions
@@ -29,11 +30,13 @@ or approve a shared clock API; this is not described as a resolved policy decisi
 
 ## Test execution
 
-All 137 `#[ignore]` attributes on live VBA host tests and all 24 on the VBA UI
-tests have been removed without removing test bodies or assertions. The matching interpreter and synthetic
-fixtures are required prerequisites for this suite: missing resources fail rather
-than producing successful empty test bodies. The 165-test VBA host selection now
-runs without `--include-ignored`.
+All 137 live VBA host cases and all 24 live UI cases run through resource-aware
+libtest-mimic groups in the existing unit-test binaries. Their original bodies
+and assertions are retained; there are no permanent ignore attributes on these
+cases. Without a runtime, each affected case reports an actual skip with a reason.
+`GRIDCRAFT_VBA_REQUIRED=1` turns unavailable resources into test failures; unset or
+empty is optional, and other values are invalid. The CI proposal exports required
+mode and all resource paths. See [the resource contract](vba-test-resources.md).
 
 The four genuinely optional Windows COM acceptance cases retain their original
 assertions in `apps/com-broker/tests/windows/cases.rs`. A libtest-mimic harness
@@ -89,7 +92,7 @@ unchanged. This does not certify platform screen-reader behaviour.
 Current installation headers and the checkpoint refusal diagnostic say 22;
 historical protocol numbers remain explicitly historical.
 
-## Local verification of the follow-up
+## Earlier local verification, before resource-aware grouping
 
 | Selection | Local result |
 | --- | --- |
@@ -107,8 +110,8 @@ historical protocol numbers remain explicitly historical.
 | Formatting, layers and asset attribution | Passed |
 
 Selections overlap. These results are local. The proposed Linux/Windows GitHub
-jobs have not run. The exact SDK pin is now public; the paired runtime pin and
-CI change remain unpublished pending user approval. Native Windows/Excel/COM execution, platform assistive
+jobs have not run. The exact SDK and paired runtime pins are now public; the CI change remains
+unpublished pending user approval. Native Windows/Excel/COM execution, platform assistive
 technology, full-workspace clippy and the full CI entry point were not run here.
 The enabled UI suite first exposed an asynchronous debugger-test assumption:
 three UI frames did not guarantee the renewed inspect RPC had paused again. The
@@ -131,6 +134,6 @@ owns the reusable bridge, project reader, editor and runtime. In particular,
 The local RFC draft covers ownership, release/version pinning, split sequencing,
 the native-clock policy and confined-automation policy. Its status is proposed.
 #5892 is already a draft and stays that way while the architecture and split
-remain open. Posting the scoped claim, opening an RFC/child PR or pushing either
-application still requires the user's approval; none was done in the SDK-only
-publication step.
+remain open. Posting the scoped claim, opening an RFC/child PR or pushing
+GridCraft still requires the user's approval. The separately approved craft-vba
+push did not open any PR or post any comment.

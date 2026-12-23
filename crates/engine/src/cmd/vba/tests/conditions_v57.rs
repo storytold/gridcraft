@@ -13,7 +13,6 @@ fn val(s: &Session, cell: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(cell).unwrap())
 }
 
-#[test]
 fn live_conditions_demo_repeated_and_xlsm_roundtrip() {
     let source = include_str!("../../../../../../validation/v57/Conditions57.bas");
     let mut s = ready(source);
@@ -35,7 +34,6 @@ fn live_conditions_demo_repeated_and_xlsm_roundtrip() {
     assert_ne!(reopened.active().unwrap().cond_formats[0].uid.get(), wb.active().unwrap().cond_formats[0].uid.get());
 }
 
-#[test]
 fn live_condition_and_nested_font_checkpoint_identity_after_reorder_and_delete() {
     let mut s = ready(
         r#"Option Explicit
@@ -92,7 +90,6 @@ End Sub"#,
     assert!(!s.doc().unwrap().wb.active().unwrap().cond_formats[0].rule.style().unwrap().font.bold);
 }
 
-#[test]
 fn live_condition_partial_delete_rebases_and_applies_to_keeps_identity() {
     let mut s = ready(
         r#"Sub Main()
@@ -119,7 +116,6 @@ End Sub"#,
     assert_eq!(val(&s, "D6"), Value::Bool(true));
 }
 
-#[test]
 fn live_conditions_reject_invalid_arguments_and_preserve_ignored_arguments() {
     let mut s = ready(
         r#"Sub Main()
@@ -154,7 +150,6 @@ End Sub"#,
     assert!(matches!(&s.doc().unwrap().wb.active().unwrap().cond_formats[0].rule,CfRule::Expression{formula,..} if formula=="A1>0"));
 }
 
-#[test]
 fn live_conditions_protection_rollback_and_grouped_undo() {
     let mut s = ready(
         r#"Sub Fail()
@@ -187,7 +182,6 @@ End Sub"#,
     assert_eq!(s.doc().unwrap().wb.active().unwrap().cond_formats.len(), 1);
 }
 
-#[test]
 fn live_condition_false_font_overrides_lower_priority_and_survives_xlsm() {
     let mut s = ready(
         r#"Sub Main()
@@ -219,7 +213,6 @@ End Sub"#,
     assert_eq!(opened.active().unwrap().cond_formats, wb.active().unwrap().cond_formats);
 }
 
-#[test]
 fn live_condition_numeric_arguments_are_invariant_and_formats_can_change() {
     let mut s = ready(
         r#"Sub Main()
@@ -251,7 +244,6 @@ End Sub"#,
     assert_eq!(st.fill.pattern, PatternType::None);
 }
 
-#[test]
 fn live_condition_native_reorder_and_copy_do_not_redirect_saved_reference() {
     let mut s = ready(
         r#"Private f As FormatCondition
@@ -278,7 +270,6 @@ End Sub"#,
     assert!(rules.iter().all(|c| ids.insert(c.uid.get())));
 }
 
-#[test]
 fn live_condition_references_follow_sheet_moves_and_stay_in_their_workbook() {
     let mut s = ready(
         r#"Private f As FormatCondition
@@ -310,7 +301,6 @@ End Sub"#,
     assert_eq!(rules.iter().filter(|r| r.rule.style().unwrap().font.bold).count(), 1);
 }
 
-#[test]
 fn live_existing_advanced_rules_are_counted_without_lossy_modify() {
     let mut s = ready(
         r#"Sub Main()
@@ -334,4 +324,20 @@ End Sub"#,
     assert_eq!(val(&s, "D3"), Value::Number(1004.0));
     assert_eq!(val(&s, "D4"), Value::Number(438.0));
     assert_eq!(s.doc().unwrap().wb.active().unwrap().cond_formats, before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_conditions_demo_repeated_and_xlsm_roundtrip => [],
+        live_condition_and_nested_font_checkpoint_identity_after_reorder_and_delete => [],
+        live_condition_partial_delete_rebases_and_applies_to_keeps_identity => [],
+        live_conditions_reject_invalid_arguments_and_preserve_ignored_arguments => [],
+        live_conditions_protection_rollback_and_grouped_undo => [],
+        live_condition_false_font_overrides_lower_priority_and_survives_xlsm => [],
+        live_condition_numeric_arguments_are_invariant_and_formats_can_change => [],
+        live_condition_native_reorder_and_copy_do_not_redirect_saved_reference => [],
+        live_condition_references_follow_sheet_moves_and_stay_in_their_workbook => [],
+        live_existing_advanced_rules_are_counted_without_lossy_modify => [],
+    );
 }

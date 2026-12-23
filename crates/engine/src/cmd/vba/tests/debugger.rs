@@ -21,7 +21,6 @@ fn paused(s: &mut Session) -> Json {
 fn cell(s: &Session, at: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(at).unwrap())
 }
-#[test]
 fn debugger_breakpoints_steps_live_cells_undo_and_cancel() {
     let mut s = prepared();
     assert!(s.execute("vba.debug", json!({"action":"start","name":"Module1.Main","breakpoints":[{"module":"Module1","line":8}]})).is_err());
@@ -58,7 +57,6 @@ fn debugger_breakpoints_steps_live_cells_undo_and_cancel() {
     assert!(!s.vba.busy());
     assert_eq!(cell(&s, "A1"), Value::Empty);
 }
-#[test]
 fn debugger_run_to_cursor_and_runtime_failure_rollback() {
     let mut s = prepared();
     s.execute("vba.debug", json!({"action":"start","name":"Module1.Main"})).unwrap();
@@ -80,7 +78,6 @@ fn debugger_run_to_cursor_and_runtime_failure_rollback() {
     assert_eq!(cell(&s, "A1"), Value::Empty);
 }
 
-#[test]
 fn debugger_immediate_watches_conditions_logs_and_undo() {
     let mut s = prepared();
     assert!(
@@ -118,7 +115,6 @@ fn debugger_immediate_watches_conditions_logs_and_undo() {
     }
 }
 
-#[test]
 fn debugger_pause_cpu_loop_inspect_change_resume_and_cancel() {
     let mut s = prepared();
     s.execute(
@@ -146,7 +142,6 @@ fn debugger_pause_cpu_loop_inspect_change_resume_and_cancel() {
         assert_eq!(cell(&s, "A1"), Value::Empty);
     }
 }
-#[test]
 fn debugger_fault_frame_live_repair_retry_and_original_error_rollback() {
     let mut s = prepared();
     s.execute("vba.saveModule",json!({"name":"Fault","source":"Sub Main()\nDim n As Long\nCall Divide(n)\nRange(\"A2\").Value=n\nEnd Sub\nSub Divide(ByRef n As Long)\nDim answer As Double\nanswer=12/n\nRange(\"A1\").Value=answer\nEnd Sub"})).unwrap();
@@ -172,7 +167,6 @@ fn debugger_fault_frame_live_repair_retry_and_original_error_rollback() {
     assert!(done["error"].as_str().unwrap().contains("11"));
     assert_eq!(cell(&s, "A1"), Value::Empty);
 }
-#[test]
 fn debugger_set_next_is_atomic_and_stays_paused_before_target_execution() {
     let mut s = prepared();
     s.execute(
@@ -203,7 +197,6 @@ fn debugger_set_next_is_atomic_and_stays_paused_before_target_execution() {
     assert_eq!(cell(&s, "A1"), Value::Empty);
 }
 
-#[test]
 fn editor_symbols_are_read_only_and_debugger_expands_stored_values() {
     let mut s = prepared();
     s.execute("vba.saveModule",json!({"name":"Inspect","source":"Public Type Data\nAmount As Long\nEnd Type\nSub Main()\nDim r As Data\nr.Amount=9\nDim a(1 To 2) As Long\na(1)=7\nStop\nRange(\"Z1\").Value=99\nEnd Sub"})).unwrap();
@@ -224,4 +217,17 @@ fn editor_symbols_are_read_only_and_debugger_expands_stored_values() {
     assert_eq!(s.execute("vba.debugState", json!({})).unwrap()["paused"], true);
     s.execute("vba.cancel", json!({})).unwrap();
     assert_eq!(cell(&s, "Z1"), Value::Empty);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        debugger_breakpoints_steps_live_cells_undo_and_cancel => [],
+        debugger_run_to_cursor_and_runtime_failure_rollback => [],
+        debugger_immediate_watches_conditions_logs_and_undo => [],
+        debugger_pause_cpu_loop_inspect_change_resume_and_cancel => [],
+        debugger_fault_frame_live_repair_retry_and_original_error_rollback => [],
+        debugger_set_next_is_atomic_and_stays_paused_before_target_execution => [],
+        editor_symbols_are_read_only_and_debugger_expands_stored_values => [],
+    );
 }

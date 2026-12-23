@@ -463,3 +463,7 @@ mod viewport_command_tests {
         assert!(a.run("ui.window.beginResize", serde_json::json!({"direction": "diagonal"})).is_err());
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../test-support/vba_runtime.rs"]
+mod vba_runtime_tests;

@@ -79,7 +79,6 @@ End Sub
 fn run(s: &mut Session, name: &str) {
     s.execute("vba.run", json!({"name":format!("Control.{name}")})).unwrap();
 }
-#[test]
 fn live_v30_macro_save_close_cancellation_order_snapshot_and_errors() {
     let mut s = ready(BOOK, "", CONTROL);
     let path = file(&mut s, "macro");
@@ -123,7 +122,6 @@ fn live_v30_macro_save_close_cancellation_order_snapshot_and_errors() {
     assert_eq!(reopened.sheets[0].value(CellRef::parse("K1").unwrap()), Value::text("SSCCSCS"));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
-#[test]
 fn live_v30_file_commands_veto_ui_flag_and_one_close_event_per_prompt() {
     let mut s = ready(BOOK, "", CONTROL);
     let path = file(&mut s, "commands");
@@ -162,7 +160,6 @@ Private Sub Worksheet_Change(ByVal Target As Range)
  Application.EnableEvents=True
 End Sub
 "#;
-#[test]
 fn live_v30_operation_targets_multiarea_events_order_and_rollback() {
     let mut s = ready(
         r#"
@@ -244,7 +241,6 @@ End Sub
     finish_vba(&mut s);
     assert_eq!(val(&s, "N2"), Value::text("$Q$2:$R$3"));
 }
-#[test]
 fn live_v30_cross_sheet_cut_and_full_row_events_preserve_active_sheet() {
     let mut s = ready(
         r#"
@@ -298,7 +294,6 @@ End Sub
     assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
     assert_eq!(s.doc().unwrap().selection.current().a1(), "Z9");
 }
-#[test]
 fn live_v30_change_handler_failure_rolls_back_copy_cut_and_ui_paste() {
     let mut s = ready(
         "",
@@ -340,4 +335,15 @@ End Sub
     assert_eq!(val(&s, "E1"), Value::Empty);
     assert_eq!(val(&s, "K1"), Value::Empty);
     assert_eq!(s.vba.runtime, state);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v30_macro_save_close_cancellation_order_snapshot_and_errors => [],
+        live_v30_file_commands_veto_ui_flag_and_one_close_event_per_prompt => [],
+        live_v30_operation_targets_multiarea_events_order_and_rollback => [],
+        live_v30_cross_sheet_cut_and_full_row_events_preserve_active_sheet => [],
+        live_v30_change_handler_failure_rolls_back_copy_cut_and_ui_paste => [],
+    );
 }

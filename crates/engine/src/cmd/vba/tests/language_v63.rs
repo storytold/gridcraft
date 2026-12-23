@@ -15,7 +15,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
         assert_eq!(&sh.value(CellRef::parse(c).unwrap()), v, "{c}");
     }
 }
-#[test]
 fn live_v63_date_literals_constants_and_defaults_keep_date_identity() {
     let mut s = ready();
     run(&mut s, "Dates");
@@ -35,7 +34,6 @@ fn live_v63_date_literals_constants_and_defaults_keep_date_identity() {
         ],
     );
 }
-#[test]
 fn live_v63_utf16_and_odd_bstr_bytes_survive_separate_macro_checkpoints() {
     let mut s = ready();
     run(&mut s, "UnicodePrepare");
@@ -58,7 +56,6 @@ fn live_v63_utf16_and_odd_bstr_bytes_survive_separate_macro_checkpoints() {
         ],
     );
 }
-#[test]
 fn live_v63_byte_intrinsics_qbcolor_named_arguments_and_errors() {
     let mut s = ready();
     run(&mut s, "BytesAndColor");
@@ -77,5 +74,14 @@ fn live_v63_byte_intrinsics_qbcolor_named_arguments_and_errors() {
             ("H10", Value::Number(5.0)),
             ("H11", Value::Number(5.0)),
         ],
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v63_date_literals_constants_and_defaults_keep_date_identity => [],
+        live_v63_utf16_and_odd_bstr_bytes_survive_separate_macro_checkpoints => [],
+        live_v63_byte_intrinsics_qbcolor_named_arguments_and_errors => [],
     );
 }

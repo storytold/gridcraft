@@ -686,3 +686,9 @@ pub(super) fn recovery_tick(app: &mut SheetApp, ctx: &egui::Context) {
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    tests::runtime_cases(out);
+    design::runtime_cases(out);
+}

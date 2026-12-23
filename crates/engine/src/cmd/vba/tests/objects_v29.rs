@@ -1,5 +1,4 @@
 use super::*;
-#[test]
 fn live_v29_paste_special_tiles_transposes_and_preserves_selection() {
     let mut s = ready();
     s.execute("selection.set", json!({"range":"N8"})).unwrap();
@@ -30,7 +29,6 @@ End Sub
     assert!(s.execute("vba.run", json!({"name":"Paste.Invalid"})).is_err());
     assert_eq!(cell(&s, "D2"), Value::Number(6.));
 }
-#[test]
 fn live_v29_other_sheet_offset_ranges_do_not_change_selection() {
     let mut s = ready();
     s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
@@ -65,7 +63,6 @@ fn ready() -> Session {
 fn cell(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
-#[test]
 fn live_v29_sheet_copy_move_visibility_protection_and_workbook_transactions() {
     let mut s = ready();
     let dir = std::env::temp_dir().join(format!("vba-v29-{}", std::process::id()));
@@ -131,7 +128,6 @@ End Sub
     assert!(s.documents().is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
-#[test]
 fn live_v29_find_sort_filter_specialcells_functions_dimensions_and_undo() {
     let mut s = ready();
     s.execute(
@@ -244,4 +240,14 @@ End Sub
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(cell(&s, "A1"), Value::Empty);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v29_paste_special_tiles_transposes_and_preserves_selection => [],
+        live_v29_other_sheet_offset_ranges_do_not_change_selection => [],
+        live_v29_sheet_copy_move_visibility_protection_and_workbook_transactions => [],
+        live_v29_find_sort_filter_specialcells_functions_dimensions_and_undo => [],
+    );
 }

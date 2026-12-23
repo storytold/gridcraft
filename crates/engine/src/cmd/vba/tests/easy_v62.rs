@@ -15,7 +15,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
         assert_eq!(&sh.value(CellRef::parse(cell).unwrap()), v, "{cell}");
     }
 }
-#[test]
 fn live_v62_hasformula_checks_all_cells_and_areas_without_dense_column_reads() {
     let mut s = ready();
     run(&mut s, "FormulaFlags");
@@ -34,7 +33,6 @@ fn live_v62_hasformula_checks_all_cells_and_areas_without_dense_column_reads() {
         ],
     );
 }
-#[test]
 fn live_v62_worksheet_functions_use_criteria_arrays_text_and_error_rules() {
     let mut s = ready();
     run(&mut s, "WorksheetFunctions");
@@ -55,7 +53,6 @@ fn live_v62_worksheet_functions_use_criteria_arrays_text_and_error_rules() {
         ],
     );
 }
-#[test]
 fn live_v62_protection_flags_are_mixed_idempotent_guarded_and_undoable() {
     let mut s = ready();
     let before = s.doc().unwrap().wb.clone();
@@ -87,7 +84,6 @@ fn live_v62_protection_flags_are_mixed_idempotent_guarded_and_undoable() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(&*s.doc().unwrap().wb, &*before);
 }
-#[test]
 fn live_v62_sln_syd_and_named_arguments_execute_with_double_results() {
     let mut s = ready();
     run(&mut s, "Depreciation");
@@ -117,4 +113,14 @@ fn hasformula_v62_uses_formula_metadata_and_handles_sparse_whole_sheet() {
         let got = action(&mut s, &json!({"op":"load","path":path(address),"props":["hasFormula"]})).unwrap();
         assert_eq!(got["hasFormula"], want, "{address}");
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v62_hasformula_checks_all_cells_and_areas_without_dense_column_reads => [],
+        live_v62_worksheet_functions_use_criteria_arrays_text_and_error_rules => [],
+        live_v62_protection_flags_are_mixed_idempotent_guarded_and_undoable => [],
+        live_v62_sln_syd_and_named_arguments_execute_with_double_results => [],
+    );
 }

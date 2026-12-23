@@ -13,7 +13,6 @@ fn check(s: &Session, cells: &[(&str, Value)]) {
         assert_eq!(&sh.value(CellRef::parse(address).unwrap()), expected, "{address}");
     }
 }
-#[test]
 fn live_v60_aggregates_propagate_errors_and_keep_count_rules() {
     let s = run("Aggregates");
     check(
@@ -35,7 +34,6 @@ fn live_v60_aggregates_propagate_errors_and_keep_count_rules() {
         ],
     );
 }
-#[test]
 fn live_v60_index_and_lookup_accept_matrix_variants_and_lower_bounds() {
     let s = run("Matrices");
     check(
@@ -52,7 +50,6 @@ fn live_v60_index_and_lookup_accept_matrix_variants_and_lower_bounds() {
         ],
     );
 }
-#[test]
 fn live_v60_formula_returns_constants_formulas_blanks_and_keeps_recalculation() {
     let s = run("Formulas");
     check(
@@ -72,5 +69,14 @@ fn live_v60_formula_returns_constants_formulas_blanks_and_keeps_recalculation() 
             ("F12", Value::Number(60.0)),
             ("F13", Value::text("formula:=A1*2")),
         ],
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v60_aggregates_propagate_errors_and_keep_count_rules => [],
+        live_v60_index_and_lookup_accept_matrix_variants_and_lower_bounds => [],
+        live_v60_formula_returns_constants_formulas_blanks_and_keeps_recalculation => [],
     );
 }

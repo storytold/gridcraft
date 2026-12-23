@@ -49,7 +49,6 @@ fn v40_print_queue_commits_only_on_success_and_keeps_a_snapshot() {
     assert_eq!(job.workbook.active().unwrap().value(CellRef::new(0, 0)), Value::text("original"));
     assert_eq!(job.preview_info()["pageList"][0]["range"], "A1:B3");
 }
-#[test]
 fn live_v40_palette_print_and_pagesetup_persist_and_failed_macro_does_not_write_pdf() {
     let root = std::env::temp_dir().join(format!("gridcraft-objects40-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -125,4 +124,11 @@ fn v40_fit_dimensions_do_not_disable_zoom_and_survive_xlsx_when_inactive() {
     printing::page_setup(&mut s, 0, &params("zoom", Some(json!(150)))).unwrap();
     printing::page_setup(&mut s, 0, &params("zoom", Some(json!(false)))).unwrap();
     assert_eq!(s.doc().unwrap().wb.active().unwrap().print.fit_to, Some((2, 0)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v40_palette_print_and_pagesetup_persist_and_failed_macro_does_not_write_pdf => [],
+    );
 }

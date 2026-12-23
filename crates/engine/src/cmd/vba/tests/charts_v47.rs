@@ -13,7 +13,6 @@ fn run(s: &mut Session, name: &str) {
 fn value(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
-#[test]
 fn live_v47_charts_create_native_sources_title_series_and_drawing_names() {
     let mut s = ready();
     s.execute("range.setValues", json!({"range":"A1:C3","values":[["Item","Sales","Cost"],["A",3,2],["B",8,4]]})).unwrap();
@@ -62,7 +61,6 @@ fn live_v47_charts_create_native_sources_title_series_and_drawing_names() {
         assert_eq!(value(&reopened, "J8"), Value::from("Sales"));
     }
 }
-#[test]
 fn live_v47_series_vectors_ranges_identity_and_checkpoint() {
     let mut s = ready();
     module(
@@ -115,7 +113,6 @@ End Sub
     assert_eq!(value(&s, "J5"), Value::number(1004.));
     assert_eq!(s.vba.runtime[&s.doc().unwrap().uid].1["version"], 22);
 }
-#[test]
 fn live_v47_deletion_recycled_ids_and_source_rebuild_do_not_alias() {
     let mut s = ready();
     module(
@@ -152,7 +149,6 @@ End Sub
     }
     assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 1);
 }
-#[test]
 fn live_v47_chart_rollback_protection_and_rejected_options() {
     let mut s = ready();
     module(
@@ -198,7 +194,6 @@ End Sub
     assert!(s.execute("vba.run", json!({"name":"Charts47.Fail"})).is_err());
     assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 1);
 }
-#[test]
 fn live_v47_charts_foreign_books_and_inactive_sheet() {
     let mut s = ready();
     module(
@@ -230,7 +225,6 @@ End Sub
     assert_eq!(value(&s, "J4"), Value::from("Other"));
 }
 
-#[test]
 fn live_v47_plotby_callbyname_series_types_and_bounded_sources() {
     let mut s = ready();
     module(
@@ -278,7 +272,6 @@ End Sub
     assert_eq!(c.series_kind(1), gridcraft_model::ChartKind::ColumnClustered);
 }
 
-#[test]
 fn live_v47_sheet_move_preserves_saved_chart_and_series_handles() {
     let mut s = ready();
     s.execute("home.insertSheet", json!({"name":"Keep"})).unwrap();
@@ -313,4 +306,17 @@ End Sub
     assert_eq!(value(&s, "J1"), Value::from("Moved"));
     assert_eq!(value(&s, "J2"), Value::from("Saved"));
     assert_eq!(value(&s, "J3"), Value::from("After move"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v47_charts_create_native_sources_title_series_and_drawing_names => [],
+        live_v47_series_vectors_ranges_identity_and_checkpoint => [],
+        live_v47_deletion_recycled_ids_and_source_rebuild_do_not_alias => [],
+        live_v47_chart_rollback_protection_and_rejected_options => [],
+        live_v47_charts_foreign_books_and_inactive_sheet => [],
+        live_v47_plotby_callbyname_series_types_and_bounded_sources => [],
+        live_v47_sheet_move_preserves_saved_chart_and_series_handles => [],
+    );
 }

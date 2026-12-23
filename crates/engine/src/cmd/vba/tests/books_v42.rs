@@ -13,7 +13,6 @@ fn run(s: &mut Session, name: &str) {
 fn val(s: &Session, id: u64, sheet: usize, a: &str) -> Value {
     s.documents().iter().find(|d| d.uid == id).unwrap().wb.sheet(sheet).unwrap().value(CellRef::parse(a).unwrap())
 }
-#[test]
 fn live_v42_copy_new_preserves_code_format_page_and_explicit_consent() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -51,7 +50,6 @@ End Sub"#,
     s.execute("vba.documentEvent", json!({"event":"Change","sheet":0,"range":"A1"})).unwrap();
     assert_eq!(val(&s, new, 0, "Z1"), Value::Number(321.));
 }
-#[test]
 fn live_v42_move_preserves_old_range_handles_across_calls_and_rolls_back() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -90,7 +88,6 @@ End Sub"#,
     run(&mut s, "Again");
     assert_eq!(val(&s, foreign, 1, "B1"), Value::Number(99.));
 }
-#[test]
 fn live_v42_cut_moves_absolute_formulas_and_protected_failure_is_atomic() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -120,7 +117,6 @@ End Sub"#,
     assert_eq!(val(&s, foreign, 0, "C3"), Value::Number(21.));
     assert_eq!(val(&s, foreign, 0, "D3"), Value::Number(42.));
 }
-#[test]
 fn live_v42_foreign_change_consent_enableevents_and_close_cancel() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -162,7 +158,6 @@ End Sub"#,
     run(&mut s, "Main");
     assert_eq!(s.documents().len(), 1);
 }
-#[test]
 fn live_v42_foreign_event_fault_rolls_back_documents_and_state() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -180,7 +175,6 @@ fn live_v42_foreign_event_fault_rolls_back_documents_and_state() {
     }
 }
 
-#[test]
 fn live_v42_clipboard_cut_moves_data_and_clears_clipboard() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -201,7 +195,6 @@ End Sub"#,
     assert!(val(&s, owner, 0, "A1").is_empty());
     assert_eq!(val(&s, dest, 0, "D3"), Value::Number(42.));
 }
-#[test]
 fn live_v42_activation_and_cross_project_return_events_are_routed() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -250,7 +243,6 @@ End Sub"#,
     assert_eq!(val(&s, owner, 0, "Z1"), Value::Number(123.));
 }
 
-#[test]
 fn live_v42_foreign_project_does_not_inherit_the_callers_file_grant() {
     let dir = std::env::temp_dir().join(format!("gridcraft-auth42-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -274,7 +266,6 @@ fn live_v42_foreign_project_does_not_inherit_the_callers_file_grant() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
 fn live_v42_transfer_refuses_dynamic_links_before_creating_destination() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -295,7 +286,6 @@ End Sub"#,
     assert_eq!(val(&s, owner, 0, "A1"), Value::Number(21.));
 }
 
-#[test]
 fn live_v49_copied_hidden_name_is_parsed_for_recalculation() {
     let mut s = ready();
     let owner = s.doc().unwrap().uid;
@@ -316,4 +306,20 @@ End Sub"#,
     assert!(names.parsed(i).is_some());
     s.execute("cell.set", json!({"cell":"B1","input":"=CopiedAmount*2"})).unwrap();
     assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("B1").unwrap()), Value::Number(42.));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v42_copy_new_preserves_code_format_page_and_explicit_consent => [],
+        live_v42_move_preserves_old_range_handles_across_calls_and_rolls_back => [],
+        live_v42_cut_moves_absolute_formulas_and_protected_failure_is_atomic => [],
+        live_v42_foreign_change_consent_enableevents_and_close_cancel => [],
+        live_v42_foreign_event_fault_rolls_back_documents_and_state => [],
+        live_v42_clipboard_cut_moves_data_and_clears_clipboard => [],
+        live_v42_activation_and_cross_project_return_events_are_routed => [],
+        live_v42_foreign_project_does_not_inherit_the_callers_file_grant => [],
+        live_v42_transfer_refuses_dynamic_links_before_creating_destination => [],
+        live_v49_copied_hidden_name_is_parsed_for_recalculation => [],
+    );
 }

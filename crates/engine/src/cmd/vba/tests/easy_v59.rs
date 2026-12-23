@@ -16,7 +16,6 @@ fn has(modules: &Json, name: &str) -> bool {
     modules["modules"].as_array().unwrap().iter().any(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
 }
 
-#[test]
 fn live_v59_example_names_errors_filter_and_counta() {
     let mut s = ready();
     save(&mut s, "Easy59", include_str!("../../../../../../validation/v59/Easy59.bas"), "standard");
@@ -55,7 +54,6 @@ fn live_v59_example_names_errors_filter_and_counta() {
     assert_eq!(sh.value(CellRef::parse("F3").unwrap()), Value::text("keep"));
 }
 
-#[test]
 fn live_v59_delete_module_is_undoable_and_resets_saved_runtime() {
     let mut s = ready();
     save(&mut s, "Counter", "Private n As Long\nSub Tick()\nn=n+1\nRange(\"A1\").Value=n\nEnd Sub", "standard");
@@ -76,7 +74,6 @@ fn live_v59_delete_module_is_undoable_and_resets_saved_runtime() {
     assert!(!has(&modules(&mut s), "Helper"));
 }
 
-#[test]
 fn live_v59_delete_refuses_document_forms_invalid_missing_and_running_modules() {
     let mut s = ready();
     save(&mut s, "BookCode", "Public Sub Test()\nEnd Sub", "document");
@@ -94,4 +91,13 @@ fn live_v59_delete_refuses_document_forms_invalid_missing_and_running_modules() 
     assert!(s.execute("vba.deleteModule", json!({"name":"Waiter"})).is_err());
     s.execute("vba.cancel", json!({})).unwrap();
     assert!(has(&modules(&mut s), "Waiter"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
+    crate::vba_runtime_tests::cases!(out;
+        live_v59_example_names_errors_filter_and_counta => [],
+        live_v59_delete_module_is_undoable_and_resets_saved_runtime => [],
+        live_v59_delete_refuses_document_forms_invalid_missing_and_running_modules => [],
+    );
 }
