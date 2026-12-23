@@ -535,11 +535,16 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         LineInfo { size: info.size.or(standard), custom, hidden, outline: own.outline, collapsed: own.collapsed, ..info }
                     };
                     let sh = cx.sheet_mut(dest_sheet)?;
+                    let was_hidden = rows && sh.is_row_hidden(line);
                     let lines = if rows { &mut sh.rows } else { &mut sh.cols };
                     if info == LineInfo::default() {
                         lines.remove(&line);
                     } else {
                         lines.insert(line, info);
+                    }
+                    // SUBTOTAL(10x) leaves out hidden rows, also where it reads a spilled array.
+                    if rows && sh.is_row_hidden(line) != was_hidden {
+                        cx.recalc_all = true;
                     }
                 }
             }

@@ -1559,6 +1559,24 @@ fn a_collapsed_group_hides_only_its_own_lines() -> Result<()> {
     Ok(())
 }
 
+/// Pasting a hidden row hides one, and a total that leaves out hidden rows follows, also where the
+/// row has nothing but a part of a spilled array (#5786).
+#[test]
+fn a_total_of_shown_rows_follows_a_pasted_row() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(3)"}))?;
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SUBTOTAL(109,A1:A3)"}))?;
+    s.execute("home.hideRows", json!({"rows": "6:6"}))?;
+    for (copied, total) in [("6:6", 4.0), ("7:7", 6.0)] {
+        s.execute("edit.copy", json!({"range": copied}))?;
+        s.execute("edit.paste", json!({"at": "A2"}))?;
+        let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+        assert_eq!(sh.value(CellRef::new(0, 2)), Value::Number(total), "row {copied}");
+    }
+    Ok(())
+}
+
 /// A row that a filter hides stays hidden when another is pasted onto it, until that filter is
 /// applied again. It takes the height and the format (#5786).
 #[test]
