@@ -2580,3 +2580,29 @@ fn a_report_moved_to_another_sheet_takes_its_pivot_table_along() {
     assert_eq!((val(&s, "A20"), text(&s, "H1")), (Value::Number(415.0), String::new()));
     assert_eq!(plotted(&s), [[Some(415.0), Some(285.0)]]);
 }
+
+/// #5857: a source that is written out for the other sheet still takes in the rows added later.
+#[test]
+fn a_report_moved_to_another_sheet_still_takes_in_new_rows() {
+    let columns = "Sheet1!$A$1:$E$1048576";
+    for (source, refers_to, after) in [("Data", "=Sheet1!$A:$E", columns), ("Data", "=Table1", "Table1"), ("A:E", "", columns)] {
+        let mut s = sales();
+        s.execute("insert.table", json!({"range": "A1:E13"})).unwrap();
+        if !refers_to.is_empty() {
+            s.execute("formulas.defineName", json!({"name": "Data", "refersTo": refers_to, "scope": "Sheet1"})).unwrap();
+        }
+        s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        edit_pt(&mut s, |pt| pt.source = source.into());
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("edit.cut", json!({"range": "H1:I5", "sheet": "Sheet1"})).unwrap();
+        s.execute("edit.paste", json!({"at": "D2"})).unwrap();
+        assert_eq!(pt(&s).source, after);
+
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A14", "values": [["East", "Plums", "12/31/2026", 1, 1000]]})).unwrap();
+        s.execute("table.resize", json!({"table": "Table1", "range": "A1:E14"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+        s.execute("pivot.refresh", json!({})).unwrap();
+        assert_eq!(val(&s, "E6"), Value::Number(TOTAL + 1000.0), "{source} {refers_to}");
+    }
+}

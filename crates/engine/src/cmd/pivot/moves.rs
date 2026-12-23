@@ -86,12 +86,17 @@ pub(crate) fn move_reports_to_sheet(wb: &mut Workbook, (from, to): (usize, usize
     let Some(new_sheet) = wb.sheet(to).map(|sh| sh.name.clone()) else { return };
     let moved: Vec<PivotTable> = wb.sheet_mut(from).map(|sh| sh.pivots.extract_if(.., |pt| moves(pt)).collect()).unwrap_or_default();
     for mut pt in moved {
-        // A source without a sheet, or a name that only the old sheet has, is written out.
-        if let Ok((sheet, range)) = pv::resolve_source(wb, &pt.source, from)
-            && pv::resolve_source(wb, &pt.source, to) != Ok((sheet, range))
+        // A source without a sheet, or a name that only the old sheet has, is written out: as it
+        // stands there, so that whole columns and tables still take in new rows.
+        let mut text = pt.source.clone();
+        let source = pv::resolve_source_with_names(wb, &pt.source, from, |n| text.clone_from(&n.formula));
+        if let Ok((sheet, _)) = source
+            && pv::resolve_source(wb, &pt.source, to) != source
             && let Some(sh) = wb.sheet(sheet)
         {
-            pt.source = pv::range_text(&sh.name, range);
+            let text = text.trim().trim_start_matches('=').trim();
+            let range = RangeRef::parse(crate::cmd::split_sheet(text).1);
+            pt.source = range.map_or_else(|| text.to_string(), |r| pv::range_text(&sh.name, r));
         }
         let old_name = pt.name.clone();
         if wb.sheet(to).is_some_and(|sh| sh.pivots.iter().any(|p| p.name.eq_ignore_ascii_case(&old_name))) {
