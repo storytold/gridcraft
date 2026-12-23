@@ -19,12 +19,28 @@ fn cell_value(s: String, c: &dyn Ctx) -> Value {
 /// FILTERXML(xml, xpath): what an XPath expression selects from an XML document. Several matches
 /// come back as a column; a match with no value (an empty element, or one with child elements) is
 /// `#VALUE!` in its own row only.
+///
+/// Reading and evaluating are charged to the cell's work budget ([`Ctx::spend_work`]), so the same
+/// call repeated over the elements of an array argument shares one limit; once it is spent the
+/// result is `#CALC!`.
 pub(crate) fn filterxml(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    if c.exhausted() {
+        return Err(CellError::Calc);
+    }
     let source = text(a, 0)?;
     let path = text(a, 1)?;
+    // Reading the document and the expression is linear in their length.
+    let read = u64::try_from(source.len().saturating_add(path.len()) / 4).unwrap_or(u64::MAX);
+    if !c.spend_work(read) {
+        return Err(CellError::Calc);
+    }
     let dom = xml::parse(&source).ok_or(CellError::Value)?;
     let expr = xpath::parse(&path).ok_or(CellError::Value)?;
-    let found = xpath::evaluate(&dom, &expr).ok_or(CellError::Value)?;
+    let (found, spent) = xpath::evaluate(&dom, &expr);
+    if !c.spend_work(u64::try_from(spent).unwrap_or(u64::MAX)) {
+        return Err(CellError::Calc);
+    }
+    let found = found.ok_or(CellError::Value)?;
     let mut values: Vec<Value> = found.into_iter().map(|t| t.map_or(Value::Error(CellError::Value), |t| cell_value(t, c))).collect();
     match values.len() {
         0 => Err(CellError::Value),
@@ -188,6 +204,50 @@ mod tests {
         assert_eq!(run("<r><e\u{301}>1</e\u{301}></r>", "//e\u{301}"), Value::from(1.0));
     }
 
+    /// Counts the work FILTERXML charges, against a fixed budget.
+    struct Budget {
+        left: u64,
+    }
+
+    impl crate::Ctx for Budget {
+        fn date_system(&self) -> gridcraft_core::DateSystem {
+            gridcraft_core::DateSystem::D1900
+        }
+        fn now_serial(&self) -> f64 {
+            0.0
+        }
+        fn random(&mut self) -> f64 {
+            0.0
+        }
+        fn exhausted(&self) -> bool {
+            self.left == 0
+        }
+        fn spend_work(&mut self, units: u64) -> bool {
+            let enough = units <= self.left;
+            self.left = self.left.saturating_sub(units);
+            enough && self.left > 0
+        }
+    }
+
+    /// FILTERXML repeated over the elements of an array argument draws on one budget, so the
+    /// elements after it runs out are #CALC! instead of each starting afresh.
+    #[test]
+    fn calls_over_an_array_share_one_work_budget() {
+        let doc = format!("<r>{}</r>", "<a>1</a>".repeat(200));
+        let docs = Value::Array(std::sync::Arc::new(gridcraft_core::Array::new(4, 1, vec![Value::from(doc.as_str()); 4]).unwrap()));
+        let spec = crate::lookup("FILTERXML").unwrap();
+        let args = [crate::Arg::val(docs), crate::Arg::val("//a[1]")];
+        let one = {
+            let mut c = Budget { left: u64::MAX };
+            let _ = super::filterxml(&[crate::Arg::val(doc.as_str()), crate::Arg::val("//a[1]")], &mut c);
+            u64::MAX - c.left
+        };
+        let mut c = Budget { left: one * 2 + one / 2 };
+        let rows = column(crate::call(spec, &args, &mut c));
+        assert_eq!(rows[..2], [Value::from(1.0), Value::from(1.0)]);
+        assert_eq!(rows[3], Value::Error(CellError::Calc));
+    }
+
     #[test]
     fn entities_cdata_and_comments_in_text() {
         assert_eq!(run("<r><v>&lt;&#x41;&#66;</v></r>", "//v"), Value::from("<AB"));
@@ -237,6 +297,11 @@ mod tests {
         let empties = format!("<r>{}</r>", "<v/>".repeat(4_000));
         let concat = format!("//v[concat({})='']", vec!["/"; 4_000].join(","));
         assert_eq!(run(&empties, &concat), bad());
+        // Many cheap parts in one expression cost work each time a predicate repeats them: 1,000
+        // candidates times 10,000 empty arguments is past the budget, though no node is walked.
+        let many = format!("<r>{}</r>", "<v/>".repeat(1_000));
+        let concat = format!("//v[concat({})='']", vec!["''"; 10_000].join(","));
+        assert_eq!(run(&many, &concat), bad());
         let wide = format!("<r>{}</r>", "<a>1</a>".repeat(40_000));
         assert_eq!(run(&wide, "//a[//a=//a]"), bad());
     }

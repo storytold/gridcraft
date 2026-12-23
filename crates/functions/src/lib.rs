@@ -137,6 +137,12 @@ pub trait Ctx {
     fn exhausted(&self) -> bool {
         false
     }
+    /// Charges `units` of work to the cell's budget, for a function whose work depends on its
+    /// input more than on its argument sizes (FILTERXML). `false` when the budget has run out;
+    /// the function should then stop. Without a budget every charge succeeds.
+    fn spend_work(&mut self, _units: u64) -> bool {
+        true
+    }
     /// For GROUPBY/PIVOTBY: whether their function argument is a LAMBDA (its value is then not used).
     fn has_lambda(&self) -> bool {
         false

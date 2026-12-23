@@ -654,7 +654,15 @@ impl Eval<'_> {
             self.fuel.set(left);
             let Some(node) = self.dom.node(k) else { continue };
             match &node.kind {
-                Kind::Text(t) => s.push_str(t),
+                Kind::Text(t) => {
+                    // Copying text costs by its length too, as [`Eval::spend_str`] charges.
+                    let Some(left) = self.fuel.get().checked_sub(t.len() / 4) else {
+                        self.fuel.set(0);
+                        return s;
+                    };
+                    self.fuel.set(left);
+                    s.push_str(t);
+                }
                 _ => stack.extend(node.children.iter().rev().copied()),
             }
         }
@@ -750,9 +758,15 @@ fn cmp_num(op: Op, a: f64, b: f64) -> bool {
 
 impl Eval<'_> {
     fn run(&mut self, e: &Expr, cx: Cx) -> Option<Val> {
+        // Every expression evaluated costs one unit, so an expression made of many cheap parts
+        // (a `concat` of thousands of empty strings) still runs out of fuel when repeated.
+        self.spend(1)?;
         match e {
             Expr::Num(n) => Some(Val::Num(*n)),
-            Expr::Lit(s) => Some(Val::Str(s.clone())),
+            Expr::Lit(s) => {
+                self.spend_str(s.len())?;
+                Some(Val::Str(s.clone()))
+            }
             Expr::Neg(e) => {
                 let v = self.run(e, cx)?;
                 Some(Val::Num(-self.to_num(&v)))
@@ -829,7 +843,16 @@ impl Eval<'_> {
                 let xs = self.string_values(x)?;
                 let ys = self.string_values(y)?;
                 if eq_like {
-                    return Some(xs.iter().any(|s| ys.iter().any(|t| cmp_str_eq(op, s, t))));
+                    // Comparing two strings reads up to the shorter one, so each pair is charged.
+                    for s in &xs {
+                        for t in &ys {
+                            self.spend_str(s.len().min(t.len()))?;
+                            if cmp_str_eq(op, s, t) {
+                                return Some(true);
+                            }
+                        }
+                    }
+                    return Some(false);
                 }
                 let (xn, yn): (Vec<f64>, Vec<f64>) = (xs.iter().map(|s| str_to_num(s)).collect(), ys.iter().map(|t| str_to_num(t)).collect());
                 Some(xn.iter().any(|&v| yn.iter().any(|&w| cmp_num(op, v, w))))
@@ -842,6 +865,10 @@ impl Eval<'_> {
                     return Some(if swapped { cmp_bool(op, *x, nodes) } else { cmp_bool(op, nodes, *x) });
                 }
                 let strings = self.string_values(ns)?;
+                if let Val::Str(x) = other {
+                    let compared = strings.iter().map(|s| s.len().min(x.len()) / 4).fold(0usize, usize::saturating_add);
+                    self.spend(compared)?;
+                }
                 // A string operand is the same for every node, so read it once.
                 let operand = match other {
                     Val::Num(x) => *x,
@@ -1157,15 +1184,21 @@ fn node_text(ev: &Eval<'_>, n: Nr) -> Option<Option<String>> {
 }
 
 /// Evaluates `xpath` on `dom` from the document node and reads one text per selected node, in
-/// document order (an empty list when nothing matches). Each is `None` when that node has no value
+/// document order (an empty list when nothing matches). Also returns the work units spent, so a
+/// caller can count them against a wider budget. Each is `None` when that node has no value
 /// ([`node_text`]). The whole result is `None` when the evaluation fails or runs out of work, the
 /// expression does not select a node-set, or it selects anything but elements and attributes.
-pub(crate) fn evaluate(dom: &Dom, xpath: &XPath) -> Option<Vec<Option<String>>> {
+pub(crate) fn evaluate(dom: &Dom, xpath: &XPath) -> (Option<Vec<Option<String>>>, usize) {
     let mut ev = Eval { dom, fuel: Cell::new(FUEL) };
+    let out = read_results(&mut ev, xpath);
+    (out, FUEL.saturating_sub(ev.fuel.get()))
+}
+
+fn read_results(ev: &mut Eval<'_>, xpath: &XPath) -> Option<Vec<Option<String>>> {
     let Val::Nodes(ns) = ev.run(&xpath.0, Cx { node: (0, 0), pos: 1, size: 1 })? else { return None };
     let mut out = Vec::with_capacity(ns.len().min(1024));
     for n in ns {
-        let text = node_text(&ev, n)?;
+        let text = node_text(ev, n)?;
         if let Some(t) = &text {
             ev.spend_str(t.len())?;
         }
@@ -1515,6 +1548,21 @@ mod tests {
         // ... and a sane query over the same document is fine.
         let ok = parse("count(//a)").unwrap();
         assert_eq!(evaluate_any(&dom, &ok), Some(vec![Value::from(40_000.0)]));
+    }
+
+    /// Comparing node-sets reads the strings of every pair, so the work charged grows with their
+    /// length, not only with the number of pairs.
+    #[test]
+    fn comparing_strings_is_charged_by_length() {
+        let spent = |len: usize| {
+            let a = format!("<a>{}</a>", "x".repeat(len)).repeat(100);
+            let b = format!("<b>{}</b>", "y".repeat(len)).repeat(100);
+            let dom = xml::parse(&format!("<r>{a}{b}</r>")).unwrap();
+            evaluate(&dom, &parse("/r[//a = //b]").unwrap()).1
+        };
+        // 10,000 pairs of 100-byte strings: at least a quarter unit per byte compared.
+        assert!(spent(100) >= 100 * 100 * 100 / 4, "{}", spent(100));
+        assert!(spent(100) > 10 * spent(1));
     }
 
     #[test]

@@ -400,6 +400,9 @@ impl Ctx for FnCtx<'_, '_> {
     fn exhausted(&self) -> bool {
         self.ev.exhausted
     }
+    fn spend_work(&mut self, units: u64) -> bool {
+        self.ev.spend(units)
+    }
     fn has_lambda(&self) -> bool {
         self.lambda.is_some()
     }
