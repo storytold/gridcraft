@@ -341,11 +341,17 @@ fn apply_style_changes(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Res
                     let map = if row { &mut sh.rows } else { &mut sh.cols };
                     map.entry(line).or_default().style = Some(new);
                 }
+                let mut plain: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>> = Default::default();
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
-                    cx.sheet_mut(sheet)?.set_style(*c, new);
+                    let sh = cx.sheet_mut(sheet)?;
+                    sh.set_style(*c, new);
+                    if full_rows && sh.cells.get(*c).is_none() {
+                        plain.entry(c.row).or_default().insert(c.col);
+                    }
                 }
+                keep_plain_cells(cx.sheet_mut(sheet)?, plain)?;
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
                 cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
                 continue;
@@ -391,6 +397,38 @@ fn crossing_cells(sh: &gridcraft_model::Sheet, r: RangeRef, differs: impl Fn(Sty
         return Err(bad("format", "selection too large to format cell by cell"));
     }
     Ok(cells)
+}
+
+/// An empty cell can't be stored plain, so it would show the format of its row. A row with such cells
+/// (`plain`, by row) gives its format to its other empty cells instead, where the columns don't show
+/// it already. The row itself has none then, or the plain one where the columns aren't plain.
+fn keep_plain_cells(sh: &mut gridcraft_model::Sheet, plain: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>>) -> Result<()> {
+    let mut others: std::collections::HashMap<(StyleId, bool), Vec<u32>> = Default::default();
+    let mut count = 0;
+    for (row, cols) in plain {
+        let Some(format) = line_style(&sh.rows, row).filter(|st| *st != StyleId::DEFAULT) else { continue };
+        let column = |col: u32| line_style(&sh.cols, col).unwrap_or_default();
+        let bare = cols.iter().all(|col| column(*col) == StyleId::DEFAULT);
+        let others = others.entry((format, bare)).or_insert_with(|| {
+            let shown = |col: u32| if bare { column(col) } else { StyleId::DEFAULT };
+            (0..MAX_COLS).filter(|col| shown(*col) != format).collect()
+        });
+        count += others.len();
+        if count > 4_000_000 {
+            return Err(bad("format", "selection too large to format cell by cell"));
+        }
+        sh.rows.entry(row).or_default().style = (!bare).then_some(StyleId::DEFAULT);
+        for col in others.iter().filter(|col| !cols.contains(col)) {
+            let at = CellRef::new(row, *col);
+            if sh.cells.get(at).is_none() {
+                sh.set_style(at, format);
+            }
+        }
+        if sh.rows.get(&row) == Some(&gridcraft_model::LineInfo::default()) {
+            sh.rows.remove(&row);
+        }
+    }
+    Ok(())
 }
 
 /// The style of the active cell (what toggles read).

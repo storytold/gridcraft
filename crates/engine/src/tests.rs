@@ -658,6 +658,7 @@ fn entry_and_text_paste_use_inherited_formats_and_cell_overrides() {
 #[test]
 fn whole_rows_and_columns_are_formatted_where_they_cross() {
     let bold = |range: &str| ("home.bold", json!({"range": range, "on": true}));
+    let not_bold = |range: &str| ("home.bold", json!({"range": range, "on": false}));
     let arial = |range: &str| ("home.fontName", json!({"range": range, "name": "Arial"}));
     let unlock = |range: &str| ("home.lockCell", json!({"range": range, "on": false}));
     let all = "A1:XFD1048576";
@@ -671,6 +672,12 @@ fn whole_rows_and_columns_are_formatted_where_they_cross() {
         (vec![arial(all), bold("2:2")], ["bold Arial", "bold Arial", "Arial"], 0),
         (vec![bold("2:2"), arial(all)], ["bold Arial", "bold Arial", "Arial"], 0),
         (vec![arial(all), unlock("B:B"), bold("2:2")], ["bold Arial unlocked", "bold Arial", "Arial unlocked"], 1),
+        // An empty cell can't be stored plain. A row that would show it another format gives that up.
+        (vec![arial("C:XFD"), bold("2:2"), not_bold("2:2")], ["", "Arial", ""], 0),
+        (vec![arial("C:XFD"), bold("2:2"), not_bold(all)], ["", "Arial", ""], 0),
+        (vec![unlock("C:XFD"), not_bold("2:2")], ["", "unlocked", ""], 0),
+        (vec![arial("C:XFD"), bold("2:2"), arial("D:XFD"), not_bold("2:2")], ["", "Arial", ""], 0),
+        (vec![bold("A:B"), arial("C:XFD"), not_bold("2:2")], ["", "Arial", "bold"], 16_382),
         // Too many cells to format one by one, but they all take the new format of their line.
         (vec![bold("XFD:XFD"), bold("1:300")], ["bold", "bold", "bold"], 0),
         (vec![bold("1:300"), bold("A:XFC")], ["bold", "bold", "bold"], 0),
