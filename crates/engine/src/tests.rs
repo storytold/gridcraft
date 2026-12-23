@@ -10372,11 +10372,15 @@ fn a_typed_link_formula_looks_like_a_link() {
         set(&mut s, "B5", input);
         assert_eq!(look(&s, "B5"), underlined, "an underlined cell");
     }
-    set(&mut s, "B1", go);
-    s.execute("edit.clearFormats", json!({"range": "B1"})).unwrap();
-    let cleared = look(&s, "B1");
-    set(&mut s, "B1", "=HYPERLINK(\"https://example.com\",\"Site\")");
-    assert_eq!(look(&s, "B1"), cleared, "a link whose look was cleared");
+    // A1 has a link of its own as well.
+    for cell in ["A1", "B1"] {
+        set(&mut s, cell, go);
+        s.execute("edit.clearFormats", json!({"range": cell})).unwrap();
+        let cleared = look(&s, cell);
+        assert_ne!(cleared, link);
+        set(&mut s, cell, "=HYPERLINK(\"https://example.com\",\"Site\")");
+        assert_eq!(look(&s, cell), cleared, "{cell}: a link whose look was cleared");
+    }
 }
 
 /// #1348: the selection a workbook opens with, and the one a sheet gets on its first visit, take

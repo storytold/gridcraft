@@ -1,5 +1,5 @@
 use super::{
-    Cell, CellRef, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, Value, bad, bool_param, cell_param_on, edit, json,
+    Cell, CellRef, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json,
     locked_cell_error, str_param, target_range, target_ranges, target_sheet,
 };
 
@@ -20,7 +20,7 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 /// format). Inherits the destination's cell, row or column style, including its number
 /// format, before parsing. Errors when the formula can't be parsed.
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
-    let mut style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    let mut style: StyleId = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text || !input.starts_with('=') {
         style = crate::links::typed_style(wb, sheet, at, None);

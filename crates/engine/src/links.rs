@@ -129,23 +129,24 @@ pub(crate) fn remove_hyperlink_style(wb: &mut Workbook, base: StyleId, inherited
 
 /// The style of a cell whose contents are replaced by the formula `typed`, or by anything else
 /// (`None`): a formula that makes the cell a link ([`cell_link`]) gives it a link's look, and the look
-/// goes with the formula. A colour or an underline that the cell has already stays (#4484).
+/// goes with the formula, unless the cell has a link of its own. A colour or an underline that the cell
+/// has already stays (#4484).
 pub(crate) fn typed_style(wb: &mut Workbook, sheet: usize, at: CellRef, typed: Option<&Expr>) -> StyleId {
-    let Some((style, inherited, was_link)) = wb.sheet(sheet).map(|sh| typed_over(sh, at)) else { return StyleId::DEFAULT };
+    let Some((style, inherited, was_link, own_link)) = wb.sheet(sheet).map(|sh| typed_over(sh, at)) else { return StyleId::DEFAULT };
     let is_link = typed.is_some_and(|e| link_target(e).is_some());
     let look = |id| (wb.styles.get(id).font.color, wb.styles.get(id).font.underline);
     match (was_link, is_link) {
         (false, true) if look(style) == look(StyleId::DEFAULT) => hyperlink_style(wb, style),
-        (true, false) if look(style) == (HYPERLINK_COLOR, HYPERLINK_UNDERLINE) => remove_hyperlink_style(wb, style, inherited),
+        (true, false) if !own_link && look(style) == (HYPERLINK_COLOR, HYPERLINK_UNDERLINE) => remove_hyperlink_style(wb, style, inherited),
         _ => style,
     }
 }
 
 /// What the format of a cell's next contents depends on besides them (see [`typed_style`]): its
-/// style, that of its line, and whether only its formula makes it a link. A link of its own stays.
-pub(crate) fn typed_over(sh: &Sheet, at: CellRef) -> (StyleId, StyleId, bool) {
+/// style, that of its line, whether its formula makes it a link, and whether it has one of its own.
+pub(crate) fn typed_over(sh: &Sheet, at: CellRef) -> (StyleId, StyleId, bool, bool) {
     let was_link = sh.cell(at).and_then(|c| c.formula.as_ref()?.with_expr(|e| link_target(e).is_some())).unwrap_or(false);
-    (sh.style_id(at), sh.inherited_style_id(at), was_link && !sh.hyperlinks.contains_key(&at))
+    (sh.style_id(at), sh.inherited_style_id(at), was_link, sh.hyperlinks.contains_key(&at))
 }
 
 /// The target of a formula that makes its cell a link: `HYPERLINK(target, …)` and nothing around it.
