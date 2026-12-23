@@ -212,7 +212,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     }
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
-    for pt in sh.pivots.iter_mut() {
+    for pt in sh.pivots.iter_mut().chain(&mut sh.kept_pivots) {
         pt.anchor = map_cell(pt.anchor).unwrap_or_else(|| match axis {
             Axis::Rows => CellRef::new(at, pt.anchor.col),
             Axis::Cols => CellRef::new(pt.anchor.row, at),
@@ -235,11 +235,15 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
                         Some(PivotDataCell { row: to.row.checked_sub(n.start.row)?, col: to.col.checked_sub(n.start.col)?, ..c.clone() })
                     })
                     .collect();
-                let lookup = PivotLookup::default();
-                if !moved.is_empty() {
-                    lookup.set_cells(moved);
-                }
-                pt.data_index = lookup;
+                pt.data_index = if index.is_of_stored_report() {
+                    PivotLookup::of_stored_report(moved)
+                } else {
+                    let lookup = PivotLookup::default();
+                    if !moved.is_empty() {
+                        lookup.set_cells(moved);
+                    }
+                    lookup
+                };
             }
         }
     }

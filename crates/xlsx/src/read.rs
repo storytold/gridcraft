@@ -560,9 +560,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         };
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
-        match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
+        match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &sheet) {
             Ok(p) => {
                 sheet.pivots = p.tables;
+                sheet.kept_pivots = p.readable;
                 external_pivots = p.external;
             }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),

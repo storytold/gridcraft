@@ -1,24 +1,27 @@
 use super::{
-    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    CUSTOM_SUBTOTALS, CellError, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
+    MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotLookup, PivotScopeItem, PivotShowAs, PivotSort,
+    PivotTable, PivotValue, RangeRef, Sheet, VALUES_FIELD, Value, abs_range, func_caption, func_from, number_to_text, quote_sheet,
+    serial_from_iso_ymd,
 };
 
 /// A cache field as read.
 #[derive(Clone, Debug, Default)]
-struct FieldIn {
-    name: String,
+pub(super) struct FieldIn {
+    pub(super) name: String,
     database: bool,
     /// Shared item captions.
     items: Vec<String>,
+    /// Shared item values, in the order of `items`.
+    pub(super) values: Vec<Value>,
     /// (base field, grouping, group item captions); grouping `None` = unsupported grouping.
-    group: Option<(Option<usize>, Option<PivotDateGroup>, Vec<String>)>,
+    pub(super) group: Option<(Option<usize>, Option<PivotDateGroup>, Vec<String>)>,
     /// A calculated field's formula.
     formula: Option<String>,
 }
 
 impl FieldIn {
-    fn labels(&self) -> &[String] {
+    pub(super) fn labels(&self) -> &[String] {
         match &self.group {
             Some((_, _, items)) if !items.is_empty() => items,
             _ => &self.items,
@@ -71,6 +74,8 @@ pub struct ExternalPivot {
 pub struct SheetPivots {
     pub tables: Vec<PivotTable>,
     pub external: Vec<ExternalPivot>,
+    /// Of those kept as they are, the ones whose stored report GETPIVOTDATA can read.
+    pub readable: Vec<PivotTable>,
 }
 
 /// Workbook-level pivot cache lookup, filled from `<pivotCaches>`; caches are parsed once.
@@ -117,7 +122,22 @@ impl CachesIn {
 /// Most data connections read from `xl/connections.xml`.
 const MAX_CONNECTIONS: usize = 100_000;
 
-fn item_label_el(e: &El, sys: DateSystem) -> String {
+/// The value of a shared item (a date as its serial number).
+pub(super) fn item_value_el(e: &El, sys: DateSystem) -> Value {
+    let v = e.attr("v").unwrap_or("");
+    let number = |n: Option<f64>| n.filter(|n| n.is_finite()).map(Value::Number);
+    match e.name.as_str() {
+        "m" => Some(Value::Empty),
+        "n" => number(v.trim().parse().ok()),
+        "b" => Some(Value::Bool(matches!(v.trim(), "1" | "true"))),
+        "e" => CellError::parse(v).map(Value::Error),
+        "d" => number(crate::sheet_read::parse_iso_datetime_with(v, |y, m, d| serial_from_iso_ymd(sys, y, m, d))),
+        _ => None,
+    }
+    .unwrap_or_else(|| Value::text(v))
+}
+
+pub(super) fn item_label_el(e: &El, sys: DateSystem) -> String {
     let v = e.attr("v").unwrap_or("");
     match e.name.as_str() {
         "m" => "(blank)".into(),
@@ -172,15 +192,17 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     }
     let ws = src.and_then(|s| s.child("worksheetSource"));
     // A source in another workbook: `r:id` names the cache's link to that workbook's path.
+    let mut kept = None;
     if let Some(rid) = ws.and_then(|w| w.attr("id")) {
         let linked = cx.pkg.rels(part).ok().is_some_and(|rels| rels.iter().any(|r| r.id == rid && r.external && r.kind == "externalLinkPath"));
         if !linked {
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
         }
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook) });
+        kept = Some(KeptSource::OtherWorkbook);
     }
     let source = match ws {
+        _ if kept.is_some() => String::new(),
         Some(w) if w.attr("name").is_some_and(|n| !n.trim().is_empty()) => w.attr("name").unwrap_or("").trim().to_string(),
         Some(w) => {
             let r = w.attr("ref").map(|r| r.replace('$', "")).and_then(|r| RangeRef::parse(&r));
@@ -201,7 +223,9 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     let mut truncated = false;
     if let Some(cf) = x.child("cacheFields") {
         for f in capped(cf.kids("cacheField"), &mut truncated) {
-            let items = f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+            let shared = || f.child("sharedItems").into_iter().flat_map(|si| &si.children);
+            let items = shared().map(|e| item_label_el(e, sys)).collect();
+            let values = shared().map(|e| item_value_el(e, sys)).collect();
             let group = f.child("fieldGroup").map(|g| {
                 let base = g.attr_u32("base").map(|b| b as usize);
                 let by = match g.child("rangePr").map(|r| r.attr("groupBy").unwrap_or("range")) {
@@ -218,6 +242,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
                 name: f.attr("name").unwrap_or("").to_string(),
                 database: f.flag("databaseField", true),
                 items,
+                values,
                 group,
                 formula: f.attr("formula").map(str::to_string),
             });
@@ -226,17 +251,18 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
     if truncated {
         cx.warn(format!("{part}: cache fields past {MAX_FIELDS} were dropped; its PivotTables may be incomplete"));
     }
-    if fields.is_empty() {
+    if fields.is_empty() && kept.is_none() {
         cx.warn("a PivotTable's cache has no fields; kept as plain cells");
         return None;
     }
-    Some(CacheIn { source, fields, kept: None })
+    Some(CacheIn { source, fields, kept })
 }
 
 /// Reads the PivotTables related to a worksheet part. Those whose source is in another workbook,
 /// a data connection or the Data Model are listed in [`SheetPivots::external`] (with a warning),
 /// not modelled.
-pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sheet_name: &str) -> Result<SheetPivots, IoError> {
+pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sheet: &Sheet) -> Result<SheetPivots, IoError> {
+    let sheet_name = sheet.name.as_str();
     let rels = cx.pkg.rels(sheet_part)?;
     let mut out = SheetPivots::default();
     for rel in rels.iter().filter(|r| r.kind == "pivotTable" && !r.external) {
@@ -272,9 +298,14 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
                 "PivotTable \"{name}\" on sheet \"{sheet_name}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
             ));
             out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source });
+            // Its warnings are about editing and refreshing, which the one above rules out.
+            let said = cx.report.warnings.len();
+            let readable = read_table(cx, &x, &cache, 0, sheet).filter(|pt| pt.data_index.cells().is_some());
+            cx.report.warnings.truncate(said);
+            out.readable.extend(readable);
             continue;
         }
-        if let Some(pt) = read_table(cx, &x, &cache, caches.next_id) {
+        if let Some(pt) = read_table(cx, &x, &cache, caches.next_id, sheet) {
             caches.next_id = caches.next_id.saturating_add(1);
             out.tables.push(pt);
         }
@@ -355,7 +386,7 @@ fn field_ref(cx: &mut Ctx<'_>, cache: &CacheIn, i: usize) -> Option<(String, Piv
     }
 }
 
-fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<PivotTable> {
+fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32, sheet: &Sheet) -> Option<PivotTable> {
     let mut pt = PivotTable { id, ..PivotTable::default() };
     if let Some(n) = x.attr("name").filter(|n| !n.trim().is_empty()) {
         pt.name = n.to_string();
@@ -639,7 +670,11 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     }
     pt.anchor = loc.start;
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
-    pt.last_range = Some(RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end));
+    let report = RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end);
+    pt.last_range = Some(report);
+    if let Some(cells) = super::stored::read(x, &cache.fields, loc, report, sheet, cx.date_system) {
+        pt.data_index = PivotLookup::of_stored_report(cells);
+    }
     Some(pt)
 }
 

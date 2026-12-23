@@ -110,7 +110,7 @@ impl Evaluator<'_> {
         }
         let wb = self.host.workbook();
         let sheet = wb.sheet(area.sheet).ok_or(CellError::Ref)?;
-        let pt = sheet.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
+        let pt = sheet.pivot_report_at(&area.range).ok_or(CellError::Ref)?;
         // A report filter field may be named when the report shows exactly that one item.
         let mut axis_pairs = Vec::with_capacity(pairs.len());
         for (field, item) in pairs {

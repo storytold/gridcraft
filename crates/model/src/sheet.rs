@@ -213,6 +213,11 @@ pub struct Sheet {
     /// PivotTables whose output lives on this sheet.
     #[serde(default)]
     pub pivots: Vec<PivotTable>,
+    /// PivotTables that can't be edited or refreshed here, their source being in another workbook:
+    /// only where their stored report shows its values, for GETPIVOTDATA. The file's own parts for
+    /// them are in `preserved`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_pivots: Vec<PivotTable>,
     pub protection: Option<SheetProtection>,
     /// Allow Edit Ranges (meaningful while the sheet is protected).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -290,6 +295,7 @@ impl Sheet {
             slicers: vec![],
             controls: vec![],
             pivots: vec![],
+            kept_pivots: vec![],
             protection: None,
             edit_ranges: vec![],
             print: PrintSettings::default(),
@@ -299,6 +305,12 @@ impl Sheet {
             view_zooms: SheetViewZooms::default(),
             preserved: None,
         }
+    }
+
+    /// The PivotTable whose report overlaps `r`, for GETPIVOTDATA: one that can only be read
+    /// ([`Sheet::kept_pivots`]) counts too.
+    pub fn pivot_report_at(&self, r: &RangeRef) -> Option<&PivotTable> {
+        self.pivots.iter().chain(&self.kept_pivots).find(|p| p.last_range.is_some_and(|lr| lr.intersects(r)))
     }
 
     pub fn cell(&self, c: CellRef) -> Option<&Cell> {

@@ -699,7 +699,7 @@ fn call_reads(wb: &Workbook, sheet: usize, written: &str, args: &[Expr], in_defi
                     SheetSel::Span(..) => None,
                 };
                 si.and_then(|i| wb.sheet(i))
-                    .and_then(|sh| sh.pivots.iter().find(|p| p.last_range.is_some_and(|lr| lr.intersects(&r.range()))))
+                    .and_then(|sh| sh.pivot_report_at(&r.range()))
                     .and_then(|p| p.last_range.map(|lr| (r, lr, p.data_index.cells().is_some())))
             }
             _ => None,

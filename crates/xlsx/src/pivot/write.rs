@@ -561,7 +561,7 @@ fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec
 }
 
 /// A cache value element (`<n>`, `<s>`, `<m>`…); `date` writes numbers as `<d>`.
-fn item_xml(v: &Value, sys: DateSystem, date: bool) -> String {
+pub(super) fn item_xml(v: &Value, sys: DateSystem, date: bool) -> String {
     match v {
         Value::Empty => "<m/>".into(),
         Value::Number(n) => {
@@ -825,7 +825,8 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
-    if !pt.show_values_row || overridden {
+    let report = super::stored::ext(pt);
+    if !pt.show_values_row || overridden || !report.is_empty() {
         s.push_str("<extLst>");
         if !pt.show_values_row {
             let _ = write!(s, "<ext uri=\"{EXT_X14_TABLE}\" xmlns:x14=\"{NS_X14}\"><x14:pivotTableDefinition hideValuesRow=\"1\"/></ext>");
@@ -837,6 +838,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
                 u8::from(pt.subtotals)
             );
         }
+        s.push_str(&report);
         s.push_str("</extLst>");
     }
     s.push_str("</pivotTableDefinition>");
