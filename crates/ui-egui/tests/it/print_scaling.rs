@@ -48,7 +48,7 @@ fn select(h: &mut crate::common::Harness, label: &str) {
 fn preview(h: &mut crate::common::Harness) -> Value {
     let params = h.state().backstage.as_ref().unwrap().print_params(h.state());
     let result = h.state_mut().run("file.printPreview", params).unwrap();
-    let text = format!("Page 1 of {}", result["pages"]);
+    let text = format!("Page {} of {}", result["pageList"][0]["page"], result["total"]);
     assert!(
         h.output().shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text)),
         "preview must repaint with {text}"
@@ -106,6 +106,14 @@ fn print_scaling_picker_updates_preview_and_native_job() {
     assert_eq!(h.state_mut().run("ui.printSubmit", explicit).unwrap()["pages"], expected["pages"], "explicit control parameters override the picker");
     h.run_steps(3);
     assert_eq!(h.state_mut().run("ui.printSubmit", json!({"fitToPage":true})).unwrap()["pages"], 2, "legacy overrides stay unambiguous");
+    h.run_steps(3);
+    h.state_mut().run("ui.printSettings", json!({"from": 2, "to": 2})).unwrap();
+    h.run_steps(3);
+    let ranged = preview(&mut h);
+    assert_eq!(ranged["pages"], 1);
+    assert_eq!(ranged["total"], 2);
+    assert_eq!(ranged["pageList"][0]["page"], 2);
+    assert_eq!(h.state_mut().run("ui.printSubmit", json!(null)).unwrap()["pages"], 1);
     assert_eq!(serde_json::to_value(&h.state().session.doc().unwrap().wb).unwrap(), before);
     assert_eq!(h.state().session.doc().unwrap().revision, revision);
 }

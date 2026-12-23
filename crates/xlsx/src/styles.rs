@@ -80,6 +80,9 @@ fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
         italic: f.italic == Some(true),
         strike: f.strike == Some(true),
         outline: f.outline == Some(true),
+        shadow: f.shadow == Some(true),
+        condense: f.condense == Some(true),
+        extend: f.extend == Some(true),
         underline: match f.underline {
             Some(craft_xlsx::Underline::Single) => Underline::Single,
             Some(craft_xlsx::Underline::Double) => Underline::Double,
@@ -304,7 +307,11 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
     if let Some(b) = xf.attr_u32("borderId").and_then(|i| borders.get(i as usize)) {
         s.borders = *b;
     }
-    s.num_fmt = num_fmt_code(xf.attr_u32("numFmtId").unwrap_or(0), fmts);
+    let num_fmt_id = xf.attr_u32("numFmtId").unwrap_or(0);
+    s.num_fmt = fmts
+        .get(&num_fmt_id)
+        .cloned()
+        .unwrap_or_else(|| NumFmt::new(builtin_format(num_fmt_id).unwrap_or("General")).with_xlsx_builtin_id(num_fmt_id));
     // A checkbox cell control (Insert › Checkbox) is a feature-property-bag complement on the xf.
     if crate::feature_bags::xf_is_checkbox(xf, checkboxes) {
         s.num_fmt = NumFmt::new("checkbox");
@@ -408,6 +415,9 @@ fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_
         st.italic = shared.italic == Some(false);
         st.strike = shared.strike == Some(false);
         st.outline = shared.outline == Some(false);
+        st.shadow = shared.shadow == Some(false);
+        st.condense = shared.condense == Some(false);
+        st.extend = shared.extend == Some(false);
         st.underline = shared.underline == Some(craft_xlsx::Underline::None);
         st.size = has_size && size == def.size;
         st.name = has_name && name == def.name;
@@ -490,6 +500,9 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
         italic: flag(f.italic, stated.italic),
         strike: flag(f.strike, stated.strike),
         outline: flag(f.outline, stated.outline),
+        shadow: flag(f.shadow, stated.shadow),
+        condense: flag(f.condense, stated.condense),
+        extend: flag(f.extend, stated.extend),
         underline: (f.underline != Underline::None || stated.underline).then_some(match f.underline {
             Underline::None => craft_xlsx::Underline::None,
             Underline::Single => craft_xlsx::Underline::Single,
@@ -508,7 +521,6 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
         family: dxf.is_none().then(|| u32::from(f.family.filter(|v| *v <= MAX_FONT_FAMILY).unwrap_or(DEFAULT_FONT_FAMILY))),
         charset: if dxf.is_none() { f.charset.map(u32::from) } else { None },
         scheme,
-        ..Default::default()
     };
     let mut font = shared.to_el("font", false);
     // The model preserves an unrecognized differential scheme as opaque text.
@@ -658,6 +670,10 @@ pub struct NumFmts {
 }
 
 impl NumFmts {
+    fn xf_id(&mut self, format: &NumFmt) -> u32 {
+        format.xlsx_builtin_id().unwrap_or_else(|| self.id(format.as_str()))
+    }
+
     pub fn id(&mut self, code: &str) -> u32 {
         if let Some(id) = builtin_id(code) {
             return id;
@@ -695,7 +711,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let border = intern(&mut borders, &mut border_map, &st.borders);
         // A checkbox is General plus the feature-property-bag complement (see `feature_bags`).
         let checkbox = st.num_fmt.as_str() == "checkbox";
-        let fmt = if checkbox { 0 } else { nf.id(st.num_fmt.as_str()) };
+        let fmt = if checkbox { 0 } else { nf.xf_id(&st.num_fmt) };
         let _ = write!(xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\"");
         if fmt != 0 {
             xfs.push_str(" applyNumberFormat=\"1\"");
@@ -742,7 +758,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         let font = intern(&mut fonts, &mut font_map, &st.font);
         let fill = intern(&mut fills, &mut fill_map, &st.fill);
         let border = intern(&mut borders, &mut border_map, &st.borders);
-        let fmt = nf.id(st.num_fmt.as_str());
+        let fmt = nf.xf_id(&st.num_fmt);
         let _ = write!(style_xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"");
         let al = alignment_xml(&st.align);
         let pr = protection_xml(&st.protection);
@@ -821,6 +837,9 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
         || d.font.italic
         || d.font.strike
         || d.font.outline
+        || d.font.shadow
+        || d.font.condense
+        || d.font.extend
         || d.font.underline != Underline::None
         || d.font.color != Color::Auto
         || d.font.vert != VertAlign::Baseline
@@ -830,6 +849,9 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
         || d.dxf_stated.italic
         || d.dxf_stated.strike
         || d.dxf_stated.outline
+        || d.dxf_stated.shadow
+        || d.dxf_stated.condense
+        || d.dxf_stated.extend
         || d.dxf_stated.underline
         || d.dxf_stated.size
         || d.dxf_stated.name
@@ -837,7 +859,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
     {
         dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), false));
     }
-    if d.num_fmt != def.num_fmt {
+    if d.num_fmt.as_str() != def.num_fmt.as_str() {
         let id = nf.id(d.num_fmt.as_str());
         let _ = write!(dx, "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>", esc_attr(d.num_fmt.as_str()));
     }

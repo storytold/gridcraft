@@ -68,6 +68,15 @@ fn print_scaling_axes_match_pdf_and_print_without_changing_page_setup() {
         }
         assert_eq!(serde_json::to_value(&s.doc().unwrap().wb).unwrap(), before);
     }
+    let whole = s.execute("file.printPreview", json!({"sheets":"all","scaling":"columns"})).unwrap();
+    assert!(whole["pages"].as_u64().unwrap() > 1);
+    let selected = json!({"sheets":"all","scaling":"columns","from":2,"to":2});
+    let preview = s.execute("file.printPreview", selected.clone()).unwrap();
+    assert_eq!(preview["total"], whole["pages"]);
+    assert_eq!(preview["pageList"], json!([whole["pageList"][1]]));
+    for command in ["file.exportPdf", "file.print"] {
+        assert_eq!(s.execute(command, selected.clone()).unwrap()["pages"], 1);
+    }
     let legacy = s.execute("file.printPreview", json!({"sheets":"all","fitToPage":true})).unwrap();
     assert_eq!(legacy["pages"], 2, "the existing fitToPage API remains compatible");
     let ranged = s.execute("file.printPreview", json!({"range":"A1:B100","scaling":"columns"})).unwrap();

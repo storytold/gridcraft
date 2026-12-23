@@ -52,6 +52,7 @@ impl SheetApp {
         if params.is_null() {
             params = json!({});
         }
+        self.print_pages.apply(&mut params);
         if let Some(bs) = &self.backstage
             && bs.page == crate::backstage::Page::Print
             && let Some(map) = params.as_object_mut()

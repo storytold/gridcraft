@@ -545,7 +545,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.drag = Drag::Move { grab: c, to: None };
         return;
     }
-    let now = crate::now_ms();
+    let now = input.context.input(|i| i.time);
     // While a reference box picks, a click only picks: a second click on a cell does not edit it,
     // and a link is not followed nor a checkbox toggled.
     let ref_box_picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
@@ -643,12 +643,13 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
     let (sh, mods) = (input.sheet, input.modifiers);
     if let Some((last, at)) = app.grid.last_click
         && last == c
-        && now - at < 450.0
+        && (0.0..0.45).contains(&(now - at))
         && !mods.shift
     {
         app.grid.last_click = None;
         // A PivotTable's value cell shows its source records on a new sheet (Excel's Show
-        // Details); its labels and headers still edit.
+        // Details). Its labels and headers edit when Edit cells on double-click is on; when it is
+        // off they follow precedents like any other cell, so a label with none opens no editor.
         if sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|r| r.contains(c))) {
             let not_a_value_cell =
                 gridcraft_engine::EngineError::Disabled("pivot.showDetails".into(), gridcraft_engine::pivot::NOT_A_VALUE_CELL.into()).to_string();
@@ -661,8 +662,16 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
                 }
             }
         }
-        // Following a hyperlink requires a single click in Excel; double-click edits.
-        app.begin_edit(None, false);
+        if app.ui.edit_directly_in_cells {
+            app.begin_edit(None, false);
+        } else {
+            let anchor = sh.merge_at(c).map_or(c, |range| range.start);
+            match app.run("formulas.selectPrecedents", json!({"cell": anchor.a1(), "allowEmpty": true})) {
+                Ok(serde_json::Value::Null) => {}
+                Ok(_) => app.grid.ensure_visible = true,
+                Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
+            }
+        }
         return true;
     }
     false
