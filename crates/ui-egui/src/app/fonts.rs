@@ -1,6 +1,32 @@
 use super::{SheetApp, theme};
 use crate::fonts;
 
+fn build_with_japanese_ui_scan_snapshot<T>(
+    windows: bool,
+    prepared: bool,
+    language: crate::i18n::Language,
+    scan_done: impl FnOnce() -> bool,
+    build: impl FnOnce() -> T,
+) -> (T, bool) {
+    let pending = windows && !prepared && language == crate::i18n::Language::Ja && !scan_done();
+    (build(), pending)
+}
+
+fn take_japanese_ui_scan_retry(pending: &mut bool, defer: bool, language: crate::i18n::Language, scan_done: bool) -> bool {
+    if defer {
+        return false;
+    }
+    if language != crate::i18n::Language::Ja {
+        *pending = false;
+        return false;
+    }
+    if *pending && scan_done {
+        *pending = false;
+        return true;
+    }
+    false
+}
+
 impl SheetApp {
     /// Test-harness setup: mark a deterministic font set (see
     /// [`theme::pinned_font_definitions`]) as already installed, so the first `logic` pass neither
@@ -12,6 +38,7 @@ impl SheetApp {
         self.fonts_ready = true;
         self.fonts_set = true;
         self.fonts_rebind = false;
+        self.japanese_ui_font_scan_pending = false;
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
         self.fonts_bound = self.used_fonts();
         self.fonts_seen = self.fonts_key();
@@ -56,18 +83,27 @@ impl SheetApp {
         // before it handles input, so a font change requested now would consume the step without
         // applying it. Delay the change one frame; the hidden-paint request keeps it coming.
         let defer_font_change = self.synthetic_pending || !self.synthetic.is_empty();
+        let retry_japanese_ui_fonts =
+            take_japanese_ui_scan_retry(&mut self.japanese_ui_font_scan_pending, defer_font_change, self.ui.language, fonts::scan_done());
         if !defer_font_change && self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language)) {
             self.fonts_ready = false;
             self.fonts_set = false;
         }
-        if !self.fonts_ready {
+        if retry_japanese_ui_fonts && !self.prepared_fonts {
+            // Rebuild the UI and any workbook bindings together from the completed catalog.
+            self.rebind_workbook_fonts(ctx, true);
+            // The rebind has installed the definitions; its one-frame `fonts_rebind` gate is now
+            // the only activation wait, even when the original setup had not painted yet.
+            self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
+            self.fonts_ready = true;
+        } else if !self.fonts_ready {
             self.start_font_setup(ctx);
         } else if self.fonts_rebind {
             // A font-set change made last frame is active now.
             self.fonts_rebind = false;
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         } else if !defer_font_change && !self.prepared_fonts && fonts::scan_done() {
-            self.rebind_workbook_fonts(ctx);
+            self.rebind_workbook_fonts(ctx, false);
         }
     }
 
@@ -80,36 +116,79 @@ impl SheetApp {
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
             return;
         }
-        if self.prepared_fonts {
-            craft_ui::fonts::load(ctx, theme::pinned_font_definitions());
-            theme::apply(ctx, self.ui.dark);
-        } else {
-            SheetApp::setup_context_for_language(ctx, self.ui.dark, self.ui.language);
-        }
+        // Snapshot the catalog before building definitions: the scan may finish between the
+        // regular and bold UI face lookups, so the built set and retry marker must share a seam.
+        let prepared_fonts = self.prepared_fonts;
+        let language = self.ui.language;
+        let (_, japanese_ui_scan_pending) = build_with_japanese_ui_scan_snapshot(cfg!(windows), prepared_fonts, language, fonts::scan_done, || {
+            if prepared_fonts {
+                craft_ui::fonts::load(ctx, theme::pinned_font_definitions());
+                theme::apply(ctx, self.ui.dark);
+            } else {
+                SheetApp::setup_context_for_language(ctx, self.ui.dark, language);
+            }
+        });
         self.fonts_set = true;
         // The rebuilt set has no workbook fonts yet: bind them again once it is active.
         self.fonts_bound.clear();
         self.fonts_seen = (0, 0);
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
+        self.japanese_ui_font_scan_pending = japanese_ui_scan_pending;
         ctx.request_repaint();
     }
 
     /// Binds the workbook's installed fonts once the background scan has finished. Adding fonts
     /// re-applies the font set, which egui activates at the next pass, so skip this frame's paint
     /// (same one-frame cost as startup). Only when an open workbook changed.
-    fn rebind_workbook_fonts(&mut self, ctx: &egui::Context) {
+    fn rebind_workbook_fonts(&mut self, ctx: &egui::Context, force: bool) {
         let seen = self.fonts_key();
-        if seen == self.fonts_seen {
+        if !force && seen == self.fonts_seen {
             return;
         }
         let used = self.used_fonts();
         self.fonts_seen = seen;
-        if used == self.fonts_bound {
+        if !force && used == self.fonts_bound {
             return;
         }
         craft_ui::fonts::load(ctx, theme::font_definitions_with(self.ui.language, &used));
+        self.fonts_set = true;
         self.fonts_bound = used;
         self.fonts_rebind = true;
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn catalog_completion_during_setup_is_deferred_then_retried_once() {
+        let catalog_done = Cell::new(false);
+        let (built, mut pending) = build_with_japanese_ui_scan_snapshot(
+            true,
+            false,
+            crate::i18n::Language::Ja,
+            || catalog_done.get(),
+            || {
+                catalog_done.set(true);
+                "font definitions"
+            },
+        );
+        assert_eq!(built, "font definitions");
+        assert!(pending, "completion during setup must not erase the pre-build pending state");
+        assert!(!take_japanese_ui_scan_retry(&mut pending, true, crate::i18n::Language::Ja, catalog_done.get()));
+        assert!(pending, "synthetic-input deferral retains the retry");
+        assert!(take_japanese_ui_scan_retry(&mut pending, false, crate::i18n::Language::Ja, catalog_done.get()));
+        assert!(!pending, "the completed-catalog retry is consumed once");
+        assert!(!take_japanese_ui_scan_retry(&mut pending, false, crate::i18n::Language::Ja, catalog_done.get()));
+        pending = true;
+        assert!(!take_japanese_ui_scan_retry(&mut pending, false, crate::i18n::Language::En, catalog_done.get()));
+        assert!(!pending, "leaving Japanese clears the stale retry");
+
+        assert!(!build_with_japanese_ui_scan_snapshot(true, false, crate::i18n::Language::Ja, || true, || (),).1);
+        assert!(!build_with_japanese_ui_scan_snapshot(false, false, crate::i18n::Language::Ja, || false, || (),).1);
+        assert!(!build_with_japanese_ui_scan_snapshot(true, true, crate::i18n::Language::Ja, || false, || (),).1);
     }
 }
