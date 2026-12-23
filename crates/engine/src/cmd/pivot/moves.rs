@@ -49,6 +49,21 @@ pub(crate) fn move_value_cells(pt: &mut PivotTable, old: RangeRef, map: impl Fn(
     pt.data_index = lookup;
 }
 
+/// The source of a report of the sheet `on`: its sheet, its cells, and how both are written without
+/// a name of that sheet. Whole columns stay whole. They take in rows added later, and a report that is
+/// moved below the data.
+fn source_of(wb: &Workbook, pt: &PivotTable, on: usize) -> Option<(usize, RangeRef, String)> {
+    let mut text = pt.source.clone();
+    let (sheet, cells) = pv::resolve_source_with_names(wb, &pt.source, on, |n| text.clone_from(&n.formula)).ok()?;
+    let text = text.trim().trim_start_matches('=').trim();
+    let range = RangeRef::parse(crate::cmd::split_sheet(text).1);
+    let written = match range {
+        Some(r) => pv::range_text(&wb.sheet(sheet)?.name, r),
+        None => text.to_string(),
+    };
+    Some((sheet, range.unwrap_or(cells), written))
+}
+
 /// Refuses a cut of `block` on the sheet `from` that would put a report, with the block's first cell
 /// at `at` on the sheet `to`, where a refresh can't write it: it would be left there as it is.
 pub(crate) fn check_moved_reports(wb: &Workbook, (from, to): (usize, usize), block: RangeRef, at: CellRef) -> Result<()> {
@@ -66,7 +81,7 @@ pub(crate) fn check_moved_reports(wb: &Workbook, (from, to): (usize, usize), blo
         if from != to && new.is_protected() {
             return Err(other("The cell or chart you're trying to change is on a protected sheet."));
         }
-        if pv::resolve_source(wb, &pt.source, from).is_ok_and(|(sheet, source)| sheet == to && taken(&source)) {
+        if source_of(wb, pt, from).is_some_and(|(sheet, source, _)| sheet == to && taken(&source)) {
             return Err(other("The PivotTable report can't overlap its source data. Choose a different location."));
         }
         // A cut takes a table's cells along, but the table itself stays where it is.
@@ -86,17 +101,12 @@ pub(crate) fn move_reports_to_sheet(wb: &mut Workbook, (from, to): (usize, usize
     let Some(new_sheet) = wb.sheet(to).map(|sh| sh.name.clone()) else { return };
     let moved: Vec<PivotTable> = wb.sheet_mut(from).map(|sh| sh.pivots.extract_if(.., |pt| moves(pt)).collect()).unwrap_or_default();
     for mut pt in moved {
-        // A source without a sheet, or a name that only the old sheet has, is written out: as it
-        // stands there, so that whole columns and tables still take in new rows.
-        let mut text = pt.source.clone();
-        let source = pv::resolve_source_with_names(wb, &pt.source, from, |n| text.clone_from(&n.formula));
-        if let Ok((sheet, _)) = source
-            && pv::resolve_source(wb, &pt.source, to) != source
-            && let Some(sh) = wb.sheet(sheet)
+        // A source without a sheet, or a name that isn't the same one there, is written out.
+        let source = source_of(wb, &pt, from);
+        if source != source_of(wb, &pt, to)
+            && let Some((.., written)) = source
         {
-            let text = text.trim().trim_start_matches('=').trim();
-            let range = RangeRef::parse(crate::cmd::split_sheet(text).1);
-            pt.source = range.map_or_else(|| text.to_string(), |r| pv::range_text(&sh.name, r));
+            pt.source = written;
         }
         let old_name = pt.name.clone();
         if wb.sheet(to).is_some_and(|sh| sh.pivots.iter().any(|p| p.name.eq_ignore_ascii_case(&old_name))) {

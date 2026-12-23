@@ -2520,6 +2520,21 @@ fn a_report_is_not_moved_where_a_refresh_cannot_write_it() {
             s.execute("pivot.refresh", json!({"pivot": first.name})).unwrap();
         }
     }
+    // Whole columns take in what is put below the data, so the report would be in its own source.
+    for destination in ["Sheet1!H1", "Two!H1"] {
+        let mut s = sales();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": destination, "rows": ["Region"], "values": ["Sales"]}))
+            .unwrap();
+        s.execute("sheet.activate", json!({"sheet": destination.split('!').next()})).unwrap();
+        edit_pt(&mut s, |pt| pt.source = "Sheet1!A:E".into());
+        s.execute("edit.cut", json!({"range": "H1:I5"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        assert_eq!(s.execute("edit.paste", json!({"at": "A20"})).unwrap_err().to_string(), source, "{destination}");
+        s.execute("edit.paste", json!({"at": "F20"})).unwrap();
+        s.execute("pivot.refresh", json!({})).unwrap();
+        assert_eq!(pt(&s).last_range.unwrap().a1(), "F20:G24", "{destination}");
+    }
     // On a protected sheet a refresh can't write it anyway. It moves there as before.
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
@@ -2594,6 +2609,8 @@ fn a_report_moved_to_another_sheet_still_takes_in_new_rows() {
         s.execute("insert.pivotTable", json!({"destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
         edit_pt(&mut s, |pt| pt.source = source.into());
         s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        // The same cells now, but not the rows added later.
+        s.execute("formulas.defineName", json!({"name": "Data", "refersTo": "=Sheet1!$A$1:$E$13", "scope": "Two"})).unwrap();
         s.execute("edit.cut", json!({"range": "H1:I5", "sheet": "Sheet1"})).unwrap();
         s.execute("edit.paste", json!({"at": "D2"})).unwrap();
         assert_eq!(pt(&s).source, after);
