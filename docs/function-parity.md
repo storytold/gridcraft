@@ -22,7 +22,8 @@ Excel's worksheet functions, category by category, against GridCraft's function 
   cube connections) and WEBSERVICE and FILTERXML (`#VALUE!`). Excel for Mac also lacks
   WEBSERVICE and FILTERXML; Excel for Windows has them.
   WEBSERVICE has its rules and a host hook
-  (`WebFetcher`), but no fetcher ships, so it still counts as a stub.
+  (`WebFetcher`), which is told the URL, the asking document, whether it was made in this session
+  and why it asks, but no fetcher ships, so it still counts as a stub.
 - The measurement is **presence**. Depth (edge cases matching Excel) is estimated below.
 
 ## Coverage

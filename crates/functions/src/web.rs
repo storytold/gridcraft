@@ -12,6 +12,41 @@ const MAX_URL: usize = 2048;
 /// Longest response WEBSERVICE returns, in characters (the most a cell holds).
 const MAX_RESPONSE: usize = 32_767;
 
+/// The workbook a WEBSERVICE request comes from, as far as the host application knows it. The
+/// default is what is known of no workbook: no number, no file, not trusted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebOrigin {
+    /// The open document's number, unique within one run of the application. It is not the
+    /// identity of a file: opening the same file again gives another number.
+    pub document: Option<u64>,
+    /// Where the document was opened from or last saved to, if it has a file.
+    pub path: Option<String>,
+    /// Whether the workbook was made in this session. False for one read from a file, one holding
+    /// content pasted from such a file, and when nothing is known. It is where the content came
+    /// from, not a decision that the workbook may use the network.
+    pub trusted: bool,
+}
+
+/// Why a WEBSERVICE request is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebReason {
+    /// The calculation that runs as a workbook is opened, before the user has done anything in it.
+    Open,
+    /// A calculation of cells after that: an edit, or Calculate Now.
+    Calculate,
+    /// Showing what a formula gives without storing it (Evaluate Formula, `formulas.evaluate`).
+    Preview,
+}
+
+/// One WEBSERVICE request, for the host to decide about and answer.
+#[derive(Clone, Copy, Debug)]
+pub struct WebRequest<'a> {
+    /// An `http` or `https` URL that passed WEBSERVICE's checks.
+    pub url: &'a str,
+    pub origin: &'a WebOrigin,
+    pub reason: WebReason,
+}
+
 /// Fetches what WEBSERVICE asks for. The host installs one; without it every WEBSERVICE is `#VALUE!`.
 ///
 /// `get` runs while formulas calculate, so it should return promptly (apply a timeout) and may
@@ -20,7 +55,7 @@ const MAX_RESPONSE: usize = 32_767;
 /// requests decides what a workbook may reach (local addresses, redirects, credentials, size).
 pub trait WebFetcher: Debug + Send + Sync {
     /// The response body as text, or `None` when the request fails.
-    fn get(&self, url: &str) -> Option<String>;
+    fn get(&self, request: &WebRequest<'_>) -> Option<String>;
 }
 
 /// Whether `url` is an `http://` or `https://` URL with a well-formed authority (a host, and a

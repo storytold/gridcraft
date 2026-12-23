@@ -127,6 +127,18 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     // paste with an operation keep them, as they keep the cell's format.
     let replace_notes = what == What::All && !link && op == "none";
     let unlocked = s.doc()?.unlocked_ranges.clone();
+    // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
+    // formats (cell styles and merged areas, no conditional formats), column widths and notes
+    // carry nothing active. A linked paste writes a formula into every cell whatever `what` says,
+    // except for column widths and notes, which write no cells at all.
+    let passive =
+        matches!(what, What::ColumnWidths | What::Comments) || (!link && matches!(what, What::Formats | What::Values | What::ValuesAndNumberFormats));
+    // The paste recalculates before the document's trust is lowered below: a WEBSERVICE fetcher is
+    // already told the lower one.
+    if !same_doc && !passive {
+        let d = s.doc_mut()?;
+        d.calc.set_web_origin(d.web_origin(d.trust.receive(clip.trust)));
+    }
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -498,12 +510,6 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         Ok(())
     })?;
-    // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
-    // formats (cell styles and merged areas, no conditional formats), column widths and notes
-    // carry nothing active. A linked paste writes a formula into every cell whatever `what` says,
-    // except for column widths and notes, which write no cells at all.
-    let passive =
-        matches!(what, What::ColumnWidths | What::Comments) || (!link && matches!(what, What::Formats | What::Values | What::ValuesAndNumberFormats));
     if !same_doc && !passive {
         let d = s.doc_mut()?;
         d.trust = d.trust.receive(clip.trust);

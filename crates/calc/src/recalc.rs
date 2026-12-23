@@ -62,6 +62,8 @@ pub struct Calc {
     pub last_recalc_cells: usize,
     /// Answers WEBSERVICE; without one it is `#VALUE!`.
     web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    /// The workbook this calculates, as the fetcher is told of it.
+    web_origin: gridcraft_functions::WebOrigin,
     /// [`Calc::recalc_all`] has run.
     full_pass: bool,
     /// While a [`Calc::recalc_cells`] pass runs: the dynamic formulas that can read cells no graph
@@ -191,6 +193,7 @@ impl Default for Calc {
             circular: vec![],
             last_recalc_cells: 0,
             web: None,
+            web_origin: Default::default(),
             full_pass: false,
             reading: None,
             standing: Standing::default(),
@@ -308,6 +311,11 @@ impl Calc {
     /// their values until they next recalculate.
     pub fn set_web_fetcher(&mut self, fetcher: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>) {
         self.web = fetcher;
+    }
+
+    /// What the fetcher is told of the workbook. Unset, it is told nothing is known.
+    pub fn set_web_origin(&mut self, origin: gridcraft_functions::WebOrigin) {
+        self.web_origin = origin;
     }
 
     /// Whether [`Calc::recalc_all`] has run: false for a `Calc` that only [`Calc::rebuild`] built
@@ -697,6 +705,9 @@ impl Calc {
         }
     }
 
+    /// For opening a workbook (WEBSERVICE requests made here give [`WebReason::Open`]
+    /// (gridcraft_functions::WebReason::Open) as their reason).
+    ///
     /// Recalculates `cells`, whose formulas and graph entries are as they were, and the formulas
     /// that depend on them. Of the dynamic formulas that every edit recalculates it takes only
     /// those that can read a cell no graph edge names (INDIRECT, OFFSET, names that resolve late),
@@ -878,6 +889,11 @@ impl Calc {
                     host.retained = retained.as_deref_mut();
                 }
                 host.web = self.web.clone();
+                host.web_origin = self.web_origin.clone();
+                // `reading` is set only by `recalc_cells`, the pass that runs as a workbook opens.
+                if self.reading.is_some() {
+                    host.web_reason = gridcraft_functions::WebReason::Open;
+                }
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
@@ -1110,8 +1126,9 @@ pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> V
     evaluate_expr_at(wb, sheet, at, expr, true, None)
 }
 
-/// [`evaluate_expr`] (`root`) or [`evaluate_inner_expr`] with `web` answering WEBSERVICE, for the
-/// previews that must show what the cell would.
+/// [`evaluate_expr`] (`root`) or [`evaluate_inner_expr`] with `web` answering WEBSERVICE as a
+/// [`WebReason::Preview`](gridcraft_functions::WebReason::Preview) from the workbook `origin`, for
+/// the previews that must show what the cell would.
 pub fn evaluate_expr_fetching(
     wb: &Workbook,
     sheet: usize,
@@ -1119,8 +1136,9 @@ pub fn evaluate_expr_fetching(
     expr: &Expr,
     root: bool,
     web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    origin: &gridcraft_functions::WebOrigin,
 ) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, root, web)
+    evaluate_expr_at(wb, sheet, at, expr, root, web.map(|web| (web, origin.clone())))
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
@@ -1135,13 +1153,17 @@ fn evaluate_expr_at(
     at: CellRef,
     expr: &Expr,
     root: bool,
-    web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    web: Option<(std::sync::Arc<dyn gridcraft_functions::WebFetcher>, gridcraft_functions::WebOrigin)>,
 ) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
     host.one_shot = true;
-    host.web = web;
+    if let Some((web, origin)) = web {
+        host.web = Some(web);
+        host.web_origin = origin;
+        host.web_reason = gridcraft_functions::WebReason::Preview;
+    }
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }

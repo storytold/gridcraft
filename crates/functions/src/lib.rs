@@ -82,7 +82,7 @@ pub(crate) mod web;
 
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
-pub use web::WebFetcher;
+pub use web::{WebFetcher, WebOrigin, WebReason, WebRequest};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
 /// reference or array count, text and booleans there are skipped, a typed scalar is coerced.

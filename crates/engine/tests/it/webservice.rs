@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_engine::calc::WebFetcher;
+use gridcraft_engine::calc::{WebFetcher, WebOrigin, WebReason, WebRequest};
 use gridcraft_engine::{DocState, Session, Trust};
 use gridcraft_model::DefinedName;
 use serde_json::json;
@@ -14,8 +14,8 @@ use serde_json::json;
 struct CannedWeb;
 
 impl WebFetcher for CannedWeb {
-    fn get(&self, url: &str) -> Option<String> {
-        match url {
+    fn get(&self, request: &WebRequest<'_>) -> Option<String> {
+        match request.url {
             "https://api.test/hello" => Some("hello".into()),
             "https://api.test/search?q=a%20b%26c" => Some("found".into()),
             "https://api.test/huge" => Some("x".repeat(32_768)),
@@ -427,9 +427,9 @@ fn opening_keeps_readers_that_are_dynamic_by_the_name_budget() {
 struct CountingWeb(std::sync::atomic::AtomicUsize);
 
 impl WebFetcher for CountingWeb {
-    fn get(&self, url: &str) -> Option<String> {
+    fn get(&self, request: &WebRequest<'_>) -> Option<String> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        CannedWeb.get(url)
+        CannedWeb.get(request)
     }
 }
 
@@ -447,4 +447,86 @@ fn formula_previews_use_the_fetcher() {
     let out = s.execute("formulas.evaluateFormula", json!({"formula": formula})).unwrap();
     assert!(!out.to_string().contains("#VALUE!"), "{out}");
     assert_eq!(web.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// What a host was told about each request: document number, path, trusted and reason.
+#[derive(Debug, Default)]
+struct Asked(std::sync::Mutex<Vec<(WebOrigin, WebReason)>>);
+
+impl WebFetcher for Asked {
+    fn get(&self, request: &WebRequest<'_>) -> Option<String> {
+        self.0.lock().unwrap().push((request.origin.clone(), request.reason));
+        CannedWeb.get(request)
+    }
+}
+
+impl Asked {
+    fn take(&self) -> Vec<(WebOrigin, WebReason)> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+/// The one thing all requests since the last look were told.
+fn told(asked: &Asked) -> (WebOrigin, WebReason) {
+    let all = asked.take();
+    let first = all.first().expect("a request was made").clone();
+    assert!(all.iter().all(|r| *r == first), "{all:?}");
+    first
+}
+
+#[test]
+fn a_host_is_told_which_document_asks_and_why() {
+    let formula = "=WEBSERVICE(\"https://api.test/hello\")";
+    let asked = Arc::new(Asked::default());
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(asked.clone()));
+
+    s.execute("file.new", json!({})).unwrap();
+    let made_here = s.doc().unwrap().uid;
+    set(&mut s, "A1", formula);
+    let (origin, reason) = told(&asked);
+    assert_eq!((origin.document, origin.path, origin.trusted, reason), (Some(made_here), None, true, WebReason::Calculate));
+
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", formula);
+    let wb = (*w.doc().unwrap().wb).clone();
+    s.add_document(DocState::new(wb, Some("/somewhere/book.xlsx".into()), "book".into(), Trust::FromFile));
+    let from_file = s.doc().unwrap().uid;
+    assert_ne!(from_file, made_here);
+    let (origin, reason) = told(&asked);
+    assert_eq!(
+        (origin.document, origin.path.as_deref(), origin.trusted, reason),
+        (Some(from_file), Some("/somewhere/book.xlsx"), false, WebReason::Open)
+    );
+
+    s.execute("formulas.evaluate", json!({"formula": formula})).unwrap();
+    let (origin, reason) = told(&asked);
+    assert_eq!((origin.document, origin.trusted, reason), (Some(from_file), false, WebReason::Preview));
+    s.execute("formulas.evaluateFormula", json!({"formula": formula})).unwrap();
+    assert_eq!(told(&asked).1, WebReason::Preview);
+
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(told(&asked).1, WebReason::Calculate);
+}
+
+/// Formulas pasted from a file's workbook are asked for as untrusted, already in the calculation
+/// the paste itself runs.
+#[test]
+fn a_paste_from_a_file_is_not_asked_for_as_trusted() {
+    let formula = "=WEBSERVICE(\"https://api.test/hello\")";
+    let asked = Arc::new(Asked::default());
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", formula);
+    let wb = (*w.doc().unwrap().wb).clone();
+
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(asked.clone()));
+    s.add_document(DocState::from_saved(wb, None, "from file".into(), Trust::FromFile));
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    assert!(asked.take().is_empty());
+    s.execute("edit.paste", json!({})).unwrap();
+    assert!(!told(&asked).0.trusted);
 }

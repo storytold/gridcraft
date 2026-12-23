@@ -564,6 +564,10 @@ impl DocState {
             distinct_disclosed: vec![],
         }
     }
+    /// What a WEBSERVICE fetcher is told of this document while its trust is `trust`.
+    pub(crate) fn web_origin(&self, trust: Trust) -> calc::WebOrigin {
+        calc::WebOrigin { document: Some(self.uid), path: self.path.clone(), trusted: trust == Trust::Local }
+    }
     /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
@@ -994,6 +998,7 @@ impl Session {
         d.apply_region(self.region());
         let uid = d.uid;
         d.calc.set_web_fetcher(self.web_fetcher.clone());
+        d.calc.set_web_origin(d.web_origin(d.trust));
         // In manual calculation only those formulas are calculated; their readers wait for
         // Calculate Now, as after a manual edit.
         // `DocState::new` calculated before the fetcher was here, so a WEBSERVICE formula answered
@@ -1184,6 +1189,11 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let (spec, query) = self.prepare_command(id)?;
+        // A document's file and trust change between commands (Save As, a paste, a macro
+        // rollback): what its calculation tells a fetcher is brought up to date before each one.
+        for d in &mut self.docs {
+            d.calc.set_web_origin(d.web_origin(d.trust));
+        }
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
         let external_zoom = (self.depth == 0 && id != "macro.debug" && self.macro_debug.as_ref().is_some_and(|d| !d.stepping()))

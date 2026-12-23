@@ -1087,9 +1087,10 @@ struct OncePerUrl {
 }
 
 impl gridcraft_calc::WebFetcher for OncePerUrl {
-    fn get(&self, url: &str) -> Option<String> {
+    fn get(&self, request: &gridcraft_calc::WebRequest<'_>) -> Option<String> {
+        // One command previews one document, so the URL is all that differs between requests.
         let mut got = self.got.lock().unwrap_or_else(|e| e.into_inner());
-        got.entry(url.to_string()).or_insert_with(|| self.web.get(url)).clone()
+        got.entry(request.url.to_string()).or_insert_with(|| self.web.get(request)).clone()
     }
 }
 
@@ -1099,6 +1100,7 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
         .clone()
         .map(|web| std::sync::Arc::new(OncePerUrl { web, got: Default::default() }) as std::sync::Arc<dyn gridcraft_calc::WebFetcher>);
     let d = s.doc()?;
+    let origin = d.web_origin(d.trust);
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let sheet = d.wb.active_sheet();
     let text = match str_param(p, "formula") {
@@ -1125,10 +1127,10 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
     for e in nodes.into_iter().rev().take(200) {
         // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
         // The root is the one node that is `expr` itself (compared by address, not walked again).
-        let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, e, std::ptr::eq(e, &expr), web.clone());
+        let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, e, std::ptr::eq(e, &expr), web.clone(), &origin);
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
-    let result = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, &expr, true, web);
+    let result = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, &expr, true, web, &origin);
     Ok(json!({"formula": format!("={text}"), "steps": steps, "result": crate::cmd::inspect::value_json(&result)}))
 }
 
@@ -1142,7 +1144,7 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let expr = crate::cmd::edit::parse_typed_formula(f.strip_prefix('=').unwrap_or(f))?;
     crate::cmd::edit::check_arg_counts(&expr)?;
-    let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, d.wb.active_sheet(), at, &expr, true, web);
+    let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, d.wb.active_sheet(), at, &expr, true, web, &d.web_origin(d.trust));
     Ok(crate::cmd::inspect::value_json(&v))
 }
 

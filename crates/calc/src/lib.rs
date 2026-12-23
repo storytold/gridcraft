@@ -11,7 +11,7 @@ mod spill_index;
 mod trimrange;
 
 pub use eval::{Area, CallGives, SPECIAL_FUNCTIONS, call_gives, is_known_function};
-pub use gridcraft_functions::WebFetcher;
+pub use gridcraft_functions::{WebFetcher, WebOrigin, WebReason, WebRequest};
 pub use precision::DisplayedPrecision;
 pub use recalc::{Bounded, Calc, Key, SavedFormulaReason, evaluate, evaluate_bounded, evaluate_expr, now_serial};
 
