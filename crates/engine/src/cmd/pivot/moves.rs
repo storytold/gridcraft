@@ -4,7 +4,7 @@ use gridcraft_formula::adjust::Edit;
 use gridcraft_model::{PivotDataCell, PivotLookup};
 
 use super::create::next_pivot_name;
-use super::{CellRef, Chart, PivotTable, RangeRef, Sheet, Workbook, pv};
+use super::{CellRef, Chart, PivotTable, RangeRef, Result, Sheet, Workbook, other, pv};
 
 /// The cells of a report; before its first refresh, the one it starts in.
 fn report(pt: &PivotTable) -> RangeRef {
@@ -47,6 +47,33 @@ pub(crate) fn move_value_cells(pt: &mut PivotTable, old: RangeRef, map: impl Fn(
         lookup.set_cells(moved);
     }
     pt.data_index = lookup;
+}
+
+/// Refuses a cut of `block` on the sheet `from` that would put a report, with the block's first cell
+/// at `at` on the sheet `to`, where a refresh can't write it: it would be left there as it is.
+pub(crate) fn check_moved_reports(wb: &Workbook, (from, to): (usize, usize), block: RangeRef, at: CellRef) -> Result<()> {
+    let (Some(old), Some(new)) = (wb.sheet(from), wb.sheet(to)) else { return Ok(()) };
+    // What is in the block goes along.
+    let stays = |r: &RangeRef| from != to || !block.contains_range(r);
+    for pt in old.pivots.iter().filter(|pt| block.contains_range(&report(pt))) {
+        let old_area = report(pt);
+        let first = CellRef::new(at.row + (old_area.start.row - block.start.row), at.col + (old_area.start.col - block.start.col));
+        let area = RangeRef::new(first, first.offset_clamped(i64::from(old_area.height()) - 1, i64::from(old_area.width()) - 1));
+        let taken = |r: &RangeRef| stays(r) && r.intersects(&area);
+        if new.pivots.iter().any(|p| p.last_range.is_some_and(|r| taken(&r))) {
+            return Err(other("A PivotTable report cannot overlap another PivotTable report."));
+        }
+        if from != to && new.is_protected() {
+            return Err(other("The cell or chart you're trying to change is on a protected sheet."));
+        }
+        if pv::resolve_source(wb, &pt.source, from).is_ok_and(|(sheet, source)| sheet == to && taken(&source)) {
+            return Err(other("The PivotTable report can't overlap its source data. Choose a different location."));
+        }
+        if new.tables.iter().any(|t| taken(&t.range)) {
+            return Err(other("A PivotTable report cannot overlap a table."));
+        }
+    }
+    Ok(())
 }
 
 /// Takes along the PivotTables whose whole reports are in `block` of the sheet `from`, now on the

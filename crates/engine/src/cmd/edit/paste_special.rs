@@ -121,6 +121,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move && (transpose || skip_blanks || tiles_r > 1 || tiles_c > 1) {
         return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
     }
+    if cut_move {
+        crate::cmd::pivot::check_moved_reports(&s.doc()?.wb, (src_index, dest_sheet), src, at)?;
+    }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
     // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a

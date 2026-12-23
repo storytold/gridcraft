@@ -2475,6 +2475,55 @@ fn a_moved_report_takes_its_pivot_table_along() {
     assert_eq!(pt(&s).last_range.unwrap().a1(), "H1:I7");
 }
 
+/// #5857: a report isn't moved to a place where a refresh can't write it. What is in the cut block goes
+/// along, so it isn't in the way.
+#[test]
+fn a_report_is_not_moved_where_a_refresh_cannot_write_it() {
+    let another = "A PivotTable report cannot overlap another PivotTable report.";
+    let source = "The PivotTable report can't overlap its source data. Choose a different location.";
+    let locked = "The cell or chart you're trying to change is on a protected sheet.";
+    for (block, sheet, at, refused) in [
+        ("H1:I5", "Sheet1", "L5", Some(another)),
+        ("H1:I5", "Sheet1", "Q3", Some("A PivotTable report cannot overlap a table.")),
+        ("H1:I5", "Sheet1", "E13", Some(source)),
+        ("H1:I5", "Two", "A1", Some(locked)),
+        ("H1:I5", "Sheet1", "H3", None),
+        ("H1:M5", "Sheet1", "K2", None),
+        ("G1:R9", "Sheet1", "H2", None),
+        ("A1:I13", "Sheet1", "B1", None),
+    ] {
+        let mut s = sales();
+        for at in ["H1", "L1"] {
+            let to = format!("Sheet1!{at}");
+            s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": to, "rows": ["Region"], "values": ["Sales"]})).unwrap();
+        }
+        s.execute("insert.table", json!({"range": "Q1:R3"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("home.lockCell", json!({"range": "A1:F20", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("edit.cut", json!({"range": block})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+        let pasted = s.execute("edit.paste", json!({"at": at}));
+        assert_eq!(pasted.as_ref().err().map(|e| e.to_string()).as_deref(), refused, "{block} to {sheet}!{at}");
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        let first = s.doc().unwrap().wb.active().unwrap().pivots[0].clone();
+        if refused.is_some() {
+            assert_eq!(first.last_range.unwrap().a1(), "H1:I5", "{block} to {sheet}!{at}");
+        } else {
+            s.execute("pivot.refresh", json!({"pivot": first.name})).unwrap();
+        }
+    }
+    // On a protected sheet a refresh can't write it anyway. It moves there as before.
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!A1:E13", "destination": "Sheet1!H1", "rows": ["Region"], "values": ["Sales"]})).unwrap();
+    s.execute("home.lockCell", json!({"range": "H1:M20", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("edit.cut", json!({"range": "H1:I5"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K2"})).unwrap();
+    assert_eq!(pt(&s).last_range.unwrap().a1(), "K2:L6");
+}
+
 /// #5857: cells inserted or deleted in a report change its area and move its values. What comes up
 /// into the place of deleted ones isn't the report's, so a refresh asks before it overwrites that.
 #[test]
