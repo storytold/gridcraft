@@ -1,80 +1,56 @@
-#!/usr/bin/env python3
-"""
-Test that example scripts run without errors.
+"""Consistency checks for examples and documentation."""
 
-This ensures that the examples in the examples/ directory are valid and work.
-"""
+from __future__ import annotations
 
-import subprocess
-import sys
+import ast
+import py_compile
+import re
 from pathlib import Path
 
+from gridcraft_mcp import GridCraftClient
 
-def test_example_script_exists():
-    """Test that example scripts exist"""
-    examples_dir = Path(__file__).parent.parent / "examples"
-    
-    expected_examples = [
-        "basic_usage.py",
-        "data_analysis.py",
-        "automation.py",
-        "charts_and_tables.py",
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+
+
+def _client_attributes(code: str):
+    """Yield attribute names called on a variable named ``client``."""
+    tree = ast.parse(code)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in {"client", "gridcraft_client"}
+        ):
+            yield node.func.attr
+
+
+def test_examples_compile():
+    for example in sorted(EXAMPLES.glob("*.py")):
+        py_compile.compile(str(example), doraise=True)
+
+
+def test_examples_only_call_existing_client_methods():
+    for example in sorted(EXAMPLES.glob("*.py")):
+        code = example.read_text(encoding="utf-8")
+        for method in _client_attributes(code):
+            assert hasattr(
+                GridCraftClient, method
+            ), f"{example.name} calls missing method {method}"
+
+
+def test_documentation_only_calls_existing_client_methods():
+    documents = [
+        ROOT / "README.md",
+        ROOT / "docs" / "usage_examples.md",
+        ROOT.parents[1] / "README.md",
     ]
-    
-    for example in expected_examples:
-        example_path = examples_dir / example
-        assert example_path.exists(), f"Example {example} not found"
-        assert example_path.is_file(), f"{example} is not a file"
-
-
-def test_example_syntax():
-    """Test that example scripts have valid Python syntax"""
-    examples_dir = Path(__file__).parent.parent / "examples"
-    
-    for example_file in examples_dir.glob("*.py"):
-        if example_file.name.startswith("_"):
+    for document in documents:
+        if not document.exists():
             continue
-        
-        # Check syntax using py_compile
-        import py_compile
-        try:
-            py_compile.compile(example_file, doraise=True)
-        except py_compile.PyCompileError as e:
-            pytest.fail(f"Syntax error in {example_file.name}: {e}")
-
-
-def test_basic_usage_example_syntax():
-    """Test basic_usage.py has valid syntax"""
-    example_path = Path(__file__).parent.parent / "examples" / "basic_usage.py"
-    
-    import py_compile
-    py_compile.compile(example_path, doraise=True)
-
-
-def test_data_analysis_example_syntax():
-    """Test data_analysis.py has valid syntax"""
-    example_path = Path(__file__).parent.parent / "examples" / "data_analysis.py"
-    
-    import py_compile
-    py_compile.compile(example_path, doraise=True)
-
-
-def test_automation_example_syntax():
-    """Test automation.py has valid syntax"""
-    example_path = Path(__file__).parent.parent / "examples" / "automation.py"
-    
-    import py_compile
-    py_compile.compile(example_path, doraise=True)
-
-
-def test_charts_and_tables_example_syntax():
-    """Test charts_and_tables.py has valid syntax"""
-    example_path = Path(__file__).parent.parent / "examples" / "charts_and_tables.py"
-    
-    import py_compile
-    py_compile.compile(example_path, doraise=True)
-
-
-if __name__ == "__main__":
-    import pytest
-    pytest.main([__file__, "-v"])
+        text = document.read_text(encoding="utf-8")
+        for method in re.findall(r"\bclient\.([a-zA-Z_]+)\(", text):
+            assert hasattr(
+                GridCraftClient, method
+            ), f"{document} calls missing method {method}"
