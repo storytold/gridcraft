@@ -545,14 +545,15 @@ pub fn write_groups(d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Ve
     d.elements.iter().filter_map(|e| remap(&e.xml, &ids)).collect()
 }
 
-/// The ids of the drawing objects in a kept group (`cNvPr id`), which its connectors refer to.
+/// The ids of the drawing objects in a kept group (`cNvPr id`), and of those its connectors join
+/// (`stCxn`, `endCxn`), which can be beside it: no other object may have one of them.
 pub fn object_ids(x: &str) -> Vec<usize> {
     let mut reader = Reader::from_str(x);
     let mut ids = vec![];
     loop {
         match reader.read_event() {
             Ok(Event::Eof) | Err(_) => return ids,
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "cNvPr" => {
+            Ok(Event::Start(e) | Event::Empty(e)) if matches!(e.local_name().as_ref(), "cNvPr" | "stCxn" | "endCxn") => {
                 let id = e.try_get_attribute("id").ok().flatten().and_then(|a| a.normalized_value(XmlVersion::Explicit1_0).ok().map(Cow::into_owned));
                 ids.extend(id.and_then(|v| v.trim().parse::<usize>().ok()));
             }

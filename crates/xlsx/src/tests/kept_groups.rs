@@ -239,6 +239,17 @@ fn objects_beside_a_group_get_ids_the_group_does_not_use() {
     assert_eq!(saved_drawing(&again).1, text);
 }
 
+/// A connector of a group can join objects beside it. They get new ids, and no other object gets
+/// their old ones, as the connector would then join that one.
+#[test]
+fn no_object_gets_an_id_that_a_connector_of_a_group_names() {
+    let connector = r#"<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="3" name="Line"/><xdr:cNvCxnSpPr><a:stCxn id="5" idx="2"/><a:endCxn id="6" idx="0"/></xdr:cNvCxnSpPr></xdr:nvCxnSpPr><xdr:spPr/></xdr:cxnSp>"#;
+    let objects = [group(2, connector), picture(7, "rId7"), shape(5, "Note"), shape(6, "Plan")];
+    let anchors: String = objects.iter().zip([2, 10, 20, 30]).map(|(object, row)| anchor(row, object)).collect();
+    let (saved, _) = resaved(&package("officeDocument", &drawing("", &anchors), &[LOGO]));
+    assert_eq!(attrs(&saved_drawing(&saved).0, "cNvPr", "id"), ["2", "3", "4", "7", "8"]);
+}
+
 #[test]
 fn a_group_that_cannot_be_kept_whole_is_skipped() {
     let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
