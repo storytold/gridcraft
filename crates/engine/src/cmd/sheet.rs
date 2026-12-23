@@ -80,7 +80,7 @@ fn lines(s: &Session, p: &Json, axis: Axis) -> Result<(u32, u32)> {
 
 /// Bottom-right line of an anchor (the `to` marker of a two-cell anchor) and the offset of that
 /// corner inside it, in points. Measured against `sh`'s current geometry.
-fn anchor_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
+pub(super) fn anchor_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
     let x2 = sh.col_left(a.cell.col) + a.dx as f64 + a.width.max(0.0) as f64;
     let y2 = sh.row_top(a.cell.row) + a.dy as f64 + a.height.max(0.0) as f64;
     let tc = sh.col_at(x2);

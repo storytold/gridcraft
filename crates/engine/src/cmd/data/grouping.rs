@@ -1,3 +1,4 @@
+use super::earlier_totals::{List, Untotalled};
 use super::{
     CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, outline, parse_lines,
     str_param, target_sheet,
@@ -116,7 +117,7 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
 /// Hides or shows an outline line. A line shown with a zero size (files that hide columns as
 /// `width="0" hidden="1"`) gets the default size back, as Unhide does; otherwise + would mark the
 /// group expanded and leave it invisible (#1714).
-fn set_hidden(e: &mut LineInfo, hidden: bool) {
+pub(super) fn set_hidden(e: &mut LineInfo, hidden: bool) {
     e.hidden = hidden;
     if !hidden && e.size == Some(0.0) {
         e.set_size(None);
@@ -212,32 +213,28 @@ pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Subtotal's functions: name, SUBTOTAL function number, caption label.
+pub(super) const FUNCTIONS: [(&str, u32, &str); 6] =
+    [("sum", 9, "Total"), ("count", 3, "Count"), ("average", 1, "Average"), ("max", 4, "Max"), ("min", 5, "Min"), ("product", 6, "Product")];
+
 pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.subtotal")?;
     let header = bool_param(p, "header").unwrap_or(true);
     let group_col = col_param(p.get("groupBy"), r.start.col).unwrap_or(r.start.col);
     let func = str_param(p, "function").unwrap_or("sum");
-    let code = match func {
-        "count" => 3,
-        "average" => 1,
-        "max" => 4,
-        "min" => 5,
-        "product" => 6,
-        _ => 9,
-    };
+    let &(_, code, label) = FUNCTIONS.iter().find(|(name, ..)| *name == func).unwrap_or(&FUNCTIONS[0]);
     let cols: Vec<u32> = p
         .get("columns")
         .and_then(Json::as_array)
         .map(|a| a.iter().filter_map(|c| col_param(Some(c), r.start.col)).collect())
         .unwrap_or_else(|| vec![r.end.col]);
-    let label = match func {
-        "count" => "Count",
-        "average" => "Average",
-        "max" => "Max",
-        "min" => "Min",
-        "product" => "Product",
-        _ => "Total",
-    };
+    // The totals go below each group, so the outline puts summary rows below their detail (the
+    // Subtotal dialog's "Summary below data"), in the same undo step.
+    if !s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?.summary_below {
+        s.execute("data.outlineSettings", json!({"sheet": sheet, "summaryBelow": true}))?;
+    }
+    let list = List { sheet, range: r, header, group_col, total_cols: &cols };
+    let Untotalled { range: r, caption_col, grand_row_kept } = list.remove_earlier_totals(s)?;
     // Group boundaries (header in the first row).
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
@@ -252,25 +249,21 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
             start = row;
         }
     }
-    let summary_below = sh.summary_below;
     // The steps run in one undo group: a step that fails part way (the grand total past the last
     // row, say) restores the sheet, so nothing is left changed that the journal doesn't hold.
     s.grouped("Subtotal", |s| {
         // When the grouping field is itself summarised its total cells can't hold the captions, so,
         // as Excel does, a caption column goes in front of the list and the list moves one right.
-        let (label_col, cols, end_col) = if cols.contains(&group_col) {
+        let (label_col, cols, end_col) = if !cols.contains(&group_col) {
+            (group_col, cols, r.end.col)
+        } else if let Some(caption_col) = caption_col {
+            (caption_col, cols, r.end.col)
+        } else {
             let at = RangeRef::cols(r.start.col, r.start.col).a1();
             s.execute("home.insertColumns", json!({"sheet": sheet, "cols": at}))?;
             let shifted = cols.iter().map(|&c| if c >= r.start.col { c.saturating_add(1) } else { c }).collect::<Vec<u32>>();
             (r.start.col, shifted, r.end.col.saturating_add(1).min(gridcraft_core::MAX_COLS - 1))
-        } else {
-            (group_col, cols, r.end.col)
         };
-        // The totals go below each group, so the outline puts summary rows below their detail (the
-        // Subtotal dialog's "Summary below data"), in the same undo step.
-        if !summary_below {
-            s.execute("data.outlineSettings", json!({"sheet": sheet, "summaryBelow": true}))?;
-        }
         // Insert a total row after each group, bottom-up so indices stay valid.
         let mut inserted = 0;
         for (g0, g1, name) in groups.iter().rev() {
@@ -291,7 +284,9 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let last = r.end.row + inserted + 1;
         let lbl = CellRef::new(last, label_col).a1();
-        s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
+        if !grand_row_kept {
+            s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
+        }
         s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
         for c in &cols {
             let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
