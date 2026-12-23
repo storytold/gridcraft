@@ -321,16 +321,18 @@ pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (R
 pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f32>) -> Option<String> {
     let width = width.unwrap_or(ui.spacing().text_edit_width);
     let draft = id.with("draft");
-    let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
+    // The text being typed, and the workbook's value when the edit began.
+    let (mut text, start) = ui.data_mut(|d| d.get_temp::<(String, String)>(draft)).unwrap_or_else(|| (current.to_string(), current.to_string()));
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
     if r.lost_focus() {
-        ui.data_mut(|d| d.remove::<String>(draft));
+        ui.data_mut(|d| d.remove::<(String, String)>(draft));
         return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
-    if r.has_focus() && text != current {
-        ui.data_mut(|d| d.insert_temp(draft, text));
+    // The workbook's value may become the typed text and change again, so equal text alone doesn't end an edit.
+    if r.has_focus() && (text != current || start != current) {
+        ui.data_mut(|d| d.insert_temp(draft, (text, start)));
     } else {
-        ui.data_mut(|d| d.remove::<String>(draft));
+        ui.data_mut(|d| d.remove::<(String, String)>(draft));
     }
     None
 }

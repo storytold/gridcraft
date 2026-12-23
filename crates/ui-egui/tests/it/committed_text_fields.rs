@@ -92,23 +92,33 @@ fn an_automatic_chart_title_left_unedited_stays_automatic() {
 /// A focused field follows the workbook until the user edits it, and then keeps what they typed.
 fn a_focused_chart_title_follows_the_workbook_until_it_is_edited() {
     let (mut h, id, field) = automatic_title();
-    // Clicks the field, types `text`, renames the series through its cell and presses Enter: what
-    // the field showed before Enter, and the title that is set after it.
-    let mut rename_while_focused = |text: &str, series: &str| {
+    // Clicks the field, types `text` (`\u{8}` is Backspace), renames the series through its cell to each of `names` and
+    // presses Enter: what the field showed before Enter, and the title that is set after it.
+    let mut rename_while_focused = |text: &str, names: &[&str]| {
         h.get_all_by_role(Role::TextInput).find(|n| n.rect() == field).unwrap().click();
         h.run_steps(2);
-        h.input_mut().events.push(Event::Text(text.into()));
-        h.run_steps(2);
-        let ctx = h.ctx.clone();
-        control::handle(h.state_mut(), &ctx, "cell.set", &json!({"cell": "B1", "input": series}));
-        h.run_steps(2);
+        for c in text.chars() {
+            match c {
+                '\u{8}' => h.key_press(Key::Backspace),
+                c => h.input_mut().events.push(Event::Text(c.into())),
+            }
+            h.run_steps(2);
+        }
+        for name in names {
+            let ctx = h.ctx.clone();
+            control::handle(h.state_mut(), &ctx, "cell.set", &json!({"cell": "B1", "input": name}));
+            h.run_steps(2);
+        }
         let shown = field_text(&h, field);
         h.key_press(Key::Enter);
         h.run_steps(2);
         (shown, chart_title(&h, id))
     };
-    assert_eq!(rename_while_focused("", "Units"), (Some("Units".into()), None));
-    assert_eq!(rename_while_focused("!", "Boxes"), (Some("Units!".into()), Some("Units!".into())));
+    assert_eq!(rename_while_focused("", &["Units"]), (Some("Units".into()), None));
+    // Typed and taken back: not an edit.
+    assert_eq!(rename_while_focused("x\u{8}", &["Crates"]), (Some("Crates".into()), None));
+    // The series has the typed name for a moment: still an edit.
+    assert_eq!(rename_while_focused("!", &["Crates!", "Boxes"]), (Some("Crates!".into()), Some("Crates!".into())));
 }
 
 #[test]
