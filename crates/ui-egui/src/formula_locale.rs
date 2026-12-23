@@ -1,5 +1,6 @@
 //! UI formula syntax boundary. Engine commands, control/API callers and XLSX keep English.
 use crate::i18n::Language;
+use gridcraft_engine::display::is_text_format;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
@@ -18,7 +19,7 @@ pub(crate) fn canonical(
     {
         return Ok(stored);
     }
-    if locale == FormulaLocale::En || wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
+    if locale == FormulaLocale::En || wb.sheet(sheet).is_some_and(|sh| is_text_format(wb.styles.get(sh.style_id(cell)).num_fmt.as_str())) {
         return Ok(text.to_string());
     }
     let body = text;
@@ -313,5 +314,21 @@ mod tests {
         assert_eq!(entry("--").as_deref(), Some("'--"));
         assert_eq!(entry("+34 612 345 678").as_deref(), Some("'+34 612 345 678"));
         assert_eq!(entry("=--"), None);
+    }
+
+    #[test]
+    fn a_text_cell_with_a_colour_takes_the_entry_as_typed_in_spanish_too() {
+        let entry = |code: &str, text: &str| {
+            let mut wb = Workbook::new();
+            let at = CellRef::parse("A1").unwrap();
+            let style = wb.styles.derive(gridcraft_engine::model::StyleId::DEFAULT, |s| s.num_fmt = gridcraft_engine::model::NumFmt::new(code));
+            wb.sheet_mut(0).unwrap().set_style(at, style);
+            canonical(text, FormulaLocale::Es, &wb, 0, at).ok()
+        };
+        for text in ["=SUMA(1;2)", "1,5", "+5+4"] {
+            assert_eq!(entry("[Red]@", text).as_deref(), Some(text));
+            assert_eq!(entry("@", text).as_deref(), Some(text));
+            assert_ne!(entry("0;-0;0;@", text).as_deref(), Some(text));
+        }
     }
 }

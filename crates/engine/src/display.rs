@@ -14,6 +14,17 @@ pub(crate) fn parsed(code: &str) -> NumberFormat {
     NumberFormat::parse_cached(code)
 }
 
+/// Whether a cell with the format `code` holds what is typed into it as text: `@`, also with a
+/// colour or literal text around it. A format with number sections as well (`0;-0;0;@`) reads numbers.
+pub fn is_text_format(code: &str) -> bool {
+    // The two codes most cells have, answered without the cache: entries and pastes ask per cell.
+    match code {
+        "General" => false,
+        "@" => true,
+        _ => parsed(code).is_text(),
+    }
+}
+
 /// The parsed format of `code`; one longer than the character limit is a General format that keeps
 /// the code it was made from. The engine itself formats through `parsed`, which doesn't copy it.
 pub fn number_format(code: &str) -> NumberFormat {
@@ -66,7 +77,7 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     let Some(cell) = sheet.cell(c) else { return raw };
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
-        && wb.styles.get(cell.style).num_fmt.as_str() != "@"
+        && !is_text_format(wb.styles.get(cell.style).num_fmt.as_str())
         && text_needs_quote_prefix(t, wb.date_system)
     {
         return format!("'{raw}");
