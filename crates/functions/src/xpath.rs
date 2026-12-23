@@ -1117,7 +1117,10 @@ fn round(x: f64) -> f64 {
     if !x.is_finite() || x == 0.0 {
         return x;
     }
-    let r = (x + 0.5).floor();
+    // Compare the fraction rather than adding one half: `x + 0.5` rounds away the last bit of a
+    // large integer and turns 0.49999999999999994 into 1.
+    let floor = x.floor();
+    let r = if x - floor >= 0.5 { floor + 1.0 } else { floor };
     if r == 0.0 && x < 0.0 { -0.0 } else { r }
 }
 
@@ -1346,6 +1349,19 @@ mod tests {
     }
 
     #[test]
+    fn round_follows_xpath() {
+        // From -0.5 up to zero, round gives negative zero.
+        assert_eq!(texts(BOOKS, "1 div round(-0.25) < 0"), ["true"]);
+        assert_eq!(texts(BOOKS, "1 div round(-0.5) < 0"), ["true"]);
+        assert_eq!(texts(BOOKS, "1 div round(0.25) > 0"), ["true"]);
+        // No half is added first: a large integer stays itself and a value just under one half
+        // rounds down.
+        assert_eq!(texts(BOOKS, "round(4503599627370497) = 4503599627370497"), ["true"]);
+        assert_eq!(texts(BOOKS, "round(0.49999999999999994) = 0"), ["true"]);
+        assert_eq!(texts(BOOKS, "round(2.5) = 3 and round(-2.5) = -2"), ["true"]);
+    }
+
+    #[test]
     fn scalar_functions() {
         assert_eq!(texts(BOOKS, "count(//book)"), ["#3"]);
         assert_eq!(texts(BOOKS, "sum(//p)"), ["#35.5"]);
@@ -1368,10 +1384,6 @@ mod tests {
         assert_eq!(texts(BOOKS, "number('12')+1"), ["#13"]);
         assert_eq!(texts(BOOKS, "floor(2.7)+ceiling(2.1)+round(2.5)"), ["#8"]);
         assert_eq!(texts(BOOKS, "round(-2.5)"), ["#-2"]);
-        // From -0.5 up to zero, round gives negative zero.
-        assert_eq!(texts(BOOKS, "1 div round(-0.25) < 0"), ["true"]);
-        assert_eq!(texts(BOOKS, "1 div round(-0.5) < 0"), ["true"]);
-        assert_eq!(texts(BOOKS, "1 div round(0.25) > 0"), ["true"]);
         assert_eq!(texts(BOOKS, "7 mod 3 + 8 div 4 * 2"), ["#5"]);
         assert_eq!(texts(BOOKS, "-(2+3)"), ["#-5"]);
         assert_eq!(texts(BOOKS, "boolean(//zzz)"), ["false"]);
