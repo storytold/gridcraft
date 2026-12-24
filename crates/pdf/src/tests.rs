@@ -779,6 +779,16 @@ fn page_content(d: &PdfDoc) -> &str {
 }
 
 #[test]
+fn narrow_spaces_print_as_a_no_break_space() {
+    for font in [Font::Helvetica, Font::HelveticaBold, Font::TimesRoman, Font::Courier] {
+        for space in ['\u{202f}', '\u{2009}'] {
+            assert_eq!(font.char_width(space), font.char_width(' '), "{font:?} {space:?}");
+        }
+    }
+    assert_eq!(pdf_string("1\u{202f}234,56"), pdf_string("1\u{a0}234,56"));
+}
+
+#[test]
 fn text_width_does_not_overflow() {
     // 8,000,000 x 556 units exceeds u32::MAX: a u32 sum panics in debug builds.
     let long = "a".repeat(8_000_000);

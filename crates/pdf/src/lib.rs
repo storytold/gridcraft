@@ -324,6 +324,8 @@ pub fn win_ansi(c: char) -> u8 {
         'ž' => 0x9E,
         'Ÿ' => 0x9F,
         '\t' => b' ',
+        // Drawn as a no-break space: the standard fonts have no narrower one.
+        '\u{202f}' | '\u{2009}' => 0xA0,
         _ => b'?',
     }
 }
