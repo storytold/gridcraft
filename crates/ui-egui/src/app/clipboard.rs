@@ -74,7 +74,7 @@ impl SheetApp {
     /// a `delimiter` the engine picks comma, semicolon or tab by the text.
     pub(super) fn import_clipboard_text(&mut self, p: &Json) -> Result<Json, String> {
         let text = self.clipboard_text_to_import()?;
-        self.run_command("data.fromTextCsv", json!({"text": text, "delimiter": p.get("delimiter"), "at": p.get("at")}))
+        self.run_command("data.fromTextCsv", json!({"text": text, "delimiter": p.get("delimiter"), "at": p.get("at"), "regional": true}))
     }
 
     /// The text From Clipboard imports, or why there is none.

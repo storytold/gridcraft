@@ -60,7 +60,11 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let text = crate::display::range_text_in(&wb, sheet, range, region);
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
-    let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
+    let html = if p.get("html").and_then(Json::as_bool) == Some(true) {
+        crate::io::range_html(&wb, sheet, range, &text).map(|h| crate::clip_html::with_region(&h, wb.region))
+    } else {
+        None
+    };
     let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, trust: d.trust };
     s.clipboard = Some(clip);
     let mut result = json!({"range": range.a1(), "text": text});
@@ -427,14 +431,22 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // only as far as the text's own shape, so spans in the markup can't expand without bound.
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
     let regional = bool_param(p, "regional") == Some(true);
+    // A GridCraft window in another region says how its text is written.
+    let source_region = str_param(p, "html").filter(|_| regional).and_then(crate::clip_html::region);
     edit(s, |cx| {
+        let own = cx.wb.region;
         cx.entry = true;
         for (ri, row) in rows.iter().enumerate() {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let source = html.get(ri).and_then(|r| r.get(ci));
-                let read = if regional && !written_en_us(v, source, &cx.wb) { regional_input_to_cell } else { input_to_cell };
-                let mut cell = read(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let region = source_region.as_ref().filter(|_| shows(source, v)).unwrap_or(own);
+                let read = if regional && !written_en_us(v, source, &cx.wb) {
+                    regional_input_to_cell(v, region, sheet, c, &mut cx.wb)
+                } else {
+                    input_to_cell(v, sheet, c, &mut cx.wb)
+                };
+                let mut cell = read.unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
                 let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
                 let may_auto_link = existing.is_none() || was_auto_pasted;
@@ -472,6 +484,11 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     Ok(json!({"rows": h, "cols": w}))
 }
 
+/// Whether the HTML cell shows the same text as the tab-separated field at its place.
+fn shows(html: Option<&crate::clip_html::HtmlCell>, field: &str) -> bool {
+    html.is_some_and(|hc| crate::clip_html::normalized(&hc.text) == crate::clip_html::normalized(field))
+}
+
 /// Whether the number the source recorded for a pasted field shows that the field is written the
 /// en-US way, not the way of the workbook's region: `1.234` recorded as 1.234 isn't a German 1234,
 /// `3/2/2026` recorded as the serial of 2 March isn't 3 February. The field can be rounded, so the
@@ -479,7 +496,7 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
 fn written_en_us(field: &str, html: Option<&crate::clip_html::HtmlCell>, wb: &gridcraft_model::Workbook) -> bool {
     let Some(hc) = html else { return false };
     let Some(n) = hc.num else { return false };
-    if crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {
+    if !shows(html, field) {
         return false;
     }
     let regional = gridcraft_core::parse::parse_input_in(field, wb.date_system, wb.region).value;

@@ -153,6 +153,11 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                         .map(|p| chars.get(p[0]..p[1]).map(|s| s.iter().collect::<String>().trim().to_string()).unwrap_or_default())
                         .collect()
                 }
+                // A number's own decimal mark doesn't split it.
+                None if regional && matches!(value, gridcraft_core::Value::Number(_)) => {
+                    let others: Vec<char> = delims.iter().copied().filter(|d| *d != decimal).collect();
+                    split_delimited(&text, &others, consecutive, quote)
+                }
                 None => split_delimited(&text, &delims, consecutive, quote),
             };
             for (j, part) in parts.into_iter().enumerate() {
@@ -160,8 +165,13 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         for (c, t) in out {
-            let read = if regional { crate::cmd::edit::regional_input_to_cell } else { crate::cmd::edit::input_to_cell };
-            let cell = match read(&t, sheet, c, &mut cx.wb) {
+            let region = cx.wb.region;
+            let read = if regional {
+                crate::cmd::edit::regional_input_to_cell(&t, region, sheet, c, &mut cx.wb)
+            } else {
+                crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb)
+            };
+            let cell = match read {
                 Ok(cell) => cell,
                 // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
                 // as text rather than lost.

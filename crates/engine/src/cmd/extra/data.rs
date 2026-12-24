@@ -189,7 +189,13 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // With no separator given (0) the reader picks comma, semicolon or tab by the text. Dates are
     // read as serials of the workbook they go into.
+    // Clipboard text in the app is written the region's way: its fields are read so below. The
+    // reader reads en-US ones, and finds the date order of a column.
+    let en_us = &gridcraft_core::region::EN_US;
+    let region = Some(s.doc()?.wb.region)
+        .filter(|r| super::bool_param(p, "regional") == Some(true) && (r.tag, r.decimal, r.group) != (en_us.tag, en_us.decimal, en_us.group));
     let opts = gridcraft_xlsx::CsvOptions {
+        parse_values: region.is_none(),
         delimiter: delimiter.unwrap_or(0),
         date_system: s.doc()?.wb.date_system,
         max_used_cells: Some(MAX_IMPORT_CELLS),
@@ -213,12 +219,12 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(too_many_cells());
     }
     if let Some((sheet, cell)) = at {
-        let range = write_parsed(s, sheet, cell, &wb, src)?;
+        let range = write_parsed(s, sheet, cell, &wb, src, region)?;
         return pasted(s, sheet, range);
     }
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
-    write_parsed(s, sheet, CellRef::new(0, 0), &wb, src)?;
+    write_parsed(s, sheet, CellRef::new(0, 0), &wb, src, region)?;
     Ok(as_table(s, name, src.height(), src.width()))
 }
 
@@ -318,8 +324,16 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
 
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
 /// value as the reader typed it, with the number format it gave (a date stays a date, text it
-/// kept as text stays text), and a blank field clearing its cell. Returns the range written.
-fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src: RangeRef) -> Result<RangeRef> {
+/// kept as text stays text), and a blank field clearing its cell. With a `region` the cells are the
+/// fields' texts, read here. Returns the range written.
+fn write_parsed(
+    s: &mut Session,
+    sheet: usize,
+    at: CellRef,
+    read: &Workbook,
+    src: RangeRef,
+    region: Option<&gridcraft_core::region::Region>,
+) -> Result<RangeRef> {
     let end = at.offset(i64::from(src.height()) - 1, i64::from(src.width()) - 1).ok_or_else(doesnt_fit)?;
     let from = read.sheet(0).ok_or(EngineError::NoDocument)?;
     edit(s, |cx| {
@@ -327,12 +341,18 @@ fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src
             let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
             match from.cell(c).filter(|cell| cell.value != Value::Empty) {
                 Some(cell) => {
-                    let format = &read.styles.get(cell.style).num_fmt;
+                    let parsed =
+                        region.zip(cell.value.as_text()).map(|(region, text)| gridcraft_core::parse::parse_input_in(text, read.date_system, region));
+                    let format = match &parsed {
+                        Some(p) => gridcraft_model::NumFmt::new(p.format.unwrap_or("General")),
+                        None => read.styles.get(cell.style).num_fmt.clone(),
+                    };
+                    let value = parsed.map_or_else(|| cell.value.clone(), |p| gridcraft_core::cap_value(p.value));
                     let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
+                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value, formula: None, style, py: None });
                 }
                 None => {
                     cx.sheet_mut(sheet)?.remove_cell(dest);

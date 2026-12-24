@@ -20,6 +20,12 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 /// format). Inherits the destination's cell, row or column style, including its number
 /// format, before parsing. Errors when the formula can't be parsed.
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
+    entered(input, true, sheet, at, wb)
+}
+
+/// [`input_to_cell`]; `bare` is false for a number that was written with a mark the canonical
+/// spelling has lost (`3 €` as `3`), so it isn't taken for a percent.
+fn entered(input: &str, bare: bool, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
@@ -75,7 +81,8 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
     // formatted as a percentage is a percent (3 -> 3%); smaller numbers are taken as fractions.
-    if parsed.format.is_none()
+    if bare
+        && parsed.format.is_none()
         && !input.contains('%')
         && wb.styles.get(style).num_fmt.as_str().ends_with('%')
         && let Value::Number(n) = parsed.value
@@ -126,14 +133,23 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
     }
 }
 
-/// [`input_to_cell`] for text whose numbers and dates are written the way of the workbook's region.
-/// A cell formatted as Text keeps it as it is.
-pub(crate) fn regional_input_to_cell(text: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
+/// [`input_to_cell`] for text whose numbers and dates are written the way of `region`. A cell
+/// formatted as Text keeps it as it is.
+pub(crate) fn regional_input_to_cell(
+    text: &str,
+    region: &gridcraft_core::region::Region,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+) -> Result<Option<Cell>> {
     if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(at)).num_fmt.as_str() == "@") {
         return input_to_cell(text, sheet, at, wb);
     }
-    let canonical = gridcraft_core::parse::canonical_typed_input(text, wb.date_system, wb.region);
-    input_to_cell(canonical.as_deref().unwrap_or(text), sheet, at, wb)
+    let Some(canonical) = gridcraft_core::parse::canonical_typed_input(text, wb.date_system, region) else {
+        return input_to_cell(text, sheet, at, wb);
+    };
+    let bare = gridcraft_core::parse::parse_input_in(text, wb.date_system, region).format.is_none();
+    entered(&canonical, bare, sheet, at, wb)
 }
 
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {

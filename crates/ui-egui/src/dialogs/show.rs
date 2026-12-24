@@ -86,7 +86,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 Some("other") => d.values.get("other").and_then(Json::as_str).unwrap_or_default(),
                 _ => ",",
             };
-            v = json!({ "text": d.values.get("text"), "delimiter": delimiter, "at": d.values.get("at") });
+            v = json!({ "text": d.values.get("text"), "delimiter": delimiter, "at": d.values.get("at"), "regional": true });
         }
         "textToColumns" => {
             let mut delims = Vec::new();

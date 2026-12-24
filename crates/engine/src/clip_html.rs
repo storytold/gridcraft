@@ -7,6 +7,8 @@
 //! it to keep such cells numeric (#257). Only the table structure, the cell text and these two
 //! attributes are read; everything else in the markup is ignored.
 
+use gridcraft_core::region::{Grouping, Region};
+
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
 const MAX_HTML: usize = 16 * 1024 * 1024;
 /// Widest `colspan` honoured (the sheet's column count).
@@ -27,6 +29,40 @@ pub(crate) struct HtmlCell {
     pub text: String,
     pub num: Option<f64>,
     pub header: bool,
+}
+
+/// The attributes that say, on the table GridCraft copies, how its numbers and dates are written:
+/// the region, and its marks, which the system can override.
+fn region_attrs(region: &Region) -> String {
+    let group = if region.grouping == Grouping::None { String::new() } else { format!(" data-gridcraft-group=\"{}\"", escaped(region.group)) };
+    format!(" data-gridcraft-region=\"{}\" data-gridcraft-decimal=\"{}\"{group}", region.tag, escaped(region.decimal))
+}
+
+/// A mark as a numeric character reference, so quotes and spaces reach the reader as they are.
+fn escaped(mark: char) -> String {
+    format!("&#{};", u32::from(mark))
+}
+
+/// `html`, a table GridCraft writes, saying which region its text is in.
+pub(crate) fn with_region(html: &str, region: &Region) -> String {
+    html.replacen("<table", &format!("<table{}", region_attrs(region)), 1)
+}
+
+/// The region [`region_attrs`] wrote on the first table in `html`. `None` for other sources.
+pub(crate) fn region(html: &str) -> Option<Region> {
+    if html.len() > MAX_HTML {
+        return None;
+    }
+    let table = find_table(html)?;
+    let attrs = table.get(..tag_end(table)?)?;
+    let mark = |name: &str| attr(attrs, name).and_then(|v| decode(v).chars().next());
+    let region = gridcraft_core::region::find(attr(attrs, "data-gridcraft-region")?.trim())?;
+    Some(region.with_number_symbols(mark("data-gridcraft-decimal")?, mark("data-gridcraft-group")))
+}
+
+/// `html` from its first `<table`.
+fn find_table(html: &str) -> Option<&str> {
+    html.match_indices('<').map(|(i, _)| html.get(i..).unwrap_or_default()).find(|t| t.get(1..6).is_some_and(|n| n.eq_ignore_ascii_case("table")))
 }
 
 /// The cells of the first table in `html`, row by row, read no further than `max_rows` rows of

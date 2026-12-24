@@ -602,3 +602,60 @@ fn a_number_recorded_by_the_source_decides_how_a_pasted_field_is_read() {
         assert_eq!(value(&s, "A1"), Value::Number(want), "{text} recorded as {recorded}");
     }
 }
+
+/// What `cell` holds after `text` is pasted at A1 as the app pastes it.
+fn pasted(s: &mut Session, text: &str) -> Value {
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": text, "regional": true})).unwrap();
+    value(s, "A1")
+}
+
+#[test]
+fn a_currency_amount_pasted_in_a_percent_cell_is_not_a_percentage() {
+    let mut s = german();
+    s.execute("cell.set", json!({"cell": "A1", "input": "50%"})).unwrap();
+    assert_eq!(pasted(&mut s, "3 €"), Value::Number(3.0));
+    // A bare number is one there, and a written percentage is taken once.
+    s.execute("cell.set", json!({"cell": "A1", "input": "50%"})).unwrap();
+    assert_eq!(pasted(&mut s, "3,5"), Value::Number(0.035));
+    assert_eq!(pasted(&mut s, "300 %"), Value::Number(3.0));
+}
+
+#[test]
+fn text_copied_in_another_region_is_read_in_that_region() {
+    let mut from = german();
+    from.set_region("en-GB").unwrap();
+    for (cell, input) in [("A1", "2026-02-03"), ("B1", "1234.5"), ("C1", "x")] {
+        from.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    from.execute("selection.set", json!({"range": "A1:C1"})).unwrap();
+    let copied = from.execute("edit.copy", json!({"html": true, "regional": true})).unwrap();
+    for region in ["en-US", "de-DE", "en-GB"] {
+        let mut to = Session::new();
+        to.new_workbook();
+        to.set_region(region).unwrap();
+        to.execute("edit.paste", json!({"text": copied["text"], "html": copied["html"], "regional": true})).unwrap();
+        assert_eq!(values(&to, &["A1", "B1", "C1"]), [date(2026, 2, 3), Value::Number(1234.5), Value::text("x")], "{region}");
+    }
+}
+
+#[test]
+fn imported_clipboard_text_is_read_in_the_region_only_when_asked() {
+    let text = "Preis;Datum;Text\n1.234,5;03.02.2026;=1+1\n";
+    let mut s = german();
+    s.execute("data.fromTextCsv", json!({"text": text, "delimiter": ";", "at": "A1", "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "A2", "B2", "C2"]), [Value::text("Preis"), Value::Number(1234.5), date(2026, 2, 3), Value::text("=1+1")]);
+    let mut s = german();
+    s.execute("data.fromTextCsv", json!({"text": "1.234,5;x\n", "delimiter": ";", "at": "A1"})).unwrap();
+    assert_eq!(value(&s, "A1"), Value::text("1.234,5"));
+}
+
+#[test]
+fn text_to_columns_does_not_split_a_number_at_its_decimal_mark() {
+    let mut s = german();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "'a,b"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    s.execute("data.textToColumns", json!({"delimiters": [","], "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "B1", "A2", "B2"]), [Value::Number(1234.5), Value::Empty, Value::text("a"), Value::text("b")]);
+}
