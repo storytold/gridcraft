@@ -252,9 +252,10 @@ fn series_spans(data: &ChartData, fams: &[Fam], sec: &[bool], ncat: usize) -> Ve
     spans
 }
 
-fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt)> {
+/// Each value axis's scale and format, and whether `value_axis_scale` built it (see `ValAxis`).
+fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt, bool)> {
     // Axis scales.
-    let mut axes: Vec<(Scale, Fmt)> = Vec::new();
+    let mut axes: Vec<(Scale, Fmt, bool)> = Vec::new();
     for axis in [false, true] {
         let members: Vec<usize> = (0..data.series.len()).filter(|i| sec.get(*i).copied().unwrap_or(false) == axis).collect();
         if members.is_empty() {
@@ -266,13 +267,20 @@ fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option
         // blank cell in a stacked line or area is drawn at the running total, so it counts.
         let range = value_range(members.iter().flat_map(|i| spans.get(*i).into_iter().flatten().flatten().map(|(_, t)| *t)));
         let (lo, hi) = range.unwrap_or((0.0, 0.0));
-        let (scale, fmt) = if all100 {
-            (Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 }, Fmt::new("0%"))
+        let lines_only = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_line(*f)));
+        let (scale, fmt, bars) = if all100 {
+            (
+                Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 },
+                Fmt::new("0%"),
+                false,
+            )
         } else {
             let code = members.first().and_then(|i| data.series.get(*i)).map(|s| s.number_format.as_str()).unwrap_or("General");
-            (value_axis_scale(lo, hi), Fmt::new(code))
+            // Line-only axes keep their own rule; bars, columns and areas use the one for #1688.
+            let scale = if lines_only { nice_scale(lo, hi, false) } else { value_axis_scale(lo, hi) };
+            (scale, Fmt::new(code), !lines_only)
         };
-        axes.push((scale, fmt));
+        axes.push((scale, fmt, bars));
         if !axis && sec.iter().all(|s| !s) {
             break;
         }
@@ -324,9 +332,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let spans = series_spans(data, &fams, &sec, ncat);
 
     let axes = axis_scales(data, &fams, &sec, &spans);
-    let Some((s1, f1)) = axes.first() else { return };
-    let y1 = ValAxis { scale: *s1, fmt: f1, cross_nearest_zero: true };
-    let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f, cross_nearest_zero: true });
+    let Some((s1, f1, b1)) = axes.first() else { return };
+    let y1 = ValAxis { scale: *s1, fmt: f1, cross_nearest_zero: *b1 };
+    let y2 = axes.get(1).map(|(s, f, b)| ValAxis { scale: *s, fmt: f, cross_nearest_zero: *b });
     // A forward forecast on a category axis adds empty category slots after the data.
     let fwd = data
         .series

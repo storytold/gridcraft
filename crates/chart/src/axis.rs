@@ -50,7 +50,7 @@ pub(crate) fn clean(v: f64) -> f64 {
 /// Picks a "nice" scale (steps of 1, 2 or 5 × 10ⁿ, 4–9 gridlines) covering `lo..=hi`.
 ///
 /// `force_zero` always includes 0 (histogram, Pareto, waterfall and radar charts; column, bar and
-/// area charts use [`value_axis_scale`]). Otherwise 0 is still included when the
+/// area charts use [`value_axis_scale`], line charts this without `force_zero`). Otherwise 0 is still included when the
 /// data sits reasonably close to it (min below 5/6 of max), like common spreadsheet behaviour.
 /// A little headroom is added past the data so the extreme value doesn't touch the frame.
 pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
@@ -78,7 +78,8 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
     nice_steps(lo, hi)
 }
 
-/// The automatic value axis of column, bar, line, area and combo charts (#1688). Bars are not
+/// The automatic value axis of column, bar and area charts, and of combo axes that carry one of
+/// them (#1688); axes with only line series keep [`nice_scale`]. Bars are not
 /// forced to include 0: when every value is at least ⅚ of the largest one, the axis leaves 0 out
 /// and starts half the data range below the smallest value, so the differences between the bars
 /// stay readable. All-negative data mirrors this at the top. Otherwise the axis runs to 0. `lo`
@@ -118,13 +119,14 @@ pub fn value_axis_scale(lo: f64, hi: f64) -> Scale {
         lo -= room * 0.05;
     }
     // Far from 0, rounding to the step can land just inside the data (1e15 + 0.75 with a step of
-    // 0.2); widen by a step so every value stays on the axis.
+    // 0.2), and a step can be smaller than the float spacing there; widen by a step, and at least
+    // to the data, so every value stays on the axis.
     let mut s = nice_steps(lo, hi);
     if s.max < hi {
-        s.max += s.step;
+        s.max = (s.max + s.step).max(hi);
     }
     if s.min > lo {
-        s.min -= s.step;
+        s.min = (s.min - s.step).min(lo);
     }
     s
 }

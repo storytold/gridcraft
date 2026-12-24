@@ -717,7 +717,7 @@ fn value_axis_leaves_zero_out_only_when_every_value_is_far_from_it() {
     assert!(s.min <= 0.0, "{s:?}");
     // At or above it: 0 is left out, and the smallest bar still has room below it, also where
     // rounding to the step is coarse next to the values.
-    for (lo, hi) in [(84.0, 100.0), (95.0, 100.0), (1e15, 1e15 + 0.75)] {
+    for (lo, hi) in [(84.0, 100.0), (95.0, 100.0), (1e15, 1e15 + 0.75), (1e15 + 0.125, 1e15 + 0.25)] {
         let s = value_axis_scale(lo, hi);
         assert!(s.min > 0.0 && s.min < lo && s.max >= hi, "{lo}…{hi}: {s:?}");
     }
@@ -908,7 +908,7 @@ fn a_blank_in_a_stacked_line_is_drawn_inside_the_plot() {
 }
 
 /// An all-negative scatter chart keeps its category axis line at the bottom of the plot: only
-/// the column, bar, line and area value axis crosses at the end nearest 0.
+/// the column, bar and area value axis crosses at the end nearest 0.
 #[test]
 fn an_all_negative_scatter_keeps_its_axis_line_at_the_bottom() {
     let mut c = chart(ChartKind::Scatter);
@@ -2885,4 +2885,39 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
+}
+
+/// A line chart keeps its own automatic axis: no padding below the data as for bars far from 0,
+/// and, all negative, the category axis line at the bottom.
+#[test]
+fn line_charts_keep_their_own_axis() {
+    let axis_of = |kind: ChartKind, values: &[f64]| {
+        let mut c = chart(kind);
+        c.data_labels = false;
+        c.legend = LegendPos::None;
+        let d = ChartData {
+            categories: ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect(),
+            series: vec![general("V", values, [10, 20, 30, 255], kind)],
+            ..ChartData::default()
+        };
+        render(&c, &d, 640.0, 400.0, &ApproxMeasure)
+    };
+    let far = [95.0, 97.0, 99.0, 100.0];
+    let (line_min, _, _) = drawn_value_axis(&axis_of(ChartKind::Line, &far));
+    let (column_min, _, _) = drawn_value_axis(&axis_of(ChartKind::ColumnClustered, &far));
+    assert!(line_min > column_min && line_min <= 95.0, "line axis from {line_min}, column axis from {column_min}");
+    let p = axis_of(ChartKind::Line, &[-95.0, -97.0, -99.0, -100.0]);
+    let lowest = p
+        .iter()
+        .filter_map(|q| match q {
+            Prim::Line { pts, color, .. } if *color == [10, 20, 30, 255] => pts.iter().map(|p| p[1]).reduce(f32::max),
+            _ => None,
+        })
+        .reduce(f32::max);
+    let axis = [0xBF, 0xBF, 0xBF, 0xFF];
+    let axis_y = p.iter().find_map(|q| match q {
+        Prim::Line { pts, color, .. } if *color == axis && pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 0.01 => Some(pts[0][1]),
+        _ => None,
+    });
+    assert!(matches!((axis_y, lowest), (Some(a), Some(l)) if a > l), "axis line {axis_y:?} vs lowest line point {lowest:?}");
 }
