@@ -19,10 +19,20 @@ fn has_value(cell: &Cell) -> bool {
     cell.has_content()
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Band {
     /// row → (col → cell)
     rows: BTreeMap<u32, BTreeMap<u32, Cell>>,
+    // Transient explanations belong to the exact cells that produced them.
+    // Share them with undo snapshots without adding space to every Cell.
+    #[serde(skip)]
+    errors: BTreeMap<CellRef, Arc<str>>,
+}
+
+impl PartialEq for Band {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,13 +54,28 @@ impl CellStore {
     pub fn get(&self, c: CellRef) -> Option<&Cell> {
         self.bands.get(&(c.row / BAND))?.rows.get(&c.row)?.get(&c.col)
     }
+    /// The diagnostic recorded when this error value was written.
+    pub fn error_detail(&self, c: CellRef) -> Option<&str> {
+        self.bands.get(&(c.row / BAND))?.errors.get(&c).map(AsRef::as_ref)
+    }
+    /// Attach an explanation to a stored error until the next write or move.
+    /// This is display information only, excluded from files and comparisons.
+    pub fn set_error_detail(&mut self, c: CellRef, reason: Arc<str>) {
+        if self.get(c).is_some_and(|cell| cell.value.as_error().is_some())
+            && let Some(band) = self.bands.get_mut(&(c.row / BAND))
+        {
+            Arc::make_mut(band).errors.insert(c, reason);
+        }
+    }
     /// Mutable access (copies the band if shared).
     pub fn get_mut(&mut self, c: CellRef) -> Option<&mut Cell> {
         let band = self.bands.get_mut(&(c.row / BAND))?;
         if !band.rows.get(&c.row).is_some_and(|r| r.contains_key(&c.col)) {
             return None;
         }
-        Arc::make_mut(band).rows.get_mut(&c.row)?.get_mut(&c.col)
+        let band = Arc::make_mut(band);
+        band.errors.remove(&c);
+        band.rows.get_mut(&c.row)?.get_mut(&c.col)
     }
     /// Stores a cell; a default (empty, unstyled) cell is removed instead.
     pub fn set(&mut self, c: CellRef, cell: Cell) {
@@ -59,6 +84,7 @@ impl CellStore {
             return;
         }
         let band = Arc::make_mut(self.bands.entry(c.row / BAND).or_default());
+        band.errors.remove(&c);
         if band.rows.entry(c.row).or_default().insert(c.col, cell).is_none() {
             self.len += 1;
         }
@@ -92,6 +118,7 @@ impl CellStore {
             return None;
         }
         let b = Arc::make_mut(band);
+        b.errors.remove(&c);
         let row = b.rows.get_mut(&c.row)?;
         let old = row.remove(&c.col);
         if row.is_empty() {
@@ -233,6 +260,7 @@ impl CellStore {
                 continue;
             }
             bytes = bytes.saturating_add(size_of::<Band>());
+            bytes = bytes.saturating_add(band.errors.len().saturating_mul(size_of::<(CellRef, Arc<str>)>()));
             for (row, cols) in &band.rows {
                 bytes = bytes.saturating_add(size_of::<u32>() + 3 * size_of::<usize>());
                 let next_row = next.and_then(|b| b.rows.get(row));
@@ -375,6 +403,7 @@ impl CellStore {
                 continue;
             }
             let band = Arc::make_mut(band);
+            band.errors.retain(|c, _| !rows.contains(&c.row) || !cols.contains(&c.col));
             let mut block = band.rows.split_off(&r0);
             let mut tail = match r1.checked_add(1) {
                 Some(next) => block.split_off(&next),
@@ -445,6 +474,7 @@ impl CellStore {
                     Entry::Occupied(mut slot) => {
                         let dest = slot.get_mut();
                         for (col, cell) in cols {
+                            band.errors.remove(&CellRef::new(row, col));
                             if cell.is_blank() {
                                 if dest.remove(&col).is_some() {
                                     self.len -= 1;
@@ -491,6 +521,37 @@ mod tests {
 
     fn c(r: u32, col: u32) -> CellRef {
         CellRef::new(r, col)
+    }
+
+    #[test]
+    fn error_details_follow_snapshots_but_never_files_or_replaced_cells() -> Result<(), Box<dyn std::error::Error>> {
+        let mut cells = CellStore::new();
+        let err = Cell::value(Value::Error(gridcraft_core::CellError::Name));
+        let (a, b) = (c(0, 0), c(1, 0));
+        cells.set(a, err.clone());
+        cells.set(b, err.clone());
+        let plain = cells.clone();
+        cells.set_error_detail(a, "first".into());
+        cells.set_error_detail(b, "second".into());
+        let snapshot = cells.clone();
+        assert_eq!(cells, plain);
+        assert!(cells.diff(&plain).is_empty());
+        assert_eq!(serde_json::to_string(&cells)?, serde_json::to_string(&plain)?);
+        cells.shift_rows(1, 1);
+        assert_eq!(cells.error_detail(a), Some("first"));
+        assert!(cells.error_detail(b).is_none());
+        assert!(cells.error_detail(c(2, 0)).is_none());
+        cells.set(b, err.clone());
+        assert!(cells.error_detail(b).is_none());
+        *cells.get_mut(a).ok_or("missing error")? = err.clone();
+        assert!(cells.error_detail(a).is_none());
+        cells.set_error_detail(a, "replacement".into());
+        cells.remove(a);
+        cells.set(a, err);
+        assert!(cells.error_detail(a).is_none());
+        assert_eq!(snapshot.error_detail(a), Some("first"));
+        assert_eq!(snapshot.error_detail(b), Some("second"));
+        Ok(())
     }
 
     #[test]

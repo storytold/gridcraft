@@ -7,6 +7,7 @@ use super::{
     PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
 };
 use gridcraft_model::PivotValueOrigin;
+use std::sync::Arc;
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
 /// edits that cell instead).
@@ -18,7 +19,7 @@ pub const NOT_A_VALUE_CELL: &str = "select a value cell in a PivotTable";
 /// on the sheet is no longer what the source computes: the cell's records would be another cell's.
 pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u32, col: u32) -> Result<Option<(Source, Vec<usize>)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
-    let mut probe = Probe { at: Some((row as usize, col as usize)), hit: None, paths: Some(Vec::new()), cells: None };
+    let mut probe = Probe { at: Some((row as usize, col as usize)), paths: Some(Vec::new()), ..Default::default() };
     let out = compute_from(wb, pt, &src, Some(&mut probe), None)?;
     // Checked first: in a stale report even a cell that computes as a label may show a value.
     check_current(wb, pt, pivot_sheet, &out)?;
@@ -33,7 +34,7 @@ pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u
 /// same errors as [`detail_records`].
 pub fn detail_cells(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<HashSet<(u32, u32)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
-    let mut probe = Probe { at: None, hit: None, paths: None, cells: Some(HashSet::new()) };
+    let mut probe = Probe { cells: Some(HashSet::new()), ..Default::default() };
     let out = compute_from(wb, pt, &src, Some(&mut probe), None)?;
     check_current(wb, pt, pivot_sheet, &out)?;
     Ok(probe.cells.unwrap_or_default().into_iter().map(|(r, c)| (r as u32, c as u32)).collect())
@@ -63,11 +64,22 @@ type ProbePath = (usize, Vec<u32>, Vec<u32>);
 /// What [`detail_records`] and [`detail_cells`] ask of a report computation: the row and column
 /// item paths of the value cell at `at`, the paths of every record the filters let through (when
 /// `paths` is set), and every value cell (when `cells` is set).
+/// On refresh also retain compile diagnostics for the actual error cells.
+/// Each calculated field shares its explanation across rows and totals.
+#[derive(Default)]
 pub(super) struct Probe {
+    pub(super) errors: Option<Vec<(CellRef, Arc<str>)>>,
+    reasons: HashMap<usize, Option<Arc<str>>>,
     at: Option<(usize, usize)>,
     hit: Option<(Vec<u32>, Vec<u32>)>,
     paths: Option<Vec<ProbePath>>,
     cells: Option<HashSet<(usize, usize)>>,
+}
+
+impl Probe {
+    pub(super) fn for_refresh() -> Self {
+        Self { errors: Some(Vec::new()), ..Default::default() }
+    }
 }
 
 struct AggregateInput<'a> {
@@ -923,7 +935,7 @@ fn fill_line_values(
     for (j, (si, col_vi)) in data_cols.iter().enumerate() {
         let line_vi = col_vi.or(line.vi);
         let (Some(spec), Some(vi)) = (specs.get(*si), &line_vi) else { continue };
-        let Some((_, vdef)) = vals.get(*vi) else { continue };
+        let Some((binding, vdef)) = vals.get(*vi) else { continue };
         let cp = spec.path.as_slice();
         let Some(raw) = lookup.get(rp, cp, *vi) else {
             // No records: blank, or the "For empty cells show" caption (a number when it
@@ -950,6 +962,13 @@ fn fill_line_values(
             col: u32::try_from(l + j).unwrap_or(u32::MAX),
         });
         if let Some(pr) = probe.as_deref_mut() {
+            if let Some(errors) = &mut pr.errors
+                && shown == Value::Error(CellError::Name)
+                && let ValSrc::Calc(i) = binding
+                && let Some(reason) = pr.reasons.entry(*i).or_insert_with(|| lookup.calc.error_detail(*i).map(Arc::from))
+            {
+                errors.push((CellRef::new(r as u32, (l + j) as u32), Arc::clone(reason)));
+            }
             if pr.at == Some((r, l + j)) {
                 pr.hit = Some((rp.to_vec(), cp.to_vec()));
             }

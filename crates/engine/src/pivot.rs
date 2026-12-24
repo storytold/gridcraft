@@ -298,6 +298,11 @@ pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String>
     Ok(())
 }
 
+/// Native refresh requires a label even on columns outside the layout.
+fn complete_headers(headers: &[String]) -> bool {
+    headers.iter().all(|header| !header.is_empty())
+}
+
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;
@@ -306,7 +311,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
         return Err("The source range is too large for a PivotTable.".into());
     }
     let headers = source_headers(wb, si, r)?;
-    if headers.iter().any(String::is_empty) {
+    if !complete_headers(&headers) {
         return Err(FIELD_NAME_ERR.into());
     }
     let mut formats = Vec::new();
@@ -425,7 +430,11 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
 /// Use a fixed clock when checking the same report again after recalculation.
 pub(crate) fn refresh_at(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool, fixed_now: Option<f64>) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
-    let out = compute_at(wb, &pt, sheet, fixed_now)?;
+    let mut probe = compute::Probe::for_refresh();
+    let out = {
+        let src = read_source(wb, &pt.source, sheet)?;
+        compute_from(wb, &pt, &src, Some(&mut probe), fixed_now)?
+    };
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
@@ -533,6 +542,9 @@ pub(crate) fn refresh_at(wb: &mut Workbook, sheet: usize, idx: usize, replace: b
     shm.take_cells(area);
     for (c, cell) in cells {
         shm.set_cell(c, cell);
+    }
+    for (offset, reason) in probe.errors.unwrap_or_default() {
+        shm.cells.set_error_detail(CellRef::new(origin.row + offset.row, origin.col + offset.col), reason);
     }
     for (col, wpt) in widths {
         if wpt > shm.col_width(col) && !shm.is_col_hidden(col) {

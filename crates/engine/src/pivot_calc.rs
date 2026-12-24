@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, RefKind, Reference, SheetSel, UnOp};
 use gridcraft_model::{PivotTable, Workbook};
 
 /// Longest formula accepted.
@@ -40,6 +40,19 @@ pub struct Compiled {
 /// Parses a calculated-field formula. `field` maps a written name to the canonical name of a
 /// source or calculated field.
 pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<Compiled, String> {
+    compile_with_names(formula, field, &[])
+}
+
+fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, names: &[String]) -> Result<Compiled, String> {
+    // Diagnose only unresolved field references. A bare token may still parse
+    // as a literal such as TRUE, even when two padded names resemble it.
+    let ambiguity = |name: &str| {
+        let trimmed = name.trim();
+        names.iter().filter(|n| n.trim().eq_ignore_ascii_case(trimmed)).nth(1)?;
+        Some(format!("The reference '{name}' is ambiguous. Use the exact field name in single quotes, including any outer spaces."))
+    };
+    let unresolved = |name: &str| ambiguity(name).unwrap_or_else(|| format!("There's no field named '{name}'."));
+    let invalid_ref = || "A calculated field can't refer to cells or tables; use field names.".to_string();
     let text = formula.trim();
     let text = text.strip_prefix('=').unwrap_or(text).trim();
     if text.is_empty() {
@@ -106,7 +119,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                         }
                     }
                 }
-                let canon = field(&name).ok_or_else(|| format!("There's no field named '{name}'."))?;
+                let canon = field(&name).ok_or_else(|| unresolved(&name))?;
                 out.push_str(&slot(canon, name));
             }
             c if c.is_ascii_digit() || (c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
@@ -158,8 +171,24 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
         }
         match e {
             Expr::Name(n) if n.starts_with(PREFIX) => {}
-            Expr::Name(n) => problem = Some(format!("There's no field named '{n}'.")),
-            Expr::Ref(_) | Expr::Struct(_) => problem = Some("A calculated field can't refer to cells or tables; use field names.".into()),
+            Expr::Name(n) => problem = Some(unresolved(n)),
+            // The spill operator requires a real address, even when a field
+            // has a similar name.
+            Expr::Unary(UnOp::Spill, arg) if matches!(arg.as_ref(), Expr::Ref(_)) => problem = Some(invalid_ref()),
+            // Bare fields like Q1 can also parse as local cell addresses.
+            Expr::Ref(Reference { sheet: SheetSel::Current, kind: RefKind::Cell(a) }) if !a.row_abs && !a.col_abs => {
+                // Only on failure, recover the original word. Q01 and Q1 are
+                // distinct names and a sheet qualifier is not a field.
+                use gridcraft_formula::lexer::{Tok, tokenize};
+                let written = tokenize(&out).ok().and_then(|tokens| {
+                    tokens.into_iter().find_map(|token| match token.tok {
+                        Tok::Word(word) if CellRef::parse(&word) == Some(a.cell()) => Some(word),
+                        _ => None,
+                    })
+                });
+                problem = Some(written.as_deref().and_then(ambiguity).unwrap_or_else(invalid_ref));
+            }
+            Expr::Ref(_) | Expr::Struct(_) => problem = Some(invalid_ref()),
             // Evaluated once per group and per report, with only the first value kept: Excel does not
             // allow functions that need arrays in a calculated field, and these build one from scalars.
             Expr::Call(f, _) if matches!(f.as_str(), "SEQUENCE" | "RANDARRAY" | "MAKEARRAY" | "EXPAND" | "MUNIT") => {
@@ -258,7 +287,7 @@ impl CalcSet {
                 })
                 .cloned()
         };
-        let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
+        let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile_with_names(&c.formula, &lookup, &names)).collect();
         CalcSet { names, compiled, source_columns, fixed_now: None }
     }
 
@@ -281,6 +310,12 @@ impl CalcSet {
     /// The compile error of a calculated field, if any.
     pub fn error(&self, i: usize) -> Option<&str> {
         self.compiled.get(i).and_then(|c| c.as_ref().err()).map(String::as_str)
+    }
+
+    /// Only explain a failure of this field itself. Dependent errors can be
+    /// caught by IFERROR or skipped entirely in a conditional.
+    pub(crate) fn error_detail(&self, index: usize) -> Option<String> {
+        Some(format!("Calculated field '{}'. {}", self.names.get(index)?, self.error(index)?))
     }
 
     /// Each written reference with its owning calculation and source column.

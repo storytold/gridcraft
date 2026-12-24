@@ -93,6 +93,12 @@ repair. GridCraft checks for newly lost columns and newly missing selections
 even when the same report already has an export error. For example, a missing
 filter item does not make it safe to remove the filter's source column.
 
+Refresh needs a label in every source column, including unused columns. A
+repair stops if recalculation would turn a complete set of headers into one
+with a blank or spaces-only label. Check the header formulas of the named
+report before retrying. XLSX can generate a cache name for a blank header
+even when GridCraft cannot refresh the report.
+
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
 
@@ -149,6 +155,7 @@ constructed, which failures must preserve history, and what each regression veri
 |---|---|
 | 2026-12-24 | Drop omitted source values by recorded origin and preserve spaces in imported calculation names through repair and refresh. |
 | 2026-12-24 | Explain how to keep a single-item axis filter and recover values with no recorded origin in older native workbooks. |
+| 2026-12-24 | Keep dependent source headers usable on refresh and explain ambiguous calculated references at the affected cells. |
 | 2026-12-24 | Protect dependent filters when a report already has an export error. Explain explicit selections of every item. |
 | 2026-12-24 | Check retained calculated results and dependent reports after recalculation. |
 | 2026-12-24 | Validate recalculated replacement data before committing a repair. Check the source names written in calculated formulas against the XLSX cache. |
@@ -212,6 +219,16 @@ selected calculation is missing, check its full name before exporting to XLSX.
 GridCraft refuses an export that would silently omit the value. XLSX also
 needs distinct calculation names after converting them to lowercase. For
 example, give `Écart` and `écart` different names before exporting them.
+
+If two calculations differ only in outer spaces and neither matches a
+reference exactly, an unqualified reference can be ambiguous. For example,
+with ` Margin` and `Margin `, write `='Margin '` to select the second one.
+After refresh, use Formulas → Error Checking or inspect the affected
+`#NAME?` cell with `cell.get`. The `errorDetail` entry identifies the
+calculated field and the ambiguous reference. Check the field containing
+the reference itself, since another formula may handle its error. Refresh
+again after reopening the file or moving or rewriting the report cells
+to regenerate these explanations.
 
 Older native GridCraft files can store a value name without its origin. When
 that name matches a calculated field, repair and XLSX export require an explicit

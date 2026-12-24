@@ -13,6 +13,7 @@ mod formula_integrity;
 mod indirect_integrity;
 mod legacy_integrity;
 mod recalc_integrity;
+mod refresh_integrity;
 mod selection_integrity;
 
 const OLD_SOURCE: &str = "Sheet1!$A$1:$D$3";

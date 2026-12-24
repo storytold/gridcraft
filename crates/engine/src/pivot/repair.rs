@@ -63,11 +63,16 @@ fn source_changed(before: &Workbook, after: &Workbook, index: usize, range: Rang
 /// The writer skips fields that no longer resolve. Keep a formerly bound field
 /// on its original column, even when a formula header changed and export itself
 /// would still succeed. Leave already missing fields alone.
-fn lost_binding(before: &Workbook, after: &Workbook, pt: &PivotTable, old: (usize, RangeRef), new: (usize, RangeRef)) -> Option<String> {
+fn header_conflict(before: &Workbook, after: &Workbook, pt: &PivotTable, old: (usize, RangeRef), new: (usize, RangeRef)) -> Option<String> {
     let a = source_headers(before, old.0, old.1).ok()?;
     let b = source_headers(after, new.0, new.1).ok()?;
     if a == b && old.1.start.col == new.1.start.col {
         return None;
+    }
+    // XLSX can generate a cache name for a blank header. Native refresh
+    // needs every header, including the ones the report does not select.
+    if super::complete_headers(&a) && !super::complete_headers(&b) {
+        return Some("a blank source header would prevent refresh. Keep a label on every column".into());
     }
     for field in source_fields(pt) {
         if let Some(i) = source_header_col(&a, field)
@@ -162,12 +167,16 @@ fn check_other_reports(before: &Workbook, after: &Workbook, si: usize, pi: usize
                 }
             }
             let issue = match new {
-                Some(range) => new_export_conflict(before, after, sheet_index, pt)
-                    .or_else(|| old.and_then(|prior| lost_binding(before, after, pt, prior, range))),
+                Some(range) => {
+                    if let Some(reason) = new_export_conflict(before, after, sheet_index, pt) {
+                        return Err(format!("This change would prevent preserving PivotTable `{}` in XLSX: {reason}", pt.name));
+                    }
+                    old.and_then(|prior| header_conflict(before, after, pt, prior, range))
+                }
                 None => Some("the source range is unavailable or too large".into()),
             };
             if let Some(reason) = issue {
-                return Err(format!("This change would prevent preserving PivotTable `{}` in XLSX: {reason}", pt.name));
+                return Err(format!("This change would prevent preserving PivotTable `{}`: {reason}", pt.name));
             }
         }
     }
