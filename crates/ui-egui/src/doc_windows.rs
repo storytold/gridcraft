@@ -253,9 +253,18 @@ fn visible_windows(app: &SheetApp) -> Vec<u64> {
 /// A native window's title: the window's ("Book1", "Book1:2"), marked while its workbook has
 /// unsaved changes.
 fn window_title(app: &SheetApp, window: u64) -> String {
-    let title = app.session.window_title(window).unwrap_or_default();
-    let dirty = app.session.window(window).and_then(|w| app.session.documents().iter().find(|d| d.uid == w.doc_uid)).is_some_and(|d| d.is_dirty());
-    let title = if dirty { format!("{title} — Edited") } else { title };
+    let raw_title = app.session.window_title(window).unwrap_or_default();
+    let document = app.session.window(window).and_then(|w| app.session.documents().iter().find(|d| d.uid == w.doc_uid));
+    let dirty = document.is_some_and(|d| d.is_dirty());
+    let unsaved = document.is_some_and(|d| d.path.is_none());
+    let document_name = document.map(|d| d.display_title());
+    let (base, suffix) = raw_title
+        .rsplit_once(":")
+        .filter(|(base, suffix)| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) && document_name.as_deref() == Some(*base))
+        .map_or((raw_title.as_str(), None), |(base, suffix)| (base, Some(suffix)));
+    let localized = app.ui.language.document_title(base, unsaved);
+    let title = suffix.map_or(localized.clone(), |suffix| format!("{localized}:{suffix}"));
+    let title = if dirty { format!("{title} — {}", app.ui.language.tr("Edited")) } else { title };
     // Nightly says which channel the window belongs to; stable titles are unchanged.
     crate::channel::window_title(&title)
 }

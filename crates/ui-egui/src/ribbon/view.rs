@@ -5,12 +5,13 @@ use super::{Icon, Rect, SheetApp, Tokens, Ui, big_button, json, keytip_table, po
 pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let _ = t;
+    let lang = app.ui.language;
     for (icon, label, cmd) in [
         (Icon::Normal, "Normal", "view.normal"),
         (Icon::PageBreak, "Page Break\nPreview", "view.pageBreakPreview"),
         (Icon::PageLayout, "Page\nLayout", "view.pageLayout"),
     ] {
-        let __k = big_button(ui, icon, label, label, false);
+        let __k = big_button(ui, icon, lang.tr(label), lang.tr(label), false);
         control_keytip(app, ui, &__k, cmd);
         if __k.clicked() {
             act(app, cmd, json!({}));
@@ -18,7 +19,6 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
     }
     sep(ui);
     let s = app.session.active().and_then(|d| d.wb.active().map(|s| (s.show_gridlines, s.show_headings))).unwrap_or((true, true));
-    let lang = app.ui.language;
     let page_layout =
         app.session.active().and_then(|d| d.wb.active().map(|s| s.view == gridcraft_engine::model::SheetViewMode::PageLayout)).unwrap_or(false);
     // Two columns of two, as in Excel's Show group: four stacked rows overflow the ribbon body.
@@ -53,34 +53,34 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
     sep(ui);
-    let __k = big_button(ui, Icon::Zoom, "Zoom", "Zoom…", false);
+    let __k = big_button(ui, Icon::Zoom, lang.tr("Zoom"), lang.tr("Zoom…"), false);
     control_keytip(app, ui, &__k, "dialog:zoom");
     if __k.clicked() {
         app.open_dialog("zoom", json!({}));
     }
-    let __k = big_button(ui, Icon::Search, "100%", "Zoom to 100%", false);
+    let __k = big_button(ui, Icon::Search, "100%", lang.tr("Zoom to 100%"), false);
     control_keytip(app, ui, &__k, "view.zoom");
     if __k.clicked() || invoke(app, "view.zoom") {
         act(app, "view.zoom", json!({"percent": 100}));
     }
-    let __k = big_button(ui, Icon::Zoom, "Zoom to\nSelection", "Zoom to Selection", false);
+    let __k = big_button(ui, Icon::Zoom, lang.tr("Zoom to\nSelection"), lang.tr("Zoom to Selection"), false);
     control_keytip(app, ui, &__k, "view.zoomToSelection");
     if __k.clicked() {
         let r = app.grid.cells_rect.unwrap_or(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 700.0)));
         act(app, "view.zoomToSelection", json!({"viewWidth": r.width(), "viewHeight": r.height()}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::NewFile, "New\nWindow", "New Window", false);
+    let __k = big_button(ui, Icon::NewFile, lang.tr("New\nWindow"), lang.tr("New Window"), false);
     control_keytip(app, ui, &__k, "view.newWindow");
     if __k.clicked() {
         act(app, "view.newWindow", json!({}));
     }
-    let __k = big_button(ui, Icon::Table, "Arrange\nAll", "Arrange All", false);
+    let __k = big_button(ui, Icon::Table, lang.tr("Arrange\nAll"), lang.tr("Arrange All"), false);
     control_keytip(app, ui, &__k, "view.arrangeAll");
     if __k.clicked() {
         app.open_dialog("arrangeAll", json!({}));
     }
-    let fp = big_button(ui, Icon::Freeze, "Freeze\nPanes", "Freeze Panes", true);
+    let fp = big_button(ui, Icon::Freeze, lang.tr("Freeze\nPanes"), lang.tr("Freeze Panes"), true);
     for sequence in
         keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["view.freezePanes", "view.freezeTopRow", "view.freezeFirstColumn"])
     {
@@ -98,7 +98,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    switch_windows(app, ui);
+    switch_windows(app, ui, lang);
     ui.vertical(|ui| {
         let label_response = ui.label(lang.tr("Display theme"));
         let mode = app.ui.theme_mode();
@@ -165,9 +165,9 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
 
 /// View › Switch Windows: the open workbooks, the active one checked and unsaved ones marked;
 /// choosing one brings it forward.
-fn switch_windows(app: &mut SheetApp, ui: &mut Ui) {
-    let anchor = big_button(ui, Icon::Book, "Switch\nWindows", "Switch Windows", true);
-    anchor.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Switch Windows"));
+fn switch_windows(app: &mut SheetApp, ui: &mut Ui, lang: crate::i18n::Language) {
+    let anchor = big_button(ui, Icon::Book, lang.tr("Switch\nWindows"), lang.tr("Switch Windows"), true);
+    anchor.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), lang.tr("Switch Windows")));
     control_keytip(app, ui, &anchor, "view.switchWindows");
     let forced = std::mem::take(&mut app.open_switch_windows) | invoke(app, "view.switchWindows");
     egui::Popup::menu(&anchor).open_memory(popup_command(forced, anchor.clicked())).show(|ui| {

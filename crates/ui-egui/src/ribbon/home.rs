@@ -205,7 +205,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             let keyed = keytip_table::opens_menu(&prefix, "home.borders");
             egui::Popup::menu(&ba).open_memory(popup_command(keyed, ba.clicked())).show(|ui| {
                 for (label, preset) in BORDER_MENU {
-                    let item = crate::border_preview::preset_button(ui, label, preset);
+                    let item = crate::border_preview::preset_button(ui, app.ui.language.tr(label), preset);
                     if let Some(sequence) = keytip_table::item_letter_with(&prefix, "home.borders", &json!({"preset": preset})) {
                         keytip(app, ui, sequence, egui::pos2(item.rect.right() - 10.0, item.rect.center().y));
                     }

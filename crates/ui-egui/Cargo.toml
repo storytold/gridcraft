@@ -15,6 +15,7 @@ craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982
 craft-behavior = { workspace = true }
 craft-fonts-build = { workspace = true }
 craft-host = { workspace = true }
+craft-i18n = { workspace = true }
 craft-keymap = { workspace = true }
 craft-print = { workspace = true }
 craft-theme = { workspace = true }

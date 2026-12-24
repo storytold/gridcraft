@@ -419,7 +419,7 @@ fn new_tiles(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
             out.close = true;
         }
         for (i, (name, title)) in gridcraft_engine::sample::SAMPLES.iter().enumerate() {
-            if tile(ui, title, Some(i)).clicked() {
+            if tile(ui, lang.tr(title), Some(i)).clicked() {
                 app.run_or_alert("file.new", json!({"sample": name}));
                 out.close = true;
             }
@@ -688,7 +688,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
         dim(ui, lang.tr("No workbook is open."));
         return;
     };
-    let title = d.display_title();
+    let title = lang.document_title(&d.display_title(), d.path.is_none());
     let path = d.path.clone();
     let sheets = d.wb.sheets.len();
     let protected = d.wb.protected_structure;
@@ -840,7 +840,11 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         _ => return false,
     };
     let mut params = if params.is_object() { params } else { json!({}) };
-    let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+    let title = app
+        .session
+        .active()
+        .map(|d| app.ui.language.document_title(&d.display_title(), d.path.is_none()))
+        .unwrap_or_else(|| app.ui.language.document_title("Book1", true));
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
         let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
@@ -873,7 +877,11 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     match app.session.run("file.saveBytes", json!({"format": fmt})) {
         Ok(r) => {
             let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
-            let name = r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string);
+            let name = if app.session.active().is_some_and(|d| d.path.is_none()) {
+                format!("{stem}.{fmt}")
+            } else {
+                r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string)
+            };
             match (bytes, &app.services.download) {
                 (Some(b), Some(dl)) => {
                     dl(&name, &b);
