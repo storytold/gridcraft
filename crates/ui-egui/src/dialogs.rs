@@ -904,6 +904,14 @@ impl Dialog {
                 let options = values.get("optionsView").and_then(Json::as_bool) == Some(true);
                 let mut d = Dialog::custom("solver", "Solver Parameters", values);
                 d.region = workbook_region(app);
+                // Whoever opens it gives canonical numbers ("2.468"), as to the command; the boxes
+                // hold what a person types, so they get the region's spelling.
+                for key in analysis::number_fields(&d).into_iter().chain(["newRhs"]) {
+                    let given = d.values.get(key).and_then(Json::as_str);
+                    if let Some(n) = given.and_then(|t| canonical_number(t, gridcraft_engine::core::region::default_region())) {
+                        d.values.insert(key.into(), json!(number_in_region(&n, d.region)));
+                    }
+                }
                 d.command = Some("data.solver");
                 // Straight into the Solver Options: the same setup as the Options button, so the
                 // fields show their defaults and Cancel restores what was there.

@@ -521,7 +521,7 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
             for (i, c) in list.iter().enumerate() {
                 // The list keeps canonical constraints, as saved models do.
                 let shown = match c.rsplit_once(' ') {
-                    Some((left, n)) if n.parse::<f64>().is_ok() => format!("{left} {}", number_in_region(n, d.region)),
+                    Some((left, n)) if n.trim_end_matches('%').parse::<f64>().is_ok() => format!("{left} {}", number_in_region(n, d.region)),
                     _ => c.clone(),
                 };
                 if ui.selectable_label(d.list_index == i, shown).clicked() {
