@@ -91,7 +91,7 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, 
     let mut found = BTreeMap::new();
     for entry in std::fs::read_dir(&locales).map_err(|e| unreadable(&locales, &e))? {
         let dir = entry.map_err(|e| unreadable(&locales, &e))?.path();
-        let Some(locale) = dir.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned) else { continue };
+        let Some(locale) = dir.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase) else { continue };
         if locale.starts_with('.') || locale == "en" || locale == "pseudo" || !std::fs::metadata(&dir).map_err(|e| unreadable(&dir, &e))?.is_dir() {
             continue;
         }
@@ -381,7 +381,7 @@ mod tests {
         let checkout = std::env::temp_dir().join(format!("gridcraft-i18n-report-{}", std::process::id()));
         for (file, text) in [
             ("hi/gridcraft.tsv", "\tPaste\tx\n"),
-            ("pt-br/gridcraft.tsv", "\tPaste\tx\n"),
+            ("pt-BR/gridcraft.tsv", "\tPaste\tx\n"),
             ("pt/common.tsv", "\tUndo\tx\n"),
             ("xx/gridcraft.tsv", ""),
         ] {
