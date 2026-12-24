@@ -34,13 +34,17 @@ winit = { version = "0.30", default-features = false, features = ["x11", "waylan
 craft-nightly = { workspace = true }
 # Same craft-libs revision as the workspace's craft-update and craft-window (see the root
 # Cargo.toml).
+craft-i18n = { workspace = true }
 craft-print = { workspace = true }
 craft-update = { workspace = true }
 rfd = { workspace = true }
 arboard = { workspace = true, features = ["image-data"] }
 gridcraft-mcp = { workspace = true }
-# The control channel's token (OS random numbers); already in the tree.
-getrandom = "0.4"
+# Agents in the open window: the ArtCraft Launcher's switch and the stale connection file.
+craft-control = { workspace = true, features = ["agents"] }
+# `--control`: the framework's control server and its token, the ones the agents link runs.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 arboard = { workspace = true, features = ["image-data", "wayland-data-control"] }

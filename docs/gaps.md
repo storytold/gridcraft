@@ -1,6 +1,6 @@
 # Gaps
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-11-13 · **Change:** minor (§14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-20 · **Change:** minor (§14: page ranges in File › Print and Export › Create PDF; earlier: §2: defined names are static precedents; earlier: §14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
 
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
@@ -33,7 +33,35 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   operations bounded. A 100k-dependent edit measures 90–106 ms, around the 100 ms target
   (`cargo xtask bench`).
 - **Evidence:** #175; `cargo xtask bench`; no threading in `crates/calc`; PR #152 (whole-sheet Fill/Remove Duplicates
-  out of memory), PR #151 (current region past 10,000 rows).
+  out of memory), PR #151 (current region past 10,000 rows). Landed 2026-12-10: formulas
+  referencing most defined names, or using LET variables or LAMBDA parameters (also dynamic
+  before), are static dependencies with iterative calculation off, the default (with it on they
+  stay dynamic, as before, so loops through or fed by them move at every calculation; a formula
+  calling a database function or reading a spill inside a range operand (`B2:(B1#)`) is dynamic
+  now without any name, so a loop through or fed by one moves at each unrelated edit, where it
+  previously stayed still and Excel moves it at every calculation; were dynamic: a 49K-cell column
+  of LAMBDA calls recalculated on every edit; each name is resolved once per graph build and sheet,
+  so a definition mentioning another name many times costs its size, not k^depth), names parsed
+  when written, as cells are; on a 2011 four-core iMac (i5-2500S, Linux, release
+  build, measured 2026-12-09 and 10 on this change against main as of `eef35f26`) a LAMBDA-heavy
+  workbook of 51,014 formulas is opened, edited three times and saved about 8× faster, in ~165 s
+  instead of ~1,292 s, and opened alone about 2× faster, in ~164 s instead of ~312 s (one run
+  each; the other figures are medians of three runs); a lookup-heavy one of 41,232 formulas is opened, edited and saved about 7×
+  faster, in ~21 s instead of ~145 s, and opened alone about 2× faster, in ~17 s instead of ~36 s. When another formula reads a formula's spill cells through a defined name, the
+  name now behaves as a direct reference does: a loop of that shape runs to the round limit,
+  where it previously stopped after two evaluations. Such a loop is wrong both ways (#4470):
+  Excel reports it as a circular reference, and whether and how GridCraft should is still open.
+  A known regression: when an array is laid out in a later round of a calculation because it
+  reads, through a name, a cell an earlier round of the same calculation wrote, a dynamic
+  formula (INDIRECT, OFFSET) that read the array's cells earlier keeps a stale value until a full
+  recalculation, where it previously got the settled one; a direct reference is left stale in the
+  same shape, before this change and after it (#4469). Another: a formula holding a LET over a
+  name that reads an array, whose own spill collides with that array, can recalculate to the
+  8-round limit and stop in a different state from a full recalculation, where it was previously
+  dynamic and settled in two to four rounds; for example B1
+  `=LET(seen,N(Feed),IF(seen,SEQUENCE(2)+seen,0))` with `Feed` naming `Sheet1!$A$2` and A2
+  `=SEQUENCE(1,MOD($F$1+1,3)+1)*10` (28 of about 700,000 enumerated steps). Still
+  single-threaded, and cached values are still ignored on open.
 - **Impact:** finance and data users routinely have big workbooks.
 - **Estimate:** 25–40 h. [target-app-parity.md](target-app-parity.md#performance), [hardware-parity.md](hardware-parity.md)
 
@@ -143,7 +171,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 ### 14. Page Layout view and print polish (U, F)
 - Page Layout view landed (#329): paper view with rulers and in-place header/footer editing.
-  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Driver tray/options UI remains. **Estimate:** 5–10 h.
+  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Page ranges (Pages … to …) are in File › Print and Export › Create PDF (#3016). Driver tray/options UI remains. **Estimate:** 5–10 h.
 
 ### 15. Remaining functions and an oracle suite (F)
 - 9 missing, 9 stubs; no Excel-computed oracle corpus; #137, #138. **Estimate:** 15–25 h.
@@ -193,12 +221,14 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-10 | minor | §2: names as static precedents, names parsed when written; measured 2026-12-09 and 10 against main as of `eef35f26`: about 8× faster (~1,292 s → ~165 s) to open, edit three times and save a LAMBDA-heavy workbook of 51,014 formulas |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
 | 2026-11-01 | minor | §13: the Analysis ToolPak has all 19 of Excel's tools (two-factor Anova with and without replication, z-Test, Fourier Analysis, Random Number Generation, Sampling); its chart output remains. The stale "`data.solver`, `data.analysisToolPak` missing" and "no Forecast Start" sentences removed |
 | 2026-11-01 | minor | §4: chart data tables implemented for column, bar, line, area and compatible combo charts, with legend keys and border settings, live source values, XLSX round-trip and print/PDF; other chart gaps remain. |
+| 2026-10-31 | minor | §14: page ranges (Pages … to …) in File › Print and Export › Create PDF, and `from`/`to` on `file.print`, `file.exportPdf` and `file.printPreview` (#3016) |
 | 2026-10-31 | minor | §13: Solver Options (Max Evaluations, Integer Optimality and the Evolutionary options), saved with the model |
 | 2026-10-31 | minor | §13: Solver Load/Save Model (`data.solverSaveModel`, `data.solverLoadModel`) and Reset All (`data.solverReset`), with buttons in the Solver Parameters dialog |
 | 2026-10-26 | minor | §1: `packaging/windows/excel-open-check` opens saved workbooks in real Excel and records pass or the exact failure; first run: 24 of 25 open cleanly |
@@ -249,3 +279,21 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-10 | minor | Updated for the 10-10 merges (#17, #31, #38, #62, #82, #104, #116) and the new chart resize bug (#190) |
 | 2026-10-10 | minor | Noted that no gap blocks the alpha gate |
 | 2026-10-10 | major | Created: 24 ranked gaps with evidence, from the full re-measure and the 60 open issues |
+
+
+## Contribution #2739 — scoped notes
+
+> **Last updated:** 2026-11-15 · These notes describe this contribution. The mainline assessment and progress tables above are retained verbatim from `1d0b311b4a94`. The contribution does not revise the mainline readiness estimates.
+
+The behavior described in these scoped notes applies to this branch and supersedes corresponding older baseline statements above. Dated rows below record the contribution history, rather than adding a new claim of general parity.
+
+Topic change: MCP file confinement retained with upstream Arabic PDF progress.
+
+> **Automation confinement update:** 2026-10-30 · Headless MCP accepts operator-selected read/write roots, applied before `--in` and at file I/O. Native reads and atomic saves bind their operations to open authorized directory handles; exclusive random temporary names prevent stale `.sctmp` files from blocking saves. Desktop `--connect` confinement and process-wide OS sandboxing remain outside this change. Readiness estimates unchanged. See [MCP file access](mcp.md#restrict-file-access-to-a-folder).
+
+### Contribution revision history
+
+| Date | Change | Summary |
+|---|---|---|
+| 2026-10-29 | minor | Align root flags with DeckCraft, cover nested write roots and macOS case aliases; desktop scope and readiness estimates unchanged |
+| 2026-10-27 | minor | Headless MCP filesystem roots, initial `--in` confinement and regression tests; desktop control scope and readiness estimates unchanged |
