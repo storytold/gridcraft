@@ -215,7 +215,8 @@ fn kept_lines(x: &El, sys: DateSystem, left: &mut usize) -> Option<(Vec<Line>, V
                     .kids("item")
                     .map(|it| {
                         let v = it.children.first()?;
-                        Some(PivotItemRef { field: it.attr("field")?.to_string(), label: item_label_el(v, sys), value: item_value_el(v, sys) })
+                        let label = it.attr("label").map_or_else(|| item_label_el(v, sys), str::to_string);
+                        Some(PivotItemRef { field: it.attr("field")?.to_string(), label, value: item_value_el(v, sys) })
                     })
                     .collect::<Option<Vec<_>>>()?;
                 let data = l.attr("data");
@@ -278,10 +279,14 @@ fn lines_xml(pt: &PivotTable) -> String {
             }
             s.push('>');
             for it in items {
-                // The item's value, as a cache writes it; an item known by its label only is text.
-                let value = if label(&it.value) == it.label { it.value.clone() } else { Value::text(it.label.as_str()) };
-                let xml = item_xml(&value, DateSystem::D1900, false).replacen('<', "<gc:", 1);
-                let _ = write!(s, "<gc:item field=\"{}\">{xml}</gc:item>", esc_attr(&it.field));
+                // The item's value, as a cache writes it, and the label it shows when that isn't the
+                // value's own (a number in a format): a number is found by its value first.
+                let xml = item_xml(&it.value, DateSystem::D1900, false).replacen('<', "<gc:", 1);
+                let _ = write!(s, "<gc:item field=\"{}\"", esc_attr(&it.field));
+                if label(&it.value) != it.label {
+                    let _ = write!(s, " label=\"{}\"", esc_attr(&it.label));
+                }
+                let _ = write!(s, ">{xml}</gc:item>");
             }
             let _ = write!(s, "</gc:{tag}>");
         }

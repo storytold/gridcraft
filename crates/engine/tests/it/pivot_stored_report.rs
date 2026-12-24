@@ -522,3 +522,29 @@ fn a_moved_part_that_was_utf_16_says_it_is_utf_8() {
     assert!(part.starts_with("<?xml ") && part.contains(r#"encoding="UTF-8""#) && !part.contains("UTF-16"), "{part}");
     assert_eq!(region(&mut open(&saved), "$H$4", "DE"), Value::Number(5.0));
 }
+
+#[test]
+fn a_moved_report_finds_formatted_numbers_by_value_and_by_label_after_saving() {
+    // Two years, the label each shows, and what the report has for them. In `yyyy`, the second
+    // shows the first one's number.
+    for (format, years, labels) in [("yyyy", ["2023", "45000"], ["1905", "2023"]), ("#,##0", ["2023", "45000"], ["2,023", "45,000"])] {
+        let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+        s.execute("sheet.activate", json!({"sheet": "Daten"})).unwrap();
+        for (cell, year) in [("A2", years[0]), ("A3", years[0]), ("A4", years[1])] {
+            s.execute("cell.set", json!({"cell": cell, "input": year})).unwrap();
+        }
+        s.execute("selection.set", json!({"range": "A2:A4"})).unwrap();
+        s.execute("home.numberFormat", json!({"format": format})).unwrap();
+        shift(&mut s, "A3", "pivot.refresh", json!({})).unwrap();
+        on_report(&mut s, "A5", "home.insertRows");
+        for when in ["edited", "saved", "saved twice"] {
+            for (year, label, want) in [(years[0], labels[0], 10.0), (years[1], labels[1], 30.0)] {
+                for item in [year.to_string(), format!("\"{label}\"")] {
+                    let found = eval(&mut s, &format!(r#"=GETPIVOTDATA("Menge",Bericht!$A$3,"Monat",1,"Jahr",{item})"#));
+                    assert_eq!(found, Value::Number(want), "{format}, {item}, {when}");
+                }
+            }
+            s = open(&save(&s));
+        }
+    }
+}
