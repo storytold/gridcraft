@@ -92,10 +92,7 @@ pub(super) fn interact(
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
     let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
-    // The fill handle and the move border only react in the panes where they are painted, not
-    // over the frozen rows/columns that a scrolled selection lies under.
-    let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
-    let border_panes = geo.range_panes(sel.current());
+    let (handle_panes, border_panes) = grip_panes(app, geo, sel.current());
     let (freeze_cols, freeze_rows) = freeze_handles(geo);
     let input = InteractionInput {
         ui,
@@ -381,6 +378,7 @@ fn handle_column_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, 
         // An armed Format Painter paints the columns dragged over instead of moving them.
         if resp.drag_started()
             && !mods.any()
+            && !dialog_picks(app)
             && app.session.format_painter.is_none()
             && sel.ranges.len() == 1
             && sel.current().is_full_cols()
@@ -548,9 +546,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     let now = input.context.input(|i| i.time);
     // While a reference box picks, a click only picks: a second click on a cell does not edit it,
     // and a link is not followed nor a checkbox toggled.
-    let ref_box_picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
-    let acts = primary_clicked && !ref_box_picks;
-    if !ref_box_picks && handle_cell_double_click(app, input, c, now) {
+    let picks = dialog_picks(app);
+    let acts = primary_clicked && !picks;
+    if !picks && handle_cell_double_click(app, input, c, now) {
         return;
     }
     app.grid.last_click = Some((c, now));
@@ -628,6 +626,20 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
     app.grid.last_click = None;
     input.response.request_focus();
     true
+}
+
+/// Whether a box of the open dialog takes what is picked on the grid, which then changes no cells.
+pub(super) fn dialog_picks(app: &SheetApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| d.ref_box_picks() || d.picks_references())
+}
+
+/// The panes where the fill handle and the move border of the `current` selection react: those
+/// they are painted in, not the frozen ones a scrolled selection lies under. None while picking.
+pub(super) fn grip_panes(app: &SheetApp, geo: &Geo, current: RangeRef) -> (Vec<Rect>, Vec<Rect>) {
+    if dialog_picks(app) {
+        return (vec![], vec![]);
+    }
+    (geo.range_panes(RangeRef::cell(current.end)), geo.range_panes(current))
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into
@@ -966,10 +978,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
 /// An armed Format Painter pastes onto the cells just clicked or dragged over (not while
 /// pointing a formula reference, which also drags a Select).
 fn format_painter_apply(app: &mut SheetApp, exact: bool) {
-    if app.session.format_painter.is_some()
-        && !app.editor.as_ref().is_some_and(|ed| ed.can_point())
-        && !app.dialog.as_ref().is_some_and(|d| d.picks_references())
-    {
+    if app.session.format_painter.is_some() && !app.editor.as_ref().is_some_and(|ed| ed.can_point()) && !dialog_picks(app) {
         let dest = app.session.active().map(|d| d.selection.current().a1());
         if let Some(dest) = dest
             && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest, "exact": exact}))

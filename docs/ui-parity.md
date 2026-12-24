@@ -246,6 +246,8 @@ keyboard; a command that moves the selection (Undo, Go To) moves the reference w
 box the dialog stops showing (Solver's Options view, the Model Range of a hidden Load/Save area,
 the constraint value once the operator is int or bin) is no longer picked into: a selection
 made meanwhile does not land in it when it is shown again.
+While a box picks, the selection has no fill handle, and dragging its border or a selected column
+header selects instead of moving cells.
 The dialog follows the sheet it was opened on by the sheet's identity while the app runs
 (fresh for every sheet added, inserted, copied or read from a file; kept through renames,
 moves, undo and redo), wherever it is moved and whatever it is renamed to. The sheet is

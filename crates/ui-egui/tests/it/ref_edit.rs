@@ -76,6 +76,10 @@ fn press(h: &mut H, pos: egui::Pos2, pressed: bool) {
 /// Presses on `from`, drags to `to` and releases, as selecting a range with the mouse.
 fn drag(h: &mut H, from: &str, to: &str) {
     let (a, b) = (cell_pos(h, from), cell_pos(h, to));
+    drag_between(h, a, b);
+}
+
+fn drag_between(h: &mut H, a: egui::Pos2, b: egui::Pos2) {
     h.input_mut().events.push(Event::PointerMoved(a));
     press(h, a, true);
     h.run_steps(2);
@@ -225,6 +229,111 @@ fn switching_sheets_while_picking_keeps_a_typed_reference() {
     click_at(&mut h, egui::pos2(grid.left() + 44.0, grid.bottom() + 16.0));
     drag(&mut h, "A2", "A4");
     assert_eq!(field(&h, "changing"), "'Rates Table'!$A$2:$A$4", "a selection on the other sheet still is");
+}
+
+/// Goal Seek picking D2:D3 into By changing cell, with more numbers below.
+fn picking_beside_values() -> H {
+    let mut s = workbook();
+    s.execute("range.setValues", json!({"range": "D2", "values": [[1], [2], [100], [200]]})).unwrap();
+    let mut h = harness(s);
+    open_goal_seek(&mut h);
+    let changing = dialog_boxes(&h)[2];
+    click_at(&mut h, changing.center());
+    drag(&mut h, "D2", "D3");
+    assert_eq!(field(&h, "changing"), "$D$2:$D$3");
+    h
+}
+
+fn values_of_d(h: &H) -> Vec<String> {
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    (2..=5).map(|row| sheet.value(CellRef::parse(&format!("D{row}")).unwrap()).display()).collect()
+}
+
+fn cell_rect(h: &H, cell: &str) -> egui::Rect {
+    let size = cell_pos(h, "B2") - cell_pos(h, "A1");
+    egui::Rect::from_center_size(cell_pos(h, cell), size)
+}
+
+#[test]
+fn the_fill_handle_only_selects_while_a_box_picks() {
+    let mut h = picking_beside_values();
+    let (handle, d5) = (cell_rect(&h, "D3").right_bottom(), cell_pos(&h, "D5"));
+    drag_between(&mut h, handle - egui::vec2(2.0, 2.0), d5);
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
+    assert_eq!(field(&h, "changing"), "$D$3:$D$5", "the drag picked");
+
+    // With the dialog closed, the handle fills again.
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    drag(&mut h, "D2", "D3");
+    drag_between(&mut h, handle, d5);
+    assert_eq!(values_of_d(&h), ["1", "2", "3", "4"]);
+}
+
+#[test]
+fn the_selections_border_does_not_move_cells_while_a_box_picks() {
+    let mut h = picking_beside_values();
+    let (border, f2) = (cell_rect(&h, "D2").left_center() + egui::vec2(1.0, 0.0), cell_pos(&h, "F2"));
+    drag_between(&mut h, border, f2);
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
+    assert_eq!(field(&h, "changing"), "$D$2:$F$2");
+}
+
+#[test]
+fn a_selected_column_is_not_moved_while_a_box_picks() {
+    let mut h = picking_beside_values();
+    let top = h.state().grid.rect.unwrap().top() + 10.0;
+    let header = |h: &H, cell: &str| egui::pos2(cell_pos(h, cell).x, top);
+    let (d, f) = (header(&h, "D1"), header(&h, "F1"));
+    click_at(&mut h, d);
+    assert_eq!(field(&h, "changing"), "$D$1:$D$1048576");
+    drag_between(&mut h, d, f);
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
+    assert_eq!(field(&h, "changing"), "$D$1:$F$1048576");
+}
+
+#[test]
+fn an_armed_format_painter_waits_while_a_box_picks() {
+    let mut s = workbook();
+    s.execute("home.bold", json!({"range": "B2", "on": true})).unwrap();
+    s.execute("selection.set", json!({"range": "B2"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    let mut h = harness(s);
+    open_goal_seek(&mut h);
+    let changing = dialog_boxes(&h)[2];
+    click_at(&mut h, changing.center());
+    drag(&mut h, "D2", "D3");
+    assert_eq!(field(&h, "changing"), "$D$2:$D$3");
+    let app = h.state();
+    let wb = &app.session.active().unwrap().wb;
+    assert!(!wb.styles.get(wb.sheets[0].style_id(CellRef::parse("D2").unwrap())).font.bold);
+    assert!(app.session.format_painter.is_some());
+}
+
+#[test]
+fn a_formula_rule_picks_without_filling_or_moving_cells() {
+    let mut s = workbook();
+    s.execute("range.setValues", json!({"range": "C2", "values": [[0, 1], [0, 2], [0, 100], [0, 200]]})).unwrap();
+    s.execute("selection.set", json!({"range": "D2:D3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("newFormattingRule", json!({"ruleType": "formula"}));
+    h.run_steps(4);
+    // A double-click on the fill handle fills down beside column C.
+    let handle = cell_rect(&h, "D3").right_bottom() - egui::vec2(2.0, 2.0);
+    for _ in 0..2 {
+        h.input_mut().events.push(Event::PointerMoved(handle));
+        press(&mut h, handle, true);
+        press(&mut h, handle, false);
+        h.run_steps(2);
+    }
+    assert_eq!(field(&h, "formula"), "=$D$3");
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
+
+    let top = h.state().grid.rect.unwrap().top() + 10.0;
+    let (d, f) = (egui::pos2(cell_pos(&h, "D1").x, top), egui::pos2(cell_pos(&h, "F1").x, top));
+    h.state_mut().session.execute("selection.set", json!({"range": "D:D"})).unwrap();
+    drag_between(&mut h, d, f);
+    assert_eq!(values_of_d(&h), ["1", "2", "100", "200"]);
 }
 
 #[test]

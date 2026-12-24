@@ -2,9 +2,9 @@ use gridcraft_engine::model::ObjKind;
 
 use super::editor::validation_arrow;
 use super::geo::Geo;
-use super::interact::{col_edge, freeze_handles, hidden_col_edge, hidden_row_edge, on_border, row_edge};
+use super::interact::{col_edge, dialog_picks, freeze_handles, grip_panes, hidden_col_edge, hidden_row_edge, on_border, row_edge};
 use super::tables::column_selection_edge;
-use super::{CellRef, Color32, CursorIcon, Drag, Pos2, RangeRef, Rect, Sheet, SheetApp, Stroke, pos2, vec2};
+use super::{CellRef, Color32, CursorIcon, Drag, Pos2, Rect, Sheet, SheetApp, Stroke, pos2, vec2};
 
 /// Decide after interaction so drag start and release use the new state in the same frame.
 pub(super) fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet) {
@@ -78,8 +78,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
     let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
-    let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
-    let border_panes = geo.range_panes(sel.current());
+    let (handle_panes, border_panes) = grip_panes(app, geo, sel.current());
     let on_handle = handle.contains(p) && handle_panes.iter().any(|r| r.contains(p));
     let on_cur_border = on_border(cur_rect, p) && border_panes.iter().any(|r| r.contains(p));
     // The selected object's handles resize it; any object's body moves it.
@@ -119,7 +118,7 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         ctx.set_cursor_icon(CursorIcon::Cell);
     } else if in_col_header {
         let col = geo.col_at(sh, p.x);
-        let selected = sel.ranges.len() == 1 && sel.current().is_full_cols() && sel.current().contains(CellRef::new(0, col));
+        let selected = !dialog_picks(app) && sel.ranges.len() == 1 && sel.current().is_full_cols() && sel.current().contains(CellRef::new(0, col));
         ctx.set_cursor_icon(if selected { CursorIcon::Move } else { CursorIcon::Default });
     }
 }
