@@ -67,9 +67,11 @@ programmatic cell/range input keep their existing canonical en-US syntax. Date/t
 text in implicit arguments such as `YEAR`, `MONTH`, `DAY` and holiday ranges follows
 the selected region. Numeric serial text retains en-US coercion: for example,
 `HOUR("46035.5")` remains 12 under `it-IT`.
-Arithmetic operators also read date/time text in the selected region. `VALUE` keeps
-canonical en-US coercion, so an ambiguous date string can differ from the same string
-passed directly to `MONTH`. See the
+Arithmetic operators also read date/time text in the selected region. `VALUE` and other
+numeric functions such as `ABS` keep canonical en-US coercion, so an ambiguous date string
+can differ from the same string used in arithmetic or passed directly to `MONTH`. Under
+`it-IT` in the 1900 date system, `"02/01/2026"+0` is 46024, while `ABS("02/01/2026")` and
+`VALUE("02/01/2026")` are 46054. See the
 [coercion and whitespace rules](date-order-repro.md#known-coercion-boundary-and-whitespace).
 
 `mcp --region` selects a headless session. `mcp --connect` rejects `--region`: configure the running application before it opens the

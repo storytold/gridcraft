@@ -94,8 +94,11 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   Formula names and separators do not follow the region.
   Date and time functions also use the workbook region for implicit date arguments and holiday arrays.
   Arithmetic also uses the workbook region for date/time text. API input, numeric serial
-  text and the `VALUE` function retain their canonical en-US contracts.
+  text, the `VALUE` function and text passed to other numeric functions such as `ABS`
+  retain their canonical en-US contracts.
   Consequently, `MONTH("02/01/2026")` and `MONTH(VALUE("02/01/2026"))` differ under it-IT.
+  Likewise, under it-IT in the 1900 date system, `"02/01/2026"+0` is 46024, while
+  `ABS("02/01/2026")` and `VALUE("02/01/2026")` are 46054.
   See the [coercion and whitespace rules](date-order-repro.md#known-coercion-boundary-and-whitespace).
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
   separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US

@@ -188,8 +188,10 @@ The default is `auto`. The desktop follows the system's regional format. A sessi
 without a host region uses en-US. Region is independent of UI language.
 Programmatic `cell.set` and `range.setValues` input stays canonical en-US.
 Numeric serial text in date/time functions also retains canonical en-US coercion.
-Numeric text in arithmetic and all text coercion in `VALUE` stay canonical en-US.
-For `VALUE` this leaves a documented
+Numeric text in arithmetic and all text coercion in `VALUE` and other numeric functions
+such as `ABS` stay canonical en-US. Under `it-IT` in the 1900 date system,
+`"02/01/2026"+0` is 46024, while `ABS("02/01/2026")` and `VALUE("02/01/2026")` are 46054.
+For `VALUE` and those functions this leaves a documented
 [coercion gap](date-order-repro.md#known-coercion-boundary-and-whitespace) for ambiguous
 date strings. Implicit date arguments reject
 surrounding whitespace on date/time text while preserving numeric serial text rules.

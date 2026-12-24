@@ -42,7 +42,7 @@ fn referenced_italian_dates_recalculate_on_open_and_region_change() {
     assert!(!s.doc().unwrap().is_dirty());
 }
 
-/// Changing the region recalculates arithmetic on date text while VALUE keeps its current rules.
+/// Changing the region recalculates arithmetic on date text while VALUE and ABS stay canonical.
 #[test]
 fn regional_date_arithmetic_recalculates_while_value_stays_canonical() {
     let mut s = Session::new();
@@ -50,8 +50,8 @@ fn regional_date_arithmetic_recalculates_while_value_stays_canonical() {
     s.execute(
         "range.setValues",
         json!({"range":"A1", "values":[
-            ["'02/01/2026", "=MONTH(A1)", "=VALUE(A1)", "=A1+0", "=MONTH(C1)", "=MONTH(D1)"],
-            ["'45000", "=MONTH(A2)", "=VALUE(A2)", "=A2+0", "=MONTH(C2)", "=MONTH(D2)"]
+            ["'02/01/2026", "=MONTH(A1)", "=VALUE(A1)", "=A1+0", "=MONTH(C1)", "=MONTH(D1)", "=ABS(\"02/01/2026\")"],
+            ["'45000", "=MONTH(A2)", "=VALUE(A2)", "=A2+0", "=MONTH(C2)", "=MONTH(D2)", "=ABS(\"45000\")"]
         ]}),
     )
     .unwrap();
@@ -59,15 +59,54 @@ fn regional_date_arithmetic_recalculates_while_value_stays_canonical() {
         s.set_region(region).unwrap();
         assert_eq!(value(&s, "B1"), Value::Number(month));
         assert_eq!(value(&s, "C1"), Value::Number(46054.0), "{region}");
+        assert_eq!(value(&s, "G1"), Value::Number(46054.0), "{region}");
         assert_eq!(value(&s, "D1"), Value::Number(serial), "{region}");
         assert_eq!(value(&s, "E1"), Value::Number(2.0), "{region}");
         assert_eq!(value(&s, "F1"), Value::Number(month), "{region}");
         for cell in ["B2", "E2", "F2"] {
             assert_eq!(value(&s, cell), Value::Number(3.0), "{region}: {cell}");
         }
-        for cell in ["C2", "D2"] {
+        for cell in ["C2", "D2", "G2"] {
             assert_eq!(value(&s, cell), Value::Number(45000.0), "{region}: {cell}");
         }
+    }
+}
+
+/// A host region with `.` as time separator reads both ISO and local times after a date.
+#[test]
+fn custom_time_separator_keeps_iso_date_times_in_formulas() {
+    use gridcraft_engine::core::region::{EN_US, Region};
+    use std::sync::LazyLock;
+    static DOTTED: LazyLock<Region> = LazyLock::new(|| Region { time_sep: '.', ..EN_US });
+
+    for system in [true, false] {
+        let mut s = Session::new();
+        if system {
+            s.set_system_region(&DOTTED);
+        }
+        s.new_workbook();
+        if !system {
+            s.set_region_override(&DOTTED);
+        }
+        s.execute(
+            "range.setValues",
+            json!({"range":"A1", "values":[
+                ["'2026-01-31 12:00", "=A1+0", "=DAY(A1)", "=HOUR(A1)", "=VALUE(A1)"],
+                ["'2026-01-31 12.00", "=A2+0", "=DAY(A2)", "=HOUR(A2)", "=VALUE(A2)"],
+                ["'12:00", "=A3+0", "=+A1", "=SUMPRODUCT(A1:A2+0)", "=DATEVALUE(\"2026-01-31\")"]
+            ]}),
+        )
+        .unwrap();
+        for (cell, expected) in [("B1", 46053.5), ("B2", 46053.5), ("B3", 0.5), ("D3", 92107.0), ("E1", 46053.5), ("E3", 46053.0)] {
+            assert_eq!(value(&s, cell), Value::Number(expected), "system={system}: {cell}");
+        }
+        // Implicit date arguments share the parser, so they accept both notations too.
+        for (cell, expected) in [("C1", 31.0), ("C2", 31.0), ("D1", 12.0), ("D2", 12.0)] {
+            assert_eq!(value(&s, cell), Value::Number(expected), "system={system}: {cell}");
+        }
+        // VALUE stays canonical and unary plus keeps text.
+        assert_eq!(value(&s, "E2"), Value::Error(CellError::Value), "system={system}");
+        assert_eq!(value(&s, "C3"), Value::text("2026-01-31 12:00"), "system={system}");
     }
 }
 

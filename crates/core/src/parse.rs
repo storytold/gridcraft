@@ -461,23 +461,28 @@ fn split_ampm(lower: &str, r: &Region) -> (String, Option<bool>) {
 }
 
 /// Time part: `h:mm`, `h:mm:ss`, `h:mm:ss.000`, `h AM`, with optional AM/PM.
+/// A region with another time separator reads its own notation as well as the ISO `:` one.
 fn parse_time(t: &str, r: &Region) -> Option<(f64, bool, bool)> {
     let lower = t.trim().to_lowercase();
     let (body, ampm) = split_ampm(&lower, r);
-    let body = if r.time_sep == ':' { body } else { body.replace(r.time_sep, ":") };
-    let parts: Vec<&str> = body.split(':').collect();
+    // A `:` selects ISO notation for the whole time, so a regional `.` is never taken for a
+    // separator inside fractional seconds, and the two notations don't mix.
+    let sep = if body.contains(':') { ':' } else { r.time_sep };
+    let parts: Vec<&str> = body.split(sep).collect();
     if parts.len() == 1 && ampm.is_none() {
         return None;
     }
-    if parts.len() > 3 || parts.iter().any(|p| p.is_empty() || p.starts_with('+')) {
+    // Where the separator is also the decimal mark, a fourth part is the fraction: `10.30.15.75`.
+    let max_parts = if sep == r.decimal { 4 } else { 3 };
+    if parts.len() > max_parts || parts.iter().any(|p| p.is_empty() || p.starts_with('+')) {
         return None;
     }
     let mut h = plain_number(parts.first()?, false)?;
     let m = parts.get(1).map_or(Some(0.0), |p| plain_number(p, false))?;
-    let s = match parts.get(2) {
-        None => 0.0,
-        Some(p) if r.decimal == '.' => plain_number(p, true)?,
-        Some(p) => plain_number(&p.replacen(r.decimal, ".", 1), true)?,
+    let s = match (parts.get(2), parts.get(3)) {
+        (None, _) => 0.0,
+        (Some(p), Some(fraction)) => plain_number(&format!("{p}.{fraction}"), true)?,
+        (Some(p), None) => plain_number(&p.replacen(r.decimal, ".", 1), true)?,
     };
     if m >= 60.0 || s >= 60.0 || h < 0.0 || m < 0.0 || s < 0.0 {
         return None;
@@ -495,7 +500,7 @@ fn parse_time(t: &str, r: &Region) -> Option<(f64, bool, bool)> {
     } else if h >= 10000.0 {
         return None;
     }
-    Some((time_fraction(h, m, s), parts.len() == 3, ampm.is_some()))
+    Some((time_fraction(h, m, s), parts.len() >= 3, ampm.is_some()))
 }
 
 /// A two-digit year is 20xx below 30, else 19xx.
@@ -635,7 +640,7 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&
         let Some(b) = t.get(i + 1..) else { continue };
         let bytes = b.as_bytes();
         let time_start = bytes.first().is_some_and(u8::is_ascii_digit) || r.am_pm.iter().any(|word| !word.is_ascii() && b.starts_with(word));
-        if b.len() > 36 || !time_start || !b.contains(r.time_sep) {
+        if b.len() > 36 || !time_start || !b.contains([':', r.time_sep]) {
             continue;
         }
         if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys, r, month_fallback)), parse_time(b, r)) {
@@ -661,6 +666,44 @@ mod tests {
             assert_eq!(parse("01/31/2026"), None);
             assert_eq!(parse("02/01/2026"), serial_from_ymd(sys, 2026, 1, 2));
             assert_eq!(parse_input_in("31-Jan-2026", sys, region).value, Value::text("31-Jan-2026"));
+        }
+    }
+
+    /// A custom time separator adds to ISO `:` times, in arithmetic and in date arguments alike.
+    /// Canonical numbers still come first and numeric dates never fall back to MDY.
+    #[test]
+    fn custom_time_separator_keeps_iso_times() {
+        for (decimal, local) in [('.', "10.30.15.75"), (',', "10.30.15,75")] {
+            let region = Region { time_sep: '.', decimal, date_order: DateOrder::Dmy, ..EN_US };
+            for sys in [DateSystem::D1900, DateSystem::D1904] {
+                let day = serial_from_ymd(sys, 2026, 1, 31).unwrap();
+                let seconds = time_fraction(10.0, 30.0, 15.75);
+                let check = |s: &str, expected: Option<f64>| {
+                    assert_eq!(parse_number_text_with_date_region(s, sys, &region), expected, "{sys:?} {decimal:?}: {s:?}");
+                    assert_eq!(parse_date_argument_text_in(s, sys, &region), expected, "argument, {sys:?} {decimal:?}: {s:?}");
+                };
+                for s in ["2026-01-31 12:00", "2026-01-31 12:00:00", "2026-01-31 12.00", "31/01/2026 12:00", "31/01/2026 12.00"] {
+                    check(s, Some(day + 0.5));
+                }
+                check("12:00", Some(0.5));
+                for time in ["10:30:15.75", local] {
+                    check(time, Some(seconds));
+                    check(&format!("2026-01-31 {time}"), Some(day + seconds));
+                }
+                check("12.00", Some(12.0));
+                check("1,234.5", Some(1234.5));
+                for s in [
+                    "01/31/2026 12:00",
+                    "01/31/2026 12.00",
+                    "10:30.15",
+                    "10.30:15",
+                    "10:30:15:75",
+                    "10.30.15.",
+                    "10.30.15.7.5",
+                ] {
+                    check(s, None);
+                }
+            }
         }
     }
 
