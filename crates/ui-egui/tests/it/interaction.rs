@@ -19,6 +19,47 @@ fn blank() -> Session {
     s
 }
 
+/// The Borders icon follows successful commands but never failed formatting.
+#[test]
+fn border_icon_tracks_only_successful_commands() {
+    let mut h = harness(blank());
+    let app = h.state_mut();
+
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Menu-style dispatch must remember the selected preset.
+    app.run_or_alert("home.borders", json!({"preset": "thickOutside"}));
+    assert_eq!(app.grid.last_border, "thickOutside");
+
+    // Direct and keyboard-style command dispatch use the same success path.
+    app.run("home.borders", json!({"preset": "doubleBottom"})).unwrap();
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // A protected worksheet rejects formatting; neither dispatch route may
+    // replace the last successful preset.
+    app.run("review.protectSheet", json!({})).unwrap();
+
+    assert!(app.run("home.borders", json!({"preset": "all"})).is_err());
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    app.run_or_alert("home.borders", json!({"preset": "none"}));
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // The engine defaults an omitted preset to Bottom Border.
+    app.run("review.unprotectSheet", json!({})).unwrap();
+    app.run("home.borders", json!({})).unwrap();
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Unknown or non-string preset parameters are rejected under `home.borders` without mutating `last_border`.
+    app.run("home.borders", json!({"preset": "thickOutside"})).unwrap();
+    assert_eq!(app.grid.last_border, "thickOutside");
+    let err = app.run("home.borders", json!({"preset": "outsidee"})).unwrap_err();
+    assert!(err.contains("home.borders"), "{err}");
+    assert_eq!(app.grid.last_border, "thickOutside");
+    assert!(app.run("home.borders", json!({"preset": 42})).is_err());
+    assert_eq!(app.grid.last_border, "thickOutside");
+}
+
 #[test]
 fn the_formulas_ribbon_keeps_watch_window_inside_the_ribbon() {
     // Regression test for #360 (#342): Watch Window was a fourth small button in a column of
@@ -683,6 +724,19 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
     h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
     h.run_steps(2);
     assert!(h.query_by_label("Scientific").is_some(), "English is unchanged");
+}
+
+#[test]
+fn format_cells_still_highlights_accounting_after_the_default_currency_changes() {
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
+    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(highlighted, "a dollar Accounting cell is still Accounting");
 }
 
 #[test]
@@ -1534,6 +1588,69 @@ fn column_autocomplete_folds_case_beyond_ascii() {
     assert_eq!(completion(&h), ("straß".into(), Some("STRAẞENBAHN".into())));
     let painted = h.output().shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.job.text == "ENBAHN"));
     assert!(painted, "the rest \"ENBAHN\" is drawn after the caret");
+}
+
+#[test]
+fn accounting_currency_option_validates_and_persists() {
+    use egui::accesskit::Role;
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "USD");
+
+    // Default currency box: EUR.
+    h.get_by_role_and_label(Role::ComboBox, "Default currency").click();
+    h.run_steps(3);
+    h.get_by_label("EUR (€)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR");
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "auto", "picking a currency leaves the position alone");
+
+    // Currency position box: before the number.
+    h.get_by_role_and_label(Role::ComboBox, "Currency position").click();
+    h.run_steps(3);
+    h.get_by_label("Before number").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "before");
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR", "picking a position leaves the currency alone");
+
+    // The Accounting command now applies the chosen currency and position.
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
+    assert!(text.contains("€ 1,234.50"), "{text:?}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn regional_format_setting_can_override_and_restore_system() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::core::{Region, region::EN_US};
+    static SYSTEM: Region = Region { decimal: ',', group: '.', ..EN_US };
+    let mut s = blank();
+    s.set_system_region(&SYSTEM);
+    let mut h = harness(s);
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    let change = |h: &mut egui_kittest::Harness<'_, SheetApp>, choice: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Regional format").click();
+        h.run_steps(3);
+        h.get_by_label(choice).click();
+        h.run_steps(3);
+    };
+    change(&mut h, &format!("{} (en-US)", EN_US.name));
+    assert_eq!(h.state().session.prefs.region, "en-US");
+    assert_eq!(h.state().session.region().decimal, '.');
+    let mut restarted = Session::new();
+    let saved = serde_json::to_value(&h.state().session.prefs).unwrap();
+    restarted.prefs = serde_json::from_value(saved).unwrap();
+    restarted.set_system_region(&SYSTEM);
+    assert_eq!(restarted.region().decimal, '.');
+    change(&mut h, "System");
+    assert_eq!(h.state().session.prefs.region, "auto");
+    assert_eq!(h.state().session.region().decimal, ',');
+    assert_eq!(h.state().ui.language, Language::En);
 }
 
 #[test]
