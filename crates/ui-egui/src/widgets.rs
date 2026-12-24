@@ -599,14 +599,17 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     picked
 }
 
-/// The text of a modal box. A long one scrolls, with the wheel or the arrow and page keys, so the
-/// box's title, buttons and margins (120 points together) stay in the window. Enter is left to the
-/// buttons.
-pub(crate) fn modal_text(ui: &mut Ui, text: &str) {
+/// The text of a modal box titled `title`. A long one scrolls, with the wheel or the arrow and page
+/// keys, so the box's title, buttons and margins (120 points together) stay in the window. Enter is
+/// left to the buttons.
+pub(crate) fn modal_text(ui: &mut Ui, title: &str, text: &str) {
     let height = (ui.ctx().content_rect().height() - 120.0).max(0.0);
-    let mut area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height);
-    if !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
-        // The box just opened: not where the text before this one was scrolled to.
+    let mut area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).vertical_scroll_bar_label(title);
+    let opening = !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id()));
+    // An answer can bring another question into the same box.
+    let new_text = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<String>(ui.scope_id()), text.to_owned()) != text);
+    if opening || new_text {
+        // Not where the text before this one was scrolled to.
         area = area.vertical_scroll_offset(0.0);
     }
     let (lines, pages) = ui.input_mut(|i| {
@@ -657,8 +660,8 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             ui.painter().circle_filled(r.center(), 16.0, t.warning);
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", theme::ui_bold(20.0), t.on_warning);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(title).strong());
-                modal_text(ui, &msg);
+                ui.label(egui::RichText::new(&title).strong());
+                modal_text(ui, &title, &msg);
             });
         });
         ui.add_space(8.0);
@@ -699,7 +702,9 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
             let height = (ctx.content_rect().height() - frame.total_margin().sum().y).max(0.0);
             frame.show(ui, |ui| {
                 ui.set_max_width(320.0);
-                egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
+                // Named as the message boxes with no title of their own are.
+                let area = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).vertical_scroll_bar_label("GridCraft");
+                area.show(ui, |ui| {
                     let label = ui.label(msg);
                     ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 });

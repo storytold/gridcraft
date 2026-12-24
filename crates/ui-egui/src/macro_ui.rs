@@ -213,7 +213,7 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("gridcraft.macro_question")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.label(egui::RichText::new(&q.title).strong());
-        crate::widgets::modal_text(ui, &q.text);
+        crate::widgets::modal_text(ui, &q.title, &q.text);
         ui.add_space(8.0);
         // A row as tall as the buttons, as in the message box.
         ui.horizontal(|ui| {
