@@ -133,7 +133,7 @@ fn overflow(s: &mut Session, p: &Json) -> Result<Json> {
     let mut items = Vec::new();
     for (i, sh) in d.wb.sheets.iter().enumerate() {
         if only.is_none_or(|o| o == i) {
-            overflow::sheet_overflow(&d.wb, sh, &mut items);
+            overflow::sheet_overflow(&d.wb, i, sh, &mut items);
         }
     }
     Ok(json!({"items": items}))

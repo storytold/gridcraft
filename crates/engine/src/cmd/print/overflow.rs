@@ -1,15 +1,16 @@
 //! Text that doesn't fit where it is printed: the `sheet.overflow` query.
 //!
-//! Each text cell is measured as `text::draw_text` lays it out for the PDF (font, size, padding, indent, wrapping,
-//! spilling into empty neighbours, Center Across Selection), at scale 1 so the result doesn't depend on the page
-//! setup's zoom. Shapes are measured as `objects::draw_shape` wraps their text.
+//! Each text cell is measured as `text::draw_text` lays it out for the PDF (the font of its table style and conditional
+//! formats, size, padding, indent, wrapping, spilling into empty neighbours, Center Across Selection), at scale 1 so the
+//! result doesn't depend on the page setup's zoom. Shapes are measured as `objects::draw_shape` wraps their text.
 
-use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{HAlign, ShapeKind, Sheet, Workbook};
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{HAlign, ShapeKind, Sheet, Style, Workbook};
 use gridcraft_pdf::{Font, TextDirection};
 use serde_json::{Value as Json, json};
 
 use super::PX_TO_PT;
+use super::draw::cell_look;
 use super::objects::anchor_rect;
 use super::text::{PAD_PX, center_across_width, extend_text_bounds, font_for, text_align, text_direction, wrap_lines};
 
@@ -24,10 +25,20 @@ fn excerpt(text: &str) -> String {
     text.chars().take(80).collect()
 }
 
-/// The text cells and shapes of one sheet whose text doesn't fit (sizes in points).
-pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
+/// A text cell as it prints: its effective style, its text and its size in points (the merged range's for its first cell).
+struct Printed<'a> {
+    cell: CellRef,
+    style: &'a Style,
+    text: &'a str,
+    size: (f32, f32),
+    merged: bool,
+}
+
+/// The text cells and shapes of sheet `si` whose text doesn't fit (sizes in points).
+pub(super) fn sheet_overflow(wb: &Workbook, si: usize, sh: &Sheet, out: &mut Vec<Json>) {
     let k = PX_TO_PT;
     let merges = &sh.merges;
+    let mut cf = crate::cf::CfCache::new();
     for (c, cell) in sh.cells.iter() {
         let Value::Text(text) = &cell.value else { continue };
         if text.is_empty() {
@@ -52,7 +63,13 @@ pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
         if w_px <= 0.0 || h_px <= 0.0 {
             continue; // hidden
         }
-        if let Some(item) = cell_overflow(wb, sh, c, text, (w_px * k, h_px * k), range.is_some(), merges) {
+        // the look the cell is drawn with: a table style or a conditional format can change the font, or hide the value
+        let look = cell_look(wb, si, sh, c, &mut cf);
+        if look.cf.as_ref().is_some_and(|l| l.hide_value) {
+            continue;
+        }
+        let printed = Printed { cell: c, style: &look.style, text, size: (w_px * k, h_px * k), merged: range.is_some() };
+        if let Some(item) = cell_overflow(wb, sh, printed) {
             out.push(item);
         }
     }
@@ -83,9 +100,10 @@ pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
 
 /// One text cell: clipped (doesn't wrap and is wider than its cell plus the empty cells it may spill into), tall
 /// (wraps into more lines than the row height shows) or shrunk (Shrink to fit draws it smaller).
-fn cell_overflow(wb: &Workbook, sh: &Sheet, c: CellRef, text: &str, (w, h): (f32, f32), merged: bool, merges: &[RangeRef]) -> Option<Json> {
+fn cell_overflow(wb: &Workbook, sh: &Sheet, printed: Printed<'_>) -> Option<Json> {
+    let Printed { cell: c, style: st, text, size: (w, h), merged } = printed;
     let k = PX_TO_PT;
-    let st = wb.styles.get(sh.style_id(c));
+    let merges = &sh.merges;
     let size = st.font.size.clamp(1.0, 409.0);
     let font = font_for(st);
     let pad = PAD_PX * k;

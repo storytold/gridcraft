@@ -2318,6 +2318,30 @@ fn sheet_overflow_reports_the_shrink_scale_that_prints() {
     assert!(scale > 0.0 && scale < 1.0, "{items:?}");
 }
 
+/// The text is measured in the face it prints in: a conditional format's bold is wider than the cell's own regular.
+#[test]
+fn sheet_overflow_measures_the_conditional_format_font() {
+    let mut s = s();
+    let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[text, "x"]]})).unwrap();
+    // a column between the regular and the bold width of the text
+    let (regular, bold) = {
+        let d = s.doc().unwrap();
+        let mut st = d.wb.styles.get(d.wb.active().unwrap().style_id(CellRef::new(0, 0))).clone();
+        let regular = gridcraft_pdf::text_width(text::font_for(&st), st.font.size, text);
+        st.font.bold = true;
+        (regular, gridcraft_pdf::text_width(text::font_for(&st), st.font.size, text))
+    };
+    assert!(bold > regular + 4.0, "the bold face is wider: {bold} > {regular}");
+    let width = ((regular + bold) / 2.0 / PX_TO_PT + 2.0 * text::PAD_PX).round();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
+    s.execute("home.conditionalFormat", json!({"range": "A1", "rule": {"type": "noBlanks", "style": {"font": {"bold": true}}}})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
