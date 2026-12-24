@@ -765,15 +765,20 @@ impl Calc {
 
     /// The head of the anchors whose spills changed in one round (the
     /// `anchor_dependents` `write_back` returns): those no other changing
-    /// anchor feeds, an anchor's read of its own spill area aside. A
+    /// anchor feeds, an anchor's read of its own spill area aside. Feeding
+    /// is transitive: an anchor another changing anchor reaches only
+    /// through a scalar (or a chain of scalars) reading its spill is fed
+    /// all the same — the immediate dependents alone would call it a head
+    /// and freeze it in the same pass as the anchor it follows, on the
+    /// spill it computed from that anchor's previous publication. A
     /// changing set with no head would be a cycle, each of whose members
     /// reaches back to itself through the dependency graph.
-    fn spill_heads(anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
+    fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
         let mut fed: HashSet<Key> = HashSet::default();
         for (anchor, dependents) in anchor_dependents {
-            for d in dependents {
-                if d != anchor {
-                    fed.insert(*d);
+            for (other, _) in anchor_dependents {
+                if other != anchor && self.reachable_from(dependents, *other) {
+                    fed.insert(*other);
                 }
             }
         }
@@ -932,7 +937,7 @@ impl Calc {
                 // changing set with no head would be a cycle, whose members
                 // the reachability freeze above already took.
                 if round >= FREEZE_ALL_ROUND {
-                    for anchor in Self::spill_heads(&anchor_dependents) {
+                    for anchor in self.spill_heads(&anchor_dependents) {
                         frozen.insert(anchor);
                     }
                 }

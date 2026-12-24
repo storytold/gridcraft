@@ -1313,6 +1313,37 @@ fn volatile_spill_anchor_freezes_at_the_post_budget_bound() {
 }
 
 #[test]
+fn volatile_spill_anchor_feeding_through_a_scalar_freezes_at_the_post_budget_bound() {
+    // Toaster on #3417, on the bound added above: the head computation behind
+    // the FREEZE_ALL_ROUND freeze read only each changing anchor's immediate
+    // dependents, so an array fed by the volatile anchor through a scalar
+    // counted as a head too. Both froze in the same pass, and the array kept
+    // the spill it had computed from the previous round's scalar — one roll
+    // behind the values the anchor was frozen on. The chain above with a
+    // scalar between the anchor and its first array: G1==H2 reads the
+    // anchor's spill child and F1==SEQUENCE(2)+G1 spills from the scalar.
+    // Feeding is transitive, so only the anchor is a head, and the chain
+    // settles against its frozen spill as in the direct case.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+G1");
+    t.set("G1", "=H2");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the test above.
+    let h2 = t.num("H2");
+    assert_eq!(t.num("G1"), h2, "G1 reads the published H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2, through G1");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
