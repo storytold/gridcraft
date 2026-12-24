@@ -4,7 +4,8 @@
 //!
 //! The reference set is every key any catalog translates. A catalog is a source file with a
 //! `fn translate`; its keys are the string literals that start a match arm (`"key" => …`) or open a
-//! table row (`("key", …)`). With the `engine` feature it also lists function help rows keyed by
+//! table row (`("key", …)`). With `CRAFT_I18N_DIR` set, the shared craft-i18n catalogs count too, as
+//! the app falls back to them. With the `engine` feature it also lists function help rows keyed by
 //! English the function catalog no longer has: those show the English help. It also inventories
 //! the per-argument help of the Function Arguments dialog (`params::described`), whose English
 //! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
@@ -40,10 +41,71 @@ pub fn run(root: &Path) -> Result<(), String> {
             catalogs.insert(stem, catalog_keys(&source));
         }
     }
+    if let Some(checkout) = std::env::var_os("CRAFT_I18N_DIR").filter(|dir| !dir.is_empty()) {
+        let languages = std::fs::read_to_string(dir.with_extension("rs")).unwrap_or_default();
+        add_shared(&mut catalogs, &shared_catalogs(Path::new(&checkout), &languages));
+    }
     print!("{}", render(&catalogs));
     print!("{}", function_help(&help));
     print!("{}", argument_help(&catalogs));
     Ok(())
+}
+
+/// One language's rows in craft-i18n, as `context|label` keys.
+#[derive(Default)]
+struct Shared {
+    /// `common.tsv`, the rows every Craft app shares.
+    common: BTreeSet<String>,
+    /// `gridcraft.tsv`.
+    app: BTreeSet<String>,
+}
+
+/// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for.
+fn shared_catalogs(checkout: &Path, languages: &str) -> BTreeMap<String, Shared> {
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(checkout.join("locales")).into_iter().flatten().flatten() {
+        let Some(locale) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let code = match locale.as_str() {
+            "pt-br" => "pt",
+            "zh-hans" => "zh",
+            "sr-latn" => "sr",
+            "pt" | "zh" | "sr" => continue,
+            other => other,
+        };
+        let Ok(app) = std::fs::read_to_string(entry.path().join("gridcraft.tsv")) else { continue };
+        if languages.contains(&format!("=> \"{code}\"")) {
+            let common = std::fs::read_to_string(entry.path().join("common.tsv")).unwrap_or_default();
+            out.insert(code.to_owned(), Shared { common: tsv_keys(&common), app: tsv_keys(&app) });
+        }
+    }
+    out
+}
+
+/// The keys of a craft-i18n catalog (`context<TAB>English<TAB>translation`). Rows under a reserved
+/// `@` context are not interface labels.
+fn tsv_keys(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter(|line| !line.starts_with(['#', '@']))
+        .filter_map(|line| {
+            let mut columns = line.split('\t');
+            let (context, label) = (columns.next()?, columns.next()?);
+            let key = if context.is_empty() { label.to_owned() } else { format!("{context}|{label}") };
+            Some(key.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\"))
+        })
+        .collect()
+}
+
+/// Adds to each catalog the known keys its shared catalogs answer, by their own row or the label's
+/// plain one. A label only craft-i18n's `gridcraft.tsv` has is a known key too.
+fn add_shared(catalogs: &mut BTreeMap<String, BTreeSet<String>>, shared: &BTreeMap<String, Shared>) {
+    let mut known: BTreeSet<String> = catalogs.values().flatten().cloned().collect();
+    known.extend(shared.values().flat_map(|s| &s.app).cloned());
+    known.extend(argument_help_keys());
+    for (language, rows) in shared {
+        let has = |key: &str| rows.app.contains(key) || rows.common.contains(key);
+        let answered = known.iter().filter(|key| has(key) || key.rsplit_once('|').is_some_and(|(_, label)| has(label)));
+        catalogs.entry(language.clone()).or_default().extend(answered.cloned());
+    }
 }
 
 /// Per language: how many reference keys it lacks, then the first [`LIST_CAP`] of them.
@@ -244,6 +306,19 @@ mod tests {
         assert!(report.contains(&format!("{last:?}")));
         assert!(keys.iter().all(|key| report.contains(&format!("{key:?}"))));
         assert!(!report.contains("more"));
+    }
+
+    #[test]
+    fn shared_rows_count_as_translated_and_reserved_ones_do_not() {
+        let rows = |common: &str, app: &str| Shared { common: tsv_keys(common), app: tsv_keys(app) };
+        let key = |k: &str| k.to_owned();
+        let mut catalogs = BTreeMap::from([("de".to_owned(), BTreeSet::from([key("Paste"), key("Sort|Column"), key("Top\nAlign"), key("Undo")]))]);
+        let hi = rows("# note\n\tColumn\tx\n\tElsewhere\tx\n@id\tUndo\tx\n", "\tTop\\nAlign\tx\nTab\tInsert\tx\n");
+        add_shared(&mut catalogs, &BTreeMap::from([("hi".to_owned(), hi)]));
+        assert_eq!(catalogs["hi"], BTreeSet::from([key("Sort|Column"), key("Tab|Insert"), key("Top\nAlign")]));
+        let report = render(&catalogs);
+        assert!(report.contains("  hi: 2 missing\n      \"Paste\"\n      \"Undo\"\n"), "{report}");
+        assert!(report.contains("  de: 1 missing\n      \"Tab|Insert\"\n"), "{report}");
     }
 
     #[test]
