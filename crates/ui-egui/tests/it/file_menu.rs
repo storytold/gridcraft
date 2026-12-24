@@ -573,9 +573,13 @@ fn options_show_page_breaks_switches_the_active_sheet() {
     h.state_mut().run("file.options", serde_json::json!({})).unwrap();
     h.run_steps(3);
     assert!(on(&h));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").scroll_to_me();
+    h.run_steps(5);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
     h.run_steps(3);
     assert!(!on(&h), "unchecking hides them");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").scroll_to_me();
+    h.run_steps(5);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show page breaks").click();
     h.run_steps(3);
     assert!(on(&h));
