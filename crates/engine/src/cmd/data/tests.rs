@@ -861,8 +861,12 @@ fn subtotal_checks_every_column_of_a_kept_total() {
     let rows = json!([["Region", "Quantity", "Cost"], ["East", 1, 10], ["East", 2, 20], ["West", 3, 5]]);
     s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
     run_subtotal(&mut s, "A1:C4", "A", "sum", &["B", "C"]);
-    s.execute("cell.set", json!({"cell": "C4", "input": "=SUBTOTAL(1,C3:C3)"})).unwrap();
+    // A formula of the user's own beside the list is no total of it.
+    s.execute("cell.set", json!({"cell": "H4", "input": "=SUBTOTAL(9,H3:H3)"})).unwrap();
     let params = json!({"range": "A1:C7", "groupBy": "A", "function": "count", "columns": ["C"], "replace": false});
+    s.execute("data.subtotal", params.clone()).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "C4", "input": "=SUBTOTAL(1,C3:C3)"})).unwrap();
     let err = s.execute("data.subtotal", params).unwrap_err().to_string();
     assert!(err.contains("the total in row 4 leaves out row 2"), "{err}");
 }

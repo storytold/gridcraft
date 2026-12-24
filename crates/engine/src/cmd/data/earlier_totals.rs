@@ -126,8 +126,9 @@ impl List<'_> {
     fn refuse_records_left_out(&self, sh: &Sheet, totals: &Totals) -> Result<()> {
         let is_record = |row: &u32| !totals.contains_key(row) && self.cells(sh, *row).next().is_some();
         let left_out = totals.iter().find_map(|(&total_row, total)| {
-            let formulas = row_content(sh, total_row).filter_map(|(col, cell)| subtotal_of_rows_above(CellRef::new(total_row, col), cell));
-            let added_up: Vec<_> = formulas.filter_map(|formula| formula.rows).collect();
+            // The user's own formulas beside the list don't count.
+            let formulas = self.cells(sh, total_row).filter_map(|(col, cell)| subtotal_of_rows_above(CellRef::new(total_row, col), cell));
+            let added_up: Vec<_> = formulas.chain([total.formula]).filter_map(|formula| formula.rows).collect();
             let is_left_out = |row: &u32| added_up.iter().any(|(first, last)| !(first..=last).contains(&row));
             (total.start..total_row).filter(is_record).find(is_left_out).map(|row| (row, total_row))
         });
