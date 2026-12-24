@@ -213,21 +213,24 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("gridcraft.macro_question")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.label(egui::RichText::new(&q.title).strong());
-        ui.add(egui::Label::new(&q.text).wrap());
+        crate::widgets::modal_text(ui, &q.text);
         ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
-                answer = Some(None);
-            }
-            // Right to left: list the choices reversed, so the first one ends up next to Cancel
-            // and Enter picks it.
-            for (k, (label, extra)) in q.choices.iter().enumerate().rev() {
-                if ui.add(egui::Button::new(label.as_str()).min_size(vec2(72.0, 0.0))).clicked()
-                    || (k == 0 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    answer = Some(Some(extra.clone()));
+        // A row as tall as the buttons, as in the message box.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                    answer = Some(None);
                 }
-            }
+                // Right to left: list the choices reversed, so the first one ends up next to Cancel
+                // and Enter picks it.
+                for (k, (label, extra)) in q.choices.iter().enumerate().rev() {
+                    if ui.add(egui::Button::new(label.as_str()).min_size(vec2(72.0, 0.0))).clicked()
+                        || (k == 0 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        answer = Some(Some(extra.clone()));
+                    }
+                }
+            });
         });
     });
     match answer {
