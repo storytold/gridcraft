@@ -81,6 +81,10 @@ fn journal_script_steps(s: &mut Session, p: &Json, commands: Vec<Json>, parent_n
 /// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
 /// [`run_script`] drops any `OpenUrl` request a step raises.
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
+    // VBA consent and execution are direct user actions, never replayed by a stored script.
+    if id.starts_with("vba.") {
+        return Some("stored scripts cannot enable or execute VBA".into());
+    }
     if id.starts_with("file.") || id.starts_with("link.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }

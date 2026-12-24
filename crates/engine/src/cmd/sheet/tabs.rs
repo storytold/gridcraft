@@ -122,6 +122,8 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let mut sh = (*src).clone();
             // The copy is a sheet of its own, not the one it was copied from.
             sh.uid = gridcraft_model::SheetUid::fresh();
+            // The original VBA document module must never bind to two worksheets.
+            sh.code_name = None;
             let base = sh.name.clone();
             // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
             let name = (2..)
@@ -170,7 +172,10 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
             sh.charts.iter_mut().for_each(|o| o.id = fresh());
             sh.images.iter_mut().for_each(|o| o.id = fresh());
-            sh.shapes.iter_mut().for_each(|o| o.id = fresh());
+            sh.shapes.iter_mut().for_each(|o| {
+                o.id = fresh();
+                o.uid = Default::default();
+            });
             sh.slicers.iter_mut().for_each(|o| o.id = fresh());
             sh.controls.iter_mut().for_each(|o| o.id = fresh());
             let at = to.min(n);

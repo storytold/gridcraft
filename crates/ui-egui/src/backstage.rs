@@ -145,6 +145,7 @@ const PROPERTIES: [(&str, &str); 6] = [
 /// The open Backstage view.
 #[derive(Clone, Debug)]
 pub struct Backstage {
+    pub vba_print: Option<Box<gridcraft_engine::VbaPrintJob>>,
     pub page: Page,
     /// Info: property drafts while a field is being edited (committed when it loses focus).
     props: [String; 6],
@@ -183,6 +184,7 @@ impl Backstage {
 
     pub fn new(page: Page) -> Backstage {
         Backstage {
+            vba_print: None,
             page,
             props: Default::default(),
             text_edit_focused: false,

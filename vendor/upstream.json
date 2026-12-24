@@ -1,0 +1,40 @@
+{
+  "crate": "winsafe",
+  "version": "0.0.29",
+  "url": "https://static.crates.io/crates/winsafe/winsafe-0.0.29.crate",
+  "sha256": "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6",
+  "license": "MIT",
+  "modifiedFiles": [
+    "src/kernel/ffi.rs",
+    "src/kernel/funcs.rs",
+    "src/kernel/handles/hfile.rs",
+    "src/kernel/handles/mod.rs",
+    "src/ole/ffi.rs",
+    "src/ole/funcs.rs",
+    "src/oleaut/com_interfaces/idispatch.rs",
+    "src/oleaut/enums.rs",
+    "src/oleaut/ffi.rs",
+    "src/oleaut/funcs.rs"
+  ],
+  "omittedPackagingFiles": [
+    ".cargo_vcs_info.json",
+    "Cargo.lock"
+  ],
+  "upstreamGitCommit": "71ed88c2a0d18b03ee452f6d4261f4c22f443483",
+  "fork": {
+    "url": "https://github.com/Matheus-TestUser1/winsafe.git",
+    "rev": "218684b13b39991b90abc0814ee159029e4e35a2",
+    "publication": "published on gridcraft-0.0.29; exact rev verified on GitHub"
+  },
+  "archiveComparison": {
+    "crateFiles": 515,
+    "formerVendorFiles": 513,
+    "byteIdenticalFiles": 129,
+    "lineEndingOnlyFiles": 374,
+    "codeChangedFiles": 10,
+    "vendorOnlyFiles": [],
+    "unrepresentedCodeDifferences": []
+  },
+  "preservationCommit": "51152ceae9e97fc87c116911356c0c71a4dc86f3",
+  "postPreservationChanges": "SAFETY comments only; no functional SDK code change"
+}

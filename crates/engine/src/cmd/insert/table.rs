@@ -105,6 +105,9 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
             names.push(n);
         }
         sh.tables.push(Table {
+            uid: Default::default(),
+            shape_uid: Default::default(),
+            columns_uid: Default::default(),
             id,
             name: name.clone(),
             range: r,

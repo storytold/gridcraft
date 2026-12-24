@@ -340,6 +340,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             }
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
             cx.dxfs = dxfs;
+            wb.theme.indexed = if palette.as_slice() == crate::tables::INDEXED { Vec::new() } else { palette.iter().take(64).copied().collect() };
             cx.palette = palette;
             wb.cell_styles = named;
         }
@@ -380,6 +381,7 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
             cx.date_system = DateSystem::D1904;
         }
         wb.remove_personal_info = p.flag("filterPrivacy", false);
+        wb.code_name = p.attr("codeName").filter(|s| s.len() <= 256 && !s.contains('\0')).map(str::to_string);
         wb.show_objects = match p.attr("showObjects") {
             Some("none") => ShowObjects::None,
             Some("placeholders") => ShowObjects::Placeholders,

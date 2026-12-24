@@ -411,6 +411,16 @@ impl Calc {
         self.recalc_all_recording(wb, None);
     }
 
+    /// Explicitly calculates formula anchors in a sparse sheet/range selection.
+    /// Precedents outside the selection retain their cached values in manual mode.
+    /// A selected array anchor may update its entire spill, including outside `range`.
+    pub fn calculate_range(&mut self, wb: &mut Workbook, sheet: usize, range: RangeRef) {
+        self.rebuild(wb);
+        let selected = self.graph.nodes.keys().copied().filter(|(s, c)| *s == sheet && range.contains(*c)).collect();
+        self.run_selected(wb, selected, false, None, Some((sheet, range)));
+        self.resolve_indexed_readers(wb);
+    }
+
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         self.rebuild(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
@@ -721,7 +731,18 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+    fn run(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+        self.run_selected(wb, dirty, full, retained, None);
+    }
+
+    fn run_selected(
+        &mut self,
+        wb: &mut Workbook,
+        mut dirty: Vec<Key>,
+        full: bool,
+        mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>,
+        selection: Option<(usize, RangeRef)>,
+    ) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         let mut seen: HashSet<Key> = HashSet::default();
@@ -729,6 +750,9 @@ impl Calc {
             self.standing = Standing::default();
         }
         for _round in 0..8 {
+            if let Some((sheet, range)) = selection {
+                dirty.retain(|(s, c)| *s == sheet && range.contains(*c));
+            }
             if dirty.is_empty() {
                 break;
             }
@@ -821,7 +845,11 @@ impl Calc {
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
         // Iterative calculation reports none.
         if wb.calc.iterative {
-            self.circular.clear();
+            if let Some((sheet, range)) = selection {
+                self.circular.retain(|(s, c)| *s != sheet || !range.contains(*c));
+            } else {
+                self.circular.clear();
+            }
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }

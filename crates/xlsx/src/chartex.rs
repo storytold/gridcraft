@@ -175,6 +175,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         (!text.trim().is_empty()).then_some(text)
     };
     Some(Chart {
+        uid: Default::default(),
+        name: None,
         id: 0,
         kind,
         anchor: Default::default(),

@@ -1,4 +1,8 @@
 <p align="center">
+
+The WinSafe dependency move is prepared locally for review. Its pinned revision,
+complete source comparison and publication requirements are documented in
+[the migration audit](docs/winsafe-migration.md).
   <a href="https://getartcraft.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
@@ -105,6 +109,8 @@
   command that agents can run over a JSON control channel, an **MCP server**, or the CLI.
 - **Everywhere.** One Rust codebase for desktop and the web. No subscription, no licence server,
   no telemetry.
+
+For optional experimental VBA execution, cooperative modal/modeless UserForms, persistent module/Static variables and a supported flat binary MS-OFORMS subset, see [the VBA runtime guide](docs/vba-runtime.md) and [native form import](docs/vba-binary-forms.md). Complete MSForms, standalone .frx import, full class/interface conformance and the full Excel/COM ecosystem remain open.
 
 ## Quick start
 
@@ -397,3 +403,26 @@ Forks and modified versions must remove them.
   <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.svg" width="28"></a><br>
   <sub>Made by the <a href="https://getartcraft.com/">ArtCraft</a> team and community.</sub>
 </p>
+
+The current VBA mission and remaining adapters are tracked in [docs/vba-mission.md](docs/vba-mission.md).
+
+Experimental VBA editor: the modified v11 host adds a text UserForm designer with toolbox, move/resize and property editing, alongside the maximized workbench, project/source navigation and native form preview. See [vba-editor.md](docs/vba-editor.md) for its supported scope.
+
+
+## VBA community development
+
+This fork receives community contributions to the VBA integration, with the aim of
+preparing improvements for review by the original project. The paired repositories are
+[GridCraft](https://github.com/Matheus-TestUser1/gridcraft) and
+[craft-vba](https://github.com/Matheus-TestUser1/craft-vba).
+Read the [VBA contribution guide](docs/vba-contributing.md). The latest increment is
+[VBA v63](docs/vba-v63.md), adding Date literals, UTF-16 fixes, six byte functions and
+QBColor. [v62](docs/vba-v62.md) adds range/worksheet functions and SLN/SYD;
+[v61](docs/vba-v61.md) implements calculation modes and scopes.
+See the [current inventory, test evidence and remaining work](docs/vba-community-status.md).
+VBA language work remains the focus. These paired forks are being prepared for upstream review.
+The [v60 fixes](docs/vba-v60.md) cover aggregate rules, matrix lookups and Formula reads.
+The [v59 additions](docs/vba-v59.md) include small language functions and MCP module deletion.
+
+See [standalone setup and validation](docs/vba-integration-v58.md), the
+[supported v58 subset](docs/vba-v58.md) and [known compatibility gaps](docs/vba-audit-v58.md).

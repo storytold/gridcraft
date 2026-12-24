@@ -47,7 +47,7 @@ pub fn read_color(e: &El, palette: &[u32]) -> Color {
         return Color::Theme(t as u8, tint);
     }
     if let Some(i) = e.attr_u32("indexed") {
-        return palette.get(i as usize).map(|&c| Color::Rgb(c)).unwrap_or(Color::Auto);
+        return if i < 64 && palette.get(i as usize).is_some() { Color::Indexed(i as u8) } else { Color::Auto };
     }
     Color::Auto
 }
@@ -70,7 +70,7 @@ fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
     let color = match f.color.map(|c| (c.source, c.tint)) {
         Some((craft_xlsx::ColorSource::Theme(t), tint)) if t <= 11 => Color::Theme(t as u8, (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16),
         Some((craft_xlsx::ColorSource::Rgb(v), _)) => Color::Rgb(v & 0xFF_FFFF),
-        Some((craft_xlsx::ColorSource::Indexed(i), _)) => palette.get(i as usize).copied().map(Color::Rgb).unwrap_or(Color::Auto),
+        Some((craft_xlsx::ColorSource::Indexed(i), _)) if i < 64 && palette.get(i as usize).is_some() => Color::Indexed(i as u8),
         _ => Color::Auto,
     };
     Font {
@@ -462,6 +462,7 @@ pub fn read_x14_dxf(x: &El, palette: &[u32], fmts: &HashMap<u32, String>) -> Sty
 pub fn color_attrs(c: &Color) -> String {
     match *c {
         Color::Auto => "auto=\"1\"".into(),
+        Color::Indexed(i) => format!("indexed=\"{i}\""),
         Color::Rgb(v) => format!("rgb=\"FF{:06X}\"", v & 0xFFFFFF),
         Color::Theme(i, t) => {
             if t == 0 {
@@ -483,6 +484,7 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
         Color::Auto if dxf.is_some() => None,
         Color::Auto => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(1), tint: 0.0 }),
         Color::Rgb(v) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Rgb(0xFF00_0000 | v), tint: 0.0 }),
+        Color::Indexed(i) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Indexed(u32::from(i)), tint: 0.0 }),
         Color::Theme(i, tint) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(u32::from(i)), tint: f64::from(tint) / 1000.0 }),
     };
     let scheme = if dxf.is_none() {
@@ -824,6 +826,14 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         crate::table_styles::write(styles, dxfs.len(), &mut s);
     } else {
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
+    }
+    if !wb.theme.indexed.is_empty() {
+        s.push_str("<colors><indexedColors>");
+        for i in 0..64 {
+            let rgb = wb.theme.indexed_color(i).unwrap_or(0);
+            let _ = write!(s, "<rgbColor rgb=\"FF{rgb:06X}\"/>");
+        }
+        s.push_str("</indexedColors></colors>");
     }
     s.push_str("</styleSheet>");
     (s, nf.map)

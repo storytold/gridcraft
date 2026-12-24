@@ -177,7 +177,8 @@ fn assert_style_definitions(wb: &gridcraft_model::Workbook, s: &gridcraft_model:
     assert_eq!(st1.font.size, 14.0);
     assert_eq!(st1.font.color, Color::Rgb(0xFF0000));
     assert_eq!(st1.fill.pattern, PatternType::Solid);
-    assert_eq!(st1.fill.fg, Color::Rgb(0xFF0000), "indexed 10 is red");
+    assert_eq!(st1.fill.fg, Color::Indexed(10), "indexed provenance survives load/save");
+    assert_eq!(st1.fill.fg.resolve(&wb.theme), Some([255, 0, 0]), "indexed 10 is red");
     assert_eq!(st1.align.h, HAlign::CenterAcross);
     assert!(st1.align.wrap);
     assert_eq!(st1.align.indent, 2);
@@ -724,11 +725,14 @@ fn chartex_parts_as_excel_expects_them() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::Waterfall,
         anchor: Default::default(),
         title: None,
         series: vec![Series {
+            uid: Default::default(),
             name: Some("Data!$B$1".into()),
             categories: Some("Data!$A$2:$A$5".into()),
             values: "Data!$B$2:$B$5".into(),
@@ -780,6 +784,7 @@ fn chartex_parts_as_excel_expects_them() {
 fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
     use gridcraft_model::{Chart, ChartKind, LegendPos, Series};
     let ser = |name: &str, values: &str| Series {
+        uid: Default::default(),
         name: Some(name.into()),
         categories: Some("Data!$A$2:$A$4".into()),
         values: values.into(),
@@ -788,6 +793,8 @@ fn doughnut_writes_every_series_as_a_ring_with_hole_and_angle() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::Doughnut,
         anchor: Default::default(),
@@ -826,6 +833,8 @@ fn pareto_chartex_parts() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),
@@ -872,6 +881,8 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
     sheet.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::Pareto,
         anchor: Default::default(),

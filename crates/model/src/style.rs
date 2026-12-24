@@ -21,6 +21,8 @@ pub enum Color {
     Auto,
     /// 0xRRGGBB
     Rgb(u32),
+    /// Workbook indexed palette slot (XLSX 0..63).
+    Indexed(u8),
     /// Theme index (0 = Background 1 / lt1, 1 = Text 1 / dk1, 2 = lt2, 3 = dk2, 4–9 = Accent 1–6,
     /// 10 hyperlink, 11 followed) and tint in thousandths (-1000..=1000).
     Theme(u8, i16),
@@ -42,6 +44,7 @@ impl Color {
     pub fn resolve(&self, theme: &Theme) -> Option<[u8; 3]> {
         match *self {
             Color::Auto => None,
+            Color::Indexed(i) => theme.indexed_color(i).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]),
             Color::Rgb(v) => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8]),
             Color::Theme(i, tint) => {
                 let base = theme.colors.get(i as usize).copied().unwrap_or(0);
@@ -114,6 +117,9 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [u8; 3] {
 /// Workbook theme: 12 colours and the heading/body fonts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
+    /// Legacy workbook palette, separate from the twelve theme accents. Empty means default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexed: Vec<u32>,
     pub name: String,
     /// lt1, dk1, lt2, dk2, accent1..6, hlink, folHlink (0xRRGGBB).
     pub colors: [u32; 12],
@@ -140,11 +146,18 @@ pub struct Theme {
     pub minor_font_scripts: Vec<(String, String)>,
 }
 
+impl Theme {
+    pub fn indexed_color(&self, i: u8) -> Option<u32> {
+        self.indexed.get(i as usize).or_else(|| gridcraft_core::color::INDEXED.get(i as usize)).copied()
+    }
+}
+
 impl Default for Theme {
     /// GridCraft's own default theme ("Craft"): original palette. The East Asian and
     /// complex-script typefaces stay empty: the file did not set one.
     fn default() -> Self {
         Theme {
+            indexed: Vec::new(),
             name: "Craft".into(),
             colors: [0xFFFFFF, 0x000000, 0xE8E8E8, 0x0E2841, 0x156082, 0xE97132, 0x196B24, 0x0F9ED5, 0xA02B93, 0x4EA72E, 0x467886, 0x96607D],
             major_font: crate::DEFAULT_FONT.into(),

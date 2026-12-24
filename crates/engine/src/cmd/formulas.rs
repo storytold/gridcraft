@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Name…",
             ["Formulas", "Defined Names"],
             None,
-            "{name, refersTo?: \"=Sheet1!$A$1:$A$10\" (default: the selection), scope?: \"Workbook\"|sheet name, comment?, oldName?, oldScope?, force?: bool} (oldName: edit that name (Name Manager › Edit); a new name also renames it in formulas; a hidden name GridCraft keeps its own data in, `_gc_<key>_<n>` or `_sc_<key>`, is refused unless force is true)",
+            "{name, refersTo?: \"=Sheet1!$A$1:$A$10\" (default: the selection), scope?: \"Workbook\"|sheet name, comment?, hidden?: bool, oldName?, oldScope?, force?: bool} (oldName: edit that name (Name Manager › Edit); a new name also renames it in formulas; a hidden name GridCraft keeps its own data in, `_gc_<key>_<n>` or `_sc_<key>`, is refused unless force is true)",
             has_doc,
             define_name
         ),
@@ -97,7 +97,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "formulas.evaluateFormula", "Evaluate Formula", ["Formulas", "Formula Auditing"], None, "{cell?, formula?} → steps", has_doc, evaluate_formula),
         cmd!(query "formulas.evaluate", "Evaluate", [], None, "{formula: \"=SUM(A1:A3)\", cell?} → value without changing the sheet; a formula that couldn't be entered in a cell is an error", has_doc, evaluate),
         cmd!(noundo "formulas.calculateNow", "Calculate Now", ["Formulas", "Calculation"], Some("F9"), "{}", has_doc, calc_now),
-        cmd!(noundo "formulas.calculateSheet", "Calculate Sheet", ["Formulas", "Calculation"], Some("Shift+F9"), "{}", has_doc, calc_now),
+        cmd!(noundo "formulas.calculateSheet", "Calculate Sheet", ["Formulas", "Calculation"], Some("Shift+F9"), "{sheet?}", has_doc, calc_sheet),
+        cmd!(noundo "formulas.calculateRange", "Calculate Range", [], None, "{sheet?, range?}", has_doc, calc_range),
         cmd!(
             "formulas.calculationOptions",
             "Calculation Options",
@@ -391,6 +392,10 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("There's a problem with this formula.".into()));
     }
     let comment = str_param(p, "comment").unwrap_or("").to_string();
+    let hidden = match p.get("hidden") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("formulas.defineName", "hidden must be boolean"))?,
+    };
     // Editing an existing name (Name Manager › Edit…): it must exist, and its new name must not
     // collide with another name in the target scope.
     let old = match str_param(p, "oldName") {
@@ -424,7 +429,7 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
             names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
         }
         names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
-        names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden: false });
+        names.push(DefinedName { name: name.clone(), scope, formula: refers.clone(), comment: comment.clone(), hidden });
         drop(names);
         cx.structural = true;
         Ok(json!({"name": name, "refersTo": format!("={refers}")}))
@@ -1136,6 +1141,30 @@ fn calc_now(s: &mut Session, _: &Json) -> Result<Json> {
     d.calc.recalc_all(&mut wb);
     d.wb = std::sync::Arc::new(wb);
     Ok(json!({"cells": d.calc.last_recalc_cells}))
+}
+
+fn calc_selection(s: &mut Session, sheet: usize, range: RangeRef) -> Result<Json> {
+    let d = s.doc_mut()?;
+    let mut wb = (*d.wb).clone();
+    d.calc.calculate_range(&mut wb, sheet, range);
+    d.wb = std::sync::Arc::new(wb);
+    Ok(json!({"cells":d.calc.last_recalc_cells}))
+}
+fn calc_sheet_index(s: &Session, p: &Json) -> Result<usize> {
+    if p.get("sheet").is_some_and(|v| !v.is_string() && v.as_u64().is_none()) {
+        return Err(bad("calculation", "sheet must be a name or nonnegative index"));
+    }
+    target_sheet(s, p)
+}
+fn calc_sheet(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = calc_sheet_index(s, p)?;
+    let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, gridcraft_core::MAX_COLS - 1));
+    calc_selection(s, sheet, range)
+}
+fn calc_range(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = calc_sheet_index(s, p)?;
+    let range = target_range(s, p)?;
+    calc_selection(s, sheet, range)
 }
 
 fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {

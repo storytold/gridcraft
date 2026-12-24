@@ -92,6 +92,7 @@ fn subtract_ranges(r: RangeRef, cuts: &[RangeRef]) -> Vec<RangeRef> {
 /// A conditional format or validation: ranges, and formulas written for their top-left cell.
 pub(in super::super) trait Rule: Clone {
     fn parts(&mut self) -> (&mut Vec<RangeRef>, Vec<&mut String>);
+    fn renew_identity(&mut self) {}
 }
 
 impl Rule for Validation {
@@ -102,6 +103,9 @@ impl Rule for Validation {
 }
 
 impl Rule for gridcraft_model::CondFormat {
+    fn renew_identity(&mut self) {
+        self.uid = gridcraft_model::SheetUid::fresh();
+    }
     fn parts(&mut self) -> (&mut Vec<RangeRef>, Vec<&mut String>) {
         (&mut self.ranges, self.rule.relative_formulas_mut())
     }
@@ -138,6 +142,7 @@ pub(in super::super) fn moved_rule_parts<T: Rule>(rules: &[T], block: RangeRef, 
     let mut out = Vec::new();
     for rule in rules {
         let mut part = rule.clone();
+        part.renew_identity();
         let (ranges, formulas) = part.parts();
         let Some(first) = RangeRef::top_left(ranges) else { continue };
         let inside: Vec<RangeRef> = ranges.iter().filter_map(|r| r.intersection(&block)).collect();
@@ -222,11 +227,11 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         in_cell_dropdown: bool_param(p, "dropdown").unwrap_or(true),
         input_title: str_param(p, "inputTitle").unwrap_or("").into(),
         input_message: str_param(p, "inputMessage").unwrap_or("").into(),
-        show_input: true,
+        show_input: bool_param(p, "showInput").unwrap_or(true),
         error_title: str_param(p, "errorTitle").unwrap_or("").into(),
         error_message: str_param(p, "errorMessage").unwrap_or("").into(),
         error_style,
-        show_error: true,
+        show_error: bool_param(p, "showError").unwrap_or(true),
     };
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;

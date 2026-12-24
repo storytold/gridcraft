@@ -889,6 +889,9 @@ mod tests {
         let mut wb = wb();
         let sh = wb.sheet_mut(0).unwrap();
         sh.tables.push(gridcraft_model::Table {
+            uid: Default::default(),
+            shape_uid: Default::default(),
+            columns_uid: Default::default(),
             id: 1,
             name: "Empty".into(),
             range: RangeRef::parse("H1:J1").unwrap(),

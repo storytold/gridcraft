@@ -22,13 +22,19 @@ impl SheetApp {
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;
         }
+        if crate::vba_ui::guard_quit(self) {
+            return CloseDecision::Hold;
+        }
         // The macro step editor asks about its own unsaved steps and debug run first; once it has
         // closed, the window close goes on.
         if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
             crate::macro_editor::request_close(self, true);
             return CloseDecision::Hold;
         }
-        if !self.session.documents().iter().any(|d| d.is_dirty()) {
+        if self.session.documents().is_empty()
+            || (!self.session.documents().iter().any(|d| d.is_dirty())
+                && !self.session.documents().iter().any(|d| d.wb.vba_project.is_some() && d.wb.code_name.is_some()))
+        {
             return CloseDecision::Close;
         }
         match self.dialog.as_mut() {
@@ -44,20 +50,36 @@ impl SheetApp {
     /// Asks about the next unsaved workbook before quitting, in its window, or closes the app
     /// once none is left.
     pub(crate) fn continue_quit(&mut self, ctx: &egui::Context) {
-        let dirty = self.session.documents().iter().find(|d| d.is_dirty()).map(|d| d.uid);
-        match dirty.and_then(|uid| self.session.doc_window(uid)) {
-            Some(window) => {
-                // Its window comes forward (the native window too: see `doc_windows`).
-                self.enter_window(window);
-                let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
-                self.open_dialog("saveChanges", json!({"title": title, "quit": true}));
-                self.bring_forward = true;
-            }
-            None => {
-                self.allow_close = true;
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        if crate::vba_ui::guard_quit(self) {
+            return;
+        }
+        // Keep clean workbooks open until all workbooks have accepted quitting.
+        let documents = self.session.documents().iter().map(|d| d.uid).collect::<Vec<_>>();
+        for uid in documents {
+            let Some(window) = self.session.doc_window(uid) else { continue };
+            self.enter_window(window);
+            match self.run("file.close", json!({"document":true,"checkOnly":true})) {
+                Ok(value) if value.get("ready").and_then(serde_json::Value::as_bool) == Some(true) => {}
+                Ok(value) => {
+                    if value.get("dirty").and_then(serde_json::Value::as_bool) == Some(true) {
+                        if let Some(d) = self.dialog.as_mut().filter(|d| d.name() == "saveChanges") {
+                            d.values.insert("quit".into(), json!(true));
+                        }
+                        self.bring_forward = true;
+                    } else {
+                        let _ = self.run("file.close", json!({"cancel":true,"all":true}));
+                    }
+                    return;
+                }
+                Err(error) => {
+                    let _ = self.run("file.close", json!({"cancel":true,"all":true}));
+                    self.message = Some(("VBA".into(), error));
+                    return;
+                }
             }
         }
+        self.allow_close = true;
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
     /// Answers the Save Changes question about the active workbook (its buttons). While quitting,
@@ -66,10 +88,18 @@ impl SheetApp {
     /// can't be entered.
     pub fn answer_save_changes(&mut self, answer: SaveAnswer, quitting: bool, ctx: &egui::Context) -> bool {
         match answer {
-            SaveAnswer::Cancel => {}
+            SaveAnswer::Cancel => {
+                let _ = self.run("file.close", json!({"cancel":true,"all":quitting}));
+            }
             SaveAnswer::DontSave => {
-                self.run_or_alert("file.close", json!({"force": true, "document": true}));
-                if quitting {
+                let closed = match self.run("file.close", json!({"force":true,"document":true})) {
+                    Ok(value) => value.get("closed").and_then(serde_json::Value::as_bool) == Some(true),
+                    Err(error) => {
+                        self.message = Some(("VBA".into(), error));
+                        false
+                    }
+                };
+                if quitting && closed {
                     self.continue_quit(ctx);
                 }
             }
@@ -87,9 +117,10 @@ impl SheetApp {
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
         if self.session.active().is_some_and(|x| !x.is_dirty()) {
-            self.run_or_alert("file.close", json!({"force": true, "document": true}));
-            if quitting {
-                self.continue_quit(ctx);
+            match self.run("file.close", json!({"force": true, "document": true})) {
+                Ok(value) if quitting && value.get("closed").and_then(Json::as_bool) == Some(true) => self.continue_quit(ctx),
+                Err(error) => self.alert(error),
+                _ => {}
             }
         }
     }

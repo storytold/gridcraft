@@ -1142,6 +1142,17 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+    write_file_inner(path, bytes, false).map(|_| ())
+}
+
+/// Save through the same pinned directory and retain the exact authorized output handle.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_file_capability(path: &str, bytes: &[u8]) -> Result<std::fs::File> {
+    write_file_inner(path, bytes, true)?.ok_or_else(|| EngineError::Other("save did not retain its file capability".into()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_file_inner(path: &str, bytes: &[u8], readable: bool) -> Result<Option<std::fs::File>> {
     script_sandbox_check(path)?;
     let roots = crate::file_access::current();
     let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
@@ -1154,7 +1165,7 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
             Err(err)
         }
     });
-    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    atomic_write(&dir, &name, bytes, metadata, readable).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 /// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
@@ -1165,7 +1176,8 @@ fn atomic_write(
     name: &std::ffi::OsStr,
     bytes: &[u8],
     metadata: std::io::Result<cap_std::fs::Metadata>,
-) -> std::io::Result<()> {
+    readable: bool,
+) -> std::io::Result<Option<std::fs::File>> {
     use std::io::Write;
     let prior_meta = match metadata {
         Ok(meta) => Some(meta),
@@ -1182,7 +1194,7 @@ fn atomic_write(
     #[cfg(not(unix))]
     let prior = prior_meta.as_ref().map(|m| m.permissions());
     let mut opts = cap_std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+    opts.read(readable).write(true).create_new(true);
     // Over an existing file the replacement starts owner-only, whatever the umask: its group is
     // still the saving user's primary one until it is changed below, and a member of that group
     // must not be able to open it (and keep the descriptor) before then.
@@ -1235,8 +1247,18 @@ fn atomic_write(
         .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
-    // Close before rename, including on Windows; no other attempt ever owns this name.
-    drop(file);
+    // Ordinary saves close before rename. A VBA capability retains this exact file,
+    // opened with standard delete sharing, instead of reopening a macro-supplied path.
+    let held = if readable {
+        #[cfg(unix)]
+        let held = file;
+        #[cfg(not(unix))]
+        let held = file.into_std();
+        Some(held)
+    } else {
+        drop(file);
+        None
+    };
     let result = result.and_then(|()| dir.rename(&tmp, dir, name));
     if result.is_err() {
         let _ = dir.remove_file(&tmp);
@@ -1248,7 +1270,7 @@ fn atomic_write(
     {
         let _ = directory.sync_all();
     }
-    result
+    result.map(|()| held)
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what

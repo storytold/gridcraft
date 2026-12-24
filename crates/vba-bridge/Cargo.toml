@@ -1,0 +1,14 @@
+[package]
+name = "gridcraft-vba-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bounded craft-vba process transport and portable UserForm descriptions"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

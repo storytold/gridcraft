@@ -27,6 +27,7 @@ pub mod record;
 pub mod sample;
 pub mod selection;
 pub mod tables;
+pub mod vba;
 pub mod windows;
 
 use std::collections::HashMap;
@@ -202,6 +203,8 @@ pub enum Mode {
 
 #[derive(Clone, Debug)]
 pub struct DocState {
+    /// Opened read-only through the VBA file capability: editing is allowed, overwriting is not.
+    pub read_only: bool,
     pub wb: Arc<Workbook>,
     pub calc: Calc,
     pub selection: Selection,
@@ -398,6 +401,7 @@ impl DocState {
             sel.expand_merges(sh);
         }
         DocState {
+            read_only: false,
             saved: wb.clone(),
             wb,
             calc,
@@ -584,9 +588,46 @@ impl Default for Prefs {
     }
 }
 
+/// An immutable VBA print snapshot; queued only after a successful macro transaction.
+#[derive(Clone, Debug, Serialize)]
+pub struct VbaPrintJob {
+    pub bytes: Vec<u8>,
+    pub preview: bool,
+    pub copies: u32,
+    pub printer: Option<String>,
+    pub pages: usize,
+    #[serde(skip)]
+    pub workbook: Arc<Workbook>,
+    #[serde(skip)]
+    pub layouts: Vec<cmd::print::SheetLayout>,
+}
+impl PartialEq for VbaPrintJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+            && self.preview == other.preview
+            && self.copies == other.copies
+            && self.printer == other.printer
+            && Arc::ptr_eq(&self.workbook, &other.workbook)
+    }
+}
+impl VbaPrintJob {
+    pub fn preview_info(&self) -> Json {
+        let mut pages = Vec::new();
+        for l in &self.layouts {
+            for (ri, ci) in &l.pages {
+                let (Some(rb), Some(cb)) = (l.row_bands.get(*ri), l.col_bands.get(*ci)) else { continue };
+                let range = gridcraft_core::RangeRef::new(gridcraft_core::CellRef::new(rb.0, cb.0), gridcraft_core::CellRef::new(rb.1, cb.1));
+                pages.push(serde_json::json!({"sheet":self.workbook.sheet(l.sheet).map(|s|s.name.as_str()).unwrap_or(""),"range":range.a1(),"width":l.page_w,"height":l.page_h,"scale":l.scale*100.0}));
+            }
+        }
+        serde_json::json!({"pages":pages.len(),"pageList":pages})
+    }
+}
+
 /// Requests from commands to the UI (open a dialog, show a message…).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum UiRequest {
+    VbaPrint(Box<VbaPrintJob>),
     Dialog(String, Json),
     Message(String),
     /// Start editing the active cell (F2) with optional initial text.
@@ -606,6 +647,8 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 
 #[derive(Default)]
 pub struct Session {
+    /// Isolated VBA execution and modeless form state, keyed by document identity.
+    pub vba: crate::vba::State,
     docs: Vec<DocState>,
     /// Index in `docs` of the active window's workbook.
     active: usize,
@@ -869,6 +912,34 @@ impl Session {
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
+            self.vba.approvals.remove(&d.uid);
+            self.vba.runtime.remove(&d.uid);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.vba.ado.close(d.uid);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.vba.com.close(d.uid);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.vba.files.close(d.uid);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.vba.workbook.remove(&d.uid);
+            self.vba.opened.remove(&d.uid);
+            self.vba.closing.remove(&d.uid);
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.vba.pending.as_ref().is_some_and(|p| p.doc == d.uid) {
+                self.vba.pending = None;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.vba.running.as_ref().is_some_and(|r| r.doc == d.uid) {
+                self.vba.running = None;
+                self.vba.modal.clear();
+            }
+            self.vba.disabled.remove(&d.uid);
+            self.vba.forms.retain(|(uid, _), _| *uid != d.uid);
+            self.vba.binary_projects.remove(&d.uid);
+            self.vba.binary_overrides.remove(&d.uid);
+            self.vba.binary_names.retain(|(uid, _)| *uid != d.uid);
+            self.vba.form_errors.retain(|(uid, _), _| *uid != d.uid);
+            self.vba.form_notes.remove(&d.uid);
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid)
@@ -981,6 +1052,10 @@ impl Session {
             macros::debug::drop_if_ended(self);
         }
         let query = !spec.journal && !spec.undoable;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.vba.busy() && !self.vba.driving && !query && !matches!(id, "vba.poll" | "vba.cancel" | "vba.formEvent" | "vba.debug") {
+            return Err(EngineError::Disabled(id.into(), "A VBA macro is running; finish its dialog or cancel it first".into()));
+        }
         // While a macro is being debugged its undo group is open, and its workbook is locked:
         // between steps only the debugger, queries and commands that look around run there
         // (`macros::debug::LOOKS_AROUND`). Anything else waits, undoable or not (saving, view
@@ -1030,6 +1105,10 @@ impl Session {
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.depth == 0 && cmd::vba::events::wraps(self, id) {
+            return cmd::vba::events::edit(self, id, params);
+        }
         let (spec, query) = self.prepare_command(id)?;
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
@@ -1510,3 +1589,7 @@ thread_local! { static GROUP_ROLLBACK_REBUILDS: std::cell::Cell<usize> = const {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../test-support/vba_runtime.rs"]
+mod vba_runtime_tests;
