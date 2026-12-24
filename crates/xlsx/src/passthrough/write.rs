@@ -428,8 +428,10 @@ fn rename_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
     Some(out)
 }
 
-/// A chart part with its formulas' references to the sheet `old` on `new`, every other byte as it
-/// was. `None` when it has none, or its XML is damaged or not UTF-8.
+/// A chart part with its references to the sheet `old` on `new`, every other byte as it was. `None`
+/// when it has none, or its XML is damaged or not UTF-8. References are in formulas (`c:f`,
+/// `c15:f`, `cx:f`), in the `c15:sqref` of filtered series and categories, and in the `cx:nf` that
+/// names a dimension.
 fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(data).ok()?;
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -439,12 +441,12 @@ fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
     loop {
         match reader.read_event().ok()? {
             Event::Eof => break,
-            Event::Start(e) if e.local_name().as_ref() == "f" => {
+            Event::Start(e) if matches!(e.local_name().as_ref(), "f" | "nf" | "sqref") => {
                 let start = usize::try_from(reader.buffer_position()).ok()?;
                 let span = reader.read_to_end(e.name()).ok()?;
                 let end = usize::try_from(span.end).ok()?;
                 let inner = body.get(start..end)?;
-                // A comment or CDATA in a formula is left alone.
+                // A comment or CDATA in a reference is left alone.
                 if !inner.contains('<')
                     && let Some(formula) = rename_in_formula(&quick_xml::escape::unescape(inner).ok()?, old, new)
                 {
