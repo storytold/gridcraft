@@ -110,6 +110,25 @@ fn spelled(bytes: &[u8], name: &str) -> (usize, usize) {
     (text.matches(MARKED).count(), text.matches("$A$1:$B$2,SUM)").count())
 }
 
+/// The formulas of a sheet outside its cells: conditional formats, validations and table
+/// columns, sorted, as reading a file may reorder the rules.
+fn formulas_beside_cells(s: &Sheet) -> Vec<String> {
+    let of_value = |v: &CfValueKind| if let CfValueKind::Formula(f) = v { f.clone() } else { format!("{v:?}") };
+    let of_rule = |cf: &CondFormat| match &cf.rule {
+        CfRule::Expression { formula, .. } => vec![formula.clone()],
+        CfRule::DataBar { min, max, .. } => vec![of_value(min), of_value(max)],
+        other => vec![format!("{other:?}")],
+    };
+    let of_validation = |v: &Validation| [Some(v.f1.trim_start_matches('=').to_string()), v.f2.clone()];
+    let columns = s.tables.iter().flat_map(|t| &t.columns);
+    let rules = s.cond_formats.iter().flat_map(of_rule);
+    let validations = s.validations.iter().flat_map(of_validation).flatten();
+    let columns = columns.flat_map(|c| [c.formula.clone(), c.totals_label.clone()]).flatten();
+    let mut formulas: Vec<String> = rules.chain(validations).chain(columns).collect();
+    formulas.sort();
+    formulas
+}
+
 #[test]
 fn every_formula_of_a_package_marks_a_function_passed_by_name() {
     let wb = book();
@@ -124,9 +143,9 @@ fn every_formula_of_a_package_marks_a_function_passed_by_name() {
     for (read, written) in back.sheets.iter().zip(&wb.sheets) {
         let texts = |s: &Sheet| s.cells.iter().filter_map(|(at, c)| Some((at, c.formula.as_ref()?.text.clone()))).collect::<Vec<_>>();
         assert_eq!(texts(read), texts(written));
-        let rules = |s: &Sheet| s.cond_formats.iter().map(|cf| cf.rule.clone()).collect::<Vec<_>>();
-        assert!(!format!("{:?}{:?}{:?}", rules(read), read.validations, read.tables).contains("_xl"));
+        assert_eq!(formulas_beside_cells(read), formulas_beside_cells(written));
     }
+    assert_eq!(formulas_beside_cells(back.sheet(0).unwrap()).len(), 8);
     // Without the function library nothing says which names are functions.
     assert_eq!(spelled(&write_xlsx(&wb).unwrap(), "xl/worksheets/sheet1.xml").0, 0);
 }
