@@ -17,6 +17,7 @@ mod equation_tests;
 mod extlist;
 mod fixtures;
 mod google_sheets_dummy;
+mod gridline_color;
 mod ink_roundtrip;
 mod limits;
 mod literal_category_roundtrip;

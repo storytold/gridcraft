@@ -39,6 +39,15 @@ by this branch. Supporting it needs its own view state and sheet-edit handling, 
 #2264; these regressions cover the active tab and existing display fields without introducing
 that separate feature.
 
+A sheet's gridline colour is read and written as Excel saves it (#3056):
+`<sheetView defaultGridColor="0" colorId="10">` is ColorIndex 3, `colorId` being the palette
+index + 7 (8 to 63 for ColorIndex 1 to 56). Without `defaultGridColor="0"`, without `colorId` or
+with `colorId="64"` it is Automatic; other values, for which Excel refuses the file, are ignored.
+Both attributes are written only for a colour, also while `showGridLines="0"`, and each sheet
+keeps its own. GridCraft keeps one colour per sheet, not one per window as Excel does for
+View › New Window; the colours are the default palette's, not a file's own `indexedColors`, and
+printed gridlines stay B0B0B0 (`crates/xlsx/src/tests/gridline_color.rs`).
+
 ## Workbook formats
 
 XLSX column declarations are limited to 1,000,000 expanded column assignments per worksheet,
@@ -171,6 +180,7 @@ refresh. Counted under features (Get & Transform, ~10% ready), not here.
 | 2026-11-14 | minor | A sheet or workbook protection password set in GridCraft is kept both as Excel's salted SHA-512 hash and as a SHA-256 digest (the form OpenDocument stores); XLSX writes the SHA-512 form, and a digest-only password keeps its protection without the password; one shared base64 implementation. GridCraft JSON (`.json`) workbooks keep such a password in the shape earlier GridCraft versions read (the SHA-512 hash, with the digest in an extra `odf` field they ignore), so they still open there |
 | 2026-11-14 | minor | Style model: `Alignment::padding` (left, right, top, bottom, hundredths of a point; none where a file states none) keeps an OpenDocument cell's padding; styles differing only by padding stay apart. XLSX and XLS read none and the XLSX writer leaves it out; GridCraft does not draw it yet |
 | 2026-11-14 | minor | XLSX fonts' outlined (hollow) letters, `<outline/>`, are read and written back after `<strike/>` as Excel writes them, in cell fonts and differential formats (a differential format that turns it off, `<outline val="0"/>`, keeps that too); they were dropped before. Two fonts differing only in it are different styles. Set by `home.formatCells {style: {font: {outline: true}}}`; GridCraft does not draw outlined text yet (it shows solid) |
+| 2026-11-13 | minor | XLSX reads and writes a sheet's gridline colour, `sheetView defaultGridColor="0" colorId="…"` (the palette index + 7), as Excel does: 8 to 63 with the flag is a colour, anything else Automatic, and values Excel refuses are ignored; written only for a colour, also with the gridlines hidden (#3056) |
 | 2026-11-13 | minor | One paper table (`model::paper`) behind XLSX `paperSize` and print layout; id 34 reads as `B5 (ISO)`, the ISO B5 size; `B5 (ISO)` and every alias save with their id; an empty paper writes no `paperSize`; Page Setup and Size now take Statement, Envelope #10 and Envelope DL (Page Setup refused them before) and print them on their own size |
 | 2026-11-13 | minor | PDF of a right-to-left sheet keeps explicit Left and Right alignment on the side the grid shows them |
 | 2026-11-12 | minor | `.xls` files open with their data validation (drop-down lists, input messages, error alerts and the rules), read by craft-xls and mapped as the `.xlsx` reader maps the same rules. A rule Excel would refuse, or one past 65,536 in a workbook, is skipped with a warning (#3634, from #3636) |

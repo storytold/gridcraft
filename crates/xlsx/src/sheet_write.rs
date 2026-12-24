@@ -328,6 +328,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         let zoom = if mode == sheet.view && (remembered.is_some() || (mode == Normal && sheet.zoom != 100)) { Some(sheet.zoom) } else { remembered };
         zoom.filter(|z| (10..=400).contains(z)).map(u32::from)
     };
+    let gridline_color_id = sheet.gridline_color.filter(|_| sheet.gridline_rgb().is_some()).map(|index| u32::from(index) + 7);
     CraftSheetView {
         tab_selected: selected.then_some(true),
         show_grid_lines: (!sheet.show_gridlines).then_some(false),
@@ -336,6 +337,9 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         show_zeros: (!sheet.show_zeros).then_some(false),
         show_outline_symbols: (!sheet.show_outline_symbols).then_some(false),
         right_to_left: sheet.right_to_left.then_some(true),
+        // A gridline colour, also while the gridlines are hidden; Automatic writes neither attribute.
+        default_grid_color: gridline_color_id.map(|_| false),
+        color_id: gridline_color_id,
         view: (sheet.view != gridcraft_model::SheetViewMode::Normal).then(|| sheet.view.as_str().to_string()),
         zoom_scale: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
         zoom_scale_normal: saved_zoom(Normal),

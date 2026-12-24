@@ -551,6 +551,14 @@ fn apply_xml_cols(cx: &Ctx<'_>, sp: &CraftSheetPart, sheet: &mut Sheet) -> Resul
 
 fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     sheet.show_gridlines = v.show_grid_lines.unwrap_or(true);
+    // A gridline colour is `colorId` 8 to 63 (ColorIndex 1 to 56) under `defaultGridColor="0"`.
+    // Without that flag, without `colorId` or with 64 (the default) it is Automatic, as Excel
+    // opens it; Excel refuses the file for other values, which are ignored here.
+    sheet.gridline_color = if v.default_grid_color.unwrap_or(true) {
+        None
+    } else {
+        v.color_id.filter(|id| (8..=63).contains(id)).and_then(|id| u8::try_from(id.checked_sub(7)?).ok())
+    };
     sheet.show_headings = v.show_row_col_headers.unwrap_or(true);
     sheet.show_formulas = v.show_formulas.unwrap_or(false);
     sheet.show_zeros = v.show_zeros.unwrap_or(true);
