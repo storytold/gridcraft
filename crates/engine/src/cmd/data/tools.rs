@@ -128,11 +128,18 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let consecutive = bool_param(p, "treatConsecutive").unwrap_or(false);
     let quote = str_param(p, "textQualifier").and_then(|q| q.chars().next()).unwrap_or('"');
     let dest = cell_param_on(s, p, "destination", sheet)?.unwrap_or(r.start);
+    let regional = bool_param(p, "regional").unwrap_or(false);
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
+        let decimal = cx.wb.region.decimal;
         let mut out: Vec<(CellRef, String)> = Vec::new();
         for (i, row) in (r.start.row..=r.end.row).enumerate() {
-            let text = sh.value(CellRef::new(row, r.start.col)).display();
+            let value = sh.value(CellRef::new(row, r.start.col));
+            let mut text = value.display().to_string();
+            // A cell that holds a number is split as the region writes it, to be read back so.
+            if regional && decimal != '.' && matches!(value, gridcraft_core::Value::Number(_)) {
+                text = text.replace('.', &decimal.to_string());
+            }
             let parts: Vec<String> = match &fixed {
                 Some(w) => {
                     let chars: Vec<char> = text.chars().collect();
@@ -153,7 +160,8 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         for (c, t) in out {
-            let cell = match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
+            let read = if regional { crate::cmd::edit::regional_input_to_cell } else { crate::cmd::edit::input_to_cell };
+            let cell = match read(&t, sheet, c, &mut cx.wb) {
                 Ok(cell) => cell,
                 // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
                 // as text rather than lost.

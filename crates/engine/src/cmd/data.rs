@@ -93,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text to Columns",
             ["Data", "Data Tools"],
             None,
-            "{range?, delimiters?: [\",\", \"\\t\", \" \", \";\"], other?: \"|\", fixedWidths?: [5, 10], treatConsecutive?: bool, textQualifier?: \"\\\"\", destination?: \"B1\"}",
+            "{range?, delimiters?: [\",\", \"\\t\", \" \", \";\"], other?: \"|\", fixedWidths?: [5, 10], treatConsecutive?: bool, textQualifier?: \"\\\"\", destination?: \"B1\", regional?: bool (read numbers and dates in the workbook's region, else en-US)}",
             has_doc,
             text_to_columns
         ),

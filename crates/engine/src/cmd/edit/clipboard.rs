@@ -1,6 +1,6 @@
 use gridcraft_model::Hyperlink;
 
-use super::cell::input_to_cell;
+use super::cell::{input_to_cell, regional_input_to_cell};
 use super::paste_special::paste_special;
 use super::{
     Cell, CellRef, Clipboard, EngineError, Json, RangeRef, Result, Session, Value, bad, bool_param, cell_param_on, edit, json, ok, str_param,
@@ -56,7 +56,8 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         }
         packed
     };
-    let text = crate::display::range_text(&wb, sheet, range);
+    let region = if bool_param(p, "regional") == Some(true) { wb.region } else { &gridcraft_core::region::EN_US };
+    let text = crate::display::range_text_in(&wb, sheet, range, region);
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
@@ -425,18 +426,21 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // The HTML flavour, when the host passed it: the number behind each cell's shown text. Read
     // only as far as the text's own shape, so spans in the markup can't expand without bound.
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
+    let regional = bool_param(p, "regional") == Some(true);
     edit(s, |cx| {
         cx.entry = true;
         for (ri, row) in rows.iter().enumerate() {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
-                let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let source = html.get(ri).and_then(|r| r.get(ci));
+                let read = if regional && !written_en_us(v, source, &cx.wb) { regional_input_to_cell } else { input_to_cell };
+                let mut cell = read(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
                 let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
                 let may_auto_link = existing.is_none() || was_auto_pasted;
                 let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
-                    numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    numeric_from_html(cl, v, source, &mut cx.wb);
                     if may_auto_link
                         && h == 1
                         && w == 1
@@ -466,6 +470,21 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
         Ok(())
     })?;
     Ok(json!({"rows": h, "cols": w}))
+}
+
+/// Whether the number the source recorded for a pasted field shows that the field is written the
+/// en-US way, not the way of the workbook's region: `1.234` recorded as 1.234 isn't a German 1234,
+/// `3/2/2026` recorded as the serial of 2 March isn't 3 February. The field can be rounded, so the
+/// nearer reading counts.
+fn written_en_us(field: &str, html: Option<&crate::clip_html::HtmlCell>, wb: &gridcraft_model::Workbook) -> bool {
+    let Some(hc) = html else { return false };
+    let Some(n) = hc.num else { return false };
+    if crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {
+        return false;
+    }
+    let regional = gridcraft_core::parse::parse_input_in(field, wb.date_system, wb.region).value;
+    let us = gridcraft_core::parse::parse_input(field, wb.date_system).value;
+    matches!((us, regional), (Value::Number(us), Value::Number(regional)) if (us - n).abs() < (regional - n).abs())
 }
 
 /// A pasted cell that came out as text ("Rp10,000.00" isn't en-US input) becomes the number the

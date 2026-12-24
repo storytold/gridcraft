@@ -78,8 +78,10 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   1 February in en-GB), including what Ctrl+; and Ctrl+Shift+; insert. GridCraft reads them only
   in the selected convention; it does not guess another one. For example, `1,234` means 1.234
   with a decimal comma, or 1234 with a grouping comma, and `$1.234` stays text where the
-  currency isn't `$`. Pasted text is still read the en-US way.
-  Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  currency isn't `$`. Copied text is written, and pasted text and the pieces Text to Columns makes
+  are read, in the same convention, except a cell whose source recorded a number that only the
+  en-US reading gives.
+  Formula names and argument punctuation, text coercion, CSV formats, XLSX and machine input remain
   on their existing paths. Browser sessions without a host formatting region and headless
   sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared

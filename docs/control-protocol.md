@@ -185,6 +185,8 @@ a workbook save inside the group established a different save point. It does not
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
 not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+`edit.copy`, `edit.cut`, `edit.paste` and `data.textToColumns` write and read en-US text too, unless
+they are given `"regional": true`, as the app gives them: then the text has the region's numbers and dates.
 The default is `auto`: the desktop follows the system's regional format, and a session
 without a host region (headless, or the browser without one) uses en-US. The region is
 independent of UI language.

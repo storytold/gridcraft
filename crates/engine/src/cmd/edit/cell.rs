@@ -126,6 +126,16 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
     }
 }
 
+/// [`input_to_cell`] for text whose numbers and dates are written the way of the workbook's region.
+/// A cell formatted as Text keeps it as it is.
+pub(crate) fn regional_input_to_cell(text: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
+    if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(at)).num_fmt.as_str() == "@") {
+        return input_to_cell(text, sheet, at, wb);
+    }
+    let canonical = gridcraft_core::parse::canonical_typed_input(text, wb.date_system, wb.region);
+    input_to_cell(canonical.as_deref().unwrap_or(text), sheet, at, wb)
+}
+
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {

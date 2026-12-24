@@ -96,6 +96,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
             v["delimiters"] = Json::Array(delims);
+            v["regional"] = json!(true);
         }
         "removeDuplicates" | "subtotal" => {
             if let Some(t) = d.values.get("columnsText").and_then(Json::as_str).filter(|t| !t.trim().is_empty()) {

@@ -6,7 +6,7 @@ impl SheetApp {
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
         let markdown = command == "edit.copyMarkdown";
         // Only ask the engine for HTML when the host can publish it and the command needs it.
-        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
+        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some(), "regional": true})) {
             Ok(result) => result,
             Err(e) => return self.alert(e),
         };
@@ -31,7 +31,8 @@ impl SheetApp {
     }
 
     /// Paste text that came from the system clipboard (Cmd/Ctrl+V, or the ribbon and menu Paste),
-    /// with the clipboard's HTML flavour when the host can read it.
+    /// with the clipboard's HTML flavour when the host can read it. Its numbers and dates are read in
+    /// the region the grid shows, as typed ones are.
     ///
     /// Excel pastes a cut once: after GridCraft's cut has been pasted, the system clipboard text
     /// that came with it is not pasted again over the moved block; GridCraft's own (empty)
@@ -47,8 +48,8 @@ impl SheetApp {
         }
         let html = self.services.paste_html.as_mut().and_then(|read| read());
         let params = match html {
-            Some(html) => json!({"text": text, "html": html}),
-            None => json!({"text": text}),
+            Some(html) => json!({"text": text, "html": html, "regional": true}),
+            None => json!({"text": text, "regional": true}),
         };
         self.run_or_alert("edit.paste", params);
     }
