@@ -2342,6 +2342,25 @@ fn sheet_overflow_measures_the_conditional_format_font() {
     assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
 }
 
+/// The text section of a number format can add text: what prints is measured, not the cell's value.
+#[test]
+fn sheet_overflow_measures_text_through_its_number_format() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["ab", "x"]]})).unwrap();
+    assert!(overflow_items(&mut s).is_empty());
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "0;0;0;\"a prefix much wider than the column \"@"})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("clipped")));
+    assert!(items[0]["text"].as_str().is_some_and(|t| t.ends_with("ab") && t.len() > 2), "{items:?}");
+    // a format whose text section is empty prints nothing
+    s.execute("cell.set", json!({"cell": "A2", "input": "Die Schranke öffnet sich automatisch"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "x"})).unwrap();
+    assert!(overflow_items(&mut s).iter().any(|i| i["cell"] == "A2"));
+    s.execute("home.numberFormat", json!({"range": "A2", "code": ";;;"})).unwrap();
+    assert!(!overflow_items(&mut s).iter().any(|i| i["cell"] == "A2"));
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]

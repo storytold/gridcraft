@@ -1,8 +1,9 @@
 //! Text that doesn't fit where it is printed: the `sheet.overflow` query.
 //!
-//! Each text cell is measured as `text::draw_text` lays it out for the PDF (the font of its table style and conditional
-//! formats, size, padding, indent, wrapping, spilling into empty neighbours, Center Across Selection), at scale 1 so the
-//! result doesn't depend on the page setup's zoom. Shapes are measured as `objects::draw_shape` wraps their text.
+//! Each text cell is measured as `text::draw_text` lays it out for the PDF (the text its number format gives, the font
+//! of its table style and conditional formats, size, padding, indent, wrapping, spilling into empty neighbours, Center
+//! Across Selection), at scale 1 so the result doesn't depend on the page setup's zoom. Shapes are measured as
+//! `objects::draw_shape` wraps their text.
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{HAlign, ShapeKind, Sheet, Style, Workbook};
@@ -12,7 +13,7 @@ use serde_json::{Value as Json, json};
 use super::PX_TO_PT;
 use super::draw::cell_look;
 use super::objects::anchor_rect;
-use super::text::{PAD_PX, center_across_width, extend_text_bounds, font_for, text_align, text_direction, wrap_lines};
+use super::text::{PAD_PX, cell_print_text_override, center_across_width, extend_text_bounds, font_for, text_align, text_direction, wrap_lines};
 
 /// Below this many points a difference is rounding, not overflow.
 const SLACK: f32 = 0.5;
@@ -68,7 +69,13 @@ pub(super) fn sheet_overflow(wb: &Workbook, si: usize, sh: &Sheet, out: &mut Vec
         if look.cf.as_ref().is_some_and(|l| l.hide_value) {
             continue;
         }
-        let printed = Printed { cell: c, style: &look.style, text, size: (w_px * k, h_px * k), merged: range.is_some() };
+        // what prints: the value through the look's number format, whose text section can add text or leave none
+        let shown = cell_print_text_override(wb, sh, c, &cell.value)
+            .unwrap_or_else(|| crate::display::value_text_as(wb, &cell.value, look.style.num_fmt.as_str()));
+        if shown.is_empty() {
+            continue;
+        }
+        let printed = Printed { cell: c, style: &look.style, text: &shown, size: (w_px * k, h_px * k), merged: range.is_some() };
         if let Some(item) = cell_overflow(wb, sh, printed) {
             out.push(item);
         }
