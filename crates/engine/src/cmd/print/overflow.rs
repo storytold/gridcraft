@@ -57,7 +57,8 @@ pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
         }
     }
     for shp in &sh.shapes {
-        if shp.text.is_empty() || matches!(shp.kind, ShapeKind::Icon | ShapeKind::Ink) {
+        // an equation's text is its source: draw_objects prints the layout, or source lines cut to the frame
+        if shp.text.is_empty() || matches!(shp.kind, ShapeKind::Icon | ShapeKind::Ink | ShapeKind::Equation) {
             continue;
         }
         let (x, y, w, h) = anchor_rect(sh, &shp.anchor);

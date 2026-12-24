@@ -2289,6 +2289,15 @@ fn sheet_overflow_checks_text_on_lines_and_arrows() {
     }
 }
 
+/// An equation prints its layout, not its source: the source is not measured as a text box's text.
+#[test]
+fn sheet_overflow_does_not_measure_an_equation_source() {
+    let mut s = s();
+    let latex = "\\alpha+\\beta+\\gamma+\\delta+\\epsilon+\\zeta+\\eta+\\theta+\\iota+\\kappa+\\lambda+\\mu";
+    s.execute("insert.equation", json!({"latex": latex, "cell": "B2"})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
