@@ -38,8 +38,8 @@ use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
 use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
-    KeptPivot, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLookup,
-    PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
+    KeptPivot, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotScopeItem,
+    PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
 
 use crate::IoError;
@@ -51,7 +51,7 @@ mod read;
 mod stored;
 mod write;
 
-pub(crate) use stored::moved_part;
+pub(crate) use stored::{MAX_BYTES as STORED_REPORTS_BYTES, moved_part};
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
 pub use write::PivotWriter;

@@ -205,6 +205,11 @@ pub struct PivotTable {
     /// with the report, so a reopened unrefreshed pivot still reads the report it stored. Only a
     /// pivot loaded without one (XLSX) builds it on first use, checked against the stored report.
     pub data_index: PivotLookup,
+    /// `data_index` describes the report as a file stored it, not refreshed since. Its captions may
+    /// be ones GridCraft wouldn't write (another language), so the index can't be built from the
+    /// source again: the XLSX writer keeps it with the report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored_report: bool,
     /// The Σ Values pseudo-field (it exists with two or more value fields) sits in Rows rather
     /// than Columns (Excel's "values on rows").
     pub values_on_rows: bool,
@@ -291,8 +296,6 @@ pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
 
 #[derive(Default)]
 struct LookupInner {
-    /// The cells describe the report as a file stored it (see [`PivotLookup::of_stored_report`]).
-    stored: bool,
     cells: std::sync::OnceLock<Vec<PivotDataCell>>,
     keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
 }
@@ -304,18 +307,6 @@ struct LookupInner {
 pub struct PivotLookup(std::sync::Arc<LookupInner>);
 
 impl PivotLookup {
-    /// The index of a report as a file stored it, read from the file's own description of the
-    /// report. Its captions may be ones GridCraft wouldn't write (another language), so the index
-    /// can't be built from the source again: the XLSX writer keeps it with the report.
-    pub fn of_stored_report(cells: Vec<PivotDataCell>) -> PivotLookup {
-        PivotLookup(std::sync::Arc::new(LookupInner { stored: true, cells: cells.into(), keys: Default::default() }))
-    }
-
-    /// Whether this is the index of a report as a file stored it, not refreshed since.
-    pub fn is_of_stored_report(&self) -> bool {
-        self.0.stored
-    }
-
     /// The value cells, if they were set.
     pub fn cells(&self) -> Option<&[PivotDataCell]> {
         self.0.cells.get().map(Vec::as_slice)
@@ -414,6 +405,7 @@ impl Default for PivotTable {
             classic_layout: false,
             calculated_fields: vec![],
             data_index: PivotLookup::default(),
+            stored_report: false,
             values_on_rows: false,
             values_position: None,
         }

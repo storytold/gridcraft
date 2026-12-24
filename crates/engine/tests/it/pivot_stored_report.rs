@@ -353,3 +353,72 @@ fn a_value_field_that_lost_its_source_does_not_lend_its_cells_to_the_next() {
     assert_eq!(eval(&mut s, r#"=GETPIVOTDATA("Summe von Wert",Bericht!$H$3,"Region","DE")"#), Value::Number(5.0));
     assert_eq!(eval(&mut s, r#"=GETPIVOTDATA("Summe von Preis",Bericht!$H$3,"Region","DE")"#), Value::Error(CellError::Ref));
 }
+
+#[test]
+fn cells_inserted_or_deleted_beside_a_report_with_an_outside_source_move_it_whole() {
+    let (link, target) = LINKS[0];
+    for (range, command, shift, header, de) in [
+        ("H1:I1", "home.insertCells", "down", "$H$4", Value::Number(5.0)),
+        ("G3:G7", "home.insertCells", "right", "$I$3", Value::Number(5.0)),
+        ("H1:I1", "home.deleteCells", "up", "$H$2", Value::Number(5.0)),
+        ("H5:I5", "home.insertCells", "down", "$H$3", Value::Number(5.0)),
+        ("H4:I4", "home.deleteCells", "up", "$H$3", Value::Error(CellError::Ref)),
+    ] {
+        let mut s = open(&workbook(link, target));
+        s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();
+        s.execute("selection.set", json!({"range": range})).unwrap();
+        s.execute(command, json!({"shift": shift})).unwrap();
+        for when in ["edited", "saved"] {
+            assert_eq!(region(&mut s, header, "DE"), de, "{command} {shift} at {range}, {when}");
+            assert_eq!(region(&mut s, header, "EU"), Value::Number(7.0), "{command} {shift} at {range}, {when}");
+            s = open(&save(&s));
+        }
+    }
+}
+
+#[test]
+fn cells_are_not_shifted_through_part_of_a_report_with_an_outside_source() {
+    for (range, command, params) in [
+        ("H5", "home.insertCells", json!({"shift": "down"})),
+        ("I1", "home.deleteCells", json!({"shift": "up"})),
+        ("H4", "home.insertCells", json!({"shift": "right"})),
+        ("I1:I2", "insert.table", json!({"header": false})),
+    ] {
+        let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+        s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();
+        s.execute("selection.set", json!({"range": range})).unwrap();
+        let said = s.execute(command, params).unwrap_err().to_string();
+        assert!(said.contains("PivotTable"), "{command} at {range}: {said}");
+        assert_eq!(region(&mut s, "$H$3", "DE"), Value::Number(5.0));
+    }
+}
+
+#[test]
+fn a_report_with_an_outside_source_goes_with_its_moved_columns() {
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();
+    s.execute("sheet.moveColumns", json!({"cols": "H:I", "before": 12})).unwrap();
+    for when in ["moved", "saved"] {
+        assert_eq!(region(&mut s, "$K$3", "DE"), Value::Number(5.0), "{when}");
+        assert_eq!(region(&mut s, "$K$3", "EU"), Value::Number(7.0), "{when}");
+        s = open(&save(&s));
+    }
+}
+
+#[test]
+fn a_copied_sheet_has_only_the_cells_of_a_report_with_an_outside_source() {
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    s.execute("sheet.move", json!({"sheet": "Bericht", "to": 2, "copy": true})).unwrap();
+    let kept: Vec<usize> = s.doc().unwrap().wb.sheets.iter().map(|sh| sh.kept_pivots.len()).collect();
+    assert_eq!((kept.len(), kept.iter().sum::<usize>()), (3, 1), "{kept:?}");
+    assert_eq!(region(&mut open(&save(&s)), "$H$3", "DE"), Value::Number(5.0));
+}
+
+#[test]
+fn a_stored_report_is_still_one_after_a_json_round_trip() {
+    let s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    let json = serde_json::to_string(&s.doc().unwrap().wb).unwrap();
+    let wb: gridcraft_engine::model::Workbook = serde_json::from_str(&json).unwrap();
+    let saved = gridcraft_engine::io::save_bytes(&wb, "bericht.xlsx").unwrap();
+    assert_eq!(eval(&mut open(&saved), LOOKUPS[2].0), LOOKUPS[2].1.into());
+}

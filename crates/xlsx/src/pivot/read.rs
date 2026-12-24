@@ -1,7 +1,7 @@
 use super::{
     CUSTOM_SUBTOTALS, CellError, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
-    KeptPivot, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotLookup, PivotScopeItem, PivotShowAs,
-    PivotSort, PivotTable, PivotValue, RangeRef, Sheet, VALUES_FIELD, Value, abs_range, default_caption, func_from, number_to_text, quote_sheet,
+    KeptPivot, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
+    PivotTable, PivotValue, RangeRef, Sheet, VALUES_FIELD, Value, abs_range, default_caption, func_from, number_to_text, quote_sheet,
     serial_from_iso_ymd,
 };
 
@@ -677,8 +677,9 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32, sheet: &Sheet)
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
     let report = RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end);
     pt.last_range = Some(report);
-    if let Some(cells) = super::stored::read(x, &cache.fields, loc, report, sheet, cx.date_system) {
-        pt.data_index = PivotLookup::of_stored_report(cells);
+    if let Some(cells) = super::stored::read(x, &cache.fields, loc, report, sheet, cx.date_system, &mut cx.pivot_bytes) {
+        pt.data_index.set_cells(cells);
+        pt.stored_report = true;
     }
     Some(pt)
 }

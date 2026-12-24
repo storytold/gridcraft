@@ -36,6 +36,8 @@ pub struct Ctx<'a> {
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
+    /// What is left of the memory for the stored reports of the workbook's PivotTables.
+    pub(crate) pivot_bytes: usize,
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
     /// Value metadata blocks, indexed by the worksheet's one-based `vm` attribute.
@@ -447,6 +449,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         styles: StyleTable::default(),
         persons: Default::default(),
         next_id: 1,
+        pivot_bytes: crate::pivot::STORED_REPORTS_BYTES,
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],

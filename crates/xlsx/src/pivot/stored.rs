@@ -5,8 +5,9 @@
 //! The writer doesn't write those lists, so a report whose layout came from a file is saved with a
 //! GridCraft extension ([`EXT_GC_REPORT`]) that says the same, in terms of field names and values.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
@@ -21,9 +22,21 @@ use super::{
 /// Most value cells of a report indexed, the engine's own limit for a report.
 const MAX_CELLS: usize = 1_000_000;
 
-/// Most row and column items of those cells, and of the lines they are on. A file can repeat them
-/// with little text (an `r` attribute stands for the line above), so its own size doesn't bound them.
-const MAX_ITEMS: usize = 8_000_000;
+/// Most memory for those cells of all the reports of a workbook, and for the lines they are on. A
+/// file can repeat long items with little text (an `r` attribute stands for the line above), so its
+/// own size doesn't bound them. A report past it is read as one the file doesn't describe.
+pub(crate) const MAX_BYTES: usize = 256 << 20;
+
+/// Takes the memory of a line or cell with these items and names from what is `left`; `None` when
+/// it is more. (An item's value shares its text with the file's list of them.)
+fn take<'a>(left: &mut usize, items: impl IntoIterator<Item = &'a PivotItemRef>, names: &[&str]) -> Option<()> {
+    let size = |it: &PivotItemRef| size_of::<PivotItemRef>().saturating_add(it.field.len()).saturating_add(it.label.len());
+    let bytes = names.iter().fold(size_of::<PivotDataCell>(), |n, name| n.saturating_add(name.len()));
+    let bytes = items.into_iter().fold(bytes, |n, it| n.saturating_add(size(it)));
+    let rest = left.checked_sub(bytes);
+    *left = rest.unwrap_or(0);
+    rest.map(|_| ())
+}
 
 /// A row or column of the report's data area.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,8 +51,16 @@ struct Line {
 
 /// The value cells of the report at `report` (with its filters; `body` without them) as the file
 /// describes it. `None` when the file doesn't, or not for this report's size, or it groups items:
-/// the index is then built from the source.
-pub(super) fn read(x: &El, fields: &[FieldIn], body: RangeRef, report: RangeRef, sheet: &Sheet, sys: DateSystem) -> Option<Vec<PivotDataCell>> {
+/// the index is then built from the source. `left` is what [`MAX_BYTES`] has left.
+pub(super) fn read(
+    x: &El,
+    fields: &[FieldIn],
+    body: RangeRef,
+    report: RangeRef,
+    sheet: &Sheet,
+    sys: DateSystem,
+    left: &mut usize,
+) -> Option<Vec<PivotDataCell>> {
     let data: Vec<(String, &str)> = x
         .child("dataFields")?
         .kids("dataField")
@@ -58,15 +79,18 @@ pub(super) fn read(x: &El, fields: &[FieldIn], body: RangeRef, report: RangeRef,
             let height = body.height().checked_sub(first_row)?;
             let width = body.width().checked_sub(first_col)?;
             let captions: Vec<&str> = data.iter().map(|d| d.0.as_str()).collect();
-            let rows = axis_lines(x, fields, &captions, "rowFields", "rowItems", first_row, height)?;
-            (rows, axis_lines(x, fields, &captions, "colFields", "colItems", first_col, width)?)
+            let rows = axis_lines(x, fields, &captions, ["rowFields", "rowItems"], first_row..first_row.checked_add(height)?, left)?;
+            (rows, axis_lines(x, fields, &captions, ["colFields", "colItems"], first_col..first_col.checked_add(width)?, left)?)
         }
     };
     if rows.len().checked_mul(cols.len())? > MAX_CELLS {
         return None;
     }
     let above = body.start.row.checked_sub(report.start.row)?;
-    let mut n_items = 0usize;
+    let mut by_caption = HashMap::new();
+    for d in &data {
+        by_caption.entry(d.0.as_str()).or_insert(d);
+    }
     let mut cells = Vec::new();
     for row in &rows {
         for col in &cols {
@@ -76,15 +100,12 @@ pub(super) fn read(x: &El, fields: &[FieldIn], body: RangeRef, report: RangeRef,
                 continue;
             }
             let field = match (row.data.as_ref().or(col.data.as_ref()), data.as_slice()) {
-                (Some(name), _) => data.iter().find(|d| d.0 == *name),
+                (Some(name), _) => by_caption.get(name.as_str()).copied(),
                 (None, [one]) => Some(one),
                 (None, _) => None,
             };
             let Some((caption, source)) = field else { continue };
-            n_items = n_items.saturating_add(row.items.len()).saturating_add(col.items.len());
-            if n_items > MAX_ITEMS {
-                return None;
-            }
+            take(left, row.items.iter().chain(&col.items), &[caption, source])?;
             cells.push(PivotDataCell {
                 data_field: caption.clone(),
                 source_col: (*source).to_string(),
@@ -97,9 +118,10 @@ pub(super) fn read(x: &El, fields: &[FieldIn], body: RangeRef, report: RangeRef,
     (!cells.is_empty()).then_some(cells)
 }
 
-/// The lines of an axis from its `<rowItems>` or `<colItems>` (`items_tag`), which must be exactly
-/// `count`: the first is at `first`.
-fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], fields_tag: &str, items_tag: &str, first: u32, count: u32) -> Option<Vec<Line>> {
+/// The lines of an axis from its fields and its `<rowItems>` or `<colItems>` (`tags`), which must
+/// have one for each of `lines`.
+fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], tags: [&str; 2], lines: Range<u32>, left: &mut usize) -> Option<Vec<Line>> {
+    let [fields_tag, items_tag] = tags;
     let axis: Vec<i64> = x.child(fields_tag).map(|e| e.kids("field").map(|f| f.attr_i64("x")).collect::<Option<_>>()).unwrap_or(Some(vec![]))?;
     let has_values = axis.contains(&-2);
     // An axis shows a field once. One listed again and again would copy its items each time.
@@ -120,21 +142,16 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], fields_tag: &str, items
             Some(Some((field, listed)))
         })
         .collect::<Option<_>>()?;
-    let lines: Vec<&El> = x.child(items_tag)?.kids("i").collect();
-    if u32::try_from(lines.len()).ok()? != count {
+    let listed: Vec<&El> = x.child(items_tag)?.kids("i").collect();
+    if listed.len() != lines.len() {
         return None;
     }
     let mut out = Vec::new();
     // The items of the line above, whose first `r` a line repeats.
     let mut path: Vec<usize> = Vec::new();
-    let mut n_items = 0usize;
-    for (at, line) in (first..).zip(lines) {
+    for (at, line) in lines.zip(listed) {
         path.truncate(line.attr_u32("r").unwrap_or(0) as usize);
         path.extend(line.kids("x").map(|x| x.attr_u32("v").unwrap_or(0) as usize));
-        n_items = n_items.saturating_add(path.len());
-        if n_items > MAX_ITEMS {
-            return None;
-        }
         let items = match line.attr("t").unwrap_or("data") {
             "grand" => Some(vec![]),
             "data" | "default" => path
@@ -154,6 +171,7 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], fields_tag: &str, items
         };
         if let Some(items) = items {
             let name = if has_values { Some((*data.get(line.attr_u32("i").unwrap_or(0) as usize)?).to_string()) } else { None };
+            take(left, &items, &name.as_deref().map_or([""], |n| [n]))?;
             out.push(Line { at, items, data: name });
         }
     }
@@ -185,7 +203,7 @@ fn kept_lines(x: &El, sys: DateSystem) -> Option<(Vec<Line>, Vec<Line>)> {
 /// The extension that keeps where the report shows its values, for a report as a file stored it;
 /// empty for any other, whose index is built from the source.
 pub(super) fn ext(pt: &PivotTable) -> String {
-    let Some(cells) = pt.data_index.cells().filter(|_| pt.data_index.is_of_stored_report()) else { return String::new() };
+    let Some(cells) = pt.data_index.cells().filter(|_| pt.stored_report) else { return String::new() };
     let on_rows = |field: &str| pt.rows.iter().any(|f| f.source_col == field);
     // The lines by position. A line shows one value field when Σ Values is on its axis, or when
     // there is only one.

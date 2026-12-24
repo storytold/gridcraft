@@ -389,6 +389,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         let index = PivotLookup::default();
         index.set_cells(out.data);
         p.data_index = index;
+        p.stored_report = false;
     }
     Ok(area)
 }

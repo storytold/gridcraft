@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
-use gridcraft_model::{Anchor, AnchorMode, PivotDataCell, PivotLookup, Sheet, Visibility};
+use gridcraft_model::{Anchor, AnchorMode, PivotDataCell, PivotLookup, PivotTable, Sheet, Visibility};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -212,45 +212,51 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     }
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
-    let kept = sh.kept_pivots.iter_mut().map(|k| (&mut k.report, Some(&mut k.moved)));
-    for (pt, moved) in sh.pivots.iter_mut().map(|pt| (pt, None)).chain(kept) {
-        if let (Some(moved), Some(r)) = (moved, pt.last_range) {
-            *moved |= at <= if axis == Axis::Rows { r.end.row } else { r.end.col };
-        }
-        pt.anchor = map_cell(pt.anchor).unwrap_or_else(|| match axis {
-            Axis::Rows => CellRef::new(at, pt.anchor.col),
-            Axis::Cols => CellRef::new(pt.anchor.row, at),
-        });
-        let old = pt.last_range;
-        pt.last_range = old.and_then(map_range);
-        // GETPIVOTDATA's value cells are stored as offsets from the report's top-left cell, so
-        // lines inserted or deleted inside the report move them as well. The moved cells go into
-        // a new index (the shared one stays with the undo snapshots); a value cell deleted with
-        // its line drops out, so it is #REF! rather than read from whatever took its place.
-        let index = pt.data_index.clone();
-        if let (Some(o), Some(n), Some(cells)) = (old, pt.last_range, index.cells()) {
-            let (lo, hi) = if axis == Axis::Rows { (o.start.row, o.end.row) } else { (o.start.col, o.end.col) };
-            let inside = at <= hi && if insert { at > lo } else { at.saturating_add(count) > lo };
-            if inside {
-                let moved: Vec<PivotDataCell> = cells
-                    .iter()
-                    .filter_map(|c| {
-                        let to = map_cell(CellRef::new(o.start.row.checked_add(c.row)?, o.start.col.checked_add(c.col)?))?;
-                        Some(PivotDataCell { row: to.row.checked_sub(n.start.row)?, col: to.col.checked_sub(n.start.col)?, ..c.clone() })
-                    })
-                    .collect();
-                pt.data_index = if index.is_of_stored_report() {
-                    PivotLookup::of_stored_report(moved)
-                } else {
-                    let lookup = PivotLookup::default();
-                    if !moved.is_empty() {
-                        lookup.set_cells(moved);
-                    }
-                    lookup
-                };
+    let gone = |c: CellRef| match axis {
+        Axis::Rows => CellRef::new(at, c.col),
+        Axis::Cols => CellRef::new(c.row, at),
+    };
+    for pt in &mut sh.pivots {
+        move_report(pt, map_cell, map_range, gone);
+    }
+    for k in &mut sh.kept_pivots {
+        k.moved |= move_report(&mut k.report, map_cell, map_range, gone);
+    }
+}
+
+/// Moves a PivotTable with its report's cells: `map_cell` and `map_range` say where they are now, and
+/// `gone` the anchor of a report whose anchor cell was deleted. Whether anything of it moved.
+fn move_report(
+    pt: &mut PivotTable,
+    map_cell: impl Fn(CellRef) -> Option<CellRef>,
+    map_range: impl Fn(RangeRef) -> Option<RangeRef>,
+    gone: impl Fn(CellRef) -> CellRef,
+) -> bool {
+    let (old_anchor, old) = (pt.anchor, pt.last_range);
+    pt.anchor = map_cell(old_anchor).unwrap_or_else(|| gone(old_anchor));
+    pt.last_range = old.and_then(&map_range);
+    let mut changed = pt.anchor != old_anchor || pt.last_range != old;
+    // GETPIVOTDATA's value cells are stored as offsets from the report's top-left cell, so
+    // lines inserted, deleted or moved inside the report move them as well. The moved cells go into
+    // a new index (the shared one stays with the undo snapshots); a value cell deleted with
+    // its line drops out, so it is #REF! rather than read from whatever took its place.
+    let index = pt.data_index.clone();
+    if let (Some(o), Some(n), Some(cells)) = (old, pt.last_range, index.cells()) {
+        let to = |c: &PivotDataCell| {
+            let to = map_cell(CellRef::new(o.start.row.checked_add(c.row)?, o.start.col.checked_add(c.col)?)).filter(|to| n.contains(*to))?;
+            Some((to.row.checked_sub(n.start.row)?, to.col.checked_sub(n.start.col)?))
+        };
+        if cells.iter().any(|c| to(c) != Some((c.row, c.col))) {
+            changed = true;
+            let moved: Vec<PivotDataCell> = cells.iter().filter_map(|c| to(c).map(|(row, col)| PivotDataCell { row, col, ..c.clone() })).collect();
+            let lookup = PivotLookup::default();
+            if !moved.is_empty() || pt.stored_report {
+                lookup.set_cells(moved);
             }
+            pt.data_index = lookup;
         }
     }
+    changed
 }
 
 /// Rewrites every reference the workbook holds for a structural edit on `target`.
@@ -1014,6 +1020,10 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa, e);
     }
+    // Their parts in the file say where they are; `check_table_shift` keeps them whole.
+    for k in &mut sh.kept_pivots {
+        k.moved |= move_report(&mut k.report, map_cell, |r| map_range(r, e), |c| c);
+    }
 }
 
 /// Columns inserted inside a table become new table columns (with names no other column has);
@@ -1058,19 +1068,21 @@ fn shift_table_columns(t: &mut gridcraft_model::Table, at: u32, count: u32, inse
 
 /// Like Excel, Insert/Delete Cells never shifts part of a table: cells shifted up or down must
 /// hold whole table columns, cells shifted left or right whole table rows, and deleting cells
-/// never takes a table's header row without the whole table.
+/// never takes a table's header row without the whole table. A PivotTable kept as its file has it
+/// ([`Sheet::kept_pivots`]) isn't torn either: it can't be refreshed to put it right.
 pub(crate) fn check_table_shift(sh: &Sheet, e: &Edit) -> Result<()> {
     let (axis, r, delete) = match *e {
         Edit::InsertCells { axis, range } => (axis, range, false),
         Edit::DeleteCells { axis, range } => (axis, range, true),
         _ => return Ok(()),
     };
-    for t in &sh.tables {
-        let tr = t.range;
+    let tables = sh.tables.iter().map(|t| (t.range, t.header_row, "table"));
+    let reports = sh.kept_pivots.iter().filter_map(|k| k.report.last_range).map(|r| (r, false, "PivotTable"));
+    for (tr, header_row, what) in tables.chain(reports) {
         let ok = match axis {
             Axis::Rows => {
                 let moves = tr.end.row >= r.start.row && tr.start.col <= r.end.col && tr.end.col >= r.start.col;
-                let header_alone = delete && t.header_row && r.start.row <= tr.start.row && r.end.row >= tr.start.row && r.end.row < tr.end.row;
+                let header_alone = delete && header_row && r.start.row <= tr.start.row && r.end.row >= tr.start.row && r.end.row < tr.end.row;
                 !moves || (r.start.col <= tr.start.col && r.end.col >= tr.end.col && !header_alone)
             }
             Axis::Cols => {
@@ -1079,7 +1091,7 @@ pub(crate) fn check_table_shift(sh: &Sheet, e: &Edit) -> Result<()> {
             }
         };
         if !ok {
-            return Err(EngineError::Other("This operation isn't allowed: it would shift cells in a table on your worksheet.".into()));
+            return Err(EngineError::Other(format!("This operation isn't allowed: it would shift cells in a {what} on your worksheet.")));
         }
     }
     Ok(())
