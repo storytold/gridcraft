@@ -5,6 +5,7 @@ use super::{
     resolve_source, source_fields, source_header_col, source_headers,
 };
 use gridcraft_model::PivotValueOrigin;
+use gridcraft_xlsx::PivotConflict;
 
 /// Validate the candidate before the command publishes any changes to the session.
 pub(crate) fn validate_repair(before: &Workbook, after: &Workbook, si: usize, pi: usize, now: f64) -> Result<(), String> {
@@ -84,8 +85,66 @@ fn lost_binding(before: &Workbook, after: &Workbook, pt: &PivotTable, old: (usiz
     })
 }
 
-/// The writer can refuse the whole workbook for one report. Compare by report,
-/// so a pre-existing error neither vetoes a valid repair nor masks a new error.
+/// Failures in one unchanged report definition, keyed independently of the order
+/// in which the writer encounters them and the wording of its diagnostics.
+#[derive(Default)]
+struct PriorConflicts {
+    issues: HashSet<PivotConflict>,
+    /// Sparse blocks of 64 rows per filter. A record dropped by the cache
+    /// is a different failure from an extra record in the file.
+    membership: HashMap<(usize, u32, bool), u64>,
+    /// Filters sharing a cache column belong to one group. If one moves out,
+    /// the remaining filters still share their original conflict.
+    filter_groups: HashMap<usize, usize>,
+}
+
+impl PriorConflicts {
+    fn record(&mut self, issue: PivotConflict) {
+        match issue {
+            PivotConflict::FilterMembership { filter, row, in_report } => {
+                *self.membership.entry((filter, row / 64, in_report)).or_default() |= 1 << (row % 64);
+            }
+            PivotConflict::DuplicateFilter(first, next) => {
+                let group = *self.filter_groups.entry(first).or_insert(first);
+                self.filter_groups.insert(next, group);
+            }
+            other => {
+                self.issues.insert(other);
+            }
+        }
+    }
+
+    fn contains(&self, issue: PivotConflict) -> bool {
+        match issue {
+            PivotConflict::FilterMembership { filter, row, in_report } => {
+                self.membership.get(&(filter, row / 64, in_report)).is_some_and(|bits| bits & (1 << (row % 64)) != 0)
+            }
+            PivotConflict::DuplicateFilter(a, b) => self.filter_groups.get(&a).is_some_and(|group| self.filter_groups.get(&b) == Some(group)),
+            other => self.issues.contains(&other),
+        }
+    }
+}
+
+/// A valid candidate needs just one check. For invalid candidates, release
+/// the rebuilt cache before scanning the original report for existing issues.
+fn new_export_conflict(before: &Workbook, after: &Workbook, si: usize, pt: &PivotTable) -> Option<String> {
+    let check = |wb: &Workbook, known: &mut dyn FnMut(PivotConflict) -> bool| {
+        report_binding_conflict(wb, si, pt, known).or_else(|| gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, known).err())
+    };
+    let first = check(after, &mut |_| false)?;
+    let mut previous = PriorConflicts::default();
+    check(before, &mut |issue| {
+        previous.record(issue);
+        true
+    });
+    if previous.issues.is_empty() && previous.membership.is_empty() && previous.filter_groups.is_empty() {
+        return Some(first);
+    }
+    check(after, &mut |issue| previous.contains(issue))
+}
+
+/// A missing column can silently disappear from the file. Check for this loss
+/// even when an unrelated export failure persists in the same report.
 fn check_other_reports(before: &Workbook, after: &Workbook, si: usize, pi: usize) -> Result<(), String> {
     let mut changed = HashMap::new();
     for (sheet_index, sheet) in after.sheets.iter().enumerate() {
@@ -102,16 +161,12 @@ fn check_other_reports(before: &Workbook, after: &Workbook, si: usize, pi: usize
                     continue;
                 }
             }
-            let conflict = |wb: &Workbook| {
-                report_binding_conflict(wb, sheet_index, pt).or_else(|| gridcraft_xlsx::validate_pivot_replacement(wb, pt, sheet_index).err())
-            };
             let issue = match new {
-                Some(range) => conflict(after).or_else(|| old.and_then(|prior| lost_binding(before, after, pt, prior, range))),
+                Some(range) => new_export_conflict(before, after, sheet_index, pt)
+                    .or_else(|| old.and_then(|prior| lost_binding(before, after, pt, prior, range))),
                 None => Some("the source range is unavailable or too large".into()),
             };
-            if let Some(reason) = issue
-                && (old.is_none() || conflict(before).is_none())
-            {
+            if let Some(reason) = issue {
                 return Err(format!("This change would prevent preserving PivotTable `{}` in XLSX: {reason}", pt.name));
             }
         }

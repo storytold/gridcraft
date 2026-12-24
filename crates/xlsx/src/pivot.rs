@@ -47,7 +47,7 @@ mod read;
 mod write;
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use write::{PivotWriter, pivot_source_cache_conflict, validate_pivot_replacement};
+pub use write::{PivotConflict, PivotWriter, pivot_source_cache_conflict, validate_pivot_replacement};
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";

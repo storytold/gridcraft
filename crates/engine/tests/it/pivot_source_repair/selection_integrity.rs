@@ -140,3 +140,22 @@ fn saving_an_explicit_axis_selection_requires_a_hidden_item() {
     let total = s.doc().unwrap().wb.active().unwrap().pivots[0].last_range.unwrap().end.a1();
     assert_eq!(value(&s, &total), Value::Number(17.0));
 }
+
+/// An explicit full set is different from a selection containing an item absent from the cache.
+#[test]
+fn explain_when_every_item_is_selected_but_not_when_one_is_missing() {
+    for axis in [false, true] {
+        let mut s = filtered(axis, &["Open", "New"], json!(["Open", "Closed", "New"]));
+        s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT})).unwrap();
+        s.execute("cell.set", json!({"cell": "L3", "input": "Open"})).unwrap();
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "every item");
+        s.execute("cell.set", json!({"cell": "L4", "input": "Open"})).unwrap();
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "Check the source items");
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        let mut s = reopen(&mut s);
+        s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+        let total = s.doc().unwrap().wb.active().unwrap().pivots[0].last_range.unwrap().end.a1();
+        assert_eq!(value(&s, &total), Value::Number(26.0));
+    }
+}

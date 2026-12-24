@@ -332,7 +332,29 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
     })
 }
 
+/// Identifies a failure within one unchanged report definition, independently of
+/// diagnostic wording and of fields moving within a rebuilt cache. Positions are
+/// in the report's own field or selection lists, not the cache.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub enum PivotConflict {
+    CacheUnavailable,
+    CalculatedName(usize),
+    FormulaReference(String, String),
+    SharedColumn(usize, usize),
+    SourceBinding(usize),
+    FilterMembership { filter: usize, row: u32, in_report: bool },
+    DateGroup(usize),
+    DuplicateFilter(usize, usize),
+    EmptySelection(usize),
+    MissingItem(usize, usize),
+    AmbiguousItem(usize),
+    NoExcludedItem(usize),
+    AmbiguousValue(usize),
+}
+
 /// Reports when exporting a source would lose a calculation or change a retained field binding.
+/// `known` allows a repair to continue past individually identified pre-existing errors.
+/// Normal save and replacement validation always reject every conflict.
 ///
 /// The cache uses raw cell values and disambiguates duplicate headers, which can differ from
 /// the displayed names used by the engine. `source_column` resolves a name in that displayed
@@ -345,11 +367,17 @@ pub fn pivot_source_cache_conflict<'a>(
     pt: &PivotTable,
     source_column: impl Fn(&str) -> Option<usize>,
     formula_bindings: impl Iterator<Item = (&'a str, Option<usize>, &'a str)>,
+    known: &mut dyn FnMut(PivotConflict) -> bool,
 ) -> Option<String> {
     let headers: Vec<_> = source_cache_headers(sh, range).collect();
     if !pt.calculated_fields.is_empty() {
         let names: HashMap<_, _> = headers.iter().enumerate().map(|(i, name)| (name.to_lowercase(), i)).collect();
-        if let Some(field) = pt.calculated_fields.iter().find(|field| names.contains_key(&field.name.to_lowercase())) {
+        if let Some((_, field)) = pt
+            .calculated_fields
+            .iter()
+            .enumerate()
+            .find(|(pos, field)| names.contains_key(&field.name.to_lowercase()) && !known(PivotConflict::CalculatedName(*pos)))
+        {
             return Some(format!(
                 "calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
                 field.name
@@ -372,7 +400,7 @@ pub fn pivot_source_cache_conflict<'a>(
                 Some(i) => exact.or_else(|| fallback.copied().flatten()) == Some(i),
                 None => exact.is_none() && (calculations.contains(&key) || fallback.is_none()),
             };
-            if !preserved {
+            if !preserved && !known(PivotConflict::FormulaReference(field.into(), reference.into())) {
                 return Some(format!(
                     "calculated field `{field}` cannot keep its XLSX formula reference to `{reference}`. Use a matching text header"
                 ));
@@ -382,10 +410,12 @@ pub fn pivot_source_cache_conflict<'a>(
     // Distinct names such as "Status" and " Status " may both resolve through
     // trimmed lookup after replacement. XLSX drops the second use of that field.
     let mut bindings = HashMap::new();
-    for name in pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).chain(pt.filters.iter().map(|f| &f.source_col)) {
+    let fields = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).chain(pt.filters.iter().map(|f| &f.source_col));
+    for (pos, name) in fields.enumerate() {
         if let Some(i) = source_column(name)
-            && let Some(previous) = bindings.insert(i, name)
+            && let Some((other, previous)) = bindings.insert(i, (pos, name))
             && !previous.eq_ignore_ascii_case(name)
+            && !known(PivotConflict::SharedColumn(other, pos))
         {
             return Some(format!("fields `{previous}` and `{name}` would use the same XLSX source field. Use distinct headers"));
         }
@@ -393,12 +423,12 @@ pub fn pivot_source_cache_conflict<'a>(
     let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| ("source value", &v.name, &v.source_col));
     let filters = pt.filters.iter().map(|f| ("filter", &f.source_col, &f.source_col));
     let axes = pt.rows.iter().chain(&pt.columns).map(|f| ("axis field", &f.source_col, &f.source_col));
-    values.chain(filters).chain(axes).find_map(|(kind, name, column)| {
+    values.chain(filters).chain(axes).enumerate().find_map(|(pos, (kind, name, column))| {
         let expected = source_column(column)?;
         let actual = find_source_field(headers.iter().map(String::as_str).enumerate(), column);
         // XLSX import uses the cache field's name, so verify that name against the display layout too.
         let round_trip = actual.and_then(|column| headers.get(column)).and_then(|header| source_column(header));
-        (actual != Some(expected) || round_trip != Some(expected))
+        ((actual != Some(expected) || round_trip != Some(expected)) && !known(PivotConflict::SourceBinding(pos)))
             .then(|| format!("{kind} `{name}` cannot keep its XLSX source field binding. Use a matching text header"))
     })
 }
@@ -495,7 +525,13 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
 
 /// Check the retained values and selections against a candidate source.
 /// Use the same grouping and shared items as export, without building any records XML.
-pub fn validate_pivot_replacement(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<(), String> {
+/// Only dependent reports can have known conflicts. The replacement itself must pass every check.
+pub fn validate_pivot_replacement(
+    wb: &Workbook,
+    pt: &PivotTable,
+    pivot_sheet: usize,
+    known: &mut dyn FnMut(PivotConflict) -> bool,
+) -> Result<(), String> {
     if pt.calculated_fields.is_empty()
         && !pt.values.iter().any(|v| v.origin == PivotValueOrigin::Calculated)
         && pt.filters.len() < 2
@@ -504,8 +540,10 @@ pub fn validate_pivot_replacement(wb: &Workbook, pt: &PivotTable, pivot_sheet: u
     {
         return Ok(());
     }
-    let cache = build_cache(wb, pt, pivot_sheet, false).ok_or("cannot build the replacement PivotTable cache")?;
-    table_layout(pt, &cache).map(|_| ())
+    let Some(cache) = build_cache(wb, pt, pivot_sheet, false) else {
+        return if known(PivotConflict::CacheUnavailable) { Ok(()) } else { Err("cannot build the replacement PivotTable cache".into()) };
+    };
+    table_layout(pt, &cache, known).map(|_| ())
 }
 
 fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, include_records: bool) -> Option<Cache> {
@@ -813,26 +851,28 @@ struct FilterLayout {
 
 /// Resolve the items the reader will see, including the case where a date
 /// grouping is unavailable because a replacement now mixes dates and text.
-fn filter_layout(pt: &PivotTable, cache: &Cache) -> Result<FilterLayout, String> {
+fn filter_layout(pt: &PivotTable, cache: &Cache, known: &mut dyn FnMut(PivotConflict) -> bool) -> Result<FilterLayout, String> {
     let axes = || pt.rows.iter().chain(&pt.columns);
-    for (field, index) in axes().zip(&cache.axis_map) {
+    for (pos, (field, index)) in axes().zip(&cache.axis_map).enumerate() {
         if let Some(i) = index {
             let group = cache.fields.get(*i).and_then(|f| f.group.as_ref()).map(|g| g.by).unwrap_or_default();
-            if group != field.date_group {
+            if group != field.date_group && !known(PivotConflict::DateGroup(pos)) {
                 return Err(format!("field `{}` cannot keep its XLSX date grouping. Check the source dates or ungroup the field", field.source_col));
             }
         }
     }
     let mut layout = FilterLayout::default();
-    let mut used = HashSet::new();
-    for filter in &pt.filters {
+    let mut used = HashMap::new();
+    for (pos, filter) in pt.filters.iter().enumerate() {
         let axis = axes().position(|a| same(&a.source_col, &filter.source_col));
         let index = match axis {
             Some(p) => cache.axis_map.get(p).copied().flatten(),
             None => find_db_field(&cache.fields, &filter.source_col),
         };
         let Some(i) = index else { continue };
-        if !used.insert(i) {
+        if let Some(other) = used.insert(i, pos)
+            && !known(PivotConflict::DuplicateFilter(other, pos))
+        {
             return Err(format!("multiple filters would use the same XLSX source field `{}`", filter.source_col));
         }
         let page = axis.is_none();
@@ -848,8 +888,11 @@ fn filter_layout(pt: &PivotTable, cache: &Cache) -> Result<FilterLayout, String>
                 // One page item cannot stand for two distinct keys with the same label
                 // (for example a numeric 1 and a text "1").
                 let mut matches = labels.iter().enumerate().filter(|(_, l)| l.eq_ignore_ascii_case(one));
-                item = Some(matches.next().ok_or_else(error)?.0);
-                if matches.next().is_some() {
+                item = matches.next().map(|(index, _)| index);
+                if item.is_none() && !known(PivotConflict::MissingItem(pos, 0)) {
+                    return Err(error());
+                }
+                if matches.next().is_some() && !known(PivotConflict::AmbiguousItem(pos)) {
                     return Err(error());
                 }
             } else {
@@ -864,8 +907,25 @@ fn filter_layout(pt: &PivotTable, cache: &Cache) -> Result<FilterLayout, String>
                         hidden.push(true);
                     }
                 }
-                if found.is_empty() || found.len() != wanted.len() || !hidden.contains(&true) {
+                if selected.is_empty() && !known(PivotConflict::EmptySelection(pos)) {
                     return Err(error());
+                }
+                if found.len() != wanted.len()
+                    && selected
+                        .iter()
+                        .enumerate()
+                        .any(|(i, label)| !found.contains(&label.to_ascii_lowercase()) && !known(PivotConflict::MissingItem(pos, i)))
+                {
+                    return Err(error());
+                }
+                // Normal saves report missing items first. When comparing failures,
+                // even an empty cache already lacks an excluded item. Adding its
+                // first selected record cannot have removed an exclusion.
+                if !hidden.contains(&true) && !known(PivotConflict::NoExcludedItem(pos)) {
+                    return Err(format!(
+                        "field `{}` cannot keep its XLSX filter selection because every item in the source is selected. Hide at least one item or clear the filter to include future items",
+                        filter.source_col
+                    ));
                 }
                 layout.hidden.insert(i, hidden);
             }
@@ -878,14 +938,14 @@ fn filter_layout(pt: &PivotTable, cache: &Cache) -> Result<FilterLayout, String>
 }
 
 /// The writer and source repair must agree on which bindings can be exported.
-fn table_layout<'a>(pt: &'a PivotTable, c: &Cache) -> Result<PivotTableLayout<'a>, String> {
+fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotConflict) -> bool) -> Result<PivotTableLayout<'a>, String> {
     let find_db = |name: &str| find_db_field(&c.fields, name);
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
     let column_fields: Vec<usize> = c.axis_map.iter().skip(pt.rows.len()).filter_map(|x| *x).collect();
-    let filters = filter_layout(pt, c)?;
+    let filters = filter_layout(pt, c, known)?;
     let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
     let mut values = Vec::new();
-    for v in &pt.values {
+    for (pos, v) in pt.values.iter().enumerate() {
         let source = find_db(&v.source_col);
         let matches_calculation = || pt.calculated_fields.iter().any(|field| same(field.name.trim(), v.source_col.trim()));
         let (binding, ambiguous) = match v.origin {
@@ -896,7 +956,7 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache) -> Result<PivotTableLayout<'a
             }
             PivotValueOrigin::Unknown => (source, matches_calculation()),
         };
-        if ambiguous {
+        if ambiguous && !known(PivotConflict::AmbiguousValue(pos)) {
             return Err(format!("ambiguous binding for value `{}`. Restore the source header or reselect the value", v.name));
         }
         if let Some(i) = binding {
@@ -904,7 +964,9 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache) -> Result<PivotTableLayout<'a
         }
     }
     // Refuse the export when a database field has taken a calculated field's name.
-    if let Some(field) = pt.calculated_fields.iter().find(|calc| c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name))) {
+    if let Some((_, field)) = pt.calculated_fields.iter().enumerate().find(|(pos, calc)| {
+        c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name)) && !known(PivotConflict::CalculatedName(*pos))
+    }) {
         return Err(format!(
             "calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
             field.name
@@ -914,7 +976,7 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache) -> Result<PivotTableLayout<'a
 }
 
 fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Result<String, IoError> {
-    let layout = table_layout(pt, c).map_err(|why| IoError::Format(format!("cannot save PivotTable `{}`: {why}", pt.name)))?;
+    let layout = table_layout(pt, c, &mut |_| false).map_err(|why| IoError::Format(format!("cannot save PivotTable `{}`: {why}", pt.name)))?;
     let compact = pt.layout == PivotLayout::Compact;
     let name = if pt.name.trim().is_empty() { format!("PivotTable{}", idx + 1) } else { pt.name.clone() };
     let mut s = format!(

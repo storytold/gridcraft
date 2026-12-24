@@ -16,6 +16,8 @@ use gridcraft_model::{
     PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
 
+use gridcraft_xlsx::PivotConflict;
+
 use crate::pivot_calc::CalcSet;
 
 mod charts;
@@ -238,12 +240,13 @@ pub(crate) fn xlsx_binding_conflict(
     pivot: &PivotTable,
     headers: &[String],
     calculated: &CalcSet,
+    known: &mut dyn FnMut(PivotConflict) -> bool,
 ) -> Option<String> {
     let column = |name: &str| source_header_col(headers, name);
-    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column, calculated.formula_bindings()) {
+    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column, calculated.formula_bindings(), known) {
         return Some(reason);
     }
-    for filter in &pivot.filters {
+    for (pos, filter) in pivot.filters.iter().enumerate() {
         let Some(selected) = &filter.selected else { continue };
         let Some(offset) = column(&filter.source_col) else { continue };
         let axis = pivot.rows.iter().chain(&pivot.columns).find(|f| f.source_col.eq_ignore_ascii_case(&filter.source_col));
@@ -262,7 +265,8 @@ pub(crate) fn xlsx_binding_conflict(
                 Value::Text(text) => (text.to_string(), text.to_lowercase()),
                 _ => continue,
             };
-            if wanted.contains(&displayed.to_ascii_lowercase()) != keys.contains(&key) {
+            let in_report = wanted.contains(&displayed.to_ascii_lowercase());
+            if in_report != keys.contains(&key) && !known(PivotConflict::FilterMembership { filter: pos, row, in_report }) {
                 return Some(format!("field `{}` cannot keep its XLSX filter selection. Use distinct, matching item labels", filter.source_col));
             }
         }
@@ -271,14 +275,14 @@ pub(crate) fn xlsx_binding_conflict(
 }
 
 /// The engine check used both by save and by the post-recalculation repair check.
-fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable) -> Option<String> {
+fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable, known: &mut dyn FnMut(PivotConflict) -> bool) -> Option<String> {
     if pivot.filters.is_empty() && pivot.rows.is_empty() && pivot.columns.is_empty() && pivot.values.is_empty() && pivot.calculated_fields.is_empty()
     {
         return None;
     }
     let (index, range) = resolve_source(wb, &pivot.source, si).ok()?;
     let headers = source_headers(wb, index, range).ok()?;
-    xlsx_binding_conflict(wb, wb.sheet(index)?, range, pivot, &headers, &CalcSet::new(pivot, &headers))
+    xlsx_binding_conflict(wb, wb.sheet(index)?, range, pivot, &headers, &CalcSet::new(pivot, &headers), known)
 }
 
 /// Rejects a save when a retained field still resolves in the engine but would bind differently
@@ -286,7 +290,7 @@ fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable) -> Opti
 pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String> {
     for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
         for pivot in &sheet.pivots {
-            if let Some(reason) = report_binding_conflict(wb, pivot_sheet, pivot) {
+            if let Some(reason) = report_binding_conflict(wb, pivot_sheet, pivot, &mut |_| false) {
                 return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
             }
         }
@@ -355,7 +359,7 @@ fn source_fields(pt: &PivotTable) -> impl Iterator<Item = &str> {
         .chain(&pt.columns)
         .map(|f| f.source_col.as_str())
         .chain(pt.filters.iter().map(|f| f.source_col.as_str()))
-        .chain(pt.values.iter().map(|v| v.source_col.as_str()))
+        .chain(pt.values.iter().filter(|v| v.origin != gridcraft_model::PivotValueOrigin::Calculated).map(|v| v.source_col.as_str()))
 }
 
 /// A replacement can read cells that refreshing the report writes or clears.

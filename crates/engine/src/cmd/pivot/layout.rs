@@ -320,7 +320,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(sheet) = wb.sheet(src.sheet)
-            && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, &calculated)
+            && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, &calculated, &mut |_| false)
         {
             return Err(bad(C, reason));
         }
@@ -348,7 +348,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         }
         pt.values.retain(|f| f.origin == PivotValueOrigin::Calculated || keep(&f.source_col, &mut dropped));
         pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
-        gridcraft_xlsx::validate_pivot_replacement(wb, pt, si).map_err(|reason| bad(C, reason))?;
+        gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, &mut |_| false).map_err(|reason| bad(C, reason))?;
         Ok(json!({"source": source, "dropped": dropped}))
     })
 }

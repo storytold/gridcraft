@@ -88,8 +88,10 @@ A second PivotTable can depend on that area too. For example, clearing the old
 total can change a status in the second source and remove the last item selected
 by a page filter. GridCraft rejects a repair that would newly prevent saving
 that report to XLSX or lose a field binding when a header changes. The error
-names the affected report. An existing export
-error in a different report does not prevent the repair or hide a new error.
+names the affected report. An existing export error alone does not block a
+repair. GridCraft checks for newly lost columns and newly missing selections
+even when the same report already has an export error. For example, a missing
+filter item does not make it safe to remove the filter's source column.
 
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
@@ -107,7 +109,9 @@ items, formatted numbers that differ from their cache labels, and different item
 that share a label. Selecting every current item explicitly still excludes future
 items. An axis filter or a multi-item page filter needs at least one hidden item
 to preserve that restriction in the current XLSX representation. A single page
-item can be stored by index even if it is the only item.
+item can be stored by index even if it is the only item. When every item is
+selected and the restriction cannot be saved, the message explains how to
+exclude an item or clear the filter to include future items.
 
 GridCraft rejects a lossy replacement before changing the report. XLSX save also
 checks existing reports, including those edited after a repair. If save reports a
@@ -139,6 +143,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Protect dependent filters when a report already has an export error. Explain explicit selections of every item. |
 | 2026-12-24 | Check retained calculated results and dependent reports after recalculation. |
 | 2026-12-24 | Validate recalculated replacement data before committing a repair. Check the source names written in calculated formulas against the XLSX cache. |
 | 2026-12-24 | Check row and column bindings, date grouping and filter membership during repair and XLSX save. Cover later edits, recovery and refreshed totals with fictional workbooks. |

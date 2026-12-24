@@ -157,3 +157,191 @@ fn repair_preserves_references_inside_another_reports_calculations() {
     rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), "Amount");
     assert_eq!(value(&s, "Q1"), Value::text("Amount"));
 }
+
+/// Losing the field itself is a new error even if its selection was already invalid.
+#[test]
+fn an_unavailable_item_cannot_hide_a_lost_filter_column() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("cell.set", json!({"cell": "P1", "input": r#"=IF(ISBLANK(G6),"Obsolete","Status")"#})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["Missing"]})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "field `Status` cannot keep");
+    s.execute("cell.set", json!({"cell": "Z19", "input": "retained edit"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z20", "input": "redo branch"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let (book, saved) = (d.wb.clone(), d.saved.clone());
+    let history = (d.undo.len(), d.redo.len(), d.is_dirty());
+    let result = s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}));
+    // Restoring the missing item must not turn a failed save into a silently unfiltered report.
+    if let Err(error) = &result {
+        let d = s.doc().unwrap();
+        assert!(error.to_string().contains("field `Status` would lose its source column"), "{error}");
+        assert!(Arc::ptr_eq(&book, &d.wb) && Arc::ptr_eq(&saved, &d.saved));
+        assert_eq!((d.undo.len(), d.redo.len(), d.is_dirty()), history);
+        assert_repair_history_still_works(&mut s, true);
+    }
+    s.execute("cell.set", json!({"cell": "P2", "input": "Missing"})).unwrap();
+    let mut s = reopen(&mut s);
+    s.execute("pivot.refresh", json!({"pivot": "Dependent"})).unwrap();
+    let pt = s.doc().unwrap().wb.active().unwrap().pivots.iter().find(|pt| pt.name == "Dependent").unwrap();
+    let total = value(&s, &pt.last_range.unwrap().end.a1());
+    assert!(result.is_err(), "repair succeeded, reopened with {} filters and total {total:?}", pt.filters.len());
+    assert_eq!(pt.filters[0].source_col, "Status");
+    assert_eq!(total, Value::Number(7.0));
+}
+
+/// Keep the same first export error on Status while changing an independent Month field.
+fn report_with_missing_status(cell: &str, formula: &str) -> Session {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Month", "selected": ["Mar"]})).unwrap();
+    s.execute("cell.set", json!({"cell": "P2", "input": "Closed"})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "field `Status` cannot keep");
+    s
+}
+
+/// An error on a different field cannot excuse a lost header in the same report.
+#[test]
+fn repair_checks_bindings_even_when_export_still_fails() {
+    let mut s = report_with_missing_status("O1", r#"=IF(ISBLANK(G6),"Old","Month")"#);
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), "field `Month` would lose");
+    assert_report(&s, "G6");
+}
+
+/// The writer would stop at Status before reaching the newly missing Month selection.
+#[test]
+fn repair_checks_each_filter_even_after_an_earlier_error_in_the_same_report() {
+    let mut s = report_with_missing_status("O2", r#"=IF(ISBLANK(G6),"May","Mar")"#);
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), "field `Month` cannot keep");
+    assert_report(&s, "G6");
+}
+
+/// A selection can lose a second item even though its field and error message are unchanged.
+#[test]
+fn repair_cannot_remove_another_item_from_an_incomplete_selection() {
+    let mut s = dependent_report(LOST_SELECTION, "Closed", false);
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["Missing", "Open"]})).unwrap();
+    let cause = "field `Status` cannot keep";
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), cause);
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), cause);
+    assert_eq!(value(&s, "P2"), Value::text("Open"));
+}
+
+/// A changed source with just its old error must not block an unrelated repair.
+#[test]
+fn repair_can_leave_an_existing_selection_error_unchanged() {
+    let mut s = report_with_missing_status("O3", r#"=IF(ISBLANK(G6),"May","Apr")"#);
+    s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT})).unwrap();
+    assert_eq!(value(&s, "O3"), Value::text("May"));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "field `Status` cannot keep");
+    s.execute("cell.set", json!({"cell": "P2", "input": "Open"})).unwrap();
+    let mut s = reopen(&mut s);
+    s.execute("pivot.refresh", json!({"pivot": "Dependent"})).unwrap();
+    let pt = s.doc().unwrap().wb.active().unwrap().pivots.iter().find(|pt| pt.name == "Dependent").unwrap();
+    assert_eq!(pt.filters.len(), 2);
+    assert_eq!(value(&s, &pt.last_range.unwrap().end.a1()), Value::Number(7.0));
+}
+
+/// A calculated value does not depend on a source column that accidentally acquired its name.
+#[test]
+fn repair_can_remove_an_unrelated_calculated_name_collision() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("cell.set", json!({"cell": "R1", "input": "Spare"})).unwrap();
+    s.execute("pivot.changeSource", json!({"pivot": "Dependent", "source": "Sheet1!$O$1:$R$3"})).unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot": "Dependent", "name": "Fee", "formula": "=Amount*2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "R1", "input": r#"=IF(ISBLANK(G6),"Spare","Fee")"#})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "calculated field `Fee` conflicts");
+    s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT})).unwrap();
+    assert_eq!(value(&s, "R1"), Value::text("Spare"));
+    let mut s = reopen(&mut s);
+    s.execute("cell.set", json!({"cell": "Q2", "input": "11"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "Dependent"})).unwrap();
+    assert_eq!(value(&s, "V6"), Value::Number(22.0));
+}
+
+/// Recovering the missing item should still leave one excluded item to encode the restriction.
+#[test]
+fn an_existing_missing_item_cannot_hide_loss_of_the_last_excluded_item() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("range.setValues", json!({"range": "O4", "values": [["May", "Open", 11]]})).unwrap();
+    s.execute("pivot.changeSource", json!({"pivot": "Dependent", "source": "Sheet1!$O$1:$Q$4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "P3", "input": r#"=IF(ISBLANK(G6),"Open","Closed")"#})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["Missing", "Open"]})).unwrap();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "Check the source items");
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), "every item");
+    s.execute("cell.set", json!({"cell": "P4", "input": "Missing"})).unwrap();
+    let mut s = reopen(&mut s);
+    s.execute("pivot.refresh", json!({"pivot": "Dependent"})).unwrap();
+    let pt = s.doc().unwrap().wb.active().unwrap().pivots.iter().find(|pt| pt.name == "Dependent").unwrap();
+    assert_eq!(value(&s, &pt.last_range.unwrap().end.a1()), Value::Number(18.0));
+}
+
+/// One numeric record already disagrees with the cache. Check the second record independently.
+#[test]
+fn repair_checks_each_records_filter_membership() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("home.numberFormat", json!({"range": "P2:P3", "code": "0.00"})).unwrap();
+    s.execute("cell.set", json!({"cell": "P2", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "P3", "input": "=IF(ISBLANK(G6),1,2)"})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["1"]})).unwrap();
+    let reason = "distinct, matching item labels";
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), reason);
+    let repair = json!({"pivot": "Repair1", "source": REPLACEMENT});
+    rejects_without_edit(&mut s, "pivot.changeSource", repair.clone(), reason);
+    s.execute("cell.set", json!({"cell": "P3", "input": "=IF(ISBLANK(G6),3,2)"})).unwrap();
+    s.execute("pivot.changeSource", repair).unwrap();
+    assert_eq!(value(&s, "P3"), Value::Number(3.0));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), reason);
+}
+
+/// Separating one filter from three conflicting cache fields leaves only an old conflict.
+#[test]
+fn repair_can_separate_one_of_three_aliased_filter_fields() {
+    let mut s = broken_reports(1);
+    s.execute("range.setValues", json!({"range": "K1", "values": [["Month", "Amount"], ["Jan", 19]]})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range":"O1","values":[["Month","Ä",r#"=IF(ISBLANK(G6)," Ä ",1)"#,2,"Amount"],["Mar","A","A","A",7],["Apr","B","B","B",13]]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range": "Q1", "code": "\" Ä \""})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "R1", "code": "\"ä\""})).unwrap();
+    add_report(&mut s, "Sheet1!$O$1:$S$3", "Dependent", "T4");
+    for field in ["Ä", " Ä ", "ä"] {
+        s.execute("pivot.filter", json!({"pivot": "Dependent", "field": field, "selected": ["A"]})).unwrap();
+    }
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "cannot keep its XLSX source field binding");
+    s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT})).unwrap();
+    assert_eq!(value(&s, "Q1"), Value::text(" Ä "));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), "filter `ä` cannot keep");
+}
+
+/// Returning the first record cannot remove a hidden item from an initially empty cache.
+#[test]
+fn repair_can_restore_a_selected_item_in_an_empty_source() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["Open", "Missing"]})).unwrap();
+    s.execute("edit.clearContents", json!({"range": "O2:Q3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "N2", "input": r#"=IF(ISBLANK(G6),{"","Mar","Open",7},"")"#})).unwrap();
+    assert_eq!(value(&s, "P2"), Value::Empty);
+    let cause = "Check the source items";
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), cause);
+    s.execute("pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT})).unwrap();
+    assert_eq!(value(&s, "P2"), Value::text("Open"));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), cause);
+}
+
+/// A mismatched row can switch from an extra XLSX record to one missing from the file.
+#[test]
+fn repair_cannot_reverse_a_filter_membership_error() {
+    let mut s = dependent_report("Open", "Closed", false);
+    s.execute("range.setValues", json!({"range":"O4", "parse":false, "values":[["May","1",11],["Jun","2.00",17]]})).unwrap();
+    s.execute("pivot.changeSource", json!({"pivot": "Dependent", "source": "Sheet1!$O$1:$Q$5"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "P2", "code": "0.00"})).unwrap();
+    s.execute("cell.set", json!({"cell": "P2", "input": "=IF(ISBLANK(G6),2,1)"})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "Dependent", "field": "Status", "selected": ["1","2.00"]})).unwrap();
+    let reason = "distinct, matching item labels";
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format": "xlsx"}), reason);
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": REPLACEMENT}), reason);
+    assert_eq!(value(&s, "P2"), Value::Number(1.0));
+}
