@@ -16,9 +16,10 @@ pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::Functio
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
 };
 
-/// Most cells (rows × columns, blanks included) a delimited-text open, paste or Get Data import
-/// accepts. Parsing stops with `TooLarge` past it, so a hostile file cannot allocate without bound
+/// Most cells (rows × columns, blanks included) a delimited-text or HTML-table file open, or a Get Data
+/// import, accepts. Parsing stops with `TooLarge` past it, so a hostile file cannot allocate without bound
 /// and a few sparse records or one far-away CSV cell cannot expand into a rectangle of billions of slots.
+/// Pasting clipboard text does not go through this limit.
 pub(crate) const MAX_IMPORT_CELLS: u64 = 10_000_000;
 
 /// File formats GridCraft reads or writes.
