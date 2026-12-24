@@ -55,7 +55,7 @@ const OPTIONAL_PREFIX: &str = "_xlop.";
 fn prefix_params(e: Expr, scope: &[String]) -> Expr {
     let sub = |x: Box<Expr>, sc: &[String]| Box::new(prefix_params(*x, sc));
     match e {
-        Expr::Name(n) if scope.iter().any(|s| s.eq_ignore_ascii_case(&n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
+        Expr::Name(n) if scope.iter().any(|s| gridcraft_formula::same_name(s, &n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
         Expr::Unary(op, x) => Expr::Unary(op, sub(x, scope)),
         Expr::Paren(x) => Expr::Paren(sub(x, scope)),
         Expr::Binary(op, a, b) if !matches!(*a, Expr::Binary(..)) => Expr::Binary(op, sub(a, scope), sub(b, scope)),
@@ -108,7 +108,7 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
             Expr::Call(name, out)
         }
         // A LET-bound LAMBDA called by name, e.g. `f(3)`.
-        Expr::Call(name, args) if scope.iter().any(|s| s.eq_ignore_ascii_case(&name)) => {
+        Expr::Call(name, args) if scope.iter().any(|s| gridcraft_formula::same_name(s, &name)) => {
             Expr::Call(format!("{PARAM_PREFIX}{name}"), args.into_iter().map(|a| prefix_params(a, scope)).collect())
         }
         Expr::Call(name, args) => Expr::Call(name, args.into_iter().map(|a| prefix_params(a, scope)).collect()),
@@ -617,6 +617,9 @@ mod tests {
         for (model, file) in [
             ("LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(2)", "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(2)"),
             ("LAMBDA([a],[B],a+b)", "_xlfn.LAMBDA(_xlop.a,_xlop.B,_xlpm.a+_xlpm.b)"),
+            // Letters outside ASCII match in any case too, as in the calculation.
+            ("LAMBDA([dług],x,DŁUG+x)", "_xlfn.LAMBDA(_xlop.dług,_xlpm.x,_xlpm.DŁUG+_xlpm.x)"),
+            ("LET(dług,LAMBDA(x,x),DŁUG(7))", "_xlfn.LET(_xlpm.dług,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.DŁUG(7))"),
             ("LAMBDA([y],[z],LAMBDA([y],y+z))", "_xlfn.LAMBDA(_xlop.y,_xlop.z,_xlfn.LAMBDA(_xlop.y,_xlpm.y+_xlpm.z))"),
             // The body and other calls' arguments are table columns.
             ("LAMBDA([y],[y])+SUM([y],T[y])", "_xlfn.LAMBDA(_xlop.y,[y])+SUM([y],T[y])"),
