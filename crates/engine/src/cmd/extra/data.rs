@@ -490,33 +490,26 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         // loaded range. The field choice is inferred from the transformed
         // source: first column in Rows, numeric columns in Values.
         let pivot = (p["pivotTable"] == true).then(|| pivot_fields(&wb, &source));
-        let loaded = if let Some(mut params) = pivot {
-            // One undo step, and no query left behind when its report can't be made.
+        if pivot.is_some() || p["dataModel"] == true {
+            // One undo step, and no query left behind when its report or model table can't be
+            // made, so the same import can be tried again.
             s.grouped("Get Data", |s| {
                 let mut loaded = connections::load(s, p, &wb, &source)?;
                 let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
-                let range = loaded["range"].as_str().unwrap_or_default().to_owned();
-                params["source"] = json!(format!("'{sheet}'!{range}"));
-                params["destination"] = json!("new");
-                loaded["pivot"] = s.execute("insert.pivotTable", params)?;
+                let range = format!("'{sheet}'!{}", loaded["range"].as_str().unwrap_or_default());
+                if let Some(mut params) = pivot {
+                    params["source"] = json!(range);
+                    params["destination"] = json!("new");
+                    loaded["pivot"] = s.execute("insert.pivotTable", params)?;
+                } else {
+                    // Reports can build from the loaded range by the query's name.
+                    s.execute("data.modelAdd", json!({"name": p["queryName"], "query": p["queryName"], "source": range}))?;
+                }
                 Ok(loaded)
             })?
         } else {
             connections::load(s, p, &wb, &source)?
-        };
-        if p["dataModel"] == true {
-            // Register the loaded range as a model table under the query's
-            // name, so reports can build from it by name. A failed
-            // registration warns instead of undoing the import.
-            let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
-            let range = loaded["range"].as_str().unwrap_or_default().to_owned();
-            if let Err(e) =
-                s.execute("data.modelAdd", json!({"name": p["queryName"], "query": p["queryName"], "source": format!("'{sheet}'!{range}")}))
-            {
-                warnings.push(format!("The data was imported, but the model table could not be registered: {e}"));
-            }
         }
-        loaded
     } else if let Some(target) = replace {
         replace_values(s, target, &wb, &source)?
     } else if let Some((sheet, cell)) = paste_target(s, p)? {
@@ -1349,6 +1342,62 @@ mod tests {
         let tables = dest.execute("data.modelList", json!({})).unwrap()["tables"].clone();
         assert_eq!(tables.as_array().map(Vec::len), Some(1));
         assert_eq!(tables[0]["source"], json!("'Sales'!A1:B4"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_model_table_does_not_follow_a_later_query_of_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,3\n").unwrap();
+        let import = json!({"path": path, "queryName": "Sales", "dataModel": true});
+        let mut dest = s();
+        dest.execute("data.getData", import.clone()).unwrap();
+        // A second query can't take the table's name, and leaves nothing behind.
+        dest.execute("data.removeQuery", json!({"name": "Sales"})).unwrap();
+        dest.execute("home.deleteSheet", json!({"sheet": "Sales"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Sales"})).unwrap();
+        let tables = |s: &mut Session| s.execute("data.modelList", json!({})).unwrap()["tables"].clone();
+        assert_eq!(tables(&mut dest)[0]["missingQuery"], json!(true), "same name and place, another query");
+        // Importing to the model again replaces the table.
+        dest.execute("data.removeQuery", json!({"name": "Sales"})).unwrap();
+        dest.execute("home.deleteSheet", json!({"sheet": "Sales"})).unwrap();
+        dest.execute("data.getData", import).unwrap();
+        assert_eq!(tables(&mut dest).as_array().map(Vec::len), Some(1));
+        assert!(tables(&mut dest)[0]["missingQuery"].is_null());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_import_whose_model_table_fails_can_be_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,3\n").unwrap();
+        let import = json!({"path": path, "queryName": "Sales", "dataModel": true});
+        let mut dest = s();
+        dest.execute("range.setValues", json!({"range": "A1", "values": [["Old"], [1]]})).unwrap();
+        dest.execute("data.modelAdd", json!({"name": "Sales", "source": "A1:A2"})).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        assert!(dest.execute("data.getData", import.clone()).unwrap_err().to_string().contains("already exists"));
+        assert!(*dest.doc().unwrap().wb == *before);
+        dest.execute("data.modelRemove", json!({"name": "Sales"})).unwrap();
+        dest.execute("data.getData", import).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_query_whose_sheet_was_deleted_does_not_write_to_its_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.csv");
+        std::fs::write(&path, "Region,Qty\nEast,3\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Sales"})).unwrap();
+        dest.execute("home.deleteSheet", json!({"sheet": "Sales"})).unwrap();
+        dest.execute("home.insertSheet", json!({"name": "Sales"})).unwrap();
+        dest.execute("range.setValues", json!({"range": "Sales!A1", "values": [["Region", "Qty"], ["East", 3]]})).unwrap();
+        std::fs::write(&path, "Region,Qty\nEast,4\n").unwrap();
+        let error = dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap_err();
+        assert!(error.to_string().contains("destination sheet is missing"), "{error}");
     }
 
     #[test]

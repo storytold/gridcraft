@@ -54,6 +54,8 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         // Every reference into the deleted sheet becomes #REF!.
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order));
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::delete_sheet(e, &name, &order))?;
+        crate::cmd::extra::delete_query_sheet(&mut cx.wb, &name)?;
+        crate::cmd::pivot::delete_report_sheet(&mut cx.wb, &name)?;
         for n in cx.wb.names_mut().iter_mut() {
             if let Some(sc) = n.scope.as_mut()
                 && *sc > i

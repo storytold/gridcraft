@@ -3,6 +3,15 @@ use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_ui_egui::control::{Outcome, handle};
 use serde_json::json;
 
+/// Clicks a button of the prompt that lists the files a workbook's queries read.
+fn answer_sources(h: &mut crate::common::Harness, label: &str) {
+    use egui_kittest::kittest::Queryable as _;
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("querySources"));
+    h.get_by_label(&format!(" {label} ")).click();
+    h.run_steps(3);
+}
+
 #[test]
 fn importing_on_a_host_with_only_an_open_picker_cannot_replace_the_current_workbook() {
     use std::{cell::Cell, rc::Rc};
@@ -150,6 +159,8 @@ fn workbook_transform_survives_reopen_and_keyboard_refresh() {
         });
     }
     h.run_steps(3);
+    assert_eq!(value(h.state(), 1), Value::Number(2.), "nothing is read before the answer");
+    answer_sources(&mut h, "Read files");
     assert_eq!(value(h.state(), 1), Value::Number(9.), "{:?}", h.state().message);
     std::fs::remove_file(source).unwrap();
     std::fs::remove_file(output).unwrap();
@@ -184,6 +195,8 @@ fn refresh_all_resizes_a_reopened_pivot_and_skips_stale_dependencies() {
     assert_eq!(value(app, report, 5), Value::Number(20.));
     std::fs::write(&base, "Region,Qty\nEast,3\nWest,6\nEast,4\nWest,2\nEast,5\nNorth,10\n").unwrap();
     app.run_or_alert("data.refreshAll", json!({}));
+    answer_sources(&mut reopened, "Read files");
+    let app = reopened.state_mut();
     assert_eq!(value(app, report, 6), Value::Number(30.), "{:?}", app.message);
     std::fs::remove_file(&base).unwrap();
     std::fs::write(&other, "Region,Qty\nSouth,99\n").unwrap();
@@ -210,4 +223,50 @@ fn refresh_all_does_not_load_a_query_from_a_report_it_has_yet_to_rebuild() {
     let told = app.message.as_ref().is_some_and(|(_, text)| text.contains("Refreshed 0 queries and 1 pivot report") && text.contains("Late: "));
     assert!(told, "{:?}", app.message);
     std::fs::remove_file(path).unwrap();
+}
+
+/// A workbook someone sent names a file on this computer. Refreshing it reads nothing until the
+/// user approves that file, and the approval covers no other file.
+#[test]
+fn a_received_workbook_cannot_choose_files_to_read() {
+    use egui_kittest::kittest::Queryable as _;
+    let dir = std::env::temp_dir().join(format!("gridcraft-received-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("first.csv"), dir.join("second.csv"));
+    std::fs::write(&first, "Name\nold\n").unwrap();
+    std::fs::write(&second, "Name\nold\n").unwrap();
+    let mut sender = crate::support::blank_session();
+    sender.execute("data.getData", json!({"path": first, "queryName": "First"})).unwrap();
+    let mut h = crate::support::harness(sender, 6);
+    std::fs::write(&first, "Name\nprivate\n").unwrap();
+    std::fs::write(&second, "Name\nprivate\n").unwrap();
+    let value = |h: &crate::common::Harness, name: &str| {
+        let wb = &h.state().session.active().unwrap().wb;
+        wb.sheet(wb.sheet_index(name).unwrap()).unwrap().value(CellRef::new(1, 0))
+    };
+    h.state_mut().run_or_alert("data.refreshAll", json!({}));
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["paths"], json!([first]));
+    answer_sources(&mut h, "Cancel");
+    assert_eq!(value(&h, "First"), Value::text("old"));
+    // The pane's own button asks too.
+    h.get_by_label("Refresh").click();
+    answer_sources(&mut h, "Cancel");
+    assert_eq!(value(&h, "First"), Value::text("old"));
+    h.get_by_label("Edit import steps").click();
+    answer_sources(&mut h, "Cancel");
+    h.get_by_label("Refresh").click();
+    answer_sources(&mut h, "Read files");
+    assert_eq!(value(&h, "First"), Value::text("private"));
+    // Another file is another question; the approved one is not asked about again.
+    h.state_mut().message = None;
+    h.state_mut().session.execute("data.getData", json!({"path": second, "queryName": "Second"})).unwrap();
+    std::fs::write(&second, "Name\nlater\n").unwrap();
+    h.state_mut().run_or_alert("data.refreshAll", json!({}));
+    h.run_steps(2);
+    let asked = h.state().dialog.as_ref().unwrap().values["paths"].clone();
+    assert_eq!(asked, json!([second]));
+    answer_sources(&mut h, "Cancel");
+    assert_eq!(value(&h, "Second"), Value::text("private"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

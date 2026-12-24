@@ -1,9 +1,10 @@
 use super::create::source_param;
 use super::fields::{canonical, in_axes, shift_values, stored_name, update};
+use super::model_report::{Linked, linked_reports, refresh_linked};
 use super::params::{group_param, layout_name};
 use super::{
-    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
-    json, other, pv, str_param,
+    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, RangeRef, Result, Session, bad, bool_param, edit,
+    find_pivot, json, other, pv, str_param,
 };
 
 pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
@@ -231,51 +232,132 @@ pub(super) fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
     update(s, p, |_, src, _| Ok(json!({"records": src.rows.len()})))
 }
 
-pub(super) fn stale_source(wb: &super::Workbook, source: &str, default: usize, stale: &[usize]) -> bool {
-    !stale.is_empty() && pv::resolve_source(wb, source, default).is_ok_and(|(sheet, _)| stale.contains(&sheet))
+/// Cells a report writes: a range, or a whole sheet when the range isn't known.
+type Output = (usize, Option<RangeRef>);
+
+enum Job {
+    Pivot { sheet: usize, index: usize },
+    Linked(Box<Linked>),
 }
 
+/// A report Refresh All has yet to rebuild.
+struct Pending {
+    job: Job,
+    name: String,
+    reads: Vec<(usize, RangeRef)>,
+    output: Output,
+}
+
+impl Pending {
+    fn reads(&self, output: &Output) -> bool {
+        self.reads.iter().any(|(sheet, range)| *sheet == output.0 && output.1.is_none_or(|o| o.intersects(range)))
+    }
+
+    fn is_pivot(&self) -> bool {
+        matches!(self.job, Job::Pivot { .. })
+    }
+
+    fn error(&self, text: impl std::fmt::Display) -> Json {
+        let kind = if self.is_pivot() { "pivot" } else { "report" };
+        json!({kind: self.name, "error": text.to_string()})
+    }
+}
+
+/// The report to rebuild next: one that reads no report still waiting. PivotTables go first, so
+/// that they share an edit. `None` when linked reports read each other. PivotTables that read
+/// each other keep the workbook's order.
+fn next_report(pending: &[Pending]) -> Option<usize> {
+    let reads = |i: usize, k: usize| i != k && pending[i].reads(&pending[k].output);
+    let ready = |i: &usize| !(0..pending.len()).any(|k| reads(*i, k));
+    let first = |pivot: bool| (0..pending.len()).filter(|&i| pending[i].is_pivot() == pivot).find(ready);
+    first(true).or_else(|| first(false)).or_else(|| {
+        let mut waits: Vec<bool> = pending.iter().map(|p| !p.is_pivot()).collect();
+        while let Some(i) = (0..waits.len()).find(|&i| !waits[i] && (0..waits.len()).any(|k| waits[k] && reads(i, k))) {
+            waits[i] = true;
+        }
+        waits.iter().position(|w| !w)
+    })
+}
+
+/// Rebuilds every PivotTable and linked model report, each after the reports it reads. One whose
+/// source didn't refresh keeps its values and is reported, and so is every report that reads it.
 pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
+    s.grouped("Refresh All", |s| refresh_reports(s, p))
+}
+
+fn refresh_reports(s: &mut Session, p: &Json) -> Result<Json> {
     let replace = bool_param(p, "replace").unwrap_or(false);
     let wb = &s.doc()?.wb;
-    let stale: Vec<_> = p["staleSheets"].as_array().into_iter().flatten().filter_map(|name| wb.sheet_index(name.as_str()?)).collect();
-    let mut result = edit(s, |cx| {
-        let mut n = 0;
-        let mut errors = vec![];
-        for si in 0..cx.wb.sheets.len() {
-            let count = cx.wb.sheet(si).map(|sh| sh.pivots.len()).unwrap_or(0);
-            for pi in 0..count {
-                let name = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).map(|p| p.name.clone()).unwrap_or_default();
-                if cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).is_some_and(|pt| stale_source(&cx.wb, &pt.source, si, &stale)) {
-                    errors.push(json!({"pivot":name,"error":format!("{name}: source did not refresh.")}));
-                    continue;
-                }
-                match pv::refresh(&mut cx.wb, si, pi, replace) {
-                    Ok(_) => n += 1,
-                    Err(e) => errors.push(json!({"pivot": name, "error": e})),
-                }
-            }
+    let mut stale: Vec<Output> =
+        p["staleSheets"].as_array().into_iter().flatten().filter_map(|name| Some((wb.sheet_index(name.as_str()?)?, None))).collect();
+    let mut pending = Vec::new();
+    for (sheet, sh) in wb.sheets.iter().enumerate() {
+        for (index, pt) in sh.pivots.iter().enumerate() {
+            let reads = pv::resolve_source(wb, &pt.source, sheet).into_iter().collect();
+            let output = pt.last_range.unwrap_or(RangeRef::new(pt.anchor, pt.anchor));
+            pending.push(Pending { job: Job::Pivot { sheet, index }, name: pt.name.clone(), reads, output: (sheet, Some(output)) });
         }
-        cx.structural = n > 0;
-        Ok(json!({"refreshed": n, "errors": errors}))
-    })?;
-    // Linked model reports are re-rendered from their stored definitions.
-    match super::model_report::refresh_linked(s, &stale) {
-        Err(error) => {
-            if let Some(errors) = result["errors"].as_array_mut() {
-                errors.push(json!({"error":error.to_string()}));
-            }
+    }
+    let mut n = 0;
+    let mut errors = vec![];
+    match linked_reports(s) {
+        Err(e) => errors.push(json!({"error": e.to_string()})),
+        Ok(linked) => {
+            errors.extend(linked.errors);
+            stale.extend(linked.stale.into_iter().map(|sheet| (sheet, None)));
+            pending.extend(linked.ready.into_iter().map(|l| Pending {
+                name: l.sheet.clone(),
+                reads: l.reads.clone(),
+                output: (l.index, None),
+                job: Job::Linked(Box::new(l)),
+            }));
         }
-        Ok(reports) => {
-            if let Some(n) = result.get_mut("refreshed") {
-                *n = json!(n.as_u64().unwrap_or(0) + reports.get("refreshed").and_then(Json::as_u64).unwrap_or(0));
-            }
-            if let Some(errors) = result.get_mut("errors").and_then(Json::as_array_mut) {
-                errors.extend(reports.get("errors").and_then(Json::as_array).cloned().unwrap_or_default());
+    }
+    while !pending.is_empty() {
+        let Some(next) = next_report(&pending) else {
+            errors.extend(pending.iter().map(|r| r.error("These reports read each other. Change a source to refresh them.")));
+            break;
+        };
+        if pending[next].is_pivot() {
+            // PivotTables with no linked report between them recalculate the workbook once.
+            edit(s, |cx| {
+                while let Some(i) = next_report(&pending)
+                    && let Job::Pivot { sheet, index } = pending[i].job
+                {
+                    let r = pending.remove(i);
+                    if stale.iter().any(|o| r.reads(o)) {
+                        errors.push(r.error(format!("{}: source did not refresh.", r.name)));
+                        stale.push(r.output);
+                        continue;
+                    }
+                    match pv::refresh(&mut cx.wb, sheet, index, replace) {
+                        Ok(_) => {
+                            n += 1;
+                            cx.structural = true;
+                        }
+                        Err(e) => {
+                            errors.push(r.error(e));
+                            stale.push(r.output);
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            continue;
+        }
+        let r = pending.remove(next);
+        let Job::Linked(linked) = &r.job else { continue };
+        let result =
+            if stale.iter().any(|o| r.reads(o)) { Err(other(format!("{}: source did not refresh.", r.name))) } else { refresh_linked(s, linked) };
+        match result {
+            Ok(()) => n += 1,
+            Err(e) => {
+                errors.push(r.error(e));
+                stale.push(r.output);
             }
         }
     }
-    Ok(result)
+    Ok(json!({"refreshed": n, "errors": errors}))
 }
 
 pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {

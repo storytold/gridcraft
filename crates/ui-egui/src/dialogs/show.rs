@@ -311,6 +311,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "spelling" => spelling(app, ui, &mut d, &mut open),
                 "assignAction" => crate::control_ui::assign_dialog(app, ui, &mut d, &mut open),
                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
+                "querySources" => crate::queries::sources_dialog(app, ui, &d, &mut open),
                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),
                 "agents" => {
                     ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");

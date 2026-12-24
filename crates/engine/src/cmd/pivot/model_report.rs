@@ -347,8 +347,8 @@ fn model_source(wb: &super::Workbook, model: &str) -> Result<String> {
         .ok_or_else(|| problem(format!("No model table named '{model}'.")))?;
     let source = table["source"].as_str().ok_or_else(|| problem("Missing model table source."))?;
     if let Some(name) = table["query"].as_str() {
-        return query_source(wb, &saved_queries(wb)?, name, source)
-            .ok_or_else(|| problem(format!("The linked query for '{model}' is missing or has moved.")));
+        let current = if table["queryRemoved"] == true { None } else { query_source(wb, &saved_queries(wb)?, name, source) };
+        return current.ok_or_else(|| problem(format!("The linked query for '{model}' is missing or has moved.")));
     }
     Ok(source.to_owned())
 }
@@ -362,7 +362,7 @@ pub(super) fn model_list(s: &mut Session, _: &Json) -> Result<Json> {
         let queries = saved_queries(wb)?;
         for table in &mut tables {
             if let (Some(name), Some(source)) = (table["query"].as_str(), table["source"].as_str()) {
-                if let Some(current) = query_source(wb, &queries, name, source) {
+                if let Some(current) = query_source(wb, &queries, name, source).filter(|_| table["queryRemoved"] != true) {
                     table["source"] = json!(current);
                 } else {
                     table["missingQuery"] = json!(true);
@@ -387,6 +387,8 @@ pub(super) fn model_add(s: &mut Session, p: &Json) -> Result<Json> {
     }
     crate::cmd::commit(s.doc_mut()?, |cx| {
         let mut saved = model_definitions(&cx.wb)?;
+        // Registering again is how a table whose query was removed gets a new source.
+        saved.retain(|d| d["queryRemoved"] != true || !d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
         if saved.iter().any(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))) {
             return Err(problem(format!("A model table named '{name}' already exists.")));
         }
@@ -404,6 +406,17 @@ pub(super) fn model_add(s: &mut Session, p: &Json) -> Result<Json> {
         store_model_definitions(&mut cx.wb, &saved)?;
         Ok(definition)
     })
+}
+
+/// A model table never follows a later query that takes a removed one's name.
+pub(in crate::cmd) fn query_removed(wb: &mut super::Workbook, name: &str) -> Result<()> {
+    let Ok(mut saved) = model_definitions(wb) else { return Ok(()) };
+    let mut changed = false;
+    for table in saved.iter_mut().filter(|d| d["query"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+        table["queryRemoved"] = json!(true);
+        changed = true;
+    }
+    if changed { store_model_definitions(wb, &saved) } else { Ok(()) }
 }
 
 pub(super) fn model_remove(s: &mut Session, p: &Json) -> Result<Json> {
@@ -462,6 +475,15 @@ pub(in crate::cmd) fn rename_sheet(wb: &mut super::Workbook, old: &str, new: &st
         }
     }
     Ok(())
+}
+
+/// A deleted sheet takes its linked reports with it, so they can't write to a
+/// later sheet of the same name.
+pub(in crate::cmd) fn delete_sheet(wb: &mut super::Workbook, name: &str) -> Result<()> {
+    let Ok(mut saved) = definitions(wb) else { return Ok(()) };
+    let before = saved.len();
+    saved.retain(|d| !d["sheet"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    if saved.len() < before { store(wb, &saved) } else { Ok(()) }
 }
 
 fn report_area(rows: u64, cols: u64) -> Result<RangeRef> {
@@ -545,8 +567,27 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(response)
 }
 
-/// A linked report's definition, its source range, and the sheets it reads.
-fn linked_sources(s: &Session, definition: &Json, index: usize) -> Result<(Report, String, Vec<usize>)> {
+/// A linked report ready to refresh, and what it reads.
+pub(super) struct Linked {
+    /// Its place in the saved definitions.
+    at: usize,
+    pub index: usize,
+    pub sheet: String,
+    report: Report,
+    source: String,
+    pub reads: Vec<(usize, RangeRef)>,
+}
+
+/// The linked reports of a workbook, and those that can't refresh.
+#[derive(Default)]
+pub(super) struct LinkedReports {
+    pub ready: Vec<Linked>,
+    pub errors: Vec<Json>,
+    /// The sheets of the reports that can't refresh: they keep old values.
+    pub stale: Vec<usize>,
+}
+
+fn linked_report(s: &Session, definition: &Json, at: usize, index: usize) -> Result<Linked> {
     let report = Report::deserialize(&definition["params"]).map_err(problem)?;
     let wb = &s.doc()?.wb;
     let source = match &report.model {
@@ -555,114 +596,80 @@ fn linked_sources(s: &Session, definition: &Json, index: usize) -> Result<(Repor
     };
     let lookup = report.lookup.as_ref().map(|l| l.source.as_str());
     let output = report_area(definition["rows"].as_u64().unwrap_or_default(), definition["columns"].as_u64().unwrap_or_default())?;
-    let mut reads = Vec::new();
-    for (sheet, range) in std::iter::once(source.as_str()).chain(lookup).filter_map(|text| pv::resolve_source(wb, text, wb.active_sheet()).ok()) {
-        if sheet == index && range.intersects(&output) {
-            // Its totals would count the totals of the refresh before.
-            return Err(problem("This report reads its own results. Change its source to refresh it."));
-        }
-        reads.push(sheet);
+    let reads: Vec<_> =
+        std::iter::once(source.as_str()).chain(lookup).filter_map(|text| pv::resolve_source(wb, text, wb.active_sheet()).ok()).collect();
+    if reads.iter().any(|(sheet, range)| *sheet == index && range.intersects(&output)) {
+        // Its totals would count the totals of the refresh before.
+        return Err(problem("This report reads its own results. Change its source to refresh it."));
     }
-    Ok((report, source, reads))
+    Ok(Linked { at, index, sheet: definition["sheet"].as_str().unwrap_or_default().to_owned(), report, source, reads })
 }
 
-/// Re-render every linked model report from its stored definition and rewrite
-/// its sheet in place. Unlinked reports stay snapshots, as before.
-pub(super) fn refresh_linked(s: &mut Session, stale: &[usize]) -> Result<Json> {
-    let mut saved = definitions(&s.doc()?.wb)?;
-    if !saved.is_empty() && s.doc()?.wb.protected_structure {
-        return Err(other("The workbook is protected and cannot be changed."));
+pub(super) fn linked_reports(s: &Session) -> Result<LinkedReports> {
+    let wb = &s.doc()?.wb;
+    let mut out = LinkedReports::default();
+    let saved = definitions(wb)?;
+    if !saved.is_empty() && wb.protected_structure {
+        out.errors.push(json!({"error": "The workbook is protected and cannot be changed."}));
+        out.stale = saved.iter().filter_map(|d| wb.sheet_index(d["sheet"].as_str()?)).collect();
+        return Ok(out);
     }
-    let mut refreshed = 0usize;
-    let mut errors: Vec<Json> = Vec::new();
-    // Sheets whose values are out of date: the caller's, then each report that fails here.
-    let mut stale = stale.to_vec();
-    let mut pending = Vec::new();
-    for (i, definition) in saved.iter().enumerate() {
+    for (at, definition) in saved.iter().enumerate() {
         let Some(sheet_name) = definition["sheet"].as_str() else { continue };
-        let Some(index) = s.doc()?.wb.sheet_index(sheet_name) else {
-            errors.push(json!({"report": sheet_name, "error": "The report sheet is missing."}));
+        let Some(index) = wb.sheet_index(sheet_name) else {
+            out.errors.push(json!({"report": sheet_name, "error": "The report sheet is missing."}));
             continue;
         };
-        match linked_sources(s, definition, index) {
-            Ok((report, source, reads)) => pending.push((i, index, report, source, reads)),
+        match linked_report(s, definition, at, index) {
+            Ok(linked) => out.ready.push(linked),
             Err(e) => {
-                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
-                stale.push(index);
+                out.errors.push(json!({"report": sheet_name, "error": e.to_string()}));
+                out.stale.push(index);
             }
         }
     }
-    while !pending.is_empty() {
-        // A report waits for the reports it reads.
-        let ready = pending.iter().position(|(i, _, _, _, reads)| !pending.iter().any(|(k, output, ..)| k != i && reads.contains(output)));
-        let Some(ready) = ready else {
-            for (i, ..) in pending {
-                errors.push(json!({"report": saved[i]["sheet"], "error": "These reports read each other. Change a source to refresh them."}));
-            }
-            break;
-        };
-        let (i, index, report, source, reads) = pending.remove(ready);
-        let definition = &saved[i];
-        let sheet_name = definition["sheet"].as_str().unwrap_or_default().to_owned();
-        if reads.iter().any(|sheet| stale.contains(sheet)) {
-            errors.push(json!({"report":sheet_name,"error":format!("{sheet_name}: source did not refresh.")}));
-            stale.push(index);
-            continue;
+    Ok(out)
+}
+
+/// Re-render a linked model report from its stored definition and rewrite its
+/// sheet in place. Unlinked reports stay snapshots, as before.
+pub(super) fn refresh_linked(s: &mut Session, linked: &Linked) -> Result<()> {
+    let (headers, rows) = render(s, &linked.report, &linked.source)?;
+    let height = rows.len() + 1;
+    let width = headers.len();
+    let mut saved = definitions(&s.doc()?.wb)?;
+    edit(s, |cx| {
+        let definition = saved.get_mut(linked.at).ok_or_else(|| problem("The linked report is missing."))?;
+        let old = report_area(definition["rows"].as_u64().unwrap_or_default(), definition["columns"].as_u64().unwrap_or_default())?;
+        let new = report_area(height as u64, width as u64)?;
+        let sheet = cx.sheet_mut(linked.index)?;
+        let previous = check_output(sheet, old, new)?;
+        if !definition["stamp"].is_null() && definition["stamp"] != previous {
+            return Err(problem("The report output has changed. Restore it or create a new report."));
         }
-        let (headers, rows) = match render(s, &report, &source) {
-            Ok(rendered) => rendered,
-            Err(e) => {
-                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
-                stale.push(index);
-                continue;
-            }
-        };
-        let height = rows.len() + 1;
-        let width = headers.len();
-        let result = edit(s, |cx| {
-            let old = report_area(definition["rows"].as_u64().unwrap_or_default(), definition["columns"].as_u64().unwrap_or_default())?;
-            let new = report_area(height as u64, width as u64)?;
-            let sheet = cx.sheet_mut(index)?;
-            let previous = check_output(sheet, old, new)?;
-            if !definition["stamp"].is_null() && definition["stamp"] != previous {
-                return Err(problem("The report output has changed. Restore it or create a new report."));
-            }
-            for c in old.iter().filter(|&c| !new.contains(c)) {
-                sheet.set_value(c, Value::Empty);
-            }
-            for (r, row) in std::iter::once(headers).chain(rows).enumerate() {
-                for (c, value) in row.into_iter().enumerate() {
-                    sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
-                }
-            }
-            // The cells and their saved extent must undo together.
-            let mut updated = saved.clone();
-            updated[i]["rows"] = json!(height);
-            updated[i]["columns"] = json!(width);
-            crate::cmd::round_area_as_displayed(&mut cx.wb, index, new);
-            let current = stamp(cx.sheet_mut(index)?, new)?;
-            // Adopt older reports only when the re-render matches the existing
-            // output. An error here discards all writes in this edit.
-            if definition["stamp"].is_null() && (old != new || previous != current) {
-                return Err(problem("Cannot verify the previous output. Create a new report."));
-            }
-            updated[i]["stamp"] = json!(current);
-            store(&mut cx.wb, &updated)?;
-            cx.structural = true;
-            Ok(updated)
-        });
-        match result {
-            Ok(updated) => {
-                saved = updated;
-                refreshed += 1;
-            }
-            Err(e) => {
-                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
-                stale.push(index);
+        for c in old.iter().filter(|&c| !new.contains(c)) {
+            sheet.set_value(c, Value::Empty);
+        }
+        for (r, row) in std::iter::once(headers).chain(rows).enumerate() {
+            for (c, value) in row.into_iter().enumerate() {
+                sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
             }
         }
-    }
-    Ok(json!({"refreshed": refreshed, "errors": errors}))
+        crate::cmd::round_area_as_displayed(&mut cx.wb, linked.index, new);
+        let current = stamp(cx.sheet_mut(linked.index)?, new)?;
+        // Adopt older reports only when the re-render matches the existing
+        // output. An error here discards all writes in this edit.
+        if definition["stamp"].is_null() && (old != new || previous != current) {
+            return Err(problem("Cannot verify the previous output. Create a new report."));
+        }
+        // The cells and their saved extent must undo together.
+        definition["rows"] = json!(height);
+        definition["columns"] = json!(width);
+        definition["stamp"] = json!(current);
+        store(&mut cx.wb, &saved)?;
+        cx.structural = true;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -901,6 +908,66 @@ mod tests {
         assert_eq!(result["refreshed"], 0, "{result}");
         assert_eq!(result["errors"].as_array().map(Vec::len), Some(2), "{result}");
         assert_eq!(value(&s), Value::Number(32.0));
+    }
+
+    /// A PivotTable that reads a linked report, or the other way round, never keeps old values
+    /// while counting as refreshed.
+    #[test]
+    fn refresh_all_orders_pivots_and_linked_reports_by_what_they_read() {
+        let mut s = linked_sales();
+        let name = |s: &Session| s.doc().unwrap().wb.active().unwrap().name.clone();
+        let report = name(&s);
+        let source = s.doc().unwrap().wb.sheet(1).unwrap().name.clone();
+        let made = s
+            .execute(
+                "insert.pivotTable",
+                json!({"source": format!("'{report}'!A1:B3"), "destination": "new", "rows": ["Region"], "values": ["Total"]}),
+            )
+            .unwrap();
+        let pivot = made["sheet"].as_str().unwrap().to_owned();
+        let last = |s: &Session, sheet: &str| {
+            let sh = s.doc().unwrap().wb.sheet_index(sheet).and_then(|i| s.doc().unwrap().wb.sheet(i)).unwrap();
+            let end = sh.pivots.first().map_or_else(|| sh.used_range().unwrap().end, |p| p.last_range.unwrap().end);
+            sh.value(end)
+        };
+        assert_eq!(last(&s, &pivot), Value::Number(14.0));
+        let out = s.doc().unwrap().wb.sheet_index(&pivot).and_then(|i| s.doc().unwrap().wb.sheet(i)).unwrap().pivots[0].last_range.unwrap();
+        s.execute(
+            "pivot.modelReport",
+            json!({"source": format!("'{pivot}'!{}", out.a1()), "linked": true, "measures": [{"name": "Rows", "formula": "COUNTROWS(Data)"}, {"name": "Top", "formula": format!("MAX(Data[{}])", match s.doc().unwrap().wb.sheet(s.doc().unwrap().wb.sheet_index(&pivot).unwrap()).unwrap().value(CellRef::new(out.start.row, out.end.col)) { Value::Text(t) => t.to_string(), v => panic!("{v:?}") })}]}),
+        )
+        .unwrap();
+        let second = name(&s);
+        let undo = s.doc().unwrap().wb.clone();
+        s.execute("cell.set", json!({"cell": format!("'{source}'!B4"), "input": "100"})).unwrap();
+        let edited = s.doc().unwrap().wb.clone();
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!((&result["refreshed"], &result["errors"]), (&json!(3), &json!([])));
+        assert_eq!(last(&s, &pivot), Value::Number(107.0), "the pivot follows this run's report");
+        assert_eq!(last(&s, &second), Value::Number(107.0), "and the next report follows the pivot");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(last(&s, &pivot), Value::Number(14.0), "one step");
+        assert!(*s.doc().unwrap().wb == *edited && *edited != *undo);
+        // The pivot can't be rebuilt, so the report that reads it is not either.
+        s.execute("sheet.activate", json!({"sheet": pivot})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(result["refreshed"], 1, "{result}");
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(2), "{result}");
+        assert_eq!(last(&s, &second), Value::Number(14.0));
+    }
+
+    #[test]
+    fn a_deleted_report_sheet_leaves_nothing_that_writes_to_its_successor() {
+        let mut s = linked_sales();
+        let sheet = s.doc().unwrap().wb.active().unwrap().clone();
+        s.execute("home.deleteSheet", json!({"sheet": sheet.name})).unwrap();
+        assert_eq!(s.execute("data.refreshAll", json!({})).unwrap(), json!({"refreshed": 0, "errors": []}));
+        s.execute("home.insertSheet", json!({"name": sheet.name})).unwrap();
+        for (c, cell) in sheet.cells.iter() {
+            std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().set_value(c, cell.value.clone());
+        }
+        assert_eq!(s.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 0);
     }
 
     #[test]

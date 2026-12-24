@@ -3,7 +3,11 @@
 use super::{
     CellRef, EngineError, Json, MAX_IMPORT_CELLS, RangeRef, Result, Session, Source, Workbook, bad, doesnt_fit, json, paste_target, str_param,
 };
-use crate::cmd::{commit, pivot::report_sheets, stash};
+use crate::cmd::{
+    commit,
+    pivot::{query_removed, report_sheets},
+    stash,
+};
 use gridcraft_model::{Sheet, Visibility};
 use std::sync::Arc;
 
@@ -128,6 +132,20 @@ pub(in crate::cmd) fn rename_sheet(wb: &mut Workbook, old: &str, new: &str) -> R
     if changed { store(wb, &saved) } else { Ok(()) }
 }
 
+/// A query whose sheet is deleted has no destination: it stays in the list, and
+/// can't write to a later sheet of the same name.
+pub(in crate::cmd) fn delete_sheet(wb: &mut Workbook, name: &str) -> Result<()> {
+    let Ok(mut saved) = definitions(wb) else { return Ok(()) };
+    let mut changed = false;
+    for q in saved.iter_mut().filter(|q| q["sheet"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+        for key in ["sheet", "range", "stamp"] {
+            q[key] = Json::Null;
+        }
+        changed = true;
+    }
+    if changed { store(wb, &saved) } else { Ok(()) }
+}
+
 /// Dependencies first, stored order otherwise. A cycle keeps its stored
 /// order here; [`resolve`] refuses to refresh its members
 /// and the queries that read them.
@@ -172,7 +190,10 @@ pub(in crate::cmd::extra) fn remove(s: &mut Session, p: &Json) -> Result<Json> {
     let mut saved = definitions(&s.doc()?.wb)?;
     let i = find(&saved, name).ok_or_else(|| problem("Query not found."))?;
     saved.remove(i);
-    commit(s.doc_mut()?, |cx| store(&mut cx.wb, &saved))?;
+    commit(s.doc_mut()?, |cx| {
+        store(&mut cx.wb, &saved)?;
+        query_removed(&mut cx.wb, name)
+    })?;
     Ok(json!({"removed":name}))
 }
 

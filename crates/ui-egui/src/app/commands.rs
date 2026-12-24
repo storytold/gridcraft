@@ -10,7 +10,15 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        let source = if id == "data.getData" { params["path"].as_str().map(str::to_owned) } else { None };
         let r = self.run_command(id, params);
+        // Whoever ran the import named this file, so refreshing it from this workbook needs no
+        // question.
+        if r.is_ok()
+            && let Some(path) = source
+        {
+            crate::queries::approve(self, path);
+        }
         if r.is_ok()
             && let Some(preset) = border_preset
         {
@@ -642,7 +650,7 @@ impl SheetApp {
     }
 
     /// Shows the dialog `make` builds in place of the one that is open.
-    pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
+    pub(crate) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
         // The macro step editor stays until it closes itself (its draft, overlays and debug
         // run go with it), so another dialog can't replace it.
         if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
