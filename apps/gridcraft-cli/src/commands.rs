@@ -30,17 +30,17 @@ pub(crate) fn dispatch(command: Command, io: &mut Io) -> Result<i32, CliError> {
 
 // ---------------------------------------------------------------- helpers
 
+/// Runs a command. What the person must not miss goes to stderr, whether or not the result is
+/// printed: the command's warnings, and why a macro's Stop step ended it.
 fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, CliError> {
-    let r = s.execute_headless(id, params).map_err(CliError::engine);
-    if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes")
-        && let Ok(value) = &r
-        && let Some(warnings) = value.get("warnings").and_then(Value::as_array)
-    {
-        for warning in warnings.iter().filter_map(Value::as_str) {
-            errln!(io, "Warning: {warning}");
-        }
+    let r = s.execute_headless(id, params).map_err(CliError::engine)?;
+    for warning in r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        errln!(io, "Warning: {warning}");
     }
-    r
+    if let (Some(name), Some(why)) = (r.get("macro").and_then(Value::as_str), r.get("stopped").and_then(Value::as_str)) {
+        errln!(io, "Macro '{name}' stopped: {why}");
+    }
+    Ok(r)
 }
 
 fn open(io: &mut Io, path: &std::path::Path, region: Option<&'static Region>) -> Result<Session, CliError> {
