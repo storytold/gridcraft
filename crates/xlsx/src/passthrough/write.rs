@@ -310,11 +310,11 @@ impl WorkbookKept {
     }
 }
 
-/// The part names reachable from `root` through kept parts' relationships (normalized).
-fn reachable(p: &Preserved, root: &PreservedRel) -> HashSet<String> {
+/// The part names reachable from `roots` through kept parts' relationships (normalized).
+fn reachable<'a>(p: &Preserved, roots: impl IntoIterator<Item = &'a PreservedRel>) -> HashSet<String> {
     let by_name: HashMap<String, &PreservedPart> = p.parts.iter().map(|q| (normalize(&q.name), q)).collect();
     let mut seen = HashSet::new();
-    let mut queue = VecDeque::from([normalize(&root.target)]);
+    let mut queue: VecDeque<String> = roots.into_iter().map(|r| normalize(&r.target)).collect();
     while let Some(n) = queue.pop_front() {
         if !seen.insert(n.clone()) {
             continue;
@@ -408,12 +408,21 @@ fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
                 name.push(c);
                 i += 1;
             }
+            if name == "#REF" {
+                // The error `#REF!`: a sheet called `#REF` is quoted. No sheet's name has a `:`.
+                name.push(':');
+            }
         }
         if at(i) == Some('!') {
             if !name.is_empty() {
                 names.push(Qualifier { at: start..i, name });
             }
             i += 1;
+            // In `Data!$A$1:Data!$A$3` the second name starts after the `:`, not at the cell.
+            let cell = chars.iter().skip(i).take_while(|c| !matches!(c, ':' | '!' | ',' | '(' | ')' | '\'' | '"' | ' ')).count();
+            if at(i + cell) == Some(':') {
+                i += cell + 1;
+            }
         } else if i == start {
             i += 1;
         }
@@ -421,13 +430,14 @@ fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
     names
 }
 
-/// `formula` with its references to the sheet `old` on `new`; `None` when it has none.
+/// `formula` with its references to the sheet `old` on `new`, which is written as it is given;
+/// `None` when it has none.
 fn rename_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
     let chars: Vec<char> = formula.chars().collect();
     let (mut out, mut last) = (String::new(), 0);
     for q in qualifiers_in(formula).into_iter().filter(|q| same_sheet(&q.name, old)) {
         out.extend(chars.get(last..q.at.start)?);
-        out.push_str(&gridcraft_core::addr::quote_sheet(new));
+        out.push_str(new);
         last = q.at.end;
     }
     if last == 0 {
@@ -475,14 +485,16 @@ fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
 }
 
 /// Moves what the kept chart sheets plot on the sheet `old` to `new`, the name it was just given,
-/// so that a save still writes them back (see [`chart_sheet_usable`]).
-pub fn rename_in_chart_sheets(wb: &mut Workbook, old: &str, new: &str) {
+/// so that a save still writes them back (see [`chart_sheet_usable`]). `None` is for a deleted
+/// sheet: its references become `#REF!`, so they don't follow another sheet that takes its name.
+pub fn rename_in_chart_sheets(wb: &mut Workbook, old: &str, new: Option<&str>) {
     let Some(p) = wb.preserved.as_deref().filter(|p| !p.sheets.is_empty()) else { return };
+    let new = new.map_or_else(|| "#REF".to_string(), gridcraft_core::addr::quote_sheet);
     let roots: HashSet<&str> = p.sheets.iter().map(|s| s.rel_id.as_str()).collect();
-    let plotted: HashSet<String> = p.rels.iter().filter(|r| roots.contains(r.id.as_str())).flat_map(|r| reachable(p, r)).collect();
+    let plotted = reachable(p, p.rels.iter().filter(|r| roots.contains(r.id.as_str())));
     let is_chart = |q: &PreservedPart| q.content_type.contains("chart") && plotted.contains(&normalize(&q.name));
     let renamed: HashMap<usize, Vec<u8>> =
-        p.parts.iter().enumerate().filter(|(_, q)| is_chart(q)).filter_map(|(i, q)| Some((i, rename_in_chart(&q.data, old, new)?))).collect();
+        p.parts.iter().enumerate().filter(|(_, q)| is_chart(q)).filter_map(|(i, q)| Some((i, rename_in_chart(&q.data, old, &new)?))).collect();
     if let Some(kept) = wb.preserved.as_mut().filter(|_| !renamed.is_empty()) {
         let parts = &mut Arc::make_mut(kept).parts;
         for (i, data) in renamed {
@@ -514,7 +526,7 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
 
 /// The formulas of the chart parts a chart sheet's relationship reaches.
 fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
-    let parts = reachable(p, root);
+    let parts = reachable(p, [root]);
     let mut formulas = vec![];
     for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
         if let Ok(x) = xml::parse(&q.data) {
@@ -664,17 +676,15 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
     dropped_ids.extend(unused_caches.iter().map(|r| r.id.as_str()));
     // Parts reached only by dropped chart sheets and pivot caches go with them.
-    let mut gone: HashSet<String> =
-        dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    let mut gone = reachable(p, dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()));
     // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
     // of the cache scans above and its parts go with it.
     for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
         let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
-        gone.extend(reachable(p, &root));
+        gone.extend(reachable(p, [&root]));
     }
     if !gone.is_empty() {
-        let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
-        for n in others {
+        for n in reachable(p, p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str()))) {
             gone.remove(&n);
         }
     }
