@@ -28,6 +28,9 @@ pub struct EditState {
     pub sheet_order: u64,
     /// Syntax of this edit, captured when it starts (prevents a language switch reinterpreting it).
     pub locale: gridcraft_engine::formula::FormulaLocale,
+    /// Number marks of this edit, captured when it starts, so a region change while it is open
+    /// (from automation or a script) doesn't reinterpret what was typed. `None`: canonical entry.
+    pub numbers: Option<&'static gridcraft_engine::core::Region>,
     pub cell: CellRef,
     pub text: String,
     /// Started by typing (Enter mode: arrows commit) rather than F2 (Edit mode: arrows move the caret).
@@ -56,6 +59,8 @@ pub struct EditState {
     pub completion: Option<String>,
     /// Move the caret to the end on the next frame.
     pub caret_to_end: bool,
+    /// Select from this char index to `caret` when the caret is next pushed into the widget.
+    pub select_from: Option<usize>,
     /// The cell's text when an F2-style edit began. Committing it unchanged leaves the cell alone
     /// (no undo step, the workbook stays clean). `None` for an edit started by typing.
     pub original: Option<String>,
@@ -125,6 +130,7 @@ impl EditState {
             py_cell: false,
             sheet_order: 0,
             locale: Default::default(),
+            numbers: None,
             cell,
             text,
             enter_mode,
@@ -141,6 +147,7 @@ impl EditState {
             keep_selection: false,
             caret_to_end: true,
             completion: None,
+            select_from: None,
             original,
             list: None,
             list_accept: false,
@@ -301,8 +308,8 @@ impl EditState {
     pub fn is_formula(&self) -> bool {
         !self.python
             && (self.text.starts_with('=')
-                || (self.text.starts_with('+') && self.text.len() > 1)
-                || (self.text.starts_with('-') && self.text.len() > 1 && !self.text[1..].starts_with(|c: char| c.is_ascii_digit())))
+                || self.text.starts_with('+')
+                || (self.text.starts_with('-') && !self.text[1..].starts_with(|c: char| c.is_ascii_digit())))
     }
 
     fn byte_caret(&self) -> usize {
@@ -497,6 +504,23 @@ impl EditState {
         }
         None
     }
+
+    /// Points and selects the argument of the call that ends the text, as AutoSum proposes it
+    /// (`=SUM(B1:B3)`): a click, drag, arrow key or typing replaces `B1:B3`. An arrow key moves
+    /// from the range's first cell, as in Excel: ↑ on `=SUM(A2:A4)` gives `=SUM(A1)`. With no
+    /// argument (`=SUM()`) the caret goes between the parentheses.
+    pub fn point_last_argument(&mut self) {
+        let Some(open) = self.text.rfind('(') else { return };
+        let Some(close) = self.text.len().checked_sub(1).filter(|&c| c > open && self.text.ends_with(')')) else { return };
+        let chars = |byte: usize| self.text.get(..byte).map_or(0, |t| t.chars().count());
+        let (start, end) = (open + 1, close);
+        self.caret = chars(end);
+        self.point = (start < end).then_some((start, end));
+        self.select_from = (start < end).then(|| chars(start));
+        self.point_cell = self.text.get(start..end).and_then(RangeRef::parse).map(|r| r.start);
+        self.caret_to_end = false;
+        self.sync_caret = true;
+    }
 }
 
 /// References in formula text with their byte spans and colour index (same reference text ⇒
@@ -624,6 +648,44 @@ mod tests {
         assert!(e.can_point());
         let e2 = EditState::new(1, 0, CellRef::new(0, 0), "hello".into(), true, false);
         assert!(!e2.can_point());
+    }
+
+    #[test]
+    fn lone_plus_or_minus_starts_point_mode() {
+        // #5598: Excel inserts a reference when an arrow key follows a lone + or -.
+        for (lead, want) in [("+", "+A1"), ("-", "-A1")] {
+            let mut e = EditState::new(1, 0, CellRef::new(1, 0), lead.into(), true, false);
+            assert!(e.is_formula());
+            assert!(e.can_point());
+            e.insert_ref("A1");
+            assert_eq!(e.text, want);
+        }
+        let e = EditState::new(1, 0, CellRef::new(1, 0), "-5".into(), true, false);
+        assert!(!e.is_formula());
+        assert!(!e.can_point());
+    }
+
+    #[test]
+    fn autosum_points_and_selects_its_proposed_range() {
+        // #1834: Excel leaves AutoSum's range ready to be replaced by pointing or typing.
+        let mut e = EditState::new(1, 0, CellRef::new(3, 0), "=SUM(A1:A3)".into(), true, false);
+        e.point_last_argument();
+        assert!(e.can_point());
+        assert_eq!((e.caret, e.select_from, e.point), (10, Some(5), Some((5, 10))));
+        assert_eq!(e.point_cell, Some(CellRef::new(0, 0)), "arrow keys move from the range's first cell");
+        e.insert_ref("A2");
+        assert_eq!(e.text, "=SUM(A2)");
+        // No proposal: the caret waits between the parentheses.
+        let mut e = EditState::new(1, 0, CellRef::new(3, 0), "=SUMA()".into(), true, false);
+        e.point_last_argument();
+        assert!(e.can_point());
+        assert_eq!((e.caret, e.select_from, e.point), (6, None, None));
+        e.insert_ref("B2");
+        assert_eq!(e.text, "=SUMA(B2)");
+        // Text without a closing call is left alone.
+        let mut e = EditState::new(1, 0, CellRef::new(3, 0), "=SUM(".into(), true, false);
+        e.point_last_argument();
+        assert_eq!((e.caret, e.point), (5, None));
     }
 
     #[test]
