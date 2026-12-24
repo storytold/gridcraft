@@ -23,7 +23,7 @@ use cell::{cell_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
 pub(crate) use clipboard::parse_tsv;
-use clipboard::{clear_clipboard, copy, copy_markdown, cut, paste, range_move};
+use clipboard::{clear_clipboard, copy, copy_markdown, copy_picture, cut, paste, range_move};
 use fill::{auto_fill, fill_dir, fill_series, flash_fill};
 #[cfg(test)]
 use find::replace_ci;
@@ -81,6 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{steps?: 1}", can_redo, redo),
         cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, copy),
         cmd!(query "edit.copyMarkdown", "Copy as Markdown Table", ["Home", "Clipboard"], None, "{range?} → {range, text} (one range, first visible row is the header)", has_doc, copy_markdown),
+        cmd!(query "edit.copyPicture", "Copy as Picture", ["Home", "Clipboard"], None, "{range?} → {range, svg, width, height} (one range of at most 10,000 cells, drawn as shown)", has_doc, copy_picture),
         cmd!(noundo "edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, cut),
         cmd!(
             "edit.paste",

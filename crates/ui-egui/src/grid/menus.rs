@@ -171,6 +171,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                 ("Cut", "edit.cut"),
                 ("Copy", "edit.copy"),
                 ("Copy as Markdown Table", "edit.copyMarkdown"),
+                ("Copy as Picture", "edit.copyPicture"),
                 ("Paste", "edit.paste"),
                 ("Paste Special…", "ui:pasteSpecial"),
                 ("Paste Data…", "ui:pasteData"),
@@ -254,7 +255,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                                 app.run_or_alert("data.filterBy", params);
                             }
                         }
-                        "edit.copy" | "edit.cut" | "edit.copyMarkdown" => {
+                        "edit.copy" | "edit.cut" | "edit.copyMarkdown" | "edit.copyPicture" => {
                             app.copy_to_clipboard(ui.ctx(), id);
                         }
                         "edit.paste" => app.paste_from_clipboard(),

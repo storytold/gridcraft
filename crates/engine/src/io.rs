@@ -813,7 +813,7 @@ const MERGE_INDEX_MAX_ENTRIES: usize = 1_000_000;
 /// `None` when overlapping merges would cost more than a few visits per cell of `rect`, or merged
 /// cells fill more than [`MERGE_INDEX_MAX_ENTRIES`]: a hostile file's merge list can't multiply the
 /// work or the memory of a bounded export.
-fn merge_index(sh: &Sheet, rect: RangeRef) -> Option<std::collections::HashMap<CellRef, RangeRef>> {
+pub(crate) fn merge_index(sh: &Sheet, rect: RangeRef) -> Option<std::collections::HashMap<CellRef, RangeRef>> {
     let mut map = std::collections::HashMap::new();
     let mut left = rect.count().saturating_mul(4);
     for m in &sh.merges {

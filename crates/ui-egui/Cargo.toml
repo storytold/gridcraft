@@ -30,6 +30,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
+# Copy as Picture: the engine's SVG of the selection drawn to a bitmap, with GridCraft's bundled
+# sans face so text draws where the host has no system fonts (web).
+craft-svg = { workspace = true, features = ["tree-render"] }
+epaint_default_fonts = { workspace = true }
 skrifa = { workspace = true }
 unicode-bidi = "=0.3.18"
 web-time = { workspace = true }
@@ -42,10 +46,11 @@ zbus = "=5.19.0"
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
-epaint_default_fonts = { workspace = true }
 gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Copy as Picture draws cell text in the fonts the workbook names when the system has them.
+craft-svg = { workspace = true, features = ["tree-render-system-fonts"] }
 craft-update = { workspace = true }
 # Agents in the open window (`agents`): the ArtCraft Launcher's switch, the link host with its
 # control server, and the Agents page of File › Options.
