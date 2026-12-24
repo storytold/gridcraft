@@ -111,11 +111,15 @@ fn cell_overflow(wb: &Workbook, sh: &Sheet, c: CellRef, text: &str, (w, h): (f32
         return (needed > h + SLACK).then(|| item("tall", needed, h));
     }
     if st.align.shrink && tw > avail && tw > 0.0 {
-        let mut v = item("shrunk", tw, avail);
-        if let Some(o) = v.as_object_mut() {
-            o.insert("scale".into(), json!(round(avail / tw)));
+        // draw_text never shrinks below 1 point; text already that small is cut like any other
+        let shrunk = (size * avail / tw).max(1.0);
+        if shrunk < size {
+            let mut v = item("shrunk", tw, avail);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("scale".into(), json!(round(shrunk / size)));
+            }
+            return Some(v);
         }
-        return Some(v);
     }
     let value = Value::Text(text.as_str().into());
     let h_align = text_align(st.align.h, &value, direction, sh.right_to_left);

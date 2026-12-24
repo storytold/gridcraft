@@ -2298,6 +2298,26 @@ fn sheet_overflow_does_not_measure_an_equation_source() {
     assert!(overflow_items(&mut s).is_empty(), "{:?}", overflow_items(&mut s));
 }
 
+/// Shrink to fit never prints below 1 point: the scale is the one drawn, and text already at 1 point is clipped, not shrunk.
+#[test]
+fn sheet_overflow_reports_the_shrink_scale_that_prints() {
+    let mut s = s();
+    let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[text, "x"], [text, "x"]]})).unwrap();
+    s.execute("home.shrinkToFit", json!({"range": "A1:A2", "on": true})).unwrap();
+    // no room at all: the indent is wider than the column
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 20})).unwrap();
+    for _ in 0..3 {
+        s.execute("home.increaseIndent", json!({"range": "A1:A2"})).unwrap();
+    }
+    s.execute("home.fontSize", json!({"range": "A2", "size": 1})).unwrap();
+    let items = overflow_items(&mut s);
+    let kinds: Vec<_> = items.iter().map(|i| (i["cell"].as_str().unwrap_or_default(), i["kind"].as_str().unwrap_or_default())).collect();
+    assert_eq!(kinds, [("A1", "shrunk"), ("A2", "clipped")], "{items:?}");
+    let scale = items[0]["scale"].as_f64().unwrap_or_default();
+    assert!(scale > 0.0 && scale < 1.0, "{items:?}");
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
