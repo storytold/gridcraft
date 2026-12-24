@@ -258,6 +258,18 @@ mod inner {
     }
 
     #[test]
+    fn large_shape_beta_cumulative_and_inverse_match_reference() {
+        // Medium 138: shapes of 1e4 and up must evaluate rather than fail the cutoff.
+        close(number("BETA.DIST(0.49, 10000, 10000, TRUE)"), 0.002_337_059_330_110_092);
+        close(number("BETA.DIST(0.51, 10000, 10000, TRUE)"), 0.997_662_940_669_889_9);
+        close(number("BETA.DIST(0.28, 20000, 50000, TRUE)"), 0.000_391_056_445_746_715_23);
+        close(number("BETA.DIST(0.29, 20000, 50000, TRUE)"), 0.993_855_422_659_203_5);
+        close(number("BETA.INV(0.49, 10000, 10000)"), 0.499_911_366_917_656_3);
+        close(number("BETA.INV(0.51, 10000, 10000)"), 0.500_088_633_082_343_7);
+        close(number("BETA.INV(0.3, 20000, 50000)"), 0.284_817_408_094_894_64);
+    }
+
+    #[test]
     fn cumulative_t_calls_accept_more_than_two_million_degrees_of_freedom() {
         // The Student-t tail pairs one large shape with 0.5; only two large shapes are cut off.
         // The normal CDF at 1.5 is 0.933192798731; at this many degrees of freedom the t value
