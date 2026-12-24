@@ -108,6 +108,12 @@ impl Debugger {
         self.machine.is_none()
     }
 
+    /// The run's own number in the session: a run started later has another one, even of the same
+    /// macro in the same workbook.
+    pub fn run_id(&self) -> Option<u64> {
+        self.token.as_ref().map(|t| t.id)
+    }
+
     /// The default zoom to use if the run is discarded.
     pub(crate) fn rollback_default_zoom(&self) -> u16 {
         self.default_zoom
