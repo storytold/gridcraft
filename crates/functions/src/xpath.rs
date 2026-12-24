@@ -1202,7 +1202,9 @@ fn node_text(ev: &Eval<'_>, n: Nr) -> Option<Option<String>> {
     }
     let nested = node.children.iter().any(|&c| ev.dom.node(c).is_some_and(|k| matches!(k.kind, Kind::Element { .. })));
     let v = ev.string_value(n);
-    Some((!nested && !v.is_empty()).then_some(v))
+    // White space alone (CDATA can keep it) is no value either; a value with text keeps its spaces.
+    let blank = v.trim_matches([' ', '\t', '\r', '\n']).is_empty();
+    Some((!nested && !blank).then_some(v))
 }
 
 /// Evaluates `xpath` on `dom` from the document node and reads one text per selected node, in

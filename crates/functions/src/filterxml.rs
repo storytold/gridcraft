@@ -205,6 +205,12 @@ mod tests {
     }
 
     #[test]
+    fn a_value_of_white_space_alone_is_no_value() {
+        let rows = column(run("<r><v><![CDATA[ ]]></v><v> a </v></r>", "//v"));
+        assert_eq!(rows, [bad(), Value::from(" a ")]);
+    }
+
+    #[test]
     fn white_space_inside_continued_text_is_kept() {
         assert_eq!(run("<r><v><![CDATA[a]]> <![CDATA[b]]></v></r>", "//v"), Value::from("a b"));
     }

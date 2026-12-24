@@ -9,6 +9,8 @@
 //! entities. Input comes from cells, so depth and node counts are capped. Whitespace-only text is
 //! dropped; comments and processing instructions are not kept as nodes.
 
+use std::collections::HashSet;
+
 /// Nodes (elements and text) one document may hold.
 const MAX_NODES: usize = 100_000;
 /// Elements one document may nest.
@@ -254,6 +256,7 @@ impl<'a> Parser<'a> {
     fn start_tag(&mut self) -> Option<()> {
         let name = self.name()?;
         let mut attrs: Vec<(String, String)> = vec![];
+        let mut seen: HashSet<String> = HashSet::new();
         let self_closing = loop {
             let before = self.pos;
             self.skip_space();
@@ -281,7 +284,8 @@ impl<'a> Parser<'a> {
                 return None;
             };
             let raw = self.until(quote)?.to_string();
-            if raw.contains('<') || attrs.iter().any(|(k, _)| *k == key) {
+            // A set, so many attributes cost one lookup each rather than a scan of all before.
+            if raw.contains('<') || !seen.insert(key.clone()) {
                 return None;
             }
             attrs.push((key, decode(&raw, true)?));
@@ -385,9 +389,11 @@ fn decode(raw: &str, attribute: bool) -> Option<String> {
             "apos" => out.push('\''),
             _ => {
                 let digits = entity.strip_prefix('#')?;
+                // Digits only: the integer parsers would also take a sign (`&#+65;`).
                 let code = match digits.strip_prefix('x') {
-                    Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                    None => digits.parse::<u32>().ok()?,
+                    Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(hex, 16).ok()?,
+                    None if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => digits.parse::<u32>().ok()?,
+                    _ => return None,
                 };
                 let c = char::from_u32(code).filter(|&c| is_xml_char(c))?;
                 out.push(c);
@@ -450,8 +456,11 @@ mod tests {
             "<a/><![CDATA[x]]>",
             "&#32;<a/>",
             "<a/>&#x20;",
-            // Only a lowercase `x` starts a hexadecimal reference.
+            // Only a lowercase `x` starts a hexadecimal reference, and only digits follow.
             "<a>&#X41;</a>",
+            "<a>&#+65;</a>",
+            "<a>&#x+41;</a>",
+            "<a>&#-1;</a>",
             "text",
             "<a>",
             "<a></b>",
