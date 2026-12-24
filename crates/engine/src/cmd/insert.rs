@@ -764,15 +764,51 @@ mod tests {
         assert_eq!(formula, "A1>5");
         assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
 
-        // A newly submitted oversized gradient is still refused.
+        // A changed explicit gradient over the cap is still refused.
         let stops_json: Vec<serde_json::Value> = (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000u32}})).collect();
         let resubmitted = json!({
             "type": "expression",
             "formula": "A1>9",
-            "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops_json}}},
+            "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 45.0}}, "stops": stops_json}}},
         });
         let err = s.execute("home.manageRules", json!({"edit": 0, "rule": resubmitted})).unwrap_err().to_string();
         assert!(err.contains("at most 1024 stops"), "{err}");
+    }
+
+    #[test]
+    fn a_conditional_format_edit_accepts_an_unchanged_imported_style_over_the_cap() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // An imported rule can carry more gradient stops than the submission bound allows.
+        let stops: Vec<gridcraft_model::GradientStop> =
+            (0..=1024).map(|i| gridcraft_model::GradientStop { position: i as f64 / 1024.0, color: Color::rgb(0x01, 0x00, 0x00) }).collect();
+        let style = Style { fill: Fill::gradient(gridcraft_model::GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() };
+        let rule = CfRule::Expression { formula: "A1>1".into(), style: Box::new(style) };
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.cond_formats.push(CondFormat { ranges: vec![RangeRef::parse("A1:A3").unwrap()], rule, priority: 1, stop_if_true: false });
+
+        // Read the rule's style back and submit it unchanged with a new formula: the round trip
+        // keeps the imported style even though its stop list exceeds the submission bound.
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let mut style_json = list["rules"][0]["rule"]["Expression"]["style"].clone();
+        assert_eq!(style_json["fill"]["gradient"]["stops"].as_array().map(Vec::len), Some(1025));
+        s.execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>5", "style": style_json.clone()}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "A1>5");
+        assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
+
+        // Changing one stop makes it an explicit new gradient, which the cap still refuses.
+        style_json["fill"]["gradient"]["stops"][0]["color"] = json!({"Rgb": 0x00FF00u32});
+        let err = s
+            .execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>9", "style": style_json}}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let unchanged: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        assert!(matches!(unchanged, CfRule::Expression { ref formula, .. } if formula == "A1>5"), "a refused edit leaves the rule alone");
     }
 
     #[test]

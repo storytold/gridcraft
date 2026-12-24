@@ -41,12 +41,14 @@ fn is_string_literal(v: &str) -> bool {
 }
 
 /// A conditional format's `style` as the model's `Style` JSON (`font`, `fill`, `borders`, `align`,
-/// `num_fmt`, `protection`, merged over the default by the caller), where a colour may also be
-/// written as `format_range` takes it (`"#RRGGBB"`, `{theme, tint}`, `"auto"`) and `fill` may be a
-/// colour alone (a solid fill) or `"none"` (no fill). An unknown key is an error rather than
-/// dropped: dropped, it left a rule with an empty format that matches and shows nothing.
+/// `num_fmt`, `protection`, `dxf_stated`, merged over the default by the caller), where a colour
+/// may also be written as `format_range` takes it (`"#RRGGBB"`, `{theme, tint}`, `"auto"`) and
+/// `fill` may be a colour alone (a solid fill) or `"none"` (no fill). An unknown key is an error
+/// rather than dropped: dropped, it left a rule with an empty format that matches and shows nothing.
 fn cf_style_json(st: &Json, cmd: &str) -> Result<Json> {
-    const KEYS: [&str; 6] = ["font", "fill", "borders", "align", "num_fmt", "protection"];
+    // `dxf_stated` is part of the model's `Style` JSON: a rule's style read back from
+    // `home.manageRules` carries it, and an unchanged round trip submits it as it was.
+    const KEYS: [&str; 7] = ["font", "fill", "borders", "align", "num_fmt", "protection", "dxf_stated"];
     let err = |m: String| bad(cmd, m);
     let Some(obj) = st.as_object() else { return Err(err("`style` must be an object, e.g. {\"fill\": \"#FFC7CE\"}".into())) };
     let mut st = obj.clone();
@@ -168,10 +170,20 @@ fn cf_style(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<Style> 
             if let Some(gradient) = style.fill.gradient.as_ref()
                 && gradient.stops.len() > MAX_CF_GRADIENT_STOPS
             {
-                return Err(bad(
-                    cmd,
-                    format!("a conditional-format gradient may have at most {MAX_CF_GRADIENT_STOPS} stops (got {})", gradient.stops.len()),
-                ));
+                // An imported rule keeps every stop, and an automation round trip that submits
+                // that rule's style unchanged is not a new stop list. Only a style that differs
+                // from the rule being edited (or a new rule) is held to the cap.
+                let unchanged = inherited.is_some_and(|old| {
+                    let mut old = old.clone();
+                    old.fill.normalize();
+                    old == style
+                });
+                if !unchanged {
+                    return Err(bad(
+                        cmd,
+                        format!("a conditional-format gradient may have at most {MAX_CF_GRADIENT_STOPS} stops (got {})", gradient.stops.len()),
+                    ));
+                }
             }
             Ok(style)
         }
