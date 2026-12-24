@@ -161,6 +161,12 @@ fn cell_overflow(wb: &Workbook, sh: &Sheet, pg: &mut Page, printed: Printed<'_>)
     if !merged && across <= 0.0 && needed > w {
         (clip_l, clip_r) = extend_text_bounds(sh, c, merges, k, needed - w, h_align, (clip_l, clip_r));
     }
+    if h_align == HAlign::Center {
+        // centred text overhangs both sides alike, and each side has its own room: what is cut is what passes either
+        let left = (w + across - tw) / 2.0;
+        let cut = (clip_l - left).max(0.0) + (left + tw - clip_r).max(0.0);
+        return (cut > SLACK).then(|| item("clipped", tw, tw - cut));
+    }
     let available = clip_r - clip_l;
     (needed > available + SLACK).then(|| item("clipped", needed, available))
 }

@@ -2381,6 +2381,21 @@ fn sheet_overflow_uses_the_printed_line_height() {
     assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("tall")));
 }
 
+/// Centred text overhangs both sides alike: room on the right doesn't show what a neighbour on the left cuts.
+#[test]
+fn sheet_overflow_checks_each_side_of_centred_text() {
+    let mut s = s();
+    // wider than B1, narrower than B1 and C1 together
+    s.execute("cell.set", json!({"cell": "B1", "input": "Schranke öffnet"})).unwrap();
+    s.execute("home.alignCenter", json!({"range": "B1"})).unwrap();
+    assert!(overflow_items(&mut s).is_empty(), "spills into A1 and C1: {:?}", overflow_items(&mut s));
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("B1"), Some("clipped")));
+    assert!(items[0]["over"].as_f64() > Some(0.0), "{items:?}");
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
