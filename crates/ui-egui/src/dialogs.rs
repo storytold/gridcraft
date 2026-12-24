@@ -91,6 +91,14 @@ pub struct Dialog {
     /// Save Workbook: the save the question holds back. Not in `values`, as for `link`.
     save: Option<crate::state::PendingSave>,
     pub(crate) focus_initialized: bool,
+    /// Localized draft for Format Cells; keeps egui's caret in the text the user is editing.
+    pub(crate) format_code_draft: Option<String>,
+    pub(crate) format_code_cursor: Option<(usize, usize)>,
+    pub(crate) format_code_language: Option<crate::i18n::Language>,
+    /// The canonical code the localized draft was built from; a change from elsewhere rebuilds it.
+    pub(crate) format_code_canonical: Option<String>,
+    pub(crate) format_code_history: Vec<(String, String)>,
+    pub(crate) format_code_history_cursor: Option<usize>,
     /// The formula box that takes references clicked or dragged on the grid (New Formatting Rule).
     pick: Option<RefPick>,
     /// The linked cell's initial display text; unchanged text must not replace a number or formula.
@@ -293,6 +301,12 @@ impl Dialog {
             link: None,
             save: None,
             focus_initialized: false,
+            format_code_draft: None,
+            format_code_cursor: None,
+            format_code_language: None,
+            format_code_canonical: None,
+            format_code_history: Vec::new(),
+            format_code_history_cursor: None,
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
@@ -322,6 +336,12 @@ impl Dialog {
             link: None,
             save: None,
             focus_initialized: false,
+            format_code_draft: None,
+            format_code_cursor: None,
+            format_code_language: None,
+            format_code_canonical: None,
+            format_code_history: Vec::new(),
+            format_code_history_cursor: None,
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
