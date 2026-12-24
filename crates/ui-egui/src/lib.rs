@@ -62,6 +62,7 @@ pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
 mod sparkcache;
+pub mod suggestions;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;

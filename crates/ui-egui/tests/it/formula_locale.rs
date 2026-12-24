@@ -95,13 +95,13 @@ fn localized_autocomplete_is_rendered_and_inserts_the_selected_name() {
     h.run_steps(4);
     h.input_mut().events.push(egui::Event::Text("M".into()));
     h.run_steps(4);
-    assert!(h.state().editor.as_ref().unwrap().autocomplete.iter().any(|n| n == "SUMA"));
-    assert!(!h.state().editor.as_ref().unwrap().autocomplete.iter().any(|n| n == "SUM"));
+    assert!(h.state().editor.as_ref().unwrap().autocomplete.iter().any(|s| s.name == "SUMA"));
+    assert!(!h.state().editor.as_ref().unwrap().autocomplete.iter().any(|s| s.name == "SUM"));
     if let Ok(path) = std::env::var("GRIDCRAFT_LOCALE_SCREENSHOT") {
         h.render().unwrap().save(path).unwrap();
     }
     let ed = h.state_mut().editor.as_mut().unwrap();
-    ed.ac_index = ed.autocomplete.iter().position(|n| n == "SUMA").unwrap();
+    ed.ac_index = ed.autocomplete.iter().position(|s| s.name == "SUMA").unwrap();
     assert!(ed.accept_autocomplete());
     assert_eq!(ed.text, "=SUMA(");
     h.run_steps(4);
@@ -121,8 +121,8 @@ fn localized_autocomplete_is_rendered_and_inserts_the_selected_name() {
     h.run_steps(4);
     h.input_mut().events.push(egui::Event::Text("M".into()));
     h.run_steps(4);
-    assert!(h.state().editor.as_ref().unwrap().autocomplete.iter().any(|n| n == "SUM"));
-    assert!(!h.state().editor.as_ref().unwrap().autocomplete.iter().any(|n| n == "SUMA"));
+    assert!(h.state().editor.as_ref().unwrap().autocomplete.iter().any(|s| s.name == "SUM"));
+    assert!(!h.state().editor.as_ref().unwrap().autocomplete.iter().any(|s| s.name == "SUMA"));
 }
 
 #[test]
