@@ -633,34 +633,47 @@ impl Eval<'_> {
         self.spend(len / 4)
     }
 
-    /// The node's string value. Every node visited costs one unit of fuel, so a value of empty
-    /// elements still costs its walk; when fuel runs out the value is cut short and the fuel stays
-    /// at zero, which fails the evaluation ([`Eval::exhausted`]).
+    /// Spends `units` of fuel from a method that only borrows: `false`, with the fuel left at zero
+    /// (which fails the evaluation, [`Eval::exhausted`]), when there isn't enough.
+    fn charge(&self, units: usize) -> bool {
+        match self.fuel.get().checked_sub(units) {
+            Some(left) => {
+                self.fuel.set(left);
+                true
+            }
+            None => {
+                self.fuel.set(0);
+                false
+            }
+        }
+    }
+
+    /// The node's string value. Every node visited costs one unit of fuel and every string copied
+    /// a unit per four bytes ([`Eval::spend_str`]), attributes as well as text, so a value of empty
+    /// elements still costs its walk. When fuel runs out the value is cut short and the evaluation
+    /// fails.
     fn string_value(&self, n: Nr) -> String {
         let (i, a) = n;
         let mut s = String::new();
         if a > 0 {
-            if self.fuel.get() > 0 {
-                self.fuel.set(self.fuel.get() - 1);
-                if let Some((_, v)) = self.dom.node(i).and_then(|node| node.attrs.get(a - 1)) {
-                    s.push_str(v);
-                }
+            if let Some((_, v)) = self.dom.node(i).and_then(|node| node.attrs.get(a - 1))
+                && self.charge(1 + v.len() / 4)
+            {
+                s.push_str(v);
             }
             return s;
         }
         let mut stack = vec![i];
         while let Some(k) = stack.pop() {
-            let Some(left) = self.fuel.get().checked_sub(1) else { return s };
-            self.fuel.set(left);
+            if !self.charge(1) {
+                return s;
+            }
             let Some(node) = self.dom.node(k) else { continue };
             match &node.kind {
                 Kind::Text(t) => {
-                    // Copying text costs by its length too, as [`Eval::spend_str`] charges.
-                    let Some(left) = self.fuel.get().checked_sub(t.len() / 4) else {
-                        self.fuel.set(0);
+                    if !self.charge(t.len() / 4) {
                         return s;
-                    };
-                    self.fuel.set(left);
+                    }
                     s.push_str(t);
                 }
                 _ => stack.extend(node.children.iter().rev().copied()),
@@ -685,16 +698,19 @@ impl Eval<'_> {
         Some(out)
     }
 
+    /// The node's qualified name, charged like any string copied.
     fn qname(&self, n: Nr) -> String {
         let (i, a) = n;
         let Some(node) = self.dom.node(i) else { return String::new() };
-        if a > 0 {
-            return node.attrs.get(a - 1).map(|(k, _)| k.clone()).unwrap_or_default();
-        }
-        match &node.kind {
-            Kind::Element { name, .. } => name.clone(),
-            _ => String::new(),
-        }
+        let name = if a > 0 {
+            node.attrs.get(a - 1).map_or("", |(k, _)| k.as_str())
+        } else {
+            match &node.kind {
+                Kind::Element { name } => name.as_str(),
+                _ => "",
+            }
+        };
+        if self.charge(1 + name.len() / 4) { name.to_string() } else { String::new() }
     }
 
     fn to_str(&self, v: &Val) -> String {
@@ -774,6 +790,8 @@ impl Eval<'_> {
             Expr::Bin(op, l, r) => self.binary(*op, l, r, cx),
             Expr::Union(l, r) => {
                 let (Val::Nodes(mut a), Val::Nodes(b)) = (self.run(l, cx)?, self.run(r, cx)?) else { return None };
+                // Merging walks both sets, so a chain of unions pays for every pass.
+                self.spend(a.len().saturating_add(b.len()))?;
                 a.extend(b);
                 a.sort_unstable();
                 a.dedup();
@@ -797,6 +815,10 @@ impl Eval<'_> {
                     },
                 };
                 for s in steps {
+                    // Nothing follows from an empty set; the remaining steps would only loop.
+                    if set.is_empty() {
+                        break;
+                    }
                     set = self.step(&set, s)?;
                 }
                 Some(Val::Nodes(set))
@@ -1563,6 +1585,26 @@ mod tests {
         // 10,000 pairs of 100-byte strings: at least a quarter unit per byte compared.
         assert!(spent(100) >= 100 * 100 * 100 / 4, "{}", spent(100));
         assert!(spent(100) > 10 * spent(1));
+    }
+
+    /// Reading an attribute or a name copies it, so the work charged grows with its length, also
+    /// where a number or a name is read straight from a node.
+    #[test]
+    fn copying_attributes_and_names_is_charged_by_length() {
+        let spent = |doc: &str, path: &str| evaluate(&xml::parse(doc).unwrap(), &parse(path).unwrap()).1;
+        let attr = |len: usize| format!("<r a='{}'/>", "0".repeat(len));
+        assert!(spent(&attr(20_000), "/r[number(@a) = 0]") >= 20_000 / 4);
+        let name = |len: usize| format!("<{0}/>", "n".repeat(len));
+        assert!(spent(&name(20_000), "/*[number(name()) != 1]") >= 20_000 / 4);
+    }
+
+    /// Each union merges both sets, so a chain of unions is charged for every pass over the set.
+    #[test]
+    fn union_merges_are_charged() {
+        let doc = format!("<r>{}</r>", "<a/>".repeat(5_000));
+        let dom = xml::parse(&doc).unwrap();
+        let chain = format!("//*{}", "|/r".repeat(20));
+        assert!(evaluate(&dom, &parse(&chain).unwrap()).1 >= 20 * 5_000);
     }
 
     #[test]
