@@ -3432,6 +3432,7 @@ dependencies = [
  "craft-xls",
  "craft-xlsx",
  "craft-xml",
+ "encoding_rs",
  "gridcraft-core",
  "gridcraft-formula",
  "gridcraft-functions",
