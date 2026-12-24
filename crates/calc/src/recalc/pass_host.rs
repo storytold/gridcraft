@@ -174,6 +174,8 @@ const MAX_UNORDERED_HITS: usize = 16;
 /// Most values one pass holds from the blocks it remembers (see `PassHost::blocks`): a pass that
 /// reads more than this stops remembering, rather than holding every block it read.
 const MAX_BLOCK_VALUES: usize = 4_000_000;
+/// A small index size keeps per-result invalidation bounded when formulas read distinct blocks.
+const MAX_CACHED_BLOCKS: usize = 256;
 
 /// Whether an array at `anchor` covers `c`.
 fn spill_covers(anchor: CellRef, arr: &Array, c: CellRef) -> bool {
@@ -293,40 +295,28 @@ impl PassHost<'_> {
     /// Drops what the pass remembered about a block that a calculated cell just changed: a block
     /// read before that cell held this cell's stale value, so the pass must read it again.
     fn forget_containing(&mut self, sheet: usize, at: CellRef) {
-        if self.blocks.is_empty() {
-            return;
-        }
-        let mut dropped = 0;
-        self.blocks.retain(|(s, range), arr| {
-            let keep = *s != sheet || !range.contains(at);
-            if !keep {
-                dropped += arr.data.len();
+        let keys: Vec<_> = self.blocks.keys().filter(|(s, range)| *s == sheet && range.contains(at)).copied().collect();
+        for key in keys {
+            if let Some(arr) = self.blocks.remove(&key) {
+                self.block_values -= arr.data.len();
             }
-            keep
-        });
-        self.block_values -= dropped;
+        }
     }
 
     /// Drops what the pass remembered about a block whose cells a spill written in this pass
     /// covers: the block read before the spill held the cells' values without it.
     fn forget_spill(&mut self, sheet: usize, anchor: CellRef, arr: &Array) {
-        if self.blocks.is_empty() {
-            return;
-        }
         let end = CellRef::new(
             anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
             anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
         );
         let spill = RangeRef::new(anchor, end);
-        let mut dropped = 0;
-        self.blocks.retain(|(s, range), held| {
-            let keep = *s != sheet || !range.intersects(&spill);
-            if !keep {
-                dropped += held.data.len();
+        let keys: Vec<_> = self.blocks.keys().filter(|(s, range)| *s == sheet && range.intersects(&spill)).copied().collect();
+        for key in keys {
+            if let Some(held) = self.blocks.remove(&key) {
+                self.block_values -= held.data.len();
             }
-            keep
-        });
-        self.block_values -= dropped;
+        }
     }
 
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
@@ -344,6 +334,10 @@ impl PassHost<'_> {
                     {
                         self.suspensions += 1;
                     }
+                    // A range may have cached temporary #CALC! values during this attempt. The
+                    // retry must rematerialize after its dependencies have finished.
+                    self.blocks.clear();
+                    self.block_values = 0;
                     let held = std::mem::take(&mut self.abandoned);
                     self.waiting.extend(held.iter().copied());
                     if let Some(entry) = work.last_mut() {
@@ -826,7 +820,7 @@ impl Host for PassHost<'_> {
         self.blocks.get(&(sheet, range)).cloned()
     }
     fn keep_range_array(&mut self, sheet: usize, range: RangeRef, array: &std::sync::Arc<Array>) {
-        if self.iterate || self.blocks.contains_key(&(sheet, range)) {
+        if self.iterate || self.blocks.contains_key(&(sheet, range)) || self.blocks.len() >= MAX_CACHED_BLOCKS {
             return;
         }
         let len = array.data.len();
@@ -835,6 +829,10 @@ impl Host for PassHost<'_> {
         }
         self.block_values += len;
         self.blocks.insert((sheet, range), std::sync::Arc::clone(array));
+    }
+    #[cfg(test)]
+    pub(super) fn cached_block_count(&self) -> usize {
+        self.blocks.len()
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         let wb = self.wb;

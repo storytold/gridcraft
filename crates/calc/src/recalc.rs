@@ -1644,6 +1644,50 @@ pub(crate) mod tests {
         assert_eq!(host.materialized_range_cells, 32, "the block is read again after the spill");
     }
 
+    #[test]
+    fn the_range_cache_keeps_its_entry_count_bounded() {
+        let wb = Workbook::new();
+        let exprs = HashMap::default();
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let array = std::sync::Arc::new(gridcraft_core::Array::new(1, 1, vec![Value::Number(1.0)]).unwrap());
+        for row in 0..512 {
+            let range = RangeRef::cell(CellRef::new(row, 0));
+            host.keep_range_array(0, range, &array);
+        }
+        assert!(host.cached_block_count() <= 256);
+    }
+
+    #[test]
+    fn a_suspension_drops_cached_blocks_before_retries() {
+        use gridcraft_core::Array;
+
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        for row in 1..=65 {
+            let at = CellRef::parse(&format!("A{row}")).unwrap();
+            let text = if row == 65 { "=1".to_string() } else { format!("=A{}+1", row + 1) };
+            let formula = Formula::new(&text);
+            wb.sheet_mut(0).unwrap().set_cell(at, Cell::formula(formula.clone()));
+            exprs.insert((0, at), formula.expr_arc().unwrap());
+        }
+        let anchor = CellRef::parse("Z1").unwrap();
+        let final_formula = Formula::new("=A1");
+        wb.sheet_mut(0).unwrap().set_cell(anchor, Cell::formula(final_formula.clone()));
+        exprs.insert((0, anchor), final_formula.expr_arc().unwrap());
+
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        let range = RangeRef::parse("B1:B1").unwrap();
+        let cached = std::sync::Arc::new(Array::new(1, 1, vec![Value::Number(999.0)]).unwrap());
+        host.keep_range_array(0, range, &cached);
+        host.calculate((0, anchor));
+
+        assert!(host.suspensions > 0);
+        assert!(host.cached_range_array(0, range).is_none());
+        assert_eq!(host.results.get(&(0, anchor)), Some(&Value::Number(65.0)));
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

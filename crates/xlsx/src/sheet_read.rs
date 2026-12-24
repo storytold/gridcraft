@@ -1050,7 +1050,7 @@ fn read_craft_formula_text(
     // Parsed once: `from_file_expr` keeps the tree, so no second parse and print follows here.
     let expr = from_file_expr(raw, cx.known_function, unwrapped);
     if cx.known_function.is_some() && mentions_dummy_function(raw) {
-        st.may_keep_google_sheets_fallbacks |= !*unwrapped;
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped || expr.as_ref().is_some_and(|e| mentions_dummy_function(&gridcraft_formula::print(e)));
     }
     let body = raw.strip_prefix('=').unwrap_or(raw);
     match f.kind {
