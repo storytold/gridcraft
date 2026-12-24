@@ -180,6 +180,8 @@ pub(super) struct Block<'a> {
     pub(super) k: f32,
     pub(super) scale: f32,
     pub(super) mirror_axis: f32,
+    /// Measures text in the grid's fonts, when a front end has them.
+    pub(super) grid_width: Option<&'a crate::TextWidth>,
 }
 
 impl Block<'_> {
@@ -607,7 +609,7 @@ pub(super) fn make_block<'a>(
         acc += sh.row_height(r) * k;
         ys.push(acc);
     }
-    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w }
+    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w, grid_width: None }
 }
 
 #[cfg(test)]

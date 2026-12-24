@@ -284,6 +284,35 @@ pub fn cell_print_text_override(wb: &Workbook, sh: &Sheet, c: CellRef, value: &V
     error_text.map(str::to_owned)
 }
 
+/// Cell fonts whose digits are narrower than those of the print face.
+const NARROW_FONTS: [&str; 3] = [gridcraft_model::DEFAULT_FONT, "Carlito", "Aptos Narrow"];
+/// Padding on each side of a number in the grid, which shows it as #### without that room.
+const GRID_PAD_PX: f32 = 2.5;
+
+/// Page width `text` takes in the grid's font, which column widths are made for. Without a front
+/// end to measure it, that is the `printed` width or an estimate for the narrow fonts.
+fn grid_text_width(b: &Block, font: &crate::model::Font, text: &str, printed: f32) -> f32 {
+    if let Some(measure) = b.grid_width {
+        return measure(text, font, true) * b.k;
+    }
+    if NARROW_FONTS.iter().any(|name| name.eq_ignore_ascii_case(&font.name)) { calibri_ems(text) * font.size * b.scale } else { printed }
+}
+
+/// Approximate width in ems of a formatted number in Calibri.
+fn calibri_ems(text: &str) -> f32 {
+    let em = |c: char| match c {
+        '0'..='9' => 0.507,
+        ',' | '.' | ':' => 0.26,
+        '(' | ')' | '-' => 0.31,
+        '%' => 0.73,
+        'm' | 'w' | 'M' | 'W' => 0.85,
+        c if c.is_whitespace() => 0.23,
+        c if c.is_ascii_uppercase() => 0.58,
+        _ => 0.51,
+    };
+    text.chars().map(em).sum()
+}
+
 fn text_for_print(
     b: &Block,
     placement: &TextPlacement<'_>,
@@ -299,7 +328,8 @@ fn text_for_print(
     if placement.look.style.num_fmt.as_str() == "General"
         && let Value::Number(n) = value
     {
-        let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
+        let printed_digit = gridcraft_pdf::text_width(font, size, "0");
+        let digit = grid_text_width(b, &placement.look.style.font, "0", printed_digit).max(0.1);
         let max_chars = (avail / digit).floor().max(1.0) as usize;
         return gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
     }
@@ -346,11 +376,14 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
+    let number_stays_in_cell = is_num && !wrap && !sh.show_formulas;
+    let grid_width = fit_width - 2.0 * (GRID_PAD_PX - PAD_PX) * b.k;
+    let fits_in_grid = || number_stays_in_cell && grid_text_width(b, &st.font, &text, tw) <= grid_width;
+    if tw > fit_width && tw > 0.0 && (st.align.shrink && !st.align.wrap || fits_in_grid()) {
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
+    if number_stays_in_cell && tw > fit_width + 0.01 {
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);

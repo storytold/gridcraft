@@ -349,6 +349,85 @@ fn wrap_text_keeps_dates_on_one_line_in_pdf() {
     assert_eq!(page.matches("(12/07/2026) Tj").count(), 1, "only the wide date is printed in full");
 }
 
+/// Widths of the grid's default font (Carlito), which are smaller than those of the print face.
+fn default_grid_font_width(text: &str, font: &gridcraft_model::Font, _exact: bool) -> f32 {
+    let em = |c: char| match c {
+        ',' | '.' => 0.252,
+        ' ' => 0.226,
+        '%' => 0.715,
+        '(' | ')' | '-' => 0.306,
+        _ => 0.507,
+    };
+    // Kerned as the font does, so the pair is narrower than two digits.
+    let kerning = text.matches("11").count() as f32 * 0.02;
+    (text.chars().map(em).sum::<f32>() - kerning) * font.size * 96.0 / 72.0
+}
+
+/// A session that measures cell text as the desktop app does.
+fn session_with_grid_font() -> Session {
+    let mut s = s();
+    s.text_width = Some(std::sync::Arc::new(default_grid_font_width));
+    s
+}
+
+#[test]
+fn numbers_print_in_full_in_a_column_fitted_to_the_grid_font() {
+    let styles = [
+        ("home.fontSize", json!({"range": "A1", "size": 11})),
+        ("home.fontSize", json!({"range": "A1", "size": 24})),
+        ("home.fontSize", json!({"range": "A1", "size": 8})),
+        ("home.bold", json!({"range": "A1", "on": true})),
+        ("home.italic", json!({"range": "A1", "on": true})),
+        ("home.increaseIndent", json!({"range": "A1"})),
+    ];
+    for (value, code, shown) in [
+        (1234.56, "#,##0.00", "1,234.56"),
+        (1234567.0, "#,##0", "1,234,567"),
+        (-1234.5, "0.00", "-1234.50"),
+        (0.125, "0.00%", "12.50%"),
+        (46363.0, "mm-dd-yyyy", "12-07-2026"),
+        (1234567890.0, "General", "1234567890"),
+    ] {
+        for (command, params) in &styles {
+            for scale in [60, 100, 150] {
+                let mut s = session_with_grid_font();
+                s.execute("range.setValues", json!({"range": "A1", "values": [[value]]})).unwrap();
+                s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
+                s.execute(command, params.clone()).unwrap();
+                s.execute("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+                s.execute("pageLayout.pageSetup", json!({"scale": scale})).unwrap();
+                let (pdf, _) = pdf_of(&mut s, json!({}));
+                let (_, size) = text_at(&pdf, shown).unwrap_or_else(|| panic!("{code}, {command} {params}, {scale}%: {shown} is missing"));
+                let column = s.doc().unwrap().wb.active().unwrap().col_width(0) * PX_TO_PT * scale as f32 / 100.0;
+                let width = gridcraft_pdf::text_width(gridcraft_pdf::Font::Helvetica, size, shown);
+                assert!(width < column, "{code}, {command} {params}, {scale}%: {shown} is wider than its column");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_too_wide_for_the_grid_still_prints_as_hashes() {
+    let mut s = session_with_grid_font();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1234.56]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0.00"})).unwrap();
+    s.execute("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+    let fitted = s.doc().unwrap().wb.active().unwrap().col_width(0);
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": fitted - 4.0})).unwrap();
+    assert!(pdf_pages(&mut s).remove(0).contains("(##"));
+}
+
+#[test]
+fn fitted_numbers_print_in_full_without_the_grid_font() {
+    // A workbook fitted in the app and exported from the command line, which has no fonts.
+    let mut s = session_with_grid_font();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1234.56]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0.00"})).unwrap();
+    s.execute("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+    s.text_width = None;
+    assert!(pdf_pages(&mut s).remove(0).contains("(1,234.56) Tj"));
+}
+
 #[test]
 fn rotated_wrapped_dates_fit_the_row_height_in_pdf() {
     for (angle, matrix) in [("up", "\n0 1 -1 0 "), ("down", "\n0 -1 1 0 ")] {
@@ -1292,7 +1371,8 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, 1..=usize::MAX).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } =
+        render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget, 1..=usize::MAX, None).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
