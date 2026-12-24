@@ -1153,7 +1153,8 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
                 if ui.button("Don't Save").clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                // Enter saves, unless it pressed the button that has the focus.
+                if ui.button("Save").clicked() || (answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     answer = Some(Some(true));
                 }
             });

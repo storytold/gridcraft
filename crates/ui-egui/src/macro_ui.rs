@@ -220,10 +220,10 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
                 answer = Some(None);
             }
             // Right to left: list the choices reversed, so the first one ends up next to Cancel
-            // and Enter picks it.
+            // and Enter picks it, unless it pressed the button that has the focus.
             for (k, (label, extra)) in q.choices.iter().enumerate().rev() {
                 if ui.add(egui::Button::new(label.as_str()).min_size(vec2(72.0, 0.0))).clicked()
-                    || (k == 0 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    || (k == 0 && answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 {
                     answer = Some(Some(extra.clone()));
                 }
