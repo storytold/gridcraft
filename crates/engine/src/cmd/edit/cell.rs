@@ -138,6 +138,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// The `textInput` parameter: a string, number or boolean, as `input` in `cell.set`.
+    fn text_param(p: &Json) -> Option<String> {
+        p.get("textInput").filter(|v| !v.is_null()).map(json_to_input)
+    }
+
     /// What the entry gives the cell at `at`, see [`input_to_cell`].
     fn cell(&self, cmd: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
         let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
@@ -154,8 +159,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let entry =
-        Entry { input: p.get("input").or_else(|| p.get("value")).map(json_to_input), text_input: str_param(p, "textInput").map(str::to_string) };
+    let entry = Entry { input: p.get("input").or_else(|| p.get("value")).map(json_to_input), text_input: Entry::text_param(p) };
     if entry.input.is_none() && entry.text_input.is_none() {
         return Err(bad("cell.set", "missing `input` (or `value`)"));
     }
@@ -393,7 +397,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
-    let text_input = str_param(p, "textInput").map(str::to_string);
+    let text_input = Entry::text_param(p);
     let input = str_param(p, "input").map(str::to_string).or_else(|| text_input.is_none().then(String::new));
     let entry = Entry { input, text_input };
     let origin = s.doc()?.selection.active;
