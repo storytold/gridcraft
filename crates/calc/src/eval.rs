@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::{binary_scalar_snapped, map_unary};
+use array::{binary_scalar_snapped, binary_values_in, map_unary};
 pub use array::{binary_values, zip2};
 pub use call::{CallGives, call_gives};
 pub use format::r1c1_to_a1;
@@ -491,8 +491,8 @@ impl<'h> Evaluator<'h> {
                 let x = self.value(a);
                 let y = self.value(b);
                 self.depth -= 1;
-                let sys = self.host.workbook().date_system;
-                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys))
+                let wb = self.host.workbook();
+                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, wb.date_system, wb.region))
             }
             _ => self.value(e),
         }
@@ -828,7 +828,7 @@ impl<'h> Evaluator<'h> {
             };
         }
         let v = self.value(x);
-        let sys = self.host.workbook().date_system;
+        let wb = self.host.workbook();
         Ev::V(map_unary(
             &v,
             &|n| match op {
@@ -838,7 +838,8 @@ impl<'h> Evaluator<'h> {
                 UnOp::At | UnOp::Spill | UnOp::Trim(_) => Value::number(n),
             },
             op == UnOp::Plus,
-            sys,
+            wb.date_system,
+            wb.region,
         ))
     }
 
@@ -939,7 +940,8 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    let wb = self.host.workbook();
+                    acc = binary_values_in(o, &acc, &y, wb.date_system, wb.region);
                 }
                 Ev::V(acc)
             }
