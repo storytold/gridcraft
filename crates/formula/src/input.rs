@@ -11,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    Hu,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -32,6 +33,8 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
+#[path = "hungarian.rs"]
+mod hungarian;
 mod pl;
 
 impl FormulaLocale {
@@ -41,6 +44,7 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::Hu => hungarian::ALIASES,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
@@ -140,6 +144,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::Hu => ("IGAZ", "HAMIS"),
         }
     }
     pub fn list_separator(self) -> char {
@@ -154,7 +159,25 @@ impl FormulaLocale {
     pub fn function_name(self, canonical: &str) -> &str {
         self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
+    /// Spelling for editable formulas and completion when a workbook or local name shadows an alias.
+    pub fn input_function_name(self, canonical: &str, bound: impl Fn(&str) -> bool) -> String {
+        let alias = self.function_name(canonical);
+        if !bound(alias) {
+            return alias.to_string();
+        }
+        // A canonical name can itself be another function's localized alias (Hungarian VAR.S).
+        // Use the existing explicit English function prefix to disambiguate it on re-entry.
+        if !crate::same_name(self.canonical_name(canonical), canonical) {
+            return format!("_xlfn.{canonical}");
+        }
+        canonical.to_string()
+    }
     pub fn canonical_name(self, localized: &str) -> &str {
+        if let Some((prefix, canonical)) = localized.split_at_checked(6)
+            && prefix.eq_ignore_ascii_case("_xlfn.")
+        {
+            return canonical;
+        }
         self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
     }
 }
@@ -333,9 +356,9 @@ fn normalize(
             bindings.truncate(saved);
         }
         Expr::Call(name, args) => {
-            let alias = if display { locale.function_name(name) } else { locale.canonical_name(name) };
-            if !bound(name, bindings) && (!display || !bound(alias, bindings)) {
-                *name = alias.to_string();
+            if !bound(name, bindings) {
+                *name =
+                    if display { locale.input_function_name(name, |alias| bound(alias, bindings)) } else { locale.canonical_name(name).to_string() };
             }
             for arg in args {
                 normalize(arg, locale, known_name, bindings, depth + 1, display)?;

@@ -449,8 +449,8 @@ impl Parser {
                 Ok(Expr::Paren(Box::new(e)))
             }
             Tok::LBrace => self.array(),
-            Tok::Func(name) => {
-                let name = normalize_function_name(&name);
+            Tok::Func(raw_name) => {
+                let mut name = normalize_function_name(&raw_name);
                 let mut args = self.args()?;
                 // Files write `A1#` as `_xlfn.ANCHORARRAY(A1)`.
                 if name == "ANCHORARRAY"
@@ -482,6 +482,14 @@ impl Parser {
                     && let Some(x) = args.pop()
                 {
                     return Ok(Expr::Unary(UnOp::Trim(mode), Box::new(x)));
+                }
+                // Keep an explicit English spelling through localized alias normalization when
+                // stripping its file prefix would change the function's identity.
+                if self.locale != crate::FormulaLocale::En
+                    && !raw_name.eq_ignore_ascii_case(&name)
+                    && !crate::same_name(self.locale.canonical_name(&name), &name)
+                {
+                    name = format!("_xlfn.{name}");
                 }
                 Ok(Expr::Call(name, args))
             }

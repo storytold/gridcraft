@@ -390,14 +390,14 @@ impl EditState {
         }
         let before = self.text.get(..self.byte_caret()).unwrap_or("");
         let word: String =
-            before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+            before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
         if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
-        let u = word.to_ascii_uppercase();
-        // Not after a column letter of a reference like A1 (digits follow) – fine either way.
-        self.autocomplete = names.iter().filter(|n| n.starts_with(&u)).take(12).cloned().collect();
-        if self.autocomplete.len() == 1 && self.autocomplete[0] == u {
+        let folded = gridcraft_engine::formula::fold_name(&word);
+        // Use the parser's case folding, including accented names without conflating dotless ı with I.
+        self.autocomplete = names.iter().filter(|n| gridcraft_engine::formula::fold_name(n).starts_with(&folded)).take(12).cloned().collect();
+        if self.autocomplete.len() == 1 && gridcraft_engine::formula::same_name(&self.autocomplete[0], &word) {
             self.autocomplete.clear();
         }
         self.ac_index = self.ac_index.min(self.autocomplete.len().saturating_sub(1));
@@ -408,7 +408,7 @@ impl EditState {
         let Some(name) = self.autocomplete.get(self.ac_index).cloned() else { return false };
         let caret_b = self.byte_caret();
         let before = self.text.get(..caret_b).unwrap_or("");
-        let wlen: usize = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
+        let wlen: usize = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
         let start = caret_b - wlen;
         let (Some(a), Some(b)) = (self.text.get(..start), self.text.get(caret_b..)) else { return false };
         self.text = format!("{a}{name}({b}");
@@ -438,7 +438,7 @@ impl EditState {
         }
         let head = before.strip_suffix('(').unwrap_or(before);
         let name: String =
-            head.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
+            head.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
         if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
             return false;
         }
@@ -486,7 +486,7 @@ impl EditState {
                         let name: String = chars[..i]
                             .iter()
                             .rev()
-                            .take_while(|c| c.is_ascii_alphanumeric() || **c == '.' || **c == '_')
+                            .take_while(|c| c.is_alphanumeric() || **c == '.' || **c == '_')
                             .collect::<String>()
                             .chars()
                             .rev()
@@ -713,6 +713,15 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn function_hint_preserves_non_ascii_letters_for_locale_matching() {
+        let e = EditState::new(1, 0, CellRef::new(0, 0), "=ıf(".into(), true, false);
+        assert_eq!(e.current_function(), Some(("ıF".into(), 0)));
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=ı".into(), true, false);
+        e.update_autocomplete(&["IF".into(), "IFERROR".into()]);
+        assert!(e.autocomplete.is_empty());
     }
 
     #[test]

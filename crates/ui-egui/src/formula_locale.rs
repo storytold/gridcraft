@@ -141,10 +141,72 @@ fn hide_udf_prefix(text: &str, locale: FormulaLocale) -> String {
     out
 }
 
+/// Original Hungarian help for common functions; other functions keep English help.
+const HUNGARIAN_HELP: &[(&str, &str, &str)] = &[
+    ("SUM", "SZUM(szám1; [szám2]; ...)", "Összeadja a megadott számokat."),
+    ("AVERAGE", "ÁTLAG(szám1; [szám2]; ...)", "Kiszámítja a számok számtani átlagát."),
+    ("IF", "HA(logikai_vizsgálat; [érték_ha_igaz]; [érték_ha_hamis])", "A feltétel eredményétől függően adja vissza az egyik értéket."),
+    ("COUNT", "DARAB(érték1; [érték2]; ...)", "Megszámolja a számértékeket."),
+    ("COUNTA", "DARAB2(érték1; [érték2]; ...)", "Megszámolja a nem üres értékeket."),
+    ("COUNTBLANK", "DARABÜRES(tartomány)", "Megszámolja a tartomány üres celláit."),
+    ("SUMIF", "SZUMHA(tartomány; feltétel; [összegtartomány])", "Összeadja a megadott feltételnek megfelelő cellák értékeit."),
+    ("SUMIFS", "SZUMHATÖBB(összegtartomány; feltételtartomány1; feltétel1; ...)", "Összeadja a minden megadott feltételnek megfelelő értékeket."),
+    ("COUNTIF", "DARABTELI(tartomány; feltétel)", "Megszámolja a feltételnek megfelelő cellákat."),
+    ("COUNTIFS", "DARABHATÖBB(feltételtartomány1; feltétel1; ...)", "Megszámolja a minden megadott feltételnek megfelelő cellákat."),
+    ("MIN", "MIN(szám1; [szám2]; ...)", "Visszaadja a legkisebb számot."),
+    ("MAX", "MAX(szám1; [szám2]; ...)", "Visszaadja a legnagyobb számot."),
+    ("ROUND", "KEREKÍTÉS(szám; számjegyek)", "A megadott számú számjegyre kerekít; félértéknél a nullától távolodva."),
+    ("ROUNDUP", "KEREK.FEL(szám; számjegyek)", "A nullától távolodva kerekít a megadott számú számjegyre."),
+    ("ROUNDDOWN", "KEREK.LE(szám; számjegyek)", "A nulla felé kerekít a megadott számú számjegyre."),
+    ("ABS", "ABS(szám)", "Visszaadja a szám abszolút értékét."),
+    ("IFERROR", "HAHIBA(érték; érték_ha_hiba)", "Hiba esetén a helyettesítő értéket, egyébként az eredeti értéket adja vissza."),
+    ("AND", "ÉS(logikai1; [logikai2]; ...)", "IGAZ, ha minden megadott feltétel igaz."),
+    ("OR", "VAGY(logikai1; [logikai2]; ...)", "IGAZ, ha legalább egy megadott feltétel igaz."),
+    ("NOT", "NEM(logikai)", "Megfordítja a logikai értéket."),
+    ("TRUE", "IGAZ()", "Az IGAZ logikai értéket adja vissza."),
+    ("FALSE", "HAMIS()", "A HAMIS logikai értéket adja vissza."),
+    ("TODAY", "MA()", "Visszaadja az aktuális dátumot."),
+    ("NOW", "MOST()", "Visszaadja az aktuális dátumot és időt."),
+    ("DATE", "DÁTUM(év; hónap; nap)", "A megadott évből, hónapból és napból dátumértéket állít elő."),
+    ("YEAR", "ÉV(dátumérték)", "Visszaadja a dátum évét."),
+    ("MONTH", "HÓNAP(dátumérték)", "Visszaadja a dátum hónapját 1 és 12 között."),
+    ("DAY", "NAP(dátumérték)", "Visszaadja a dátum hónapon belüli napját."),
+    ("LEFT", "BAL(szöveg; [karakterszám])", "Visszaadja a szöveg első karaktereit."),
+    ("RIGHT", "JOBB(szöveg; [karakterszám])", "Visszaadja a szöveg utolsó karaktereit."),
+    ("MID", "KÖZÉP(szöveg; kezdőpozíció; karakterszám)", "A megadott kezdőpozíciótól ad vissza karaktereket a szövegből."),
+    ("LEN", "HOSSZ(szöveg)", "Visszaadja a szöveg karaktereinek számát."),
+    ("TRIM", "KIMETSZ(szöveg)", "Eltávolítja a szélső szóközöket, és a szavak között egy szóközt hagy."),
+    (
+        "VLOOKUP",
+        "FKERES(keresett_érték; tábla; oszlopszám; [közelítő_keresés])",
+        "A tábla első oszlopában keres, és a megadott oszlop azonos sorából ad vissza értéket.",
+    ),
+    (
+        "HLOOKUP",
+        "VKERES(keresett_érték; tábla; sorszám; [közelítő_keresés])",
+        "A tábla első sorában keres, és a megadott sor azonos oszlopából ad vissza értéket.",
+    ),
+    ("MATCH", "HOL.VAN(keresett_érték; keresési_tömb; [egyezés_típusa])", "Visszaadja a keresett érték tömbön belüli relatív helyét."),
+    ("INDEX", "INDEX(tömb; sorszám; [oszlopszám]; [területszám])", "Visszaadja a megadott helyen található értéket vagy hivatkozást."),
+    ("VAR.S", "VAR.M(szám1; [szám2]; ...)", "Minta alapján becsüli a sokaság varianciáját."),
+    ("VAR.P", "VAR.S(szám1; [szám2]; ...)", "Kiszámítja a teljes sokaság varianciáját."),
+];
+
 /// A function's argument hint. The name and separators follow the formula syntax; the argument
 /// names follow the interface language, all of them or none, so a hint never mixes two languages.
 pub(crate) fn signature(name: &str, locale: FormulaLocale, language: Language) -> Option<String> {
-    let english = crate::formula_bar::function_signature(locale.canonical_name(name))?;
+    canonical_signature(locale.canonical_name(name), locale, language)
+}
+
+/// Help for a canonical catalog name, without interpreting it as a localized alias.
+pub(crate) fn canonical_signature(canonical: &str, locale: FormulaLocale, language: Language) -> Option<String> {
+    if language == Language::Hu
+        && let Some((_, signature, _)) = HUNGARIAN_HELP.iter().find(|(name, ..)| name.eq_ignore_ascii_case(canonical))
+        && let Some((_, args)) = signature.split_once('(')
+    {
+        return Some(format!("{}({}", locale.function_name(canonical), args.replace(';', &locale.list_separator().to_string())));
+    }
+    let english = crate::formula_bar::function_signature(canonical)?;
     let Some((head, args)) = split_signature(&english) else { return Some(english) };
     let separator = format!("{} ", locale.list_separator());
     let args = match args.iter().map(|arg| translate_argument(arg, language)).collect::<Option<Vec<_>>>() {
@@ -156,7 +218,17 @@ pub(crate) fn signature(name: &str, locale: FormulaLocale, language: Language) -
 
 /// A function's description in the interface language (English while untranslated).
 pub(crate) fn description(name: &str, locale: FormulaLocale, language: Language) -> Option<String> {
-    let english = crate::formula_bar::function_description(locale.canonical_name(name))?;
+    canonical_description(locale.canonical_name(name), language)
+}
+
+/// A description for a canonical catalog name in the selected interface language.
+pub(crate) fn canonical_description(canonical: &str, language: Language) -> Option<String> {
+    if language == Language::Hu
+        && let Some((_, _, description)) = HUNGARIAN_HELP.iter().find(|(name, ..)| name.eq_ignore_ascii_case(canonical))
+    {
+        return Some((*description).into());
+    }
+    let english = crate::formula_bar::function_description(canonical)?;
     Some(language.function_description(&english).map_or(english, str::to_string))
 }
 
@@ -186,9 +258,8 @@ fn translate_argument(arg: &str, language: Language) -> Option<String> {
 }
 
 /// Avoid suggesting an alias that would call a workbook/table name instead of the function.
-pub(crate) fn completion_name<'a>(name: &'a str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> &'a str {
-    let alias = locale.function_name(name);
-    if wb.name(alias, sheet).is_some() || wb.table(alias).is_some() { name } else { alias }
+pub(crate) fn completion_name(name: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
+    locale.input_function_name(name, |alias| wb.name(alias, sheet).is_some() || wb.table(alias).is_some())
 }
 
 /// Engine-generated edit templates use canonical syntax. The only incomplete template is
@@ -238,6 +309,45 @@ mod tests {
         assert!(polish.contains("“=SUMA(1,2,3)”"), "{polish}");
         assert!(polish.contains("“;” między argumentami funkcji"), "{polish}");
         assert!(!polish.contains("Number("), "{polish}");
+    }
+
+    #[test]
+    fn hungarian_help_matches_canonical_names_in_any_case() {
+        let locale = FormulaLocale::Hu;
+        let language = Language::Hu;
+        assert_eq!(signature("average", locale, language), signature("AVERAGE", locale, language));
+        assert_eq!(description("average", locale, language), description("AVERAGE", locale, language));
+        assert!(signature("average", locale, language).unwrap().contains("szám1"));
+        assert!(signature("ıf", locale, language).is_none());
+    }
+
+    #[test]
+    fn hungarian_completion_escapes_shadowed_variance_alias() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("formulas.defineName", serde_json::json!({"name":"VAR.M", "refersTo":"=7"})).unwrap();
+        let wb = &session.active().unwrap().wb;
+        let locale = FormulaLocale::Hu;
+        let completion = completion_name("VAR.S", locale, wb, 0);
+        let expression = formula::parse_input(&format!("{completion}(1;5)"), locale, |name| wb.name(name, 0).is_some()).unwrap();
+        assert_eq!(formula::print(&expression), "VAR.S(1,5)");
+        assert_eq!(completion, "_xlfn.VAR.S");
+        assert!(description(&completion, locale, Language::Hu).unwrap().starts_with("Minta"));
+    }
+
+    #[test]
+    fn hungarian_formula_errors_and_signed_entries_follow_locale() {
+        let wb = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let locale = FormulaLocale::Hu;
+        let input = "=SZUM(1,2,3)";
+        let error = canonical(input, locale, &wb, 0, cell).unwrap_err();
+        let message = entry_error(input, &error, locale, Language::Hu);
+        assert!(message.contains("„=SZUM(1,2,3)”"), "{message}");
+        assert!(message.contains("„;”"), "{message}");
+        assert!(message.contains("10. karakter"), "{message}");
+        assert_eq!(canonical("-1,5", locale, &wb, 0, cell).unwrap(), "-1.5");
+        assert_eq!(canonical("-SZUM(1;2)", locale, &wb, 0, cell).unwrap(), "=-SUM(1,2)");
     }
 
     #[test]
@@ -306,6 +416,30 @@ mod tests {
         assert!(sumifs.ends_with("(sum_range; criteria_range1; criteria1; ...)"), "{sumifs}");
         assert_eq!(description("SUMIFS", Es, Language::Es).as_deref(), Some("Adds the cells that meet every condition."));
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
+    }
+    #[test]
+    fn hungarian_help_covers_registered_functions_and_preserves_fallbacks() {
+        for (name, signature, description) in HUNGARIAN_HELP {
+            assert!(crate::formula_bar::function_signature(name).is_some(), "{name}");
+            assert!(signature.starts_with(&format!("{}(", FormulaLocale::Hu.function_name(name))));
+            assert!(!description.is_empty());
+            assert_eq!(canonical_signature(name, FormulaLocale::Hu, Language::Hu).as_deref(), Some(*signature));
+            assert_eq!(canonical_description(name, Language::Hu).as_deref(), Some(*description));
+            assert_eq!(canonical_description(name, Language::En), crate::formula_bar::function_description(name));
+        }
+        assert_eq!(canonical_description("SIN", Language::Hu), crate::formula_bar::function_description("SIN"));
+        assert_eq!(canonical_signature("NOT_A_FUNCTION", FormulaLocale::Hu, Language::Hu), None);
+    }
+
+    #[test]
+    fn hungarian_help_distinguishes_catalog_names_from_typed_aliases() {
+        let locale = FormulaLocale::Hu;
+        assert_eq!(signature("VAR.S", locale, Language::Hu), canonical_signature("VAR.P", locale, Language::Hu));
+        assert_eq!(description("VAR.S", locale, Language::Hu), canonical_description("VAR.P", Language::Hu));
+        assert!(canonical_signature("VAR.S", locale, Language::Hu).unwrap().starts_with("VAR.M("));
+        assert!(canonical_signature("VAR.P", locale, Language::Hu).unwrap().starts_with("VAR.S("));
+        assert!(canonical_description("VAR.S", Language::Hu).unwrap().starts_with("Minta"));
+        assert!(description("VAR.S", locale, Language::Hu).unwrap().contains("teljes sokaság"));
     }
 
     #[test]
