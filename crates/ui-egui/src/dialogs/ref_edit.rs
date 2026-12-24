@@ -405,9 +405,13 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
 }
 
 /// Gives the reference box `key` the keyboard when the dialog opens. Called before the box is
-/// drawn, so that the box sees the focus arrive and starts picking.
-pub(super) fn take_first_focus_in(ui: &egui::Ui, d: &mut Dialog, key: &str) {
+/// drawn, so that the box sees the focus arrive and starts picking. In a dialog opened again over
+/// itself the box has the focus already.
+pub(super) fn take_first_focus_in(app: &SheetApp, ui: &egui::Ui, d: &mut Dialog, key: &str) {
     if let Some(r) = ui.ctx().read_response(ref_edit_id(key)) {
+        if d.focus_first_field && r.has_focus() {
+            begin_pick(app, d, key);
+        }
         take_first_focus(d, &r);
     }
 }

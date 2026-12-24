@@ -222,7 +222,7 @@ pub(super) fn advanced_filter_fields(copy: bool) -> Vec<Field> {
 
 pub(super) fn advanced_filter_form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     d.fields = advanced_filter_fields(d.values.get("action").and_then(Json::as_str) == Some("copy"));
-    take_first_focus_in(ui, d, "range");
+    take_first_focus_in(app, ui, d, "range");
     form_fields(app, ui, d);
     // Constrain the button row: the shared right-to-left layout otherwise
     // consumes the window's remaining height instead of fitting the buttons.

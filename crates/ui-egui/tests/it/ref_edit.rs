@@ -1948,6 +1948,18 @@ fn advanced_filter_keeps_the_list_it_found_until_cells_are_picked() {
 }
 
 #[test]
+fn advanced_filter_opened_again_over_itself_still_picks() {
+    let mut h = harness(list_and_criteria());
+    for range in ["A2:B5", "A2:A5"] {
+        h.state_mut().open_dialog("advancedFilter", json!({"range": ""}));
+        h.run_steps(6);
+        let (from, to) = range.split_once(':').unwrap();
+        drag(&mut h, from, to);
+        assert_eq!(field(&h, "range").replace('$', ""), range);
+    }
+}
+
+#[test]
 fn typing_replaces_the_list_advanced_filter_found() {
     let mut s = list_and_criteria();
     s.execute("selection.set", json!({"range": "A3"})).unwrap();
