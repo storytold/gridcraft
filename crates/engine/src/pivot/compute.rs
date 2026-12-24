@@ -556,6 +556,14 @@ struct ColumnLabels {
     numbers: HashSet<String>,
 }
 
+impl ColumnLabels {
+    /// Whether `label` isn't shown by text items alone: no item has it, or a number item does.
+    fn not_text_only(&self, label: &str) -> bool {
+        let label = label.to_ascii_lowercase();
+        !self.all.contains(&label) || self.numbers.contains(&label)
+    }
+}
+
 fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str) -> ColumnLabels {
     let mut labels = ColumnLabels::default();
     for rec in &src.rows {
@@ -576,8 +584,9 @@ fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGro
 /// representations are converted: strict ISO 8601 date/datetime/time strings, (for
 /// date-formatted columns) finite serial numbers, and a number whose formatted label is one of
 /// the column's number items: a file keeps a selection as the item's value (`1000`), not as the
-/// label its format shows (`1` under `#,##0,`). A text item (`0012`) is never read as a number,
-/// so it can't stand for the text item `12`.
+/// label its format shows (`1` under `#,##0,`). Such a number is the text a file gives a number
+/// (`12`, never `0012`), and no conversion lands on a label only text items show, so a text item
+/// that is gone (`0012`, `2026-11-24`) can't stand for another item.
 fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &str, labels: &ColumnLabels) -> String {
     if group != PivotDateGroup::None || labels.all.contains(&raw.to_ascii_lowercase()) {
         return raw.to_string();
@@ -586,7 +595,7 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
     let is_date = crate::display::parsed(fmt).is_date();
     if let Some((n, _)) = gridcraft_core::date::parse_strict_iso_datetime(trimmed, wb.date_system) {
         let label = item_label(wb, &Value::Number(n), group, fmt);
-        if is_date || labels.numbers.contains(&label.to_ascii_lowercase()) {
+        if (is_date && labels.not_text_only(&label)) || labels.numbers.contains(&label.to_ascii_lowercase()) {
             return label;
         }
     }
@@ -597,12 +606,14 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
         && let Ok(n) = trimmed.parse::<f64>()
         && n.is_finite()
         && datetime_from_serial(wb.date_system, n).is_some()
+        && labels.not_text_only(&item_label(wb, &Value::Number(n), group, fmt))
     {
         return item_label(wb, &Value::Number(n), group, fmt);
     }
     if !is_date
         && let Ok(n) = trimmed.parse::<f64>()
         && n.is_finite()
+        && gridcraft_core::number_to_text(n) == trimmed
     {
         let label = item_label(wb, &Value::Number(n), group, fmt);
         if labels.numbers.contains(&label.to_ascii_lowercase()) {

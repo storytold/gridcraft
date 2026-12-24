@@ -200,11 +200,13 @@ pub fn labels_for_file_values(wb: &mut Workbook) {
                 continue;
             }
             let Ok(src) = read_source(wb, &pt.source, si) else { continue };
-            // The label of each number value in a column that isn't a date, keyed by the text the
-            // file reader gives the value. In a column that also holds text, a value whose text is
-            // one of those texts is left alone: the file's text can't tell the two apart.
+            // The label of each number value in a source column that isn't a date, keyed by the
+            // text the file reader gives the value, in the format `fmt` the items show in. In a
+            // column that also holds text, a value whose text is one of those texts is left alone:
+            // the file's text can't tell the two apart.
             let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
-                if src.dates.get(col).copied().unwrap_or(false) || crate::display::parsed(fmt).is_date() {
+                let source_is_date = src.formats.get(col).is_some_and(|code| crate::display::parsed(code).is_date());
+                if src.dates.get(col).copied().unwrap_or(false) || source_is_date {
                     return HashMap::new();
                 }
                 let texts: HashSet<&str> = src.rows.iter().filter_map(|r| r.get(col).and_then(Value::as_text)).collect();

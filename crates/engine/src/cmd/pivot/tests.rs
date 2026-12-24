@@ -2554,6 +2554,23 @@ fn formatted_number_filters_keep_their_items_through_xlsx() {
     }
     assert_eq!(saved(&s).sheet(0).unwrap().pivots[0].rows[0].collapsed_items, ["1"]);
 
+    // A field shown as a year over a General source: 2026 shows as 1905, and 46350 as 2026. The
+    // collapsed 1905 comes back from the file as the value 2026, and must not become the 2026
+    // that 46350 shows.
+    s.execute("range.setValues", json!({"range": "A2", "values": [[2026], [46350], [2026]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A4", "format": "General"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().pivots[0].rows[0];
+        f.number_format = Some("yyyy".into());
+        f.collapsed_items = vec!["1905".into()];
+    }
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "pivot.xlsx").unwrap();
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(back.doc().unwrap().wb.sheet(0).unwrap().pivots[0].rows[0].collapsed_items, ["1905"]);
+
     // A date-only selection on a date-and-time format matches no noon item, written by the
     // engine or by the xlsx writer alone.
     let mut s = pivot_with_filter(
@@ -2569,6 +2586,59 @@ fn formatted_number_filters_keep_their_items_through_xlsx() {
     }
     let alone = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap().0;
     assert_eq!(alone.sheet(0).unwrap().pivots[0].filters[0].selected, saved(&s).sheet(0).unwrap().pivots[0].filters[0].selected);
+}
+
+#[test]
+fn text_items_that_look_like_numbers_or_dates_stay_text() {
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let set_text = |s: &mut Session, row: u32, t: &str| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(row, 0), Value::text(t));
+    };
+    let total = |s: &Session| find_row(s, "Grand Total").map(|gt| val(s, &CellRef::new(gt, 5).a1()));
+    // A filter on the text `0012` whose item is gone doesn't take the number 12, in the report or
+    // in the file.
+    let mut s = pivot_with_filter(json!([["Id", "Region", "Amount"], ["a", "East", 100], [12, "West", 200]]), "General", "A2:A3", "Id", d1900);
+    set_text(&mut s, 1, "0012");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Id", "selected": ["0012"]})).unwrap();
+    set_text(&mut s, 1, "0099");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    assert_ne!(total(&s), Some(Value::Number(200.0)));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "ids.xlsx").unwrap();
+    let in_file = gridcraft_xlsx::read_xlsx(&bytes).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone();
+    assert_ne!(in_file, Some(vec!["12".to_string()]));
+
+    // Under a date format, a filter on the text `2026-11-24` whose item is gone doesn't take the
+    // text `11/24/2026`.
+    let mut s = pivot_with_filter(json!([["Day", "Region", "Amount"], ["a", "East", 100], ["b", "West", 200]]), "m/d/yyyy", "A2:A3", "Day", d1900);
+    set_text(&mut s, 1, "2026-11-24");
+    set_text(&mut s, 2, "11/24/2026");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Day", "selected": ["2026-11-24"]})).unwrap();
+    set_text(&mut s, 1, "gone");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "2026-11-24");
+    assert_ne!(total(&s), Some(Value::Number(200.0)));
+
+    // Under `0`, the number 1.2 and the text `1` both show `1`: the report filters both, and so
+    // does the file (a third item keeps the selection from being every item, #5346).
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1.2, "East", 100], ["a", "West", 200], [5, "North", 400]]),
+        "0",
+        "A2:A4",
+        "Price",
+        d1900,
+    );
+    set_text(&mut s, 2, "1");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1.2"]})).unwrap();
+    assert_eq!(total(&s), Some(Value::Number(300.0)));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "mixed.xlsx").unwrap();
+    let mut in_file = gridcraft_xlsx::read_xlsx(&bytes).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone().unwrap();
+    in_file.sort();
+    assert_eq!(in_file, ["1", "1.2"]);
 }
 
 /// #3738: renaming the source worksheet keeps a range-backed PivotTable working, before and after

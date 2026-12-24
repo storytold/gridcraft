@@ -974,17 +974,12 @@ fn mark_matching_labels(haystack: &[String], needle: &str, matched: &mut [bool])
     hit
 }
 
-/// Like [`mark_matching_labels`], for the number items alone: a number a selection names can't
-/// stand for a text item that shows the same (`0012` is not the text `12`).
+/// Like [`mark_matching_labels`], when a number item shows `needle`: a number a selection names
+/// stands for a label only a number gives it, and then for every item showing that label, as the
+/// report filters them. With text items alone showing it, nothing is marked.
 fn mark_matching_number_labels(items: &[Value], display: &[String], needle: &str, matched: &mut [bool]) -> bool {
-    let mut hit = false;
-    for ((item, label), slot) in items.iter().zip(display).zip(matched.iter_mut()) {
-        if matches!(item, Value::Number(_)) && same(label, needle) {
-            *slot = true;
-            hit = true;
-        }
-    }
-    hit
+    let shown_by_number = items.iter().zip(display).any(|(item, label)| matches!(item, Value::Number(_)) && same(label, needle));
+    shown_by_number && mark_matching_labels(display, needle, matched)
 }
 
 /// Standalone `write_xlsx` matcher (when no engine `ValueFormatter` was supplied): exact literal
@@ -1064,7 +1059,7 @@ fn match_with_formatter(
                 && trimmed
                     .parse::<f64>()
                     .ok()
-                    .filter(|n| n.is_finite())
+                    .filter(|n| n.is_finite() && number_to_text(*n) == trimmed)
                     .is_some_and(|n| mark_matching_number_labels(&f.items, &display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched)));
         if !hit {
             // Preserve raw cache label matches (e.g. imported currency `<n v="12"/>` stored as `"12"`).

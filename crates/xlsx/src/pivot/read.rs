@@ -136,47 +136,37 @@ fn raw_iso_frac_secs(v: &str) -> Option<&str> {
     (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())).then_some(trimmed)
 }
 
-/// The calendar date a cache date's text names (`2026-11-24` of `2026-11-24T23:59:59`).
-fn text_ymd(v: &str, sys: DateSystem) -> Option<(i64, i64, i64)> {
-    let date_part = v.trim().split(['T', ' ']).next()?;
-    let ymd: Option<Vec<i64>> = date_part.split('-').map(|p| p.parse().ok()).collect();
-    match ymd.as_deref() {
-        Some(&[y, m, d]) if serial_from_iso_ymd(sys, y, m, d).is_some() => Some((y, m, d)),
-        _ => None,
-    }
-}
-
-/// The label of a cache date. Its day is the text's: the serial counts real days from the epoch
-/// (see `item_label_el`), which before March 1900 is one more than a sheet's serial for the same
-/// day, and with 7 or more fractional digits near midnight it rounds up to the next day.
 fn format_date_item(v: &str, serial: f64, sys: DateSystem) -> Option<String> {
-    let dt = datetime_from_serial(sys, serial)?;
-    let time_only = datetime_from_serial(sys, serial.floor())?.day == 0;
-    let date = || {
-        let (y, m, d) = text_ymd(v, sys).unwrap_or((i64::from(dt.year), i64::from(dt.month), i64::from(dt.day)));
-        format!("{y:04}-{m:02}-{d:02}")
-    };
     let raw_frac = raw_iso_frac_secs(v);
     if let Some(frac) = raw_frac
         && frac.len() > 3
     {
-        // Preserve sub-millisecond fractional digits without rounding to 1ms.
+        // Preserve sub-millisecond fractional digits without rounding to 1ms. The day is the
+        // text's: with 7 or more digits near midnight the serial rounds up to the next day.
+        let date_part = v.trim().split(['T', ' ']).next()?;
+        let ymd: Option<Vec<i64>> = date_part.split('-').map(|p| p.parse().ok()).collect();
+        let d_day = match ymd.as_deref() {
+            Some(&[y, m, d]) => datetime_from_serial(sys, serial_from_iso_ymd(sys, y, m, d)?)?,
+            _ => datetime_from_serial(sys, serial.floor())?,
+        };
         let timestamp = v.trim().rsplit(['T', ' ']).next()?;
         let (whole, _) = timestamp.split_once('.')?;
         let mut parts = whole.split(':').map(str::parse::<u32>);
         let (h, m, s) = (parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
         let time = format!("{h:02}:{m:02}:{s:02}.{frac}");
-        return Some(if time_only { time } else { format!("{} {time}", date()) });
+        return Some(if d_day.day == 0 { time } else { format!("{:04}-{:02}-{:02} {time}", d_day.year, d_day.month, d_day.day) });
     }
+    let dt = datetime_from_serial(sys, serial)?;
     let time = if dt.milli == 0 {
         format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
     } else {
         format!("{:02}:{:02}:{:02}.{:03}", dt.hour, dt.minute, dt.second, dt.milli)
     };
-    if time_only {
+    if dt.day == 0 {
         return Some(time);
     }
-    Some(if (dt.hour, dt.minute, dt.second, dt.milli) == (0, 0, 0, 0) { date() } else { format!("{} {time}", date()) })
+    let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
+    Some(if (dt.hour, dt.minute, dt.second, dt.milli) == (0, 0, 0, 0) { date } else { format!("{date} {time}") })
 }
 
 fn item_label_el(e: &El, sys: DateSystem, format_dates: bool) -> String {
@@ -732,16 +722,16 @@ fn capped<T>(items: impl Iterator<Item = T>, truncated: &mut bool) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_cache_date_keeps_the_day_its_text_names() {
+    fn a_cache_date_keeps_its_day() {
         // With 7 or more fractional digits near midnight the serial rounds up to the next day.
         let sys = gridcraft_core::DateSystem::D1900;
         for (v, day) in [
             ("2026-11-24T23:59:59.9999999", "2026-11-24 "),
             ("2026-11-24T12:00:00.5004", "2026-11-24 "),
-            // Before March 1900 the serial the text gives is a day after a sheet's for that day.
-            ("1900-01-01T00:00:00", "1900-01-01"),
-            ("1900-01-01T06:00:00", "1900-01-01 "),
-            ("1900-02-28T12:00:00.5004", "1900-02-28 "),
+            // A cache date counts real days from 1899-12-30, so before March 1900 its text is a
+            // day before the date a sheet shows for the same serial: 1900-01-01 is serial 2.
+            ("1900-01-01T06:00:00", "1900-01-02 "),
+            ("1900-01-01T06:00:00.5004", "1900-01-02 "),
         ] {
             let e = crate::xml::parse(format!("<d v=\"{v}\"/>").as_bytes()).unwrap();
             let label = super::item_label_el(&e, sys, true);
