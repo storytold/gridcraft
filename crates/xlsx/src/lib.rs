@@ -43,8 +43,8 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
-use gridcraft_core::DateSystem;
-use gridcraft_model::Workbook;
+use gridcraft_core::{CellRef, DateSystem};
+use gridcraft_model::{Sheet, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited};
@@ -82,9 +82,13 @@ impl ReadReport {
     }
 }
 
-/// What reading and writing formulas needs to know about worksheet functions. The function
-/// library sits beside this crate (format crates depend only on core, formula and model), so the
-/// caller supplies its answers; the engine passes the library's.
+/// The text a cell shows, number format applied.
+pub type CellText = fn(&Workbook, &Sheet, CellRef) -> String;
+
+/// What reading and writing formulas needs to know about worksheet functions, and how a cell's
+/// value is shown. The function library and number formats sit beside this crate (format crates
+/// depend only on core, formula and model), so the caller supplies their answers; the engine
+/// passes the libraries'.
 ///
 /// It decides how legacy formulas (saved without dynamic-array metadata) are read with Excel's
 /// implicit `@`, and which formulas are saved with dynamic-array metadata.
@@ -96,13 +100,16 @@ pub struct FunctionInfo {
     /// Whether parameter `i` of the built-in function `name` takes a single value, as opposed to
     /// a reference or array taken as a whole.
     pub is_scalar_arg: fn(&str, usize) -> bool,
+    /// The text a cell shows: a PivotTable's field names are its source headers as shown.
+    pub cell_text: CellText,
 }
 
 impl Default for FunctionInfo {
     /// Without the function library: every name counts as built in, and this crate's table of
-    /// reference- and array-taking parameters alone decides parameter types.
+    /// reference- and array-taking parameters alone decides parameter types. Without number
+    /// formats, a cell's text is its value in the General format.
     fn default() -> Self {
-        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true }
+        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true, cell_text: |_, sh, c| sh.value(c).scalar().display() }
     }
 }
 

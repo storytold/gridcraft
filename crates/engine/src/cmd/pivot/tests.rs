@@ -1133,3 +1133,32 @@ fn saving_before_refresh_preserves_value_field_after_header_rename() {
     let report = s2.execute("sheet.read", json!({"sheet": "Report", "range": "A1:B4"})).unwrap();
     assert_eq!(report["values"][3][1], json!(32.0), "report: {report}");
 }
+
+/// Number headers are matched by the text they show, which is what a refresh stores, so columns
+/// swapped before a refresh keep their own names in the file.
+#[test]
+fn saving_before_refresh_follows_swapped_formatted_number_headers() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.5, 2.5, "Region"], [10, 100, "East"], [20, 200, "West"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "format": "0.00"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:C3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "1.50", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2.5, 1.5], [100, 10], [200, 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["2.50", "1.50", "Region"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "1.50");
+}

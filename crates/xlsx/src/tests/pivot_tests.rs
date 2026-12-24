@@ -763,9 +763,9 @@ fn two_value_fields_without_columns_hide_the_values_row() {
     assert!(!t.contains("hideValuesRow"), "{t}");
 }
 
-/// Saves a pivot (rows Region filtered to East, sum of Amount) whose stored cache names are
-/// `cached` over source `columns`, without a refresh, and reads it back.
-fn reopen_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> PivotTable {
+/// A pivot (rows Region filtered to East, sum of Amount) whose stored cache names are `cached`
+/// over source `columns`.
+fn workbook_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> Workbook {
     let mut wb = Workbook::new();
     let data = wb.sheet_mut(0).unwrap();
     data.name = "Data".into();
@@ -790,7 +790,12 @@ fn reopen_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> 
         ..PivotTable::default()
     }];
     wb.sheets.push(Arc::new(report));
-    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    wb
+}
+
+/// Saves [`workbook_with_cached_names`] without a refresh and reads the pivot back.
+fn reopen_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> PivotTable {
+    let (back, _) = read_xlsx(&write_xlsx(&workbook_with_cached_names(columns, cached)).unwrap()).unwrap();
     back.sheet(1).unwrap().pivots[0].clone()
 }
 
@@ -831,4 +836,28 @@ fn saving_before_refresh_matches_cached_names_by_header() {
     // A different width: the current headers are used.
     let pt = reopen_with_cached_names(&[("Region", region_values()), ("Net", amount_values()), ("Note", note_values())], &["Region", "Amount"]);
     assert_eq!(pt.cache_fields, ["Region", "Net", "Note"]);
+}
+
+/// Two columns renamed to the same header: the value field survives every save, not just the first.
+#[test]
+fn cached_names_are_stable_over_repeated_saves_with_equal_headers() {
+    let mut wb = workbook_with_cached_names(
+        &[("Net", amount_values()), ("Net", note_values()), ("Region", region_values())],
+        &["Amount", "Region", "Region2"],
+    );
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(pt.values.len(), 1, "save {save}: {:?}", pt.cache_fields);
+        assert_eq!(pt.values[0].source_col, "Amount", "save {save}");
+    }
+    assert_eq!(wb.sheet(1).unwrap().pivots[0].cache_fields, ["Amount", "Net2", "Region"]);
+    // Equal headers next to one that looks like a numbered copy keep the names a refresh gives.
+    let names = ["Region", "Region2", "Region22", "Amount"];
+    let columns = [("Region", region_values()), ("Region", note_values()), ("Region2", note_values()), ("Amount", amount_values())];
+    let pt = reopen_with_cached_names(&columns, &names);
+    assert_eq!(pt.cache_fields, names);
+    // A file may repeat a cache name: only one column takes it.
+    let pt = reopen_with_cached_names(&[("Net", amount_values()), ("Note", note_values())], &["Amount", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Amount", "Note"]);
 }

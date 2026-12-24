@@ -777,7 +777,7 @@ fn legacy_formulas_use_the_callers_function_facts() {
       <row r="3"><c r="A3"><v>3</v></c></row>
     </sheetData>"#;
     let bytes = minimal(body, &[], "", "");
-    let library = crate::FunctionInfo { is_builtin: |n| n != "MYUDF", is_scalar_arg: |n, _| n != "TANH" };
+    let library = crate::FunctionInfo { is_builtin: |n| n != "MYUDF", is_scalar_arg: |n, _| n != "TANH", ..Default::default() };
     let text =
         |wb: &gridcraft_model::Workbook, a: &str| wb.sheet(0).unwrap().cell(at(a)).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone()).unwrap();
     let (plain, _) = read_xlsx(&bytes).unwrap();
