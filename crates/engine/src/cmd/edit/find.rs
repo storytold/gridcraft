@@ -109,7 +109,7 @@ pub(crate) fn wildcard(text: &str, pat: &str) -> bool {
     state[p.len() / 64] & (1 << (p.len() % 64)) != 0
 }
 
-/// What Find searches in each cell (Excel's Look in).
+/// What Find searches in each cell (the `lookIn` param).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LookIn {
     Formulas,
@@ -229,7 +229,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     if what.is_empty() {
         return Err(bad("edit.replace", "missing `what`"));
     }
-    // Replace looks in formulas only, as in Excel; note and comment text is not replaced.
+    // Replace looks in formulas only; note and comment text is not replaced.
     if matches!(str_param(p, "lookIn"), Some("notes" | "comments")) {
         return Err(bad("edit.replace", "Replace looks in formulas only; notes and comments can be searched with Find"));
     }
