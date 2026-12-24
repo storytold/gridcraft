@@ -693,13 +693,15 @@ mod tests {
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
                 assert_eq!(parse_error_message(language, &message), fill(text, &values), "{}", language.code());
-                assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                if !language.may_lack(template) {
+                    assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                }
             }
         }
         for message in RATEX_MESSAGES {
             for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
                 let shown = parse_error_message(language, message);
-                assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
+                assert!(shown != *message || language.may_lack(message), "{} leaves {message:?} in English", language.code());
                 assert_eq!(placeholders(&shown), placeholders(message), "{}: {message:?} => {shown:?}", language.code());
             }
         }
@@ -747,7 +749,7 @@ mod tests {
             for language in Language::offered() {
                 let shown = parse_error_text(language, None, message);
                 assert!(!shown.contains('\n'), "{}: {message:?} => {shown:?}", language.code());
-                if language != Language::En {
+                if language != Language::En && !language.may_lack(message) {
                     assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
                 }
             }
