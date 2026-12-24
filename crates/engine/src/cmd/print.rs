@@ -115,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Check Text Overflow",
             [],
             None,
-            "{sheet?: name|index|all (default all)} → {items: [{sheet, cell|shape, kind: clipped|tall|shrunk|shape, needed, available, over, text, scale?}]}: text that doesn't fit where it prints, in points, measured as the PDF export lays it out. clipped: unwrapped text wider than its cell plus the empty cells it may spill into (merged ranges don't spill); tall: wrapped text with more lines than the row height shows; shrunk: Shrink to fit draws it at scale; shape: a text box or shape whose text is taller than the shape. Rotated text is not checked",
+            "{sheet?: name|index|all (default all)} → {items: [{sheet, cell|shape, kind: clipped|tall|shrunk|shape, needed, available, over, text, scale?}]}: text that doesn't fit where it prints, in points, measured as the PDF export lays it out. clipped: unwrapped text wider than its cell plus the empty cells it may spill into (merged ranges don't spill); tall: wrapped text with more lines than the row height shows; shrunk: Shrink to fit draws it at scale; shape: a text box or shape whose text is taller than the shape. Rotated and vertical text is not checked",
             has_doc,
             overflow
         ),

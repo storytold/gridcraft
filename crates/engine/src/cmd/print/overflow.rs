@@ -125,8 +125,8 @@ fn cell_overflow(wb: &Workbook, sh: &Sheet, pg: &mut Page, printed: Printed<'_>)
     let wrap = st.align.wrap;
     let text = if wrap { text.to_string() } else { text.replace(['\n', '\r'], " ") };
     let rot = st.align.rotation;
-    if rot != 0 && rot != 255 {
-        return None; // rotated text: not measured
+    if rot != 0 {
+        return None; // rotated or stacked text: not measured
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
     let tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
