@@ -6,6 +6,7 @@ use gridcraft_engine::core::split_areas;
 use gridcraft_engine::model::{Sheet, SheetUid, Workbook};
 
 use super::data::abs;
+use super::show::take_first_focus;
 use super::{Dialog, Field, Icon, Json, SheetApp, json, theme, vec2};
 
 /// What a dialog's reference boxes are doing: which one grid selections fill, and whether the
@@ -401,6 +402,14 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
         d.refs.target_drawn = true;
     }
     d.values.insert(key.into(), json!(s));
+}
+
+/// Gives the reference box `key` the keyboard when the dialog opens. Called before the box is
+/// drawn, so that the box sees the focus arrive and starts picking.
+pub(super) fn take_first_focus_in(ui: &egui::Ui, d: &mut Dialog, key: &str) {
+    if let Some(r) = ui.ctx().read_response(ref_edit_id(key)) {
+        take_first_focus(d, &r);
+    }
 }
 
 /// The anchors of one part of a reference (`$A$1`, `A`, `$3`): its column letters and row digits,
