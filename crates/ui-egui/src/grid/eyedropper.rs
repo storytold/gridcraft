@@ -75,10 +75,12 @@ pub(crate) fn arm(app: &mut SheetApp, color: PickedColor) {
 pub(super) fn interact(app: &mut SheetApp, resp: &Response, geo: &Geo, sh: &Sheet, wb: &Workbook, pos: Option<Pos2>) -> bool {
     let Some(mut armed) = app.grid.eyedropper.take() else { return false };
     let escape = crate::framework::escape_pressed(&resp.ctx);
-    if escape && !armed.pressed {
-        return true;
+    let typed = typed(&resp.ctx) && !super::keyboard::keyboard_elsewhere(app, &resp.ctx, resp);
+    if !armed.pressed && (escape || typed) {
+        // Typing goes on to the cell, also when a protected one refuses it.
+        return escape;
     }
-    armed.cancelled |= escape || armed.pressed && typed(&resp.ctx);
+    armed.cancelled |= escape || typed;
     let pointer = resp.ctx.input(|i| i.pointer.clone());
     if other_work_started(app, &armed) || resp.contains_pointer() && pointer.secondary_pressed() {
         return false;

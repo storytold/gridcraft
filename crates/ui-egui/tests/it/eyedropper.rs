@@ -282,6 +282,30 @@ fn typing_turns_it_off() {
     assert_eq!((selection(&h), runs(&h, "home.fillColor")), ("A1".into(), 2));
 }
 
+/// A protected cell refuses the typing, but the user is done with the eyedropper all the same.
+#[test]
+fn typing_on_a_locked_cell_turns_it_off() {
+    let mut h = two_formats();
+    h.state_mut().run("review.protectSheet", json!({"formatCells": true})).unwrap();
+    arm(&mut h, FILL_MENU);
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    assert!(h.state().editor.is_none(), "the cell is locked");
+    assert!(h.state().grid.eyedropper.is_none());
+}
+
+/// Typing in the Find dialog is not meant for the cells.
+#[test]
+fn typing_in_a_dialog_keeps_it_on() {
+    let mut h = two_formats();
+    arm(&mut h, FILL_MENU);
+    h.state_mut().open_dialog("find", json!({}));
+    h.run_steps(3);
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    assert!(h.state().grid.eyedropper.is_some());
+}
+
 /// Typing or Escape with the button still down: its release neither picks nor selects.
 #[test]
 fn a_held_click_can_be_cancelled() {
