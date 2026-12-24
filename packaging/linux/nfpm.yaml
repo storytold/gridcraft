@@ -3,7 +3,7 @@
 # exports VERSION and NFPM_ARCH.
 #
 #   nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/release/
-name: gridcraft
+name: ${NFPM_NAME}
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
@@ -55,15 +55,25 @@ overrides:
       - xdg-desktop-portal
 
 contents:
-  - src: ${STAGE}/usr/bin/gridcraft
-    dst: /usr/bin/gridcraft
+  - src: ${STAGE}/usr/lib/gridcraft-nightly/gridcraft
+    dst: /usr/lib/gridcraft-nightly/gridcraft
     file_info: { mode: 0755 }
-  - src: ${STAGE}/usr/bin/gridcraft-cli
-    dst: /usr/bin/gridcraft-cli
+  - src: ${STAGE}/usr/bin/${NFPM_BIN}
+    dst: /usr/bin/${NFPM_BIN}
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/bin/${NFPM_CLI}
+    dst: /usr/bin/${NFPM_CLI}
     file_info: { mode: 0755 }
   - src: ${STAGE}/usr/share/
     dst: /usr/share/
     type: tree
+
+  # Debian's zsh reads vendor-completions, not /usr/share/zsh/site-functions as Fedora's and
+  # openSUSE's do (its debian/rules sets --enable-additional-fpath).
+  - src: /usr/share/zsh/site-functions/_${NFPM_CLI}
+    dst: /usr/share/zsh/vendor-completions/_${NFPM_CLI}
+    type: symlink
+    packager: deb
 
 scripts:
   postinstall: packaging/linux/postinst.sh
