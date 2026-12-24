@@ -1,7 +1,7 @@
 //! Formula text conversion between the model (canonical text, no `=`) and files (`_xlfn.`
 //! prefixes for newer functions).
 
-use gridcraft_core::{number_to_text, quote_sheet};
+use gridcraft_core::quote_sheet;
 use gridcraft_formula::Expr;
 use gridcraft_model::{Formula, Sheet};
 
@@ -191,7 +191,7 @@ pub fn from_file_expr(text: &str, known: Option<&dyn Fn(&str) -> bool>, unwrappe
 
 fn normalize_file_numbers(e: Expr) -> Expr {
     e.map(&mut |x| match x {
-        Expr::Number(n) => number_to_text(n).parse::<f64>().map_or(Expr::Number(n), Expr::Number),
+        Expr::Number(n) => gridcraft_formula::print(&Expr::Number(n)).parse::<f64>().map_or(Expr::Number(n), Expr::Number),
         other => other,
     })
 }
