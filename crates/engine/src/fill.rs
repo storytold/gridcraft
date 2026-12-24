@@ -160,8 +160,12 @@ fn lists() -> Vec<Vec<String>> {
     ]
 }
 
-/// The month and day names of `region`, short and long, as series lists.
+/// The month and day names of `region`, short and long, as series lists. An English region keeps
+/// the built-in lists: its `Sept` would otherwise follow a filled `Aug` instead of `Sep`.
 fn region_lists(region: &gridcraft_core::Region) -> Vec<Vec<String>> {
+    if region.tag.starts_with("en-") {
+        return vec![];
+    }
     let list = |names: &[&str]| names.iter().map(|s| s.to_string()).collect();
     vec![list(&region.weekdays_abbr), list(&region.weekdays), list(&region.months_abbr), list(&region.months)]
 }
@@ -192,9 +196,7 @@ pub fn fill_except(
     mode: FillMode,
     skip_rows: &std::collections::BTreeSet<u32>,
 ) -> Result<()> {
-    // The region's month and day names extend a series like the English ones do (`janeiro`,
-    // `seg` in pt-BR); the user's own lists come first.
-    let custom: Vec<Vec<String>> = cx.wb.custom_lists.iter().cloned().chain(region_lists(cx.wb.region)).collect();
+    let custom = cx.wb.custom_lists.clone();
     let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
     // Direction: down/up if target extends rows, else right/left.
     let vertical = fills_vertically(src, target);
@@ -268,7 +270,7 @@ pub fn fill_except(
                 FillMode::Dates(unit) => Pattern::dates(&src_cells, unit, cx.wb.date_system, first_fmt),
                 _ => None,
             };
-            let detected = dates.unwrap_or_else(|| Pattern::detect(&src_cells, &custom, cx.wb.date_system, first_fmt));
+            let detected = dates.unwrap_or_else(|| Pattern::detect(&src_cells, &custom, cx.wb.region, cx.wb.date_system, first_fmt));
             match (mode, detected) {
                 (FillMode::Alternate, p) | (FillMode::Extend, p @ Pattern::Copy) => p.alternate(&src_cells),
                 (_, p) => p,
@@ -279,7 +281,7 @@ pub fn fill_except(
         // A source with no common pattern (`Product 1`, `On backorder`): each cell continues its
         // own series, one step per repeat of the source.
         let per_cell: Vec<Pattern> = if mode.extends_series() && matches!(pattern, Pattern::Copy) && src_cells.len() > 1 {
-            src_cells.iter().map(|c| Pattern::detect(std::slice::from_ref(c), &custom, cx.wb.date_system, fmt(c))).collect()
+            src_cells.iter().map(|c| Pattern::detect(std::slice::from_ref(c), &custom, cx.wb.region, cx.wb.date_system, fmt(c))).collect()
         } else {
             Vec::new()
         };
@@ -371,6 +373,8 @@ enum Pattern {
         step: i64,
         upper: bool,
         lower: bool,
+        /// A region's names are lowercase (`seg`): a capitalized source (`Seg`) fills `Ter`.
+        proper: bool,
     },
     /// Dates stepping by months (same day each month) or years.
     Months {
@@ -469,7 +473,13 @@ impl Pattern {
         })
     }
 
-    fn detect(cells: &[(CellRef, Option<Cell>)], custom: &[Vec<String>], sys: gridcraft_core::DateSystem, fmt: &str) -> Pattern {
+    fn detect(
+        cells: &[(CellRef, Option<Cell>)],
+        custom: &[Vec<String>],
+        region: &gridcraft_core::Region,
+        sys: gridcraft_core::DateSystem,
+        fmt: &str,
+    ) -> Pattern {
         let vals: Vec<Value> = cells.iter().map(|(_, c)| c.as_ref().map(|c| c.value.clone()).unwrap_or_default()).collect();
         // Formulas and Python cells copy.
         if cells.iter().any(|(_, c)| c.as_ref().is_some_and(|c| c.formula.is_some() || c.py.is_some())) {
@@ -509,11 +519,13 @@ impl Pattern {
         // Text.
         if !vals.is_empty() && vals.iter().all(|v| v.is_text()) {
             let texts: Vec<String> = vals.iter().filter_map(|v| v.as_text().map(str::to_string)).collect();
-            let all_lists: Vec<Vec<String>> = custom.iter().cloned().chain(lists()).collect();
+            // The user's own lists come first, then the region's names, then the English ones.
+            let all_lists: Vec<Vec<String>> = custom.iter().cloned().chain(region_lists(region)).chain(lists()).collect();
             // Lowercased, not ASCII-folded: the region lists hold accented names (`MARÇO` is `março`).
             let lowered: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
-            for list in &all_lists {
-                let idx: Vec<Option<usize>> = lowered.iter().map(|t| list.iter().position(|l| l.to_lowercase() == *t)).collect();
+            for (n, list) in all_lists.iter().enumerate() {
+                let names: Vec<String> = list.iter().map(|l| l.to_lowercase()).collect();
+                let idx: Vec<Option<usize>> = lowered.iter().map(|t| names.iter().position(|l| l == t)).collect();
                 if idx.iter().all(Option::is_some) {
                     let idx: Vec<usize> = idx.into_iter().flatten().collect();
                     let first = idx.first().copied().unwrap_or(0);
@@ -522,7 +534,8 @@ impl Pattern {
                     let t0 = texts.first().cloned().unwrap_or_default();
                     let upper = t0.chars().all(|c| !c.is_lowercase()) && t0.chars().any(char::is_alphabetic) && t0.len() > 1;
                     let lower = t0.chars().all(|c| !c.is_uppercase());
-                    return Pattern::List { list: list.clone(), last, first, step, upper, lower };
+                    let proper = n >= custom.len() && t0.chars().next().is_some_and(char::is_uppercase);
+                    return Pattern::List { list: list.clone(), last, first, step, upper, lower, proper };
                 }
             }
             // Text with a number at the end (or start).
@@ -575,7 +588,7 @@ impl Pattern {
                 let n = if quarter { n.checked_sub(1)?.rem_euclid(4) + 1 } else { n.checked_abs()? };
                 Some(Value::text(format!("{prefix}{n:0width$}{}", ordinal_suffix(n, suffix), width = *width)))
             }
-            Pattern::List { list, last, first, step, upper, lower } => {
+            Pattern::List { list, last, first, step, upper, lower, proper } => {
                 let len = list.len() as i64;
                 if len == 0 {
                     return None;
@@ -587,6 +600,8 @@ impl Pattern {
                     s.to_uppercase()
                 } else if *lower && !s.chars().next().is_some_and(char::is_uppercase) {
                     s.to_lowercase()
+                } else if *proper {
+                    apply_case(&s, Case::Proper)
                 } else {
                     s
                 }))

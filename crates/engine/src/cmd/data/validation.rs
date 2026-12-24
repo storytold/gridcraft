@@ -1,4 +1,4 @@
-use gridcraft_formula::{Expr, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, UnOp};
 
 use super::{
     Cell, CellRef, CfOperator, EngineError, ErrorStyle, Json, RangeRef, Result, Session, Validation, ValidationKind, Value, Workbook, bad,
@@ -178,8 +178,14 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         // An unknown type used to give an "any value" rule, saved as `type="none"`: no validation.
         other => return Err(bad("data.validation", format!("unknown type `{other}` (any, whole, decimal, list, date, time, textLength, custom)"))),
     };
-    if kind == ValidationKind::List && str_param(p, "formula1").is_none_or(|f| f.trim().trim_start_matches('=').is_empty()) {
-        return Err(bad("data.validation", "a list validation needs `formula1`"));
+    if kind == ValidationKind::List {
+        let source = str_param(p, "formula1").unwrap_or("").trim();
+        if source.trim_start_matches('=').is_empty() {
+            return Err(bad("data.validation", "a list validation needs `formula1`"));
+        }
+        if has_incomplete_list_range(source) {
+            return Err(bad("data.validation", "the list source range needs a complete cell reference at both ends"));
+        }
     }
     const OPERATORS: [&str; 12] = [
         "between",
@@ -230,6 +236,24 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// A single cell paired with an absolute row or column alone (such as `$A$2:$A`) isn't a range.
+/// The parser can represent that endpoint as a name, but `$` cannot start a defined name.
+fn has_incomplete_list_range(source: &str) -> bool {
+    if !source.contains(':') || !source.contains('$') {
+        return false;
+    }
+    let Ok(Expr::Binary(BinOp::Range, left, right)) = gridcraft_formula::parse(source) else { return false };
+    let cell = |expr: &Expr| matches!(expr, Expr::Ref(Reference { kind: RefKind::Cell(_), .. }));
+    let incomplete = |expr: &Expr| {
+        let Expr::Name(name) = expr else { return false };
+        let (_, endpoint) = name.rsplit_once('!').unwrap_or(("", name));
+        let Some(endpoint) = endpoint.strip_prefix('$') else { return false };
+        let column = endpoint.strip_suffix('$').unwrap_or(endpoint);
+        gridcraft_core::letters_to_col(column).is_some() || endpoint.parse::<u32>().is_ok_and(|row| (1..=gridcraft_core::MAX_ROWS).contains(&row))
+    };
+    (cell(&left) && incomplete(&right)) || (incomplete(&left) && cell(&right))
+}
+
 /// Whether a list rule's source is a literal list (`"a,b"`, or `a,b` typed without quotes) rather
 /// than a reference or a name to evaluate.
 fn is_literal_list(f: &str) -> bool {
@@ -278,21 +302,10 @@ pub fn list_items(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation) -> 
         return items.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
     }
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
-    let item = |v: &Value| list_entry(v, wb);
     match gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at)) {
-        Value::Array(a) => a.data.iter().filter(|v| !v.is_empty()).map(item).collect(),
-        v if !v.is_empty() && !v.is_error() => vec![item(&v)],
+        Value::Array(a) => a.data.iter().filter(|v| !v.is_empty()).map(Value::display).collect(),
+        v if !v.is_empty() && !v.is_error() => vec![v.display()],
         _ => vec![],
-    }
-}
-
-/// A list entry as the dropdown shows it. A number is listed with the region's decimal (`1,5` in
-/// pt-BR): the dropdown enters the item as typed input, which is read in the region, and typed
-/// input is matched against the list.
-fn list_entry(v: &Value, wb: &Workbook) -> String {
-    match v {
-        Value::Number(_) if wb.region.decimal != '.' => v.display().replace('.', wb.region.decimal.encode_utf8(&mut [0u8; 4])),
-        _ => v.display(),
     }
 }
 
@@ -341,12 +354,12 @@ pub fn list_search_source(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validat
                     break;
                 }
                 if !v.is_empty() {
-                    out.items.push(list_entry(v, wb));
+                    out.items.push(v.display());
                 }
             }
             out
         }
-        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![list_entry(&v, wb)], truncated: false },
+        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![v.display()], truncated: false },
         gridcraft_calc::Bounded::Value(_) => ListSource::default(),
         gridcraft_calc::Bounded::Exhausted => ListSource { items: vec![], truncated: true },
     }
@@ -367,7 +380,7 @@ fn walk_area(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize) -> Lis
         }
         seen += 1;
         if !v.is_empty() {
-            out.items.push(list_entry(v, wb));
+            out.items.push(v.display());
         }
         true
     };
@@ -526,7 +539,7 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     if input.is_empty() && dv.allow_blank {
         return None;
     }
-    let v = gridcraft_core::parse::parse_input_in(input, wb.date_system, wb.region).value;
+    let v = gridcraft_core::parse::parse_input(input, wb.date_system).value;
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);

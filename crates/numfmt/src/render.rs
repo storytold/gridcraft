@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
+use gridcraft_core::DateSystem;
 use gridcraft_core::date::{datetime_from_serial, max_serial};
-use gridcraft_core::region::Grouping;
-use gridcraft_core::{DateSystem, Region};
+use gridcraft_core::region::{Grouping, Region};
 
 use crate::calendar::Calendar;
 use crate::decimal::{decimal_digits, fixed, fixed_from_digits};
@@ -96,9 +96,11 @@ pub(crate) fn render_general(sec: &Section, general: &str) -> Out {
     out
 }
 
-/// Renders a date/time with the month and day names and AM/PM of `region`. `None` when the
-/// serial is outside the supported range.
-pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Region) -> Option<Out> {
+/// Renders a date/time from the section's tokens (or the region's, for `[$-F800]`) in `calendar`,
+/// the calendar of the section being shown (`B2` shows Hijri dates in its own Arabic names).
+/// Month and day names and AM/PM are the region's. `None` when the serial is outside the
+/// supported range.
+pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSystem, region: &Region) -> Option<Out> {
     if !v.is_finite() || !(0.0..max_serial(sys) as f64 + 1.0).contains(&v) {
         return None;
     }
@@ -112,11 +114,7 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Regio
     let total_ms = day.saturating_mul(86_400_000).saturating_add(ms);
     // Under `B2`, Excel shows the 1900 system's fictitious 29 February (serial 60) as `#VALUE!`
     // whenever a clock or calendar part is shown, even for `hh:mm` (`[h]` alone still works).
-    if sec.calendar == Calendar::Hijri
-        && sys == DateSystem::D1900
-        && day == 60
-        && sec.toks.iter().any(|t| matches!(t, Tok::Date(d) if !d.is_elapsed()))
-    {
+    if calendar == Calendar::Hijri && sys == DateSystem::D1900 && day == 60 && sec.toks.iter().any(|t| matches!(t, Tok::Date(d) if !d.is_elapsed())) {
         return None;
     }
     let dt = if sec.needs_date { datetime_from_serial(sys, day as f64)? } else { datetime_from_serial(sys, 0.0).unwrap_or_default() };
@@ -126,8 +124,17 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Regio
     let second = (ms / 1000) % 60;
     let milli = ms % 1000;
     // No date in the section's calendar (serial 60 under `B2`): shown like an out-of-range date.
-    let with_day = sec.toks.iter().any(|t| matches!(t, Tok::Date(DatePart::Day(1 | 2))));
-    let date = sec.calendar.date(&dt, region, with_day)?;
+    let date = calendar.date(&dt)?;
+    let hijri = calendar == Calendar::Hijri;
+    // A month name next to a day is the form dates use (Russian `1 января`).
+    let with_day = sec.toks.iter().any(|t| matches!(t, Tok::Date(DatePart::Day(n)) if *n <= 2));
+    // `B2` shows the Hijri calendar's own Arabic names; otherwise the region names the months and weekdays.
+    let month_idx = (date.month as usize).wrapping_sub(1);
+    let month_full = if hijri { date.month_name } else { region.month_name(date.month, with_day) };
+    let month_abbr = if hijri { date.month_short } else { region.months_abbr.get(month_idx).copied().unwrap_or("") };
+    let month_initial = if hijri { date.month_name } else { region.months.get(month_idx).copied().unwrap_or("") };
+    let day_full = if hijri { date.day_name } else { region.weekdays.get(dt.weekday as usize).copied().unwrap_or("") };
+    let day_abbr = if hijri { date.day_short } else { region.weekdays_abbr.get(dt.weekday as usize).copied().unwrap_or("") };
     let mut out = Out::default();
     for t in &sec.toks {
         match t {
@@ -139,14 +146,14 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Regio
                     }
                     DatePart::Month(n) => match n {
                         1 | 2 => push_padded(text, date.month as i64, n),
-                        3 => text.push_str(date.month_short),
-                        5 => text.extend(date.month_name.chars().take(1)),
-                        _ => text.push_str(date.month_name),
+                        3 => text.push_str(month_abbr),
+                        5 => text.extend(month_initial.chars().take(1)),
+                        _ => text.push_str(month_full),
                     },
                     DatePart::Day(n) => match n {
                         1 | 2 => push_padded(text, date.day as i64, n),
-                        3 => text.push_str(date.day_short),
-                        _ => text.push_str(date.day_name),
+                        3 => text.push_str(day_abbr),
+                        _ => text.push_str(day_full),
                     },
                     DatePart::Hour(n) => {
                         let h = if ampm {
@@ -160,9 +167,10 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Regio
                     DatePart::Minute(n) => push_padded(text, minute, n),
                     DatePart::Second(n) => push_padded(text, second, n),
                     DatePart::SubSec(n) => {
-                        // `.` and the first `n` (at most 3) of the three millisecond digits, then
-                        // zeros for the digits beyond milliseconds.
-                        text.push('.');
+                        // The region's decimal separator (a quoted or escaped `.` is a Lit) and the
+                        // first `n` (at most 3) of the three millisecond digits, then zeros for the
+                        // digits beyond milliseconds.
+                        text.push(region.decimal);
                         for (k, div) in [100, 10, 1].into_iter().enumerate() {
                             if k < n as usize {
                                 text.push(char::from(b'0' + (milli / div % 10) as u8));
@@ -189,6 +197,16 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, region: &Regio
 /// Appends `n`, zero padded to `w` digits (at most 20) when `w` is 2 or more.
 fn push_padded(out: &mut String, n: i64, w: u8) {
     let _ = if w >= 2 { write!(out, "{:0w$}", n, w = w.min(20) as usize) } else { write!(out, "{n}") };
+}
+
+/// True when a group separator follows a digit that has `right` digits to its right.
+fn group_before(right: usize, grouping: Grouping) -> bool {
+    match grouping {
+        Grouping::None => false,
+        Grouping::Thousands => right > 0 && right.is_multiple_of(3),
+        // 12,34,567: three digits, then groups of two.
+        Grouping::Indian => right >= 3 && (right - 3).is_multiple_of(2),
+    }
 }
 
 /// Scratch text of one number rendering: every token's own output (`piece`, replaces the token's
@@ -262,14 +280,14 @@ impl Parts {
 /// digits. A blank `?` pads with a space, and so does the thousands separator it would carry.
 ///
 /// `digits` is ASCII (digit strings made by this crate), so bytes are characters. Each
-/// placeholder's text is written left to right: a digit, then the separator that follows it when
-/// its position counted from the right ends a group of the region's grouping.
-fn fill_int(toks: &[Tok], idxs: &[usize], digits: &str, thousands: bool, region: &Region, force_zero: bool, parts: &mut Parts) {
+/// placeholder's text is written left to right: a digit, then the region's group separator when
+/// the region's grouping puts one after it.
+fn fill_int(toks: &[Tok], idxs: &[usize], digits: &str, thousands: bool, force_zero: bool, region: &Region, parts: &mut Parts) {
     let ds = digits.as_bytes();
     let mut rem = ds.len();
     let mut pos = 0usize;
     let count = idxs.len();
-    let sep = |p: usize| thousands && p > 0 && group_boundary(p, region.grouping);
+    let sep = |p: usize| thousands && group_before(p, region.grouping);
     for (k, &ti) in idxs.iter().rev().enumerate() {
         let leftmost = k + 1 == count;
         let ph = match toks.get(ti) {
@@ -320,29 +338,21 @@ fn fill_int(toks: &[Tok], idxs: &[usize], digits: &str, thousands: bool, region:
     }
 }
 
+/// `digits` with the region's group separator where its grouping puts one, or as they are
+/// when the format has no thousands separator.
 fn with_commas(digits: &str, thousands: bool, region: &Region) -> String {
     if !thousands {
         return digits.to_string();
     }
     let n = digits.chars().count();
-    let mut s = String::with_capacity(n + n / 2);
+    let mut s = String::with_capacity(n + n / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && group_boundary(n - i, region.grouping) {
+        if i > 0 && group_before(n - i, region.grouping) {
             s.push(region.group);
         }
         s.push(c);
     }
     s
-}
-
-/// Whether a grouping separator goes left of the digit `p` places from the right (`p > 0`):
-/// every three digits, or in the Indian system after the first three and then every two
-/// (`12,34,567`).
-fn group_boundary(p: usize, grouping: Grouping) -> bool {
-    match grouping {
-        Grouping::Thousands => p.is_multiple_of(3),
-        Grouping::Indian => p == 3 || (p > 3 && (p - 3).is_multiple_of(2)),
-    }
 }
 
 /// Fraction-digit placeholders: trailing zeros show as `0`, nothing (`#`) or a space (`?`).
@@ -485,7 +495,7 @@ pub(crate) fn render_number(sec: &Section, v: f64, region: &Region) -> Out {
     let mut parts = Parts::new(n);
     let mut zero = false;
     if sec.fraction {
-        render_fraction(sec, x, &mut parts, region);
+        render_fraction(sec, x, region, &mut parts);
     } else {
         let NumberLayout { point, exp, int_idx, frac_idx } = number_layout(toks);
         let (int_s, frac_s) = if let Some(e_at) = exp {
@@ -513,7 +523,7 @@ pub(crate) fn render_number(sec: &Section, v: f64, region: &Region) -> Out {
                 Some(&first) => {
                     parts.set_piece(e_at, if upper { "E" } else { "e" });
                     parts.set_before(first, sign);
-                    fill_int(toks, &exp_idx, &digits, false, region, false, &mut parts);
+                    fill_int(toks, &exp_idx, &digits, false, false, region, &mut parts);
                 }
                 None => {
                     let start = parts.mark();
@@ -528,7 +538,7 @@ pub(crate) fn render_number(sec: &Section, v: f64, region: &Region) -> Out {
             fixed(x, frac_idx.len())
         };
         zero = int_s.chars().chain(frac_s.chars()).all(|c| c == '0');
-        fill_int(toks, &int_idx, &int_s, sec.thousands, region, false, &mut parts);
+        fill_int(toks, &int_idx, &int_s, sec.thousands, false, region, &mut parts);
         if int_idx.is_empty()
             && !int_s.is_empty()
             && let Some(p) = point.or(exp)
@@ -537,7 +547,7 @@ pub(crate) fn render_number(sec: &Section, v: f64, region: &Region) -> Out {
         }
         fill_frac(toks, &frac_idx, &frac_s, &mut parts);
         if let Some(p) = point {
-            parts.set_piece(p, region.decimal.encode_utf8(&mut [0u8; 4]));
+            parts.set_piece(p, region.decimal.encode_utf8(&mut [0; 4]));
         }
     }
     let mut out = Out::default();
@@ -700,7 +710,7 @@ fn fraction_parts(lay: &FractionLayout, x: f64) -> (f64, f64, u64) {
 /// becomes spaces when the whole part or the numerator has a `?`); when the fraction is zero and
 /// the numerator has no `0` placeholder, the separator, numerator, bar and denominator disappear
 /// (or become spaces when any part has a `?`) and the whole part shows at least `0`.
-fn render_fraction(sec: &Section, x: f64, parts: &mut Parts, region: &Region) {
+fn render_fraction(sec: &Section, x: f64, region: &Region, parts: &mut Parts) {
     let toks = &sec.toks;
     let Some(lay) = fraction_layout(toks) else { return };
     let (whole, num, den) = fraction_parts(&lay, x);
@@ -710,7 +720,7 @@ fn render_fraction(sec: &Section, x: f64, parts: &mut Parts, region: &Region) {
     let whole_s = if whole >= 1.0 { fixed(whole, 0).0 } else { String::new() };
     let num_zero_ph = num_idx.iter().any(|&i| toks.get(i) == Some(&Tok::Digit('0')));
     if has_whole && num == 0.0 && !num_zero_ph {
-        fill_int(toks, &whole_idx, &whole_s, sec.thousands, region, true, parts);
+        fill_int(toks, &whole_idx, &whole_s, sec.thousands, true, region, parts);
         let spaces = has_q(&whole_idx) || has_q(&num_idx) || has_q(&den_idx);
         blank_range(toks, sep_start..den_end, spaces, parts);
         return;
@@ -719,7 +729,7 @@ fn render_fraction(sec: &Section, x: f64, parts: &mut Parts, region: &Region) {
         // A zero value shows `0` in a `?` or `0` units place, nothing in a `#` one.
         let units_hash = whole_idx.last().is_some_and(|&i| toks.get(i) == Some(&Tok::Digit('#')));
         let force = whole_s.is_empty() && num == 0.0 && !units_hash;
-        fill_int(toks, &whole_idx, &whole_s, sec.thousands, region, force, parts);
+        fill_int(toks, &whole_idx, &whole_s, sec.thousands, force, region, parts);
         let whole_shown = whole_idx.iter().any(|&i| parts.piece(i).chars().any(|c| c.is_ascii_digit()));
         if !whole_shown {
             let spaces = has_q(&whole_idx) || has_q(&num_idx);
@@ -727,7 +737,7 @@ fn render_fraction(sec: &Section, x: f64, parts: &mut Parts, region: &Region) {
         }
     }
     let num_s = if num < 1e15 { (num as u64).to_string() } else { fixed(num, 0).0 };
-    fill_int(toks, &num_idx, &num_s, false, region, true, parts);
+    fill_int(toks, &num_idx, &num_s, false, true, region, parts);
     parts.set_piece(slash, "/");
     let den_s = den.to_string();
     if fixed_den.is_some() {

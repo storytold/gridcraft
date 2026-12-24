@@ -70,8 +70,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         }
         return Ok(Some(cell));
     }
-    let region = wb.region;
-    let mut parsed = gridcraft_core::parse::parse_input_in(input, wb.date_system, region);
+    let mut parsed = gridcraft_core::parse::parse_input(input, wb.date_system);
     // Excel cuts typed text to 32,767 characters (after any leading apostrophe is dropped).
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
@@ -85,11 +84,10 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         parsed.value = Value::Number(n / 100.0);
     }
     let mut style = style;
-    if let Some(code) = parsed.format {
-        let cur = wb.styles.get(style).num_fmt.as_str().to_string();
-        if cur == "General" {
-            style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
-        }
+    if let Some(code) = parsed.format
+        && wb.styles.get(style).num_fmt.as_str() == "General"
+    {
+        style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
     // Wrap text automatically when the input has line breaks (Alt+Enter).
     if input.contains('\n') && !wb.styles.get(style).align.wrap {
@@ -135,12 +133,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let region = s.doc()?.wb.region;
-    let input = p
-        .get("input")
-        .or_else(|| p.get("value"))
-        .map(|v| json_to_input_in(v, region))
-        .ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
@@ -249,19 +242,6 @@ pub(crate) fn json_to_input(v: &Json) -> String {
         Json::Number(n) => n.to_string(),
         Json::String(s) => s.clone(),
         other => other.to_string(),
-    }
-}
-
-/// The same text as [`json_to_input`], but written the way `region` reads a number: the dot that
-/// JSON gives a number is the decimal separator there, unless the region writes a comma.
-pub(crate) fn json_to_input_in(v: &Json, region: &gridcraft_core::Region) -> String {
-    let text = json_to_input(v);
-    if region.decimal == '.' {
-        return text;
-    }
-    match v {
-        Json::Number(_) => text.replace('.', &region.decimal.to_string()),
-        _ => text,
     }
 }
 

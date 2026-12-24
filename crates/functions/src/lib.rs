@@ -112,11 +112,12 @@ impl Arg {
 
 /// Services a function may need from the host.
 pub trait Ctx {
+    /// Select the workbook calendar used to interpret and return date serials.
     fn date_system(&self) -> DateSystem;
-    /// The region whose separators numeric text is read with: a criterion like `"1.200,00"` is a
-    /// number in `pt-BR`. Hosts that have no workbook region keep the en-US reading.
-    fn region(&self) -> &'static gridcraft_core::Region {
-        &gridcraft_core::region::EN_US
+    /// The regional format for date text consumed by DATEVALUE and TIMEVALUE. Other worksheet
+    /// functions keep their existing canonical en-US text-to-number coercion.
+    fn region(&self) -> &gridcraft_core::Region {
+        gridcraft_core::region::default_region()
     }
     /// Current local date-time serial.
     fn now_serial(&self) -> f64;

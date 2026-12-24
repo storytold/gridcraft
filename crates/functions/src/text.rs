@@ -757,13 +757,12 @@ fn textsplit(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     array_val(nrows, ncols, data)
 }
 
-/// A value as VALUETOTEXT and ARRAYTOTEXT write it: numbers with the region's decimal separator.
-fn value_text(v: &Value, strict: bool, decimal: char) -> String {
+fn value_text(v: &Value, strict: bool) -> String {
     match v {
         Value::Text(t) if strict => format!("\"{}\"", t.replace('"', "\"\"")),
         Value::Text(t) => t.to_string(),
         Value::Error(e) => e.as_str().to_string(),
-        Value::Number(n) => number_to_text(*n).replace('.', decimal.encode_utf8(&mut [0; 4])),
+        Value::Number(n) => number_to_text(*n),
         other => other.to_text().unwrap_or_default(),
     }
 }
@@ -776,16 +775,13 @@ fn format_arg(a: &[Arg], i: usize) -> R<bool> {
     }
 }
 
-fn valuetotext(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+fn valuetotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let strict = format_arg(a, 1)?;
-    check_len(value_text(&scalar(arg(a, 0)?), strict, c.region().decimal))
+    check_len(value_text(&scalar(arg(a, 0)?), strict))
 }
 
-fn arraytotext(a: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
+fn arraytotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let strict = format_arg(a, 1)?;
-    // Strict output is an array constant, whose elements are split by `,`: a region decimal comma
-    // would make `{1,5,2,5}` read as four numbers, so it keeps the formula language's `.`.
-    let decimal = if strict { '.' } else { ctx.region().decimal };
     let arr = as_array(&arg(a, 0)?.value);
     let mut out = String::new();
     if strict {
@@ -798,7 +794,7 @@ fn arraytotext(a: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
             } else if c > 0 {
                 out.push_str(if strict { "," } else { ", " });
             }
-            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict, decimal), CellError::Value)?;
+            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict), CellError::Value)?;
         }
     }
     if strict {
@@ -845,7 +841,7 @@ fn regexextract(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             if all.is_empty() {
                 return Err(CellError::NA);
             }
-            array_val(all.len(), 1, all)
+            array_val(1, all.len(), all)
         }
         2 => {
             let caps = re.captures(&s).ok_or(CellError::NA)?;
@@ -1587,7 +1583,7 @@ mod tests {
         is_err(ev("REGEXTEST", vec![t("a"), t("(")]), CellError::Value);
         is_text(ev("REGEXEXTRACT", vec![t("tel 555-1234 or 555-9876"), t("[0-9]{3}-[0-9]{4}")]), "555-1234");
         let v = ev("REGEXEXTRACT", vec![t("tel 555-1234 or 555-9876"), t("[0-9]{3}-[0-9]{4}"), n(1.0)]);
-        assert_eq!(rows_of(&v), vec![vec![tv("555-1234")], vec![tv("555-9876")]]);
+        assert_eq!(rows_of(&v), vec![vec![tv("555-1234"), tv("555-9876")]]);
         let v = ev("REGEXEXTRACT", vec![t("John Smith"), t("(\\w+) (\\w+)"), n(2.0)]);
         assert_eq!(rows_of(&v), vec![vec![tv("John"), tv("Smith")]]);
         is_err(ev("REGEXEXTRACT", vec![t("abc"), t("z")]), CellError::NA);
