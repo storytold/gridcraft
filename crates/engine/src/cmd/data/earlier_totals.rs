@@ -213,8 +213,23 @@ impl List<'_> {
         let is_subtotal = |row: &u32| self.is_outlined(sh, *row) && self.is_named_after_its_group(sh, *row);
         match (self.first_record()..=self.range.end.row.min(last_used_row(sh))).find(is_subtotal) {
             Some(row) => Err(bad(CMD, format!("row {} holds an earlier subtotal, but the list has no grand total; delete that row first", row + 1))),
-            None => Ok(()),
+            None => self.refuse_subtotals_with_other_labels(sh),
         }
+    }
+
+    /// Another program labels its totals in its own language ("a Ergebnis"), but they are nested
+    /// the same way: a later outlined total adds up the first one's rows and that total itself.
+    fn refuse_subtotals_with_other_labels(&self, sh: &Sheet) -> Result<()> {
+        let mut outlined = (self.first_record()..=last_used_row(sh)).filter(|row| self.is_outlined(sh, *row));
+        let Some(first_total) = outlined.next().filter(|row| *row <= self.range.end.row) else { return Ok(()) };
+        let covers_first_total = |row: u32| self.total_at(sh, row).and_then(|total| total.rows).is_some_and(|(a, b)| (a..=b).contains(&first_total));
+        if !outlined.any(covers_first_total) {
+            return Ok(());
+        }
+        Err(bad(
+            CMD,
+            format!("row {} holds an earlier subtotal under a label that isn't recognized; delete the earlier total rows first", first_total + 1),
+        ))
     }
 
     /// Whether the rows a total adds up are grouped under it.

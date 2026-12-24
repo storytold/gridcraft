@@ -573,6 +573,25 @@ fn subtotal_keeps_total_rows_the_user_typed() {
 }
 
 #[test]
+fn subtotal_refuses_totals_labelled_in_another_language() {
+    let labels = [["a Ergebnis", "b Ergebnis", "c Ergebnis", "Gesamtergebnis"], ["Total a", "Total b", "Total c", "Total général"]];
+    for [a, b, c, grand] in labels {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        for (cell, label) in [("A4", a), ("A6", b), ("A8", c), ("A9", grand)] {
+            s.execute("cell.set", json!({"cell": cell, "input": label})).unwrap();
+        }
+        let mut s = reopened(&mut s);
+        for range in ["A1:D9", "A1:D5", "A:D"] {
+            assert_refused(&mut s, range, "row 4 holds an earlier subtotal under a label", grand);
+        }
+        // Without the total rows it is a plain list again.
+        s.execute("home.deleteRows", json!({"rows": "4:4,6:6,8:9"})).unwrap();
+        assert_eq!(run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"])["groups"], json!(3), "{grand}");
+    }
+}
+
+#[test]
 fn subtotal_ignores_a_grand_total_typed_below_the_range() {
     for row in [6, 8] {
         let mut s = subtotal_list();
