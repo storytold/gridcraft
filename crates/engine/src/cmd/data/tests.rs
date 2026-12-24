@@ -803,36 +803,79 @@ fn subtotal_kept_totals_are_all_replaced_by_the_next_plain_run() {
     }
 }
 
+fn insert_record(s: &mut Session, row: u32, region: &str, cost: f64) {
+    s.execute("home.insertRows", json!({"rows": format!("{row}:{row}")})).unwrap();
+    s.execute("range.setValues", json!({"range": format!("A{row}"), "values": [[region, "Tea", cost]]})).unwrap();
+}
+
 #[test]
-fn subtotal_keeps_totals_around_records_added_since() {
-    // A record on top of a group, and one at its end, before another run and a plain one.
-    for (row, label) in [(2, "East"), (5, "East"), (6, "West"), (7, "West")] {
+fn subtotal_keeps_totals_around_records_added_inside_a_group() {
+    for (group, function, deepest) in [("A", "count", 2), ("B", "sum", 3)] {
+        let mut s = two_level_list();
+        run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+        insert_record(&mut s, 3, "East", 1.0);
+        add_subtotal(&mut s, "A1:C20", group, function, &["C"]);
+        let mut added_first = two_level_list();
+        insert_record(&mut added_first, 3, "East", 1.0);
+        run_subtotal(&mut added_first, "A1:C6", "A", "sum", &["C"]);
+        add_subtotal(&mut added_first, "A1:C20", group, function, &["C"]);
+        assert_eq!(outlined_rows(&s), outlined_rows(&added_first), "{function} by {group}");
+        assert!(outlined_rows(&s).iter().skip(1).all(|(level, _, cells)| (*level == deepest) != cells[2].starts_with('=')));
+    }
+}
+
+#[test]
+fn subtotal_refuses_to_keep_totals_that_leave_out_a_record() {
+    // On top of a group, at its end, and a group of its own.
+    for (row, label, message) in [
+        (2, "East", "the total in row 6 leaves out row 2"),
+        (5, "East", "the total in row 6 leaves out row 5"),
+        (6, "West", "the total in row 8 leaves out row 6"),
+        (7, "West", "the total in row 8 leaves out row 7"),
+        (6, "North", "the total in row 8 leaves out row 6"),
+        (8, "North", "the total in row 9 leaves out row 8"),
+    ] {
         for (group, function) in [("A", "count"), ("B", "sum")] {
             let case = format!("{label} in row {row}, then {function} by {group}");
-            let add_record = |s: &mut Session, row: u32| {
-                s.execute("home.insertRows", json!({"rows": format!("{row}:{row}")})).unwrap();
-                s.execute("range.setValues", json!({"range": format!("A{row}"), "values": [[label, "Tea", 1]]})).unwrap();
-            };
             let mut s = two_level_list();
             run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
-            add_record(&mut s, row);
-            add_subtotal(&mut s, "A1:C20", group, function, &["C"]);
-            let level_of = |s: &Session, is_record: bool| {
-                let is_wanted =
-                    |cells: &[String]| cells[2].starts_with('=') != is_record && !cells[0].starts_with("Grand") && !cells[1].starts_with("Grand");
-                outlined_rows(s).iter().skip(1).filter(|(.., cells)| is_wanted(cells)).map(|(level, ..)| *level).collect::<Vec<_>>()
-            };
-            let deepest = if group == "A" { 2 } else { 3 };
-            assert!(level_of(&s, true).iter().all(|level| *level == deepest), "{case}: {:?}", levels_and_costs(&mut s));
-            assert!(level_of(&s, false).iter().all(|level| (1..deepest).contains(level)), "{case}: {:?}", levels_and_costs(&mut s));
-
-            let mut once = two_level_list();
-            add_record(&mut once, if row > 5 { row - 1 } else { row });
-            run_subtotal(&mut once, "A1:C6", "A", "max", &["C"]);
-            run_subtotal(&mut s, "A1:C20", "A", "max", &["C"]);
-            assert_eq!(outlined_rows(&s), outlined_rows(&once), "{case}");
+            insert_record(&mut s, row, label, 1.0);
+            let (before, undo) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len());
+            let params = json!({"range": "A1:C20", "groupBy": group, "function": function, "columns": ["C"], "replace": false});
+            let err = s.execute("data.subtotal", params.clone()).unwrap_err().to_string();
+            assert!(err.contains(message), "{case}: {err}");
+            assert_eq!((&s.doc().unwrap().wb, s.doc().unwrap().undo.len()), (&before, undo), "{case}");
+            // As the message says, a plain run puts it right.
+            run_subtotal(&mut s, "A1:C20", "A", "sum", &["C"]);
+            s.execute("data.subtotal", params).unwrap();
+            let grand = levels_and_costs(&mut s).into_iter().rfind(|row| row.contains("Grand Total")).unwrap();
+            assert!(grand.ends_with(" 45.0"), "{case}: {grand}");
         }
     }
+}
+
+#[test]
+fn subtotal_checks_every_column_of_a_kept_total() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Quantity", "Cost"], ["East", 1, 10], ["East", 2, 20], ["West", 3, 5]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    run_subtotal(&mut s, "A1:C4", "A", "sum", &["B", "C"]);
+    s.execute("cell.set", json!({"cell": "C4", "input": "=SUBTOTAL(1,C3:C3)"})).unwrap();
+    let params = json!({"range": "A1:C7", "groupBy": "A", "function": "count", "columns": ["C"], "replace": false});
+    let err = s.execute("data.subtotal", params).unwrap_err().to_string();
+    assert!(err.contains("the total in row 4 leaves out row 2"), "{err}");
+}
+
+#[test]
+fn subtotal_joins_the_total_of_a_group_named_grand() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Cost"], ["Grand", 10], ["Grand", 5]]})).unwrap();
+    run_subtotal(&mut s, "A1:B3", "A", "sum", &["B"]);
+    add_subtotal(&mut s, "A1:B5", "A", "count", &["B"]);
+    let expected = ["2 Grand 10.0 -", "2 Grand 5.0 -", "1 Grand Count 2.0 -", "1 Grand Total 15.0 -", "0 Grand Count 2.0 -", "0 Grand Total 15.0 -"];
+    assert_eq!(levels_and_costs(&mut s), expected);
 }
 
 #[test]
@@ -876,6 +919,13 @@ fn subtotal_refuses_a_count_that_would_include_labels() {
     refused(&mut s, "A", "count", "A"); // the region captions
     add_subtotal(&mut s, "A1:C20", "A", "count", &["B"]);
     refused(&mut s, "B", "sum", "C"); // new captions in the counted column
+    for row in 1..=s.doc().unwrap().wb.active().unwrap().used_range().unwrap().end.row {
+        let formula = s.doc().unwrap().wb.active().unwrap().input_text(CellRef::new(row, 1));
+        if formula.contains("(3,") {
+            s.execute("cell.set", json!({"cell": CellRef::new(row, 1).a1(), "input": formula.replace("(3,", "(103,")})).unwrap();
+        }
+    }
+    refused(&mut s, "B", "sum", "C"); // a count of the visible rows takes in captions too
 }
 
 #[test]

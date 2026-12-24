@@ -14,8 +14,9 @@ use crate::outline::MAX_LEVEL;
 
 const CMD: &str = "data.subtotal";
 
-/// SUBTOTAL's number for a count of texts and numbers.
+/// SUBTOTAL's number for a count of texts and numbers, and the one that leaves out hidden rows.
 const COUNT: u32 = 3;
+const COUNT_VISIBLE: u32 = 103;
 
 /// The SUBTOTAL of a total row: its function, and the rows it adds up (`None` once all are deleted).
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +111,7 @@ impl List<'_> {
         let Some(totals) = self.earlier_totals(sh)? else { return Ok(self.without_totals()) };
         let caption_col = self.caption_col(sh, &totals);
         self.refuse_counting_captions(sh, &totals, caption_col)?;
+        self.refuse_records_left_out(sh, &totals)?;
         let grand = first_grand_total(sh, &totals, self.range.end.row);
         let level = outline_level(sh, grand);
         let kept = KeptTotals::new(sh, &totals.range(..grand).map(|(&row, &total)| (row, total)).collect());
@@ -120,11 +122,24 @@ impl List<'_> {
         Ok(Prepared { range: self.range, caption_col, grand_row: GrandRow::Kept { level }, kept })
     }
 
+    /// A record added at the edge of a group is in none of the group's kept totals.
+    fn refuse_records_left_out(&self, sh: &Sheet, totals: &Totals) -> Result<()> {
+        let is_record = |row: &u32| !totals.contains_key(row) && self.cells(sh, *row).next().is_some();
+        let left_out = totals.iter().find_map(|(&total_row, total)| {
+            let formulas = row_content(sh, total_row).filter_map(|(col, cell)| subtotal_of_rows_above(CellRef::new(total_row, col), cell));
+            let added_up: Vec<_> = formulas.filter_map(|formula| formula.rows).collect();
+            let is_left_out = |row: &u32| added_up.iter().any(|(first, last)| !(first..=last).contains(&row));
+            (total.start..total_row).filter(is_record).find(is_left_out).map(|row| (row, total_row))
+        });
+        let Some((row, total_row)) = left_out else { return Ok(()) };
+        Err(bad(CMD, format!("the total in row {} leaves out row {}; replace the current subtotals first", total_row + 1, row + 1)))
+    }
+
     /// A count takes in every text, and so the captions of the totals inside its groups.
     fn refuse_counting_captions(&self, sh: &Sheet, totals: &Totals, new_captions: Option<u32>) -> Result<()> {
         let counted = |col: u32, row: u32| {
             let formula = sh.cell(CellRef::new(row, col)).and_then(|cell| subtotal_of_rows_above(CellRef::new(row, col), cell));
-            formula.is_some_and(|formula| formula.function == f64::from(COUNT))
+            formula.is_some_and(|formula| [COUNT, COUNT_VISIBLE].map(f64::from).contains(&formula.function))
         };
         let kept_count = new_captions.filter(|&col| totals.keys().any(|&row| counted(col, row)));
         let captioned = caption_cols(sh, totals);
@@ -414,7 +429,12 @@ fn lost_with_rows(sh: &Sheet, gone: impl Fn(u32) -> bool) -> Option<(CellRef, &'
 /// The first of the grand totals that end the list at `last`, one per kept Subtotal.
 fn first_grand_total(sh: &Sheet, totals: &Totals, last: u32) -> u32 {
     let start_of = |row: u32| totals.get(&row).map(|total| total.start);
-    let is_grand = |row: &u32| start_of(*row).is_some() && start_of(*row) == start_of(last) && names_in(sh, *row).any(|name| name == "Grand");
+    let is_grand = |row: &u32| {
+        start_of(*row).is_some()
+            && start_of(*row) == start_of(last)
+            && outline_level(sh, *row) == outline_level(sh, last)
+            && names_in(sh, *row).any(|name| name == "Grand")
+    };
     (0..=last).rev().take_while(is_grand).last().unwrap_or(last)
 }
 
