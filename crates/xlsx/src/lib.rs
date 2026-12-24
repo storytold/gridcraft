@@ -28,6 +28,7 @@ mod package;
 mod passthrough;
 mod pivot;
 mod pivot_model;
+mod placeholder_names;
 mod python_part;
 mod read;
 mod richdata;

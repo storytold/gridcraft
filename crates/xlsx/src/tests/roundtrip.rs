@@ -2919,22 +2919,57 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
 }
 
+/// Where a test puts a formula in the file of [`resave_table`].
+#[derive(Default)]
+struct Uses<'a> {
+    /// The formula of cell A3, below the table.
+    cell: &'a str,
+    /// A workbook defined name.
+    name: &'a str,
+    /// The calculated column formula of the table's first column.
+    column: &'a str,
+    /// The list source of a data validation.
+    validation: &'a str,
+}
+
 /// A one-table file whose table part names its columns `names` while row 1 holds `headers` (cell
-/// elements for A1 onwards), saved and reopened.
-fn resave_table(names: &[&str], headers: &str) -> Workbook {
+/// elements for A1 onwards), saved. Returns the saved file.
+fn resave_table(names: &[&str], headers: &str, uses: Uses) -> Vec<u8> {
     let last = char::from(b'A' + names.len() as u8 - 1);
-    let columns: String = names.iter().enumerate().map(|(i, n)| format!(r#"<tableColumn id="{}" name="{n}"/>"#, i + 1)).collect();
+    let element = |tag: &str, text: &str| if text.is_empty() { String::new() } else { format!("<{tag}>{text}</{tag}>") };
+    let columns: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let formula = element("calculatedColumnFormula", if i == 0 { uses.column } else { "" });
+            format!(r#"<tableColumn id="{}" name="{n}">{formula}</tableColumn>"#, i + 1)
+        })
+        .collect();
     let table = format!(
         r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:{last}2"><tableColumns count="{}">{columns}</tableColumns></table>"#,
         names.len()
     );
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
+    let below = if uses.cell.is_empty() { String::new() } else { format!(r#"<row r="3"><c r="A3"><f>{}</f></c></row>"#, uses.cell) };
+    let validation = if uses.validation.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<dataValidations count="1"><dataValidation type="list" sqref="F1"><formula1>{}</formula1></dataValidation></dataValidations>"#,
+            uses.validation
+        )
+    };
     let body = format!(
-        r#"<sheetData><row r="1">{headers}</row><row r="2"><c r="A2"><v>1</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#
+        r#"<sheetData><row r="1">{headers}</row><row r="2"><c r="A2"><v>1</v></c></row>{below}</sheetData>{validation}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#
     );
-    let file = super::minimal(&body, &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/tables/table1.xml", &table)], "", "");
+    let defined = if uses.name.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<definedNames><definedName name="Uses">{}</definedName></definedNames>"#, uses.name)
+    };
+    let file = super::minimal(&body, &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/tables/table1.xml", &table)], "", &defined);
     let (wb, _) = read_xlsx(&file).unwrap();
-    read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0
+    write_xlsx(&wb).unwrap()
 }
 
 fn header_and_column_names(wb: &Workbook) -> (Vec<Value>, Vec<&str>) {
@@ -2944,25 +2979,56 @@ fn header_and_column_names(wb: &Workbook) -> (Vec<Value>, Vec<&str>) {
     (headers, table.columns.iter().map(|c| c.name.as_str()).collect())
 }
 
+/// The column names in the table part of a saved file.
+fn saved_column_names(file: &[u8]) -> Vec<String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+    let mut part = String::new();
+    zip.by_name("xl/tables/table1.xml").unwrap().read_to_string(&mut part).unwrap();
+    part.split("<tableColumn ").skip(1).map(|c| c.split(" name=\"").nth(1).and_then(|n| n.split('"').next()).unwrap().to_string()).collect()
+}
+
 /// Some writers name table columns `Column1`, `Column2`, … and keep the real names in the header
 /// cells only. Saving must not write the placeholder over a header, and formulas need the names.
 #[test]
 fn a_placeholder_column_name_yields_to_the_header_text() {
-    let wb = resave_table(
+    let saved = resave_table(
         &["Column1", "Column2", "Column3", "Column9"],
         r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1"><v>2024</v></c><c r="D1" t="inlineStr"><is><t>Other</t></is></c>"#,
+        Uses { cell: "SUM(T[Amount])", ..Uses::default() },
     );
+    let wb = read_xlsx(&saved).unwrap().0;
     let (headers, names) = header_and_column_names(&wb);
     // An empty header (C1) and a placeholder of another position (D1) leave the table's name.
-    assert_eq!(names, ["Amount", "2024", "Column3", "Column9"]);
+    assert_eq!(saved_column_names(&saved), ["Amount", "2024", "Column3", "Column9"]);
+    assert_eq!(names, saved_column_names(&saved));
     assert_eq!(headers, names.iter().map(|n| Value::text(*n)).collect::<Vec<_>>());
 }
 
 #[test]
 fn placeholder_names_stay_when_the_header_texts_would_repeat_a_name() {
-    let wb = resave_table(
+    let saved = resave_table(
         &["Column1", "Column2"],
         r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>AMOUNT</t></is></c>"#,
+        Uses::default(),
     );
-    assert_eq!(header_and_column_names(&wb).1, ["Column1", "Column2"]);
+    assert_eq!(saved_column_names(&saved), ["Column1", "Column2"]);
+}
+
+/// Renaming a column a formula refers to would break that formula, or point it at another column.
+#[test]
+fn a_placeholder_name_that_a_formula_uses_is_kept() {
+    let headers = r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Note</t></is></c>"#;
+    for uses in [
+        Uses { cell: "SUM(T[column1])", ..Uses::default() },
+        Uses { name: "SUM(T[[#Data],[Column1]])", ..Uses::default() },
+        Uses { column: "T[[#This Row],[Column1]]*2", ..Uses::default() },
+        Uses { validation: r#"INDIRECT("T[Column1]")"#, ..Uses::default() },
+    ] {
+        // Only the column in use keeps its name.
+        assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), ["Column1", "Note"]);
+    }
+    // The header of the second column is the first one's placeholder: `T[Column1]` must not move.
+    let headers = r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Column1</t></is></c>"#;
+    let uses = Uses { cell: "SUM(T[Column1])", ..Uses::default() };
+    assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), ["Column1", "Column2"]);
 }
