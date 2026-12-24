@@ -52,7 +52,6 @@ pub fn start() {
                     gridcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
                     let inbox: Inbox = Inbox::default();
                     let mut session = Session::new();
-                    session.set_region(gridcraft_engine::core::region::system());
                     // In host mode the host sends the workbook to edit; no sample meanwhile.
                     let q = if app_bridge.is_some() { String::new() } else { query() };
                     if let Some(name) = q.split(['?', '&']).find_map(|kv| kv.strip_prefix("sample=")) {
@@ -77,8 +76,17 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    app.ui.system_language = true;
-                    app.ui.language = gridcraft_ui_egui::i18n::Language::system();
+                    // Follow the browser's language, except a CJK one. CJK coverage comes from
+                    // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
+                    // cannot be assumed to render localized labels without tofu. Users can still
+                    // choose a language explicitly.
+                    let browser = gridcraft_ui_egui::i18n::Language::system();
+                    if !matches!(
+                        browser,
+                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
+                    ) {
+                        app.ui.language = browser;
+                    }
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
                     // and `prefs.json`; a saved language replaces the browser's.
                     let (stored_ui, stored_prefs) = (stored(crate::prefs::UI_KEY), stored(crate::prefs::PREFS_KEY));

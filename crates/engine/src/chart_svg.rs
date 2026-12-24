@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use gridcraft_chart::{HAlign, Prim, Rgba, VAlign};
+use gridcraft_chart::{ChartLabels, HAlign, Prim, Rgba, VAlign};
 use gridcraft_model::{Chart, Workbook};
 
 use crate::io::esc;
@@ -30,7 +30,7 @@ pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str,
         return Ok(None);
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
-    let prims = gridcraft_chart::render_in(chart, &data, w, h, &HelveticaMeasure, wb.region, wb.date_system);
+    let prims = gridcraft_chart::render_with_labels(chart, &data, w, h, &HelveticaMeasure, &ChartLabels::for_workbook(wb));
     match prims_svg_within(&prims, w, h, style, budget) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(

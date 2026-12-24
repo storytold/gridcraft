@@ -1,11 +1,14 @@
-use super::{Key, Language, Modifiers, SheetApp, Ui, dim, json, section, vec2};
+use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
 
-/// Excel's File › Options page: General (display theme, interface language and Show formula bar),
-/// Editing (AutoComplete) and Save (the autosave checkbox toggling `app.ui.autosave`), plus Formulas
+/// Excel's File › Options page: General (display theme, interface language, default zoom for new
+/// workbooks, default Accounting currency and its position, and Show formula bar), Editing (Edit
+/// cells on double-click and AutoComplete) and Save (the autosave checkbox toggling
+/// `app.ui.autosave`), plus Formulas
 /// (calculation mode and iterative calculation) and the display options for this workbook (sheet
-/// tabs and scroll bars) when a document is active. Theme, language, formula
-/// bar, AutoComplete and calculation changes run their commands through `run_or_alert`; calculation
-/// settings are saved with the workbook.
+/// tabs and scroll bars) when a document is active. Theme, language, default zoom, currency and
+/// position (`options.defaultAccounting`), formula bar, Edit cells on double-click, AutoComplete and
+/// calculation changes run their commands through `run_or_alert`; calculation settings are saved
+/// with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     section(ui, lang, "Options|General");
@@ -21,6 +24,10 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     }
     ui.add_space(18.0);
     section(ui, lang, "Options|Editing");
+    let mut edit_directly = app.ui.edit_directly_in_cells;
+    if ui.checkbox(&mut edit_directly, lang.tr("Edit cells on double-click")).changed() {
+        app.run_or_alert("options.editDirectlyInCells", json!({"on": edit_directly}));
+    }
     let mut autocomplete = app.ui.autocomplete;
     if ui.checkbox(&mut autocomplete, lang.tr("Enable AutoComplete for cell values")).changed() {
         app.run_or_alert("options.autoComplete", json!({"on": autocomplete}));
@@ -89,7 +96,8 @@ fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     );
 }
 
-/// The display theme, interface language and region controls of the General section.
+/// The display theme, interface language, default zoom, default currency and currency position
+/// controls of the General section.
 fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
         let label = ui.label(lang.tr("Display theme"));
@@ -117,25 +125,58 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .width(160.0)
             .selected_text(lang.name())
             .show_ui(ui, |ui| {
-                if let Some(code) = lang.selection(ui, app.ui.system_language) {
-                    app.run_or_alert("app.language.set", json!({"language": code}));
+                for l in i18n::Language::for_picker() {
+                    if ui.selectable_label(l == lang, l.name()).clicked() {
+                        app.run_or_alert("app.language.set", json!({"language": l.code()}));
+                    }
                 }
             })
             .response
             .labelled_by(label.id);
         ui.end_row();
-        let label = ui.label(lang.tr("Regional format"));
-        let current = app.session.region();
-        egui::ComboBox::from_id_salt("backstage_region")
+        #[cfg(not(target_arch = "wasm32"))]
+        regional_format(app, ui, lang);
+        let label = ui.label(lang.tr("Default zoom for new workbooks"));
+        let mut zoom = app.session.prefs.default_zoom.clamp(10, 400);
+        if ui.add(egui::DragValue::new(&mut zoom).range(10..=400).suffix("%")).labelled_by(label.id).changed() {
+            app.run_or_alert("view.defaultZoom", json!({"percent": zoom}));
+        }
+        ui.end_row();
+
+        let currency = app.session.prefs.default_accounting_currency.clone();
+        let label = ui.label(lang.tr("Default currency"));
+        egui::ComboBox::from_id_salt("backstage_default_accounting_currency")
             .width(160.0)
-            .selected_text(current.name)
+            .selected_text(match currency.as_str() {
+                "EUR" => "EUR (€)",
+                "GBP" => "GBP (£)",
+                "CHF" => "CHF",
+                _ => "USD ($)",
+            })
             .show_ui(ui, |ui| {
-                if ui.selectable_label(app.ui.region.is_none(), lang.tr("Automatic")).clicked() {
-                    app.run_or_alert("app.region.set", json!({"region": "auto"}));
+                for (code, name) in [("USD", "USD ($)"), ("EUR", "EUR (€)"), ("GBP", "GBP (£)"), ("CHF", "CHF")] {
+                    if ui.selectable_label(currency.as_str() == code, name).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"currency": code}));
+                    }
                 }
-                for r in gridcraft_engine::core::region::all() {
-                    if ui.selectable_label(app.ui.region.is_some() && r.tag == current.tag, r.name).clicked() {
-                        app.run_or_alert("app.region.set", json!({"region": r.tag}));
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        let position = app.session.prefs.accounting_symbol_position.clone();
+        let label = ui.label(lang.tr("Currency position"));
+        egui::ComboBox::from_id_salt("backstage_accounting_position")
+            .width(160.0)
+            .selected_text(lang.tr(match position.as_str() {
+                "before" => "Before number",
+                "after" => "After number",
+                _ => "Automatic",
+            }))
+            .show_ui(ui, |ui| {
+                for (value, name) in [("auto", "Automatic"), ("before", "Before number"), ("after", "After number")] {
+                    if ui.selectable_label(position.as_str() == value, lang.tr(name)).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"position": value}));
                     }
                 }
             })
@@ -245,4 +286,31 @@ pub(super) fn platform() -> String {
         other => other,
     };
     format!("{os} ({})", std::env::consts::ARCH)
+}
+
+/// The application format can follow the system or choose a separate region, without changing
+/// the interface language. Only the choice is stored; System reads this machine at startup.
+#[cfg(not(target_arch = "wasm32"))]
+fn regional_format(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+    use gridcraft_engine::core::region;
+    let label = ui.label(lang.tr("Regional format"));
+    let current = app.session.region_choice().to_owned();
+    let system = lang.tr("System");
+    let selected = region::find(&current).map_or_else(|| system.to_owned(), |r| format!("{} ({})", r.name, r.tag));
+    egui::ComboBox::from_id_salt("backstage_region")
+        .width(160.0)
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current == "auto", system).clicked() {
+                app.run_or_alert("app.region", json!({"region": "auto"}));
+            }
+            for r in region::all() {
+                if ui.selectable_label(current == r.tag, format!("{} ({})", r.name, r.tag)).clicked() {
+                    app.run_or_alert("app.region", json!({"region": r.tag}));
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
 }

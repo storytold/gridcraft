@@ -113,9 +113,7 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
 pub(crate) struct Fmt {
     general: bool,
     fmt: NumberFormat,
-    /// The region whose decimal and thousands separators the label is written with.
     region: &'static Region,
-    /// The workbook's date system: a date label reads serial numbers from 1900 or 1904.
     dates: DateSystem,
 }
 
@@ -135,7 +133,7 @@ impl Fmt {
             v = 0.0;
         }
         if self.general {
-            return general_text(v, step, self.region.decimal);
+            return with_decimal(general_text(v, step), self.region);
         }
         let mut t = format_value_in(&Value::Number(v), &self.fmt, self.dates, self.region).text;
         if t.chars().count() > 40 {
@@ -145,26 +143,27 @@ impl Fmt {
     }
 }
 
-/// General text for `v`, written with the region's `decimal` separator.
-fn general_text(v: f64, step: Option<f64>, decimal: char) -> String {
+/// Generated number text (`.` decimal, no grouping) with the region's decimal separator.
+pub(crate) fn with_decimal(text: String, region: &Region) -> String {
+    if region.decimal == '.' { text } else { text.replace('.', &region.decimal.to_string()) }
+}
+
+fn general_text(v: f64, step: Option<f64>) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    let t = match step {
+    match step {
         Some(s) if s.is_finite() && s > 0.0 && v.abs() < 1e11 && v.abs() >= 1e-9 => {
             let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
             let t = format!("{:.*}", d, v);
-            if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
-                return "0".into();
-            }
-            t
+            if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
         }
         _ => number_to_text(v),
-    };
-    if decimal == '.' { t } else { t.replace('.', &decimal.to_string()) }
+    }
 }
 
-/// Formats a number with a format code (General shows up to the precision implied by `step`).
+/// Formats a number with a format code (General shows up to the precision implied by `step`) the
+/// en-US way.
 pub fn format_number(v: f64, code: &str, step: Option<f64>) -> String {
     Fmt::new(code, &gridcraft_core::region::EN_US, DateSystem::D1900).format(v, step)
 }

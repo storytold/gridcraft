@@ -20,9 +20,11 @@ mod trend;
 
 use cartesian::{cartesian, scatter};
 use frame::{Bx, axis_titles, chart_title};
+#[cfg(test)]
+pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
-use legend::draw_legend;
 pub use legend::{ChartLabels, Swatch, legend_entries, legend_entries_with};
+use legend::{draw_legend, legend_entries_capped};
 pub use trend::supports_trendline;
 
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];
@@ -37,8 +39,6 @@ pub(crate) const DOWN: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
 const TITLE_SIZE: f32 = 14.0;
 const LABEL_SIZE: f32 = 9.0;
 const AXIS_TITLE_SIZE: f32 = 10.0;
-/// Most categories drawn by category-axis charts.
-const MAX_CATS: usize = 20_000;
 /// Lines with more points than this are decimated (min/max per pixel column).
 pub(crate) const MAX_LINE_PTS: usize = 2000;
 /// Most markers per series (after de-duplicating by pixel).
@@ -46,9 +46,10 @@ pub(crate) const MAX_MARKERS: usize = 5000;
 /// Data labels are skipped when a series has more points than this.
 const MAX_LABELS: usize = 200;
 /// Columns and bars narrower than this (in pixels) are merged per pixel column into one rectangle.
-const MIN_BAR_PX: f32 = 0.25;
-/// Most wedges a doughnut draws for the whole chart. The per-series and per-category limits do not
-/// bound their product: 255 series of 20,000 categories would be millions of wedges. Every drawable
+pub(crate) const MIN_BAR_PX: f32 = 0.25;
+/// Most wedges a doughnut draws for the whole chart. The per-series point budget does not bound
+/// the rings' product: `points_per_series` bounds each ring, but the whole chart's budget still allows
+/// millions of points across 255 series, so millions of wedges. Every drawable
 /// ring shares this budget, so the innermost ring keeps its largest slices and the outer rings are
 /// capped instead of the chart dropping rings wholesale.
 pub(crate) const MAX_WEDGES: usize = 2_048;
@@ -56,10 +57,7 @@ pub(crate) const MAX_WEDGES: usize = 2_048;
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
-    /// The region number labels are written with.
-    region: &'static gridcraft_core::Region,
-    /// The workbook's date system date labels are read in.
-    dates: gridcraft_core::DateSystem,
+    labels: ChartLabels<'a>,
 }
 
 #[cfg(test)]
@@ -67,6 +65,9 @@ struct Ctx<'a> {
 mod perf_tests;
 
 impl Ctx<'_> {
+    fn fmt(&self, code: &str) -> Fmt {
+        Fmt::new(code, self.labels.region, self.labels.dates)
+    }
     fn tw(&self, s: &str, size: f32) -> f32 {
         let w = self.m.text_width(s, size, false);
         if w.is_finite() { w.max(0.0) } else { 0.0 }
@@ -219,46 +220,19 @@ pub(crate) fn sanitized(d: &ChartData) -> Cow<'_, ChartData> {
     if needs_sanitizing(d) { Cow::Owned(apply_budget(sanitize(d))) } else { Cow::Borrowed(d) }
 }
 
-/// Lays out and draws a chart into a `w`×`h` box at the origin, with en-US number labels and
-/// 1900 dates. Empty for a degenerate box.
+/// Lays out and draws a chart into a `w`×`h` box at the origin, with the default [`ChartLabels`].
+/// Empty for a degenerate box.
 pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) -> Vec<Prim> {
     render_with_labels(chart, data, w, h, m, &ChartLabels::default())
 }
 
-/// [`render`] with interface strings supplied by the UI.
+/// [`render`] with the caller's interface strings, region and date system.
 pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, labels: &ChartLabels<'_>) -> Vec<Prim> {
-    render_in_with_labels(chart, data, w, h, m, &gridcraft_core::region::EN_US, gridcraft_core::DateSystem::D1900, labels)
-}
-
-/// Like [`render`], writing number labels with the decimal and thousands separators of `region`.
-pub fn render_in(
-    chart: &Chart,
-    data: &ChartData,
-    w: f32,
-    h: f32,
-    m: &dyn Measure,
-    region: &'static gridcraft_core::Region,
-    dates: gridcraft_core::DateSystem,
-) -> Vec<Prim> {
-    render_in_with_labels(chart, data, w, h, m, region, dates, &ChartLabels::default())
-}
-
-/// Render with workbook formats and translated interface strings.
-pub fn render_in_with_labels(
-    chart: &Chart,
-    data: &ChartData,
-    w: f32,
-    h: f32,
-    m: &dyn Measure,
-    region: &'static gridcraft_core::Region,
-    dates: gridcraft_core::DateSystem,
-    labels: &ChartLabels<'_>,
-) -> Vec<Prim> {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, region, dates };
+    let mut ctx = Ctx { out: Vec::new(), m, labels: *labels };
     ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
@@ -270,7 +244,7 @@ pub fn render_in_with_labels(
         area.y += used;
         area.h -= used;
     }
-    let entries = legend_entries_with(chart, &data, labels);
+    let entries = legend_entries_capped(chart, &data, labels, Some(area));
     if !entries.is_empty() && area.ok() {
         area = draw_legend(&mut ctx, &entries, chart.legend, area);
     }

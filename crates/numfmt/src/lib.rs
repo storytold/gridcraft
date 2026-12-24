@@ -1,7 +1,10 @@
 //! GridCraft number formats: Excel format codes (`#,##0.00;[Red](#,##0.00)`, dates, fractions,
-//! scientific…), the General display format and the `TEXT()` worksheet function. The decimal
-//! point and the thousands separator come from a [`gridcraft_core::Region`]; [`format_value`]
-//! uses en-US.
+//! scientific…), the General display format and the `TEXT()` worksheet function.
+//!
+//! Format codes are always the canonical en-US spelling. A [`Region`] changes only how a value
+//! is *shown*: the decimal and group separators (with Indian grouping), month and day names, AM/PM
+//! words, the system short date (built-in formats 14 and 22) and the system long date and time
+//! (`[$-F800]`, `[$-F400]`). [`format_value`] is the en-US display.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -10,19 +13,51 @@ mod decimal;
 mod parse;
 mod render;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
+use gridcraft_core::region::EN_US;
 use gridcraft_core::{CellError, DateSystem, Region, Value};
 
-pub use decimal::{format_general_fit, format_general_fit_in};
+pub use decimal::format_general_fit;
 
-use parse::{DatePart, SecKind, Section, Tok};
+use parse::{DatePart, SecKind, Section, System, Tok};
 use render::Out;
 
 /// Width (in characters) of General output in a cell.
 const GENERAL_WIDTH: usize = 11;
 /// What Excel paints when a date is out of range.
 const OVERFLOW: &str = "########";
+
+/// General text with the region's decimal separator.
+pub(crate) fn general_fit_in(n: f64, width: usize, region: &Region) -> Option<String> {
+    let s = format_general_fit(n, width)?;
+    Some(if region.decimal == '.' { s } else { s.replacen('.', &region.decimal.to_string(), 1) })
+}
+
+/// [`format_general_fit`] with the region's decimal separator.
+pub fn format_general_fit_in(n: f64, width: usize, region: &Region) -> Option<String> {
+    general_fit_in(n, width, region)
+}
+
+/// Region-defined format codes (`dd/mm/yyyy`, the long date…), parsed once.
+fn region_code(code: &'static str) -> NumberFormat {
+    static CACHE: LazyLock<Mutex<HashMap<&'static str, NumberFormat>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut m = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.entry(code).or_insert_with(|| NumberFormat::parse(code)).clone()
+}
+
+/// The code a region shows built-in formats 14 (`m/d/yyyy`) and 22 (`m/d/yyyy h:mm`) with: the
+/// system short date, as Excel does. `None` when `code` isn't one of them or is already what the
+/// region shows.
+fn system_short_code(code: &str, region: &Region) -> Option<&'static str> {
+    let target = match code {
+        "m/d/yyyy" => region.short_date,
+        "m/d/yyyy h:mm" => region.datetime,
+        _ => return None,
+    };
+    (target != code).then_some(target)
+}
 
 /// Colour from a `[Red]` or `[ColorN]` section tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -181,15 +216,6 @@ impl NumberFormat {
         NumberFormat { inner: Arc::new(Inner { code: code.to_string(), general: false, sections, num_sections, text_section, invalid: false }) }
     }
 
-    /// Parses a format code typed with the region's own separators. Excel stores the canonical
-    /// `.` decimal and `,` grouping, but people type the code their region uses (`#.##0,00` in
-    /// it-IT, `# ##0,00` with a non-breaking space in fr-FR), so a code entered by hand is
-    /// translated with [`canonical_code`] before parsing. Quoted text, bracket tags and escaped
-    /// characters keep their own separators.
-    pub fn parse_in(code: &str, region: &Region) -> NumberFormat {
-        NumberFormat::parse(&canonical_code(code, region))
-    }
-
     pub fn general() -> NumberFormat {
         NumberFormat::parse("General")
     }
@@ -212,10 +238,14 @@ impl NumberFormat {
     }
 
     /// For a date or time format, whether the section that formats `value` shows calendar parts (year, month,
-    /// day) and whether it shows time parts, as `(date, time)`. `None` for any other format and for
-    /// elapsed-time codes like `[h]:mm`, whose value is a duration, not a moment.
+    /// day) and whether it shows time parts, as `(date, time)`. A system tag decides by itself, since the
+    /// region picks what it shows. `None` for any other format and for elapsed-time codes like `[h]:mm`,
+    /// whose value is a duration, not a moment.
     pub fn date_shape(&self, value: f64) -> Option<(bool, bool)> {
         let s = self.select(value).map(|(s, _)| s).filter(|s| s.kind == SecKind::Date)?;
+        if let Some(system) = s.system {
+            return Some((system == System::LongDate, system == System::LongTime));
+        }
         let parts = || s.toks.iter().filter_map(|t| if let Tok::Date(d) = t { Some(*d) } else { None });
         if parts().any(|d| matches!(d, DatePart::ElapsedH(_) | DatePart::ElapsedM(_) | DatePart::ElapsedS(_))) {
             return None;
@@ -249,7 +279,10 @@ impl NumberFormat {
             SecKind::General => return FormatKind::General,
             SecKind::Text => return FormatKind::Text,
             SecKind::Date => {
-                let calendar = s.toks.iter().any(|t| matches!(t, Tok::Date(d) if d.is_calendar()));
+                let calendar = match s.system {
+                    Some(system) => system == System::LongDate,
+                    None => s.toks.iter().any(|t| matches!(t, Tok::Date(d) if d.is_calendar())),
+                };
                 return if calendar { FormatKind::Date } else { FormatKind::Time };
             }
             SecKind::Number => {}
@@ -305,8 +338,18 @@ impl NumberFormat {
 
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
-    fn format_number(&self, n: f64, sys: DateSystem, full: bool, region: &Region) -> (Formatted, bool) {
-        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit_in(n, width, region.decimal) };
+    fn format_number(&self, n: f64, sys: DateSystem, region: &Region, full: bool) -> (Formatted, bool) {
+        // Substituted once: the region's own code is shown as it is, even when it is itself `m/d/yyyy`
+        // (a region may be built by hand, so its codes can point at each other).
+        match system_short_code(&self.inner.code, region) {
+            Some(code) => region_code(code).format_resolved(n, sys, region, full),
+            None => self.format_resolved(n, sys, region, full),
+        }
+    }
+
+    /// [`format_number`](Self::format_number) for a code that is already the one to show.
+    fn format_resolved(&self, n: f64, sys: DateSystem, region: &Region, full: bool) -> (Formatted, bool) {
+        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { general_fit_in(n, width, region) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
@@ -324,8 +367,16 @@ impl NumberFormat {
             SecKind::Date => {
                 if minus {
                     None
+                } else if let Some(system) = sec.system {
+                    // The tokens after `[$-F800]` are only a fallback: the region decides.
+                    let code = if system == System::LongDate { region.long_date } else { region.long_time };
+                    let own = region_code(code);
+                    match own.inner.sections.first() {
+                        Some(s) if s.kind == SecKind::Date => render::render_date(s, sec.calendar, n.abs(), sys, region),
+                        _ => render::render_date(sec, sec.calendar, n.abs(), sys, region),
+                    }
                 } else {
-                    render::render_date(sec, n.abs(), sys)
+                    render::render_date(sec, sec.calendar, n.abs(), sys, region)
                 }
             }
             SecKind::Number => Some(render::render_number(sec, n.abs(), region)),
@@ -390,7 +441,7 @@ impl NumberFormat {
         } else {
             0
         };
-        let empty = |s: &Section| s.toks.is_empty() && s.color.is_none() && s.cond.is_none();
+        let empty = |s: &Section| s.toks.is_empty() && s.color.is_none() && s.cond.is_none() && s.system.is_none();
         secs.get(slot..)?.iter().find(|s| !empty(s))
     }
 
@@ -413,160 +464,23 @@ impl NumberFormat {
     }
 }
 
-/// `code` with the canonical separators replaced by the region's: `.` becomes the region's
-/// decimal and `,` its thousands separator, so a stored code shows the way the region writes it.
-/// Quoted text, bracket tags and escaped characters keep their own separators. A region that
-/// writes the canonical characters gets the code back unchanged.
-pub fn regional_code(code: &str, region: &Region) -> String {
-    remap_separators(code, region, true)
-}
-
-/// `code` with the region's separators replaced by the canonical `,` thousands and `.` decimal,
-/// which is what Excel stores and what [`NumberFormat::parse`] reads. It covers the direction
-/// [`regional_code`] cannot: a region whose thousands separator is not `,` (fr-FR writes a
-/// non-breaking space) needs one function for showing a code and another for reading it back.
-pub fn canonical_code(code: &str, region: &Region) -> String {
-    remap_separators(code, region, false)
-}
-
-/// Translate separators between canonical and regional format codes. In a number section,
-/// decimal points count next to a digit placeholder (`0`, `#`, `?`) or after a scaling separator.
-/// Group separators count after the first digit, including runs for grouping or scaling. Date
-/// sections keep their punctuation, including separators before the first date token.
-/// Quoted text, `[...]` tags and `\` escapes are copied untouched because theirs belong to the
-/// text, not to the format, and so is the character after `*` (fill) and `_` (space). A
-/// condition tag (`[>=1.5]`) is the exception: its number is written with the decimal.
-///
-/// With `escape_literals`, a character copied unconverted that the reverse translation would
-/// read as a separator (a literal `,` before the digits, shown in a region whose decimal is `,`)
-/// is escaped with `\`, so reading the shown code back keeps it a literal.
-fn remap_separators(code: &str, region: &Region, escape_literals: bool) -> String {
-    let (from_decimal, to_decimal, from_group, to_group) =
-        if escape_literals { ('.', region.decimal, ',', region.group) } else { (region.decimal, '.', region.group, ',') };
-    if (from_decimal == to_decimal && from_group == to_group) || too_long(code) {
-        return code.to_string();
-    }
-    let chars: Vec<char> = code.chars().collect();
-    // A `[` opens a tag only when a `]` follows it, as the parser reads it (`split_sections`).
-    let last_close = chars.iter().rposition(|&c| c == ']');
-    // Only sections with letters can contain date tokens, including elapsed time tags.
-    let mut dates = code.bytes().any(|b| b.is_ascii_alphabetic()).then(|| parse::date_sections(code)).into_iter().flatten();
-    let mut date = dates.next().unwrap_or(false);
-    let mut out = String::with_capacity(code.len());
-    let mut quoted = false;
-    let mut bracketed = false;
-    let mut escaped = false;
-    // The last character copied outside quoted text, a `[...]` tag or an escape.
-    let mut prev: Option<char> = None;
-    // The current section has a digit placeholder before this character.
-    let mut seen_digit = false;
-    // The `[...]` tag being copied is a condition (`[>=1.5]`).
-    let mut condition = false;
-    for (i, &c) in chars.iter().enumerate() {
-        let next = chars.get(i + 1).copied();
-        let decimal_position =
-            prev.is_some_and(is_digit_placeholder) || next.is_some_and(is_digit_placeholder) || (seen_digit && prev == Some(from_group));
-        let between_digits = prev.is_some_and(is_digit_placeholder) && next.is_some_and(is_digit_placeholder);
-        // Accept typed group aliases only between digits. A space before a fraction
-        // numerator (`# ??/??`) separates the whole part, and trailing aliases must not scale.
-        let group_alias = between_digits
-            && !date
-            && c != region.group
-            && region.is_group(c)
-            && chars.iter().skip(i + 1).find(|&&d| !is_digit_placeholder(d)) != Some(&'/');
-        match c {
-            _ if escaped => {
-                escaped = false;
-                out.push(c);
-                prev = None;
-            }
-            '\\' if !quoted && !bracketed => {
-                escaped = true;
-                out.push(c);
-                prev = None;
-            }
-            '"' if !bracketed => {
-                quoted = !quoted;
-                out.push(c);
-                prev = None;
-            }
-            '[' if !quoted && !bracketed && last_close.is_some_and(|l| l > i) => {
-                bracketed = true;
-                condition = matches!(next, Some('<' | '>' | '='));
-                out.push(c);
-                prev = None;
-            }
-            ']' if bracketed => {
-                bracketed = false;
-                out.push(c);
-                prev = None;
-            }
-            _ if bracketed && condition && c == from_decimal => {
-                out.push(to_decimal);
-                prev = None;
-            }
-            _ if quoted || bracketed => {
-                out.push(c);
-                prev = None;
-            }
-            '*' | '_' => {
-                escaped = true;
-                out.push(c);
-                prev = None;
-            }
-            ';' => {
-                date = dates.next().unwrap_or(false);
-                seen_digit = false;
-                out.push(c);
-                prev = Some(c);
-            }
-            _ if date => out.push(c),
-            // All separators in a run after the first digit must travel together: the
-            // number parser decides whether they group (`0,,0`) or scale (`0,,`).
-            _ if (c == from_group && seen_digit) || (!escape_literals && group_alias) => {
-                out.push(to_group);
-                prev = Some(c);
-            }
-            _ if c == from_decimal && decimal_position => {
-                out.push(to_decimal);
-                prev = Some(c);
-            }
-            _ => {
-                let reads_back = (c == to_group && seen_digit) || (c == to_decimal && decimal_position);
-                if escape_literals && (reads_back || group_alias) {
-                    out.push('\\');
-                }
-                seen_digit |= is_digit_placeholder(c);
-                out.push(c);
-                prev = Some(c);
-            }
-        }
-    }
-    out
-}
-
-/// A digit placeholder in a format code: the characters a decimal or thousands separator sits
-/// between in a number, and the ones a date or time code never has around its own `.`.
-fn is_digit_placeholder(c: char) -> bool {
-    matches!(c, '0' | '#' | '?')
-}
-
-/// Formats a cell value for display in `region`.
-pub fn format_value_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
-    format_value_with(v, fmt, sys, false, region)
-}
-
-/// Formats a cell value for display with the en-US separators.
+/// Formats a cell value for display the en-US way.
 pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_in(v, fmt, sys, &gridcraft_core::region::EN_US)
+    format_value_in(v, fmt, sys, &EN_US)
 }
 
-/// Formats a cell value as Save As CSV/Text writes it: like [`format_value`], except that a number
-/// shown as General (a General or Text section, with or without colour and literals) is not
-/// narrowed to the cell width but written by `general_full`: `124412140710`, not `1.24412E+11`.
-/// Excel writes the cell display here; GridCraft keeps the digits.
+/// Formats a cell value for display in `region`: its separators, month and day names and AM/PM,
+/// and the system dates for built-in formats 14 and 22 and `[$-F800]` / `[$-F400]`.
+pub fn format_value_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
+    format_value_with(v, fmt, sys, region, false)
+}
+
+/// Formats a cell value as Save As CSV/Text writes it: like [`format_value`] (en-US), except that
+/// a number shown as General (a General or Text section, with or without colour and literals) is
+/// not narrowed to the cell width but written by `general_full`: `124412140710`, not
+/// `1.24412E+11`. Excel writes the cell display here; GridCraft keeps the digits.
 pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_with(v, fmt, sys, true, &gridcraft_core::region::EN_US)
+    format_value_with(v, fmt, sys, &EN_US, true)
 }
 
 /// General for Save As CSV/Text: the text `&` gives (15 significant digits), but never with an
@@ -586,37 +500,91 @@ fn general_full(n: f64) -> String {
     }
 }
 
-fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool, region: &Region) -> Formatted {
+fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region, full: bool) -> Formatted {
     match v {
         Value::Empty => Formatted::default(),
         Value::Number(n) if !n.is_finite() => Formatted { text: CellError::Num.as_str().into(), ..Formatted::default() },
-        Value::Number(n) => fmt.format_number(*n, sys, full, region).0,
+        Value::Number(n) => fmt.format_number(*n, sys, region, full).0,
         Value::Text(t) => fmt.format_text(t),
         Value::Bool(b) => Formatted { text: if *b { "TRUE" } else { "FALSE" }.into(), ..Formatted::default() },
         Value::Error(e) => Formatted { text: e.as_str().into(), ..Formatted::default() },
         Value::Array(a) => match a.data.first() {
             Some(Value::Array(_)) | None => Formatted::default(),
-            Some(first) => format_value_with(first, fmt, sys, full, region),
+            Some(first) => format_value_with(first, fmt, sys, region, full),
         },
     }
 }
 
-/// A small per-thread cache of parsed format codes for callers that format many values with the
-/// same code (`TEXT` over a range, chart labels). A parsed format depends on the code text only
-/// (the date system and values are applied when formatting), so the code is the whole key.
+/// A per-thread cache of parsed format codes, used by every caller that formats many values (cell
+/// display, `TEXT` over a range, chart labels). Its budget accounts for retained format storage.
+/// A parsed format depends on the code text only (the date system and values are applied when
+/// formatting), so the code is the whole key.
 mod parse_cache {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::mem::size_of;
 
-    use super::NumberFormat;
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
 
-    /// Most codes kept per thread. A full cache is emptied, so memory stays bounded.
-    pub(super) const CAPACITY: usize = 64;
-    /// Longer codes are parsed every time and never stored.
-    pub(super) const MAX_CODE_LEN: usize = 256;
+    /// Budget for one generation's live entries. The map can retain spare buckets and callers may
+    /// keep format clones after eviction, so this is not a bound on total allocator use.
+    const GENERATION_BYTES: usize = 1 << 20;
+    /// Allowance for the map entry, the shared format header and allocation overhead.
+    const ENTRY_BYTES: usize = 384;
+    /// Longer codes are parsed every time and never stored. Every code within the character limit
+    /// fits (a character is at most 4 bytes); a longer one parses as General at once.
+    pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
+
+    /// Two generations: new codes go into `recent`; when the next code would take it past
+    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found
+    /// in `older` moves back to `recent`, so codes still in use survive.
+    #[derive(Default)]
+    struct Cache {
+        recent: HashMap<String, NumberFormat>,
+        /// Estimated bytes held by `recent`.
+        recent_bytes: usize,
+        older: HashMap<String, NumberFormat>,
+    }
+
+    impl Cache {
+        fn get(&mut self, code: &str) -> NumberFormat {
+            if let Some(f) = self.recent.get(code) {
+                return f.clone();
+            }
+            let (code, f) = self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse(code)));
+            self.insert(code, f.clone());
+            f
+        }
+
+        fn insert(&mut self, code: String, f: NumberFormat) {
+            let parsed = &f.inner;
+            let token_bytes = parsed
+                .sections
+                .iter()
+                .map(|section| {
+                    let text_bytes = section
+                        .toks
+                        .iter()
+                        .map(|tok| match tok {
+                            Tok::Lit(text) | Tok::FixedDenom(text) => text.capacity(),
+                            _ => 0,
+                        })
+                        .sum::<usize>();
+                    section.toks.capacity() * size_of::<Tok>() + text_bytes
+                })
+                .sum::<usize>();
+            let bytes = ENTRY_BYTES + code.capacity() + parsed.code.capacity() + parsed.sections.capacity() * size_of::<Section>() + token_bytes;
+            if self.recent_bytes + bytes > GENERATION_BYTES && !self.recent.is_empty() {
+                self.older = std::mem::take(&mut self.recent);
+                self.recent_bytes = 0;
+            }
+            self.recent_bytes += bytes;
+            self.recent.insert(code, f);
+        }
+    }
 
     thread_local! {
-        static CACHE: RefCell<HashMap<String, NumberFormat>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<Cache> = RefCell::default();
     }
 
     pub(super) fn get(code: &str) -> NumberFormat {
@@ -624,21 +592,7 @@ mod parse_cache {
             return NumberFormat::parse(code);
         }
         // Not usable (thread shutting down, re-entered): parse without the cache.
-        let cached = CACHE
-            .try_with(|c| {
-                let mut c = c.try_borrow_mut().ok()?;
-                if let Some(f) = c.get(code) {
-                    return Some(f.clone());
-                }
-                let f = NumberFormat::parse(code);
-                if c.len() >= CAPACITY {
-                    c.clear();
-                }
-                c.insert(code.to_string(), f.clone());
-                Some(f)
-            })
-            .ok()
-            .flatten();
+        let cached = CACHE.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code))).ok().flatten();
         cached.unwrap_or_else(|| NumberFormat::parse(code))
     }
 
@@ -661,7 +615,7 @@ mod parse_cache {
     /// Empties this thread's cache (tests only).
     #[cfg(test)]
     pub(super) fn clear() {
-        let _ = CACHE.try_with(|c| c.borrow_mut().clear());
+        let _ = CACHE.try_with(|c| *c.borrow_mut() = Cache::default());
     }
 }
 
@@ -707,7 +661,7 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
     if !n.is_finite() {
         return Err(CellError::Num);
     }
-    let (f, overflow) = fmt.format_number(n, sys, false, &gridcraft_core::region::EN_US);
+    let (f, overflow) = fmt.format_number(n, sys, &EN_US, false);
     if overflow { Err(CellError::Value) } else { Ok(f.text) }
 }
 

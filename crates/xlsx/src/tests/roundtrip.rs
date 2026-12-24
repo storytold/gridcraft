@@ -43,6 +43,7 @@ fn sample() -> Workbook {
         company: "Co".into(),
         keywords: "k".into(),
         description: "d".into(),
+        ..Default::default()
     };
     wb.theme.colors[4] = 0x112233;
     wb.theme.minor_font = "Aptos".into();
@@ -227,15 +228,20 @@ fn sample() -> Workbook {
             security_descriptor: None,
         },
     ];
-    s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true });
-    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false });
-    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true });
+    s.hyperlinks.insert(
+        at("A2"),
+        Hyperlink { target: "https://example.com/?a=1&b=2".into(), tooltip: Some("go".into()), external: true, auto_pasted: false },
+    );
+    s.hyperlinks.insert(at("A3"), Hyperlink { target: "'Data & Stuff'!B2".into(), tooltip: None, external: false, auto_pasted: false });
+    s.hyperlinks.insert(at("A4"), Hyperlink { target: "mailto:me@example.com".into(), tooltip: None, external: true, auto_pasted: false });
     s.comments.insert(
         at("B2"),
         Comment {
+            uid: Default::default(),
             author: "Ann".into(),
             text: "Note & <stuff>\nline 2".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: false,
             resolved: false,
             visible: false,
@@ -247,9 +253,11 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("C3"),
         Comment {
+            uid: Default::default(),
             author: "Bob".into(),
             text: "second".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: false,
             resolved: false,
             visible: true,
@@ -261,9 +269,11 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("D4"),
         Comment {
+            uid: Default::default(),
             author: "Ann & Co".into(),
             text: "Threaded <one>\nsecond line".into(),
             replies: vec![("Bob".into(), "first reply".into()), ("Ann & Co".into(), "second reply".into())],
+            other_threads: vec![],
             threaded: true,
             resolved: true,
             visible: false,
@@ -275,9 +285,11 @@ fn sample() -> Workbook {
     s.comments.insert(
         at("E5"),
         Comment {
+            uid: Default::default(),
             author: "Cy".into(),
             text: "open thread".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: true,
             resolved: false,
             visible: false,
@@ -314,12 +326,15 @@ fn sample() -> Workbook {
         fit_to: Some((1, 0)),
         gridlines: true,
         headings: true,
+        draft: false,
         center_h: true,
         center_v: false,
+        error_print_mode: None,
         header: "&L&D&RPage &P".into(),
         footer: "&C&F".into(),
         row_breaks: vec![15, 30],
         col_breaks: vec![4],
+        black_and_white: Some(true),
         different_first: true,
         different_odd_even: true,
         first_header: "&CCover".into(),
@@ -333,7 +348,14 @@ fn sample() -> Workbook {
         first_page_number: Some(7),
         note_print_mode: None,
     };
-    s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::WinLoss, color: Color::Rgb(0x112233), markers: true });
+    s.sparklines.push(Sparkline {
+        cell: at("J2"),
+        source: "B2:B3".into(),
+        kind: SparklineKind::WinLoss,
+        color: Color::Rgb(0x112233),
+        markers: true,
+        group: None,
+    });
     s.tables.push(Table {
         id: 1,
         name: "Sales Table".into(),
@@ -400,7 +422,7 @@ fn sample() -> Workbook {
         fill: Color::Rgb(0x4472C4),
         line: Color::Rgb(0x000000),
         text: "Hi\nthere".into(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 30.0,
     });
     s.shapes.push(Shape {
@@ -411,7 +433,7 @@ fn sample() -> Workbook {
         fill: Color::Auto,
         line: Color::Rgb(0xFF0000),
         text: String::new(),
-        format: Default::default(),
+        format: ShapeFormat { line_width_pt: Some(0.75), ..Default::default() },
         rotation: 0.0,
     });
     s.shapes.push(Shape {
@@ -434,6 +456,7 @@ fn sample() -> Workbook {
             align: Some(ShapeTextAlign::Right),
             anchor: Some(ShapeTextAnchor::Bottom),
             rtl: true,
+            ..Default::default()
         },
         rotation: 0.0,
     });
@@ -519,9 +542,11 @@ fn sample() -> Workbook {
     s3.comments.insert(
         at("A1"),
         Comment {
+            uid: Default::default(),
             author: "Bob".into(),
             text: "other sheet".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: true,
             resolved: false,
             visible: false,
@@ -531,9 +556,9 @@ fn sample() -> Workbook {
         },
     );
     wb.sheets.push(Arc::new(s3));
-    wb.names.push(DefinedName { name: "Rate".into(), scope: None, formula: "0.07".into(), comment: "c".into(), hidden: false });
-    wb.names.push(DefinedName { name: "Local".into(), scope: Some(1), formula: "Hidden!$A$1".into(), comment: String::new(), hidden: true });
-    wb.names.push(DefinedName {
+    wb.names_mut().push(DefinedName { name: "Rate".into(), scope: None, formula: "0.07".into(), comment: "c".into(), hidden: false });
+    wb.names_mut().push(DefinedName { name: "Local".into(), scope: Some(1), formula: "Hidden!$A$1".into(), comment: String::new(), hidden: true });
+    wb.names_mut().push(DefinedName {
         name: "Pick".into(),
         scope: None,
         formula: "XLOOKUP(1,Hidden!A:A,Hidden!A:A)".into(),
@@ -558,6 +583,28 @@ fn full_roundtrip() {
     assert_table_roundtrip(a, b);
     assert_drawing_and_chart_roundtrip(a, b);
     assert_eq!(back.sheet(1).unwrap().value(at("A1")), Value::Number(5.0));
+}
+
+/// The Insert hyperlinks permission survives a save: Excel reads a missing `insertHyperlinks`
+/// as "not allowed", so dropping it locks users out of inserting links on a protected sheet.
+#[test]
+fn insert_hyperlinks_permission_roundtrips() {
+    for allowed in [true, false] {
+        let mut wb = Workbook::new();
+        if let Some(s) = wb.sheet_mut(0) {
+            s.protection = Some(SheetProtection {
+                select_locked: true,
+                select_unlocked: true,
+                format_rows: true,
+                insert_hyperlinks: allowed,
+                ..Default::default()
+            });
+        }
+        let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        let p = back.sheet(0).and_then(|s| s.protection.clone()).unwrap();
+        assert_eq!(p.insert_hyperlinks, allowed);
+        assert!(p.format_rows, "other permissions are kept");
+    }
 }
 
 fn assert_workbook_metadata_roundtrip(wb: &Workbook, back: &Workbook) {
@@ -918,9 +965,11 @@ fn cell_text_carriage_returns_survive_xlsx_roundtrip() {
     sheet.comments.insert(
         at("A1"),
         Comment {
+            uid: Default::default(),
             author: "Tester".into(),
             text: "Note\r\ntext".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: false,
             resolved: false,
             visible: false,
@@ -1199,7 +1248,14 @@ fn cross_sheet_rules_are_written_in_the_x14_extension() {
     for (i, (rule, stop_if_true)) in rules.into_iter().enumerate() {
         s.cond_formats.push(CondFormat { ranges: vec![rr("E1:E20")], rule, priority: i as u32 + 1, stop_if_true });
     }
-    s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false });
+    s.sparklines.push(Sparkline {
+        cell: at("J2"),
+        source: "B2:B3".into(),
+        kind: SparklineKind::Line,
+        color: Color::Auto,
+        markers: false,
+        group: None,
+    });
     let bytes = write_xlsx(&wb).unwrap();
     let (xml, _) = sheet1_xml(&bytes);
     let (main, ext) = xml.split_once("<extLst>").unwrap();
@@ -1465,7 +1521,7 @@ fn implied_intersection_made_redundant_by_an_edit_saves_legacy() {
     assert_eq!(text(&wb, "C5"), "SQRT(@Rng)");
     // What deleting rows 2:3 leaves.
     wb.sheet_mut(0).unwrap().cells.set(at("B5"), Cell::formula(Formula::new("SQRT(@A1:A1)")));
-    wb.names.iter_mut().find(|n| n.name == "Rng").unwrap().formula = "Data!$A$1:$A$1".into();
+    wb.names_mut().iter_mut().find(|n| n.name == "Rng").unwrap().formula = "Data!$A$1:$A$1".into();
     let bytes = write_xlsx(&wb).unwrap();
     assert_eq!(written_formula(&bytes, "B5"), (Some("SQRT(A1:A1)".into()), None));
     assert_eq!(written_formula(&bytes, "C5"), (Some("SQRT(Rng)".into()), None));
@@ -1555,13 +1611,88 @@ fn threaded_comments_write_persons_and_linked_legacy_notes() {
 }
 
 #[test]
+fn multiple_threads_on_one_cell_keep_their_own_replies_and_placeholders() {
+    let sheet_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>
+    </Relationships>"#;
+    let book_rels =
+        r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/>"#;
+    let people = r#"<personList xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
+      <person id="{10000000-0000-4000-8000-000000000001}" displayName="Rina"/>
+      <person id="{10000000-0000-4000-8000-000000000002}" displayName="Pavel"/>
+    </personList>"#;
+    let legacy = r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Rina</author></authors>
+      <commentList><comment ref="C1" authorId="0"><text><t>Plain note</t></text></comment></commentList></comments>"#;
+    let threaded = r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
+      <threadedComment personId="{10000000-0000-4000-8000-000000000002}" id="{20000000-0000-4000-8000-000000000003}" parentId="{20000000-0000-4000-8000-000000000001}"><text>Earlier reply</text></threadedComment>
+      <threadedComment ref="A1" personId="{10000000-0000-4000-8000-000000000001}" id="{20000000-0000-4000-8000-000000000001}" done="1" dT="2026-02-01T10:00:00"><text>Earlier thread</text></threadedComment>
+      <threadedComment ref="A1" personId="{10000000-0000-4000-8000-000000000002}" id="{20000000-0000-4000-8000-000000000002}"><text>Current thread</text></threadedComment>
+      <threadedComment ref="B1" personId="{10000000-0000-4000-8000-000000000001}" id="{20000000-0000-4000-8000-000000000006}"><text>Separate cell</text></threadedComment>
+      <threadedComment ref="A1" personId="{10000000-0000-4000-8000-000000000001}" id="{20000000-0000-4000-8000-000000000004}" parentId="{20000000-0000-4000-8000-000000000002}"><text>Current reply</text></threadedComment>
+      <threadedComment ref="A1" personId="{10000000-0000-4000-8000-000000000001}" id="{20000000-0000-4000-8000-000000000005}" parentId="{20000000-0000-4000-8000-000000000001}" dT="2026-02-01T12:00:00"><text>Earlier follow-up</text></threadedComment>
+      <threadedComment ref="B1" personId="{10000000-0000-4000-8000-000000000001}" id="{20000000-0000-4000-8000-000000000007}" parentId="{20000000-0000-4000-8000-000000000001}"><text>Mismatched cell</text></threadedComment>
+    </ThreadedComments>"#;
+    let input = super::minimal(
+        "<sheetData/>",
+        &[
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+            ("xl/persons/person.xml", people),
+            ("xl/comments1.xml", legacy),
+            ("xl/threadedComments/threadedComment1.xml", threaded),
+        ],
+        book_rels,
+        "",
+    );
+    let (opened, _) = read_xlsx(&input).unwrap();
+    let comments = &opened.sheets[0].comments;
+    let a1 = &comments[&at("A1")];
+    assert_eq!((&*a1.author, &*a1.text, a1.resolved), ("Pavel", "Current thread", false));
+    assert_eq!(a1.replies, vec![("Rina".to_string(), "Current reply".to_string())]);
+    assert_eq!(a1.other_threads.len(), 1);
+    let earlier = &a1.other_threads[0];
+    assert_eq!((&*earlier.author, &*earlier.text, earlier.resolved), ("Rina", "Earlier thread", true));
+    assert_eq!(earlier.replies, vec![("Pavel".to_string(), "Earlier reply".to_string()), ("Rina".to_string(), "Earlier follow-up".to_string())]);
+    assert_eq!(earlier.dates, ["2026-02-01T10:00:00", "", "2026-02-01T12:00:00"]);
+    assert!(comments[&at("B1")].replies.is_empty());
+    assert!(!comments[&at("C1")].threaded);
+
+    let saved = write_xlsx(&opened).unwrap();
+    let mut pkg = Package::open(&saved).unwrap();
+    let xml = |pkg: &mut Package, name| crate::xml::parse(&pkg.read(name).unwrap().unwrap()).unwrap();
+    let threaded = xml(&mut pkg, "xl/threadedComments/threadedComment1.xml");
+    let legacy = xml(&mut pkg, "xl/comments1.xml");
+    let authors: Vec<_> = legacy.child("authors").unwrap().kids("author").map(|el| &el.text).collect();
+    let roots: Vec<_> = threaded.kids("threadedComment").filter(|el| el.attr("parentId").is_none()).collect();
+    assert_eq!(roots.len(), 3);
+    for root in roots {
+        let id = root.attr("id").unwrap();
+        let placeholders: Vec<_> = legacy.child("commentList").unwrap().kids("comment").filter(|el| el.attr("uid") == Some(id)).collect();
+        assert_eq!(placeholders.len(), 1, "missing or duplicate legacy placeholder for {id}");
+        assert_eq!(placeholders[0].attr("ref"), root.attr("ref"));
+        assert_eq!(authors[placeholders[0].attr_u32("authorId").unwrap() as usize], &format!("tc={id}"));
+    }
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    let reopened_comments = &reopened.sheets[0].comments;
+    assert_eq!(reopened_comments.len(), comments.len());
+    for (cell, expected) in comments {
+        let mut actual = reopened_comments[cell].clone();
+        // The minimal input has no VML. The writer creates the default note geometry.
+        actual.note_box = expected.note_box;
+        assert_eq!(&actual, expected, "comment threads at {}", cell.a1());
+    }
+}
+
+#[test]
 fn bad_comment_dates_are_left_out() {
     let mut wb = Workbook::new();
     let s = Arc::make_mut(&mut wb.sheets[0]);
     let c = Comment {
+        uid: Default::default(),
         author: "A".into(),
         text: "t".into(),
         replies: vec![],
+        other_threads: vec![],
         threaded: true,
         resolved: false,
         visible: false,
@@ -2034,7 +2165,14 @@ fn solid_data_bar_survives_with_sparklines_and_gradient_neighbours() {
     for (i, (gradient, range, max)) in rules.into_iter().enumerate() {
         s.cond_formats.push(CondFormat { ranges: vec![rr(range)], rule: bar(gradient, max), priority: i as u32 + 1, stop_if_true: false });
     }
-    s.sparklines.push(Sparkline { cell: at("F1"), source: "A1:C1".into(), kind: SparklineKind::Line, color: Color::Rgb(0x376092), markers: false });
+    s.sparklines.push(Sparkline {
+        cell: at("F1"),
+        source: "A1:C1".into(),
+        kind: SparklineKind::Line,
+        color: Color::Rgb(0x376092),
+        markers: false,
+        group: None,
+    });
     let bytes = write_xlsx(&wb).unwrap();
     // x14 cfvo values are `xm:f` children; a `val` attribute there is not valid x14.
     let (xml, _) = sheet1_xml(&bytes);
@@ -2061,6 +2199,7 @@ fn doc_props_keep_boundary_whitespace() {
         company: " Co ".into(),
         keywords: " a, b ".into(),
         description: "\n  d\n".into(),
+        ..Default::default()
     };
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!(back.props, wb.props);
@@ -2480,6 +2619,47 @@ fn remove_personal_information_is_kept_and_honoured() {
     assert!(String::from_utf8(pkg.read("docProps/core.xml").unwrap().unwrap()).unwrap().contains("Jane Example"));
 }
 
+#[test]
+fn protection_edit_objects_and_scenarios_roundtrip() {
+    for (objects, scenarios) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().protection = Some(SheetProtection {
+            select_locked: true,
+            select_unlocked: true,
+            edit_objects: objects,
+            edit_scenarios: scenarios,
+            ..Default::default()
+        });
+        let saved = write_xlsx(&wb).unwrap();
+        // In the file, `1` prohibits editing: the attribute is written only when it is not allowed.
+        let mut pkg = Package::open(&saved).unwrap();
+        let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let prot = sheet.child("sheetProtection").unwrap();
+        assert_eq!(prot.attr("objects"), if objects { None } else { Some("1") });
+        assert_eq!(prot.attr("scenarios"), if scenarios { None } else { Some("1") });
+        let (back, _) = read_xlsx(&saved).unwrap();
+        let p = back.sheet(0).unwrap().protection.clone().unwrap();
+        assert_eq!((p.edit_objects, p.edit_scenarios), (objects, scenarios));
+    }
+}
+
+#[test]
+fn protection_reads_explicit_objects_and_scenarios() {
+    // `1` prohibits editing, `0` allows it, and an absent attribute allows it.
+    for (attrs, objects, scenarios) in [
+        (r#" objects="1" scenarios="1""#, false, false),
+        (r#" objects="0" scenarios="0""#, true, true),
+        (r#" objects="1" scenarios="0""#, false, true),
+        (r#" objects="0" scenarios="1""#, true, false),
+        ("", true, true),
+    ] {
+        let bytes = super::minimal(&format!(r#"<sheetData/><sheetProtection sheet="1"{attrs}/>"#), &[], "", "");
+        let (wb, _) = read_xlsx(&bytes).unwrap();
+        let p = wb.sheet(0).unwrap().protection.clone().unwrap();
+        assert_eq!((p.edit_objects, p.edit_scenarios), (objects, scenarios), "{attrs}");
+    }
+}
+
 /// A password set in GridCraft (both forms) is written as its Excel form, which reads back and
 /// verifies; a SHA-256 digest alone has no XLSX form, so its protection is kept without it.
 #[test]
@@ -2558,13 +2738,16 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     f.value = Value::Number(85.0);
     s.cells.set(at("B3"), f);
     s.merges.push(rr("A4:B4"));
-    s.hyperlinks.insert(at("A2"), Hyperlink { target: "https://example.com".into(), tooltip: Some("Example".into()), external: true });
+    s.hyperlinks
+        .insert(at("A2"), Hyperlink { target: "https://example.com".into(), tooltip: Some("Example".into()), external: true, auto_pasted: false });
     s.comments.insert(
         at("B2"),
         Comment {
+            uid: Default::default(),
             author: "Reviewer".into(),
             text: "Checked".into(),
             replies: vec![],
+            other_threads: vec![],
             threaded: false,
             resolved: false,
             visible: true,

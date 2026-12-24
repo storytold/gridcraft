@@ -51,6 +51,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+mod namevolatile;
 pub mod objects;
 pub mod outline;
 pub mod panes;
@@ -60,6 +61,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+mod sparkcache;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;
@@ -126,6 +128,8 @@ pub struct UiState {
     /// Enable AutoComplete for cell values (File ▸ Options ▸ Editing): typed text is completed
     /// from the one matching entry in the same column.
     pub autocomplete: bool,
+    /// Double-click edits the cell instead of selecting its formula precedents.
+    pub edit_directly_in_cells: bool,
     /// Tint the active cell's whole row (File ▸ Options ▸ General), on every sheet and workbook, so
     /// the eye keeps its place across a wide table. A preference: nothing goes into the file.
     pub highlight_active_row: bool,
@@ -147,18 +151,11 @@ pub struct UiState {
     /// rather than failing the whole `UiState`.
     #[serde(deserialize_with = "i18n::lenient")]
     pub language: i18n::Language,
-    /// Automatic selection keeps the effective language visible to controls without pinning it on restart.
-    #[serde(default)]
-    pub system_language: bool,
     /// Interface size in percent on top of the desktop's scale (100 = Auto), applied as egui's
     /// zoom factor so the ribbon, menus, dialogs and grid grow together. Kept within
     /// [`INTERFACE_SCALE_MIN`]..=[`INTERFACE_SCALE_MAX`]; a malformed saved value reads as 100.
     #[serde(deserialize_with = "lenient_interface_scale")]
     pub interface_scale: u16,
-    /// The region chosen with `app.region.set` (File ▸ Options ▸ General), as a BCP 47 tag
-    /// (`pt-BR`). `None` until one is chosen: the desktop app then follows the system region.
-    #[serde(deserialize_with = "lenient_region")]
-    pub region: Option<String>,
 }
 
 pub const INTERFACE_SCALE_MIN: u16 = 75;
@@ -168,11 +165,6 @@ pub const INTERFACE_SCALE_MAX: u16 = 200;
 /// a finite number.
 pub fn clamp_interface_scale(percent: f64) -> Option<u16> {
     percent.is_finite().then(|| percent.round().clamp(INTERFACE_SCALE_MIN as f64, INTERFACE_SCALE_MAX as f64) as u16)
-}
-
-fn lenient_region<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let value = Json::deserialize(d)?;
-    Ok(value.as_str().and_then(gridcraft_engine::core::region::find).map(|region| region.tag.to_string()))
 }
 
 fn lenient_interface_scale<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
@@ -192,15 +184,14 @@ impl Default for UiState {
             status_bar: true,
             animations: true,
             autocomplete: true,
+            edit_directly_in_cells: true,
             highlight_active_row: false,
             autosave: false,
             recent: vec![],
             keytip_invoke: None,
             keytip_invoke_next: None,
             language: i18n::Language::En,
-            system_language: false,
             interface_scale: 100,
-            region: None,
         }
     }
 }
@@ -284,6 +275,9 @@ pub struct SheetApp {
     pub notice: Option<Notice>,
     pub services: Services,
     pub printing: printing::State,
+    /// File › Print's page range (Pages … to …), set there or by `ui.printSettings`. Each window
+    /// has its own, parked with its other interface state while another window is active.
+    pub print_pages: printing::PageRange,
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
@@ -297,6 +291,9 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
+    /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
+    pub(crate) links_from_synthetic: bool,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
@@ -364,6 +361,11 @@ pub struct SheetApp {
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
+    /// Laid-out sparklines kept between frames ([`sparkcache`]).
+    pub(crate) spark_cache: std::sync::Mutex<sparkcache::SparkCache>,
+    /// Whether the active workbook has a volatile defined name, shared by charts and sparklines
+    /// ([`namevolatile`]).
+    pub(crate) name_volatility: std::sync::Mutex<namevolatile::NameVolatility>,
     /// The system clipboard's text when GridCraft last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, GridCraft's copy is the newer one and Paste uses it.

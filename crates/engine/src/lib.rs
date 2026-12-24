@@ -152,6 +152,18 @@ pub struct Clipboard {
     pub trust: Trust,
 }
 
+impl Clipboard {
+    /// Where the copied sheet sits in `wb` now. `sheet` is its index when copied, and moving,
+    /// inserting or deleting tabs changes that, so a paste into the source workbook finds the
+    /// sheet by identity (#3867). `None` when the sheet is gone. Callers must pass the source
+    /// document's workbook (check `doc_uid` first): sheets are matched by uid alone, which a
+    /// clone of a workbook keeps, so this does not tell one workbook from another.
+    pub fn live_sheet(&self, wb: &Workbook) -> Option<usize> {
+        let uid = self.wb.sheet(self.sheet)?.uid.get();
+        wb.sheets.iter().position(|sh| sh.uid.get() == uid)
+    }
+}
+
 /// Whether a document's active content (macros) may run without asking the person first. There
 /// is no default: whoever makes a document says where it came from ([`DocState::new`]), so a new
 /// way of building one from bytes can't come out trusted by omission.
@@ -250,13 +262,22 @@ const UNDO_BYTES_LIMIT: usize = 128 * 1024 * 1024;
 /// Comment and hyperlink text of a sheet: a changed sheet's snapshot keeps its own copy of these
 /// strings (an edit deep-copies them), so they count against the history budget with the cells.
 fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
-    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+    let comment_text_bytes = |author: &str, text: &str, replies: &Vec<(String, String)>, dates: &Vec<String>| {
         // The vectors' own storage counts too: an empty reply still takes an element.
-        let replies = c.replies.iter().fold(0usize, |n, (a, t)| n.saturating_add(a.len()).saturating_add(t.len()));
-        let replies = replies.saturating_add(c.replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()));
-        let dates = c.dates.iter().fold(0usize, |n, d| n.saturating_add(d.len()));
-        let dates = dates.saturating_add(c.dates.capacity().saturating_mul(std::mem::size_of::<String>()));
-        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>() + c.author.len() + c.text.len() + replies + dates)
+        let replies = replies.iter().fold(replies.capacity().saturating_mul(std::mem::size_of::<(String, String)>()), |n, (a, t)| {
+            n.saturating_add(a.len()).saturating_add(t.len())
+        });
+        let dates = dates.iter().fold(dates.capacity().saturating_mul(std::mem::size_of::<String>()), |n, d| n.saturating_add(d.len()));
+        author.len().saturating_add(text.len()).saturating_add(replies).saturating_add(dates)
+    };
+    let comments = sheet.comments.values().fold(0usize, |sum, c| {
+        let primary = comment_text_bytes(&c.author, &c.text, &c.replies, &c.dates);
+        let other_storage = c.other_threads.capacity().saturating_mul(std::mem::size_of::<gridcraft_model::CommentThread>());
+        let others = c
+            .other_threads
+            .iter()
+            .fold(other_storage, |n, thread| n.saturating_add(comment_text_bytes(&thread.author, &thread.text, &thread.replies, &thread.dates)));
+        sum.saturating_add(std::mem::size_of::<gridcraft_model::Comment>()).saturating_add(primary).saturating_add(others)
     });
     sheet.hyperlinks.values().fold(comments, |sum, h| {
         sum.saturating_add(std::mem::size_of::<gridcraft_model::Hyperlink>() + h.target.len() + h.tooltip.as_ref().map_or(0, String::len))
@@ -359,9 +380,8 @@ impl DocState {
         Self::with_calc(wb, calc, path, title, trust)
     }
     /// A workbook as its file saved it: the dependency graph is built but nothing is
-    /// evaluated, so every value is the one the file holds until an edit reaches it, or until
-    /// the document adopts a region other than the file's (`adopt_region`), which calculates it
-    /// again. `trust` is as for [`DocState::new`].
+    /// evaluated, so every value is the one the file holds until an edit reaches it. `trust`
+    /// is as for [`DocState::new`].
     pub fn from_saved(wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
         let mut calc = Calc::new();
         calc.rebuild(&wb);
@@ -400,30 +420,31 @@ impl DocState {
             distinct_disclosed: vec![],
         }
     }
+    /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
     }
-    /// Applies `region` to this workbook without making it dirty. The region belongs to the
-    /// window, not to the file, so a clean workbook stays clean (`saved` moves with it); and a
-    /// workbook another window shares is cloned only when the region really changes. Formulas
-    /// are calculated again unless calculation is manual, so a function that reads the workbook's
-    /// region gives its result in the new one. The workbook always gets a new `Arc` and the
-    /// document a new revision, so caches keyed on either (charts, print preview) see the change.
-    pub(crate) fn adopt_region(&mut self, region: &'static gridcraft_core::Region) {
-        if self.wb.region.tag == region.tag {
+    /// Reinterprets formula date text in the session's region, preserving the saved state.
+    /// Undo/redo uses this too: a history snapshot must not restore an old application option.
+    pub(crate) fn apply_region(&mut self, region: &'static gridcraft_core::Region) {
+        if *self.wb.region == *region {
             return;
         }
         let dirty = self.is_dirty();
+        let before = self.wb.clone();
         let mut wb = (*self.wb).clone();
         wb.region = region;
-        if wb.calc.mode != gridcraft_model::CalcMode::Manual {
-            self.calc.recalc_all(&mut wb);
-        }
+        self.calc.recalc_all(&mut wb);
         self.wb = Arc::new(wb);
-        self.revision += 1;
         if !dirty {
             self.saved = self.wb.clone();
         }
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            if Arc::ptr_eq(&entry.wb, &before) {
+                entry.wb = self.wb.clone();
+            }
+        }
+        self.revision += 1;
     }
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
@@ -476,18 +497,49 @@ pub struct Prefs {
     pub user_name: String,
     pub default_font: String,
     pub default_font_size: f32,
+    /// Zoom percentage for sheets in a newly created blank workbook.
+    /// This application preference is not applied to workbooks opened from files.
+    pub default_zoom: u16,
+    /// ISO currency code used by Home > Accounting when no symbol is given.
+    #[serde(deserialize_with = "lenient_accounting_currency")]
+    pub default_accounting_currency: String,
+    /// "auto", "before" or "after" the number.
+    #[serde(deserialize_with = "lenient_accounting_position")]
+    pub accounting_symbol_position: String,
     pub sheets_in_new_workbook: usize,
     pub r1c1: bool,
     /// Words added with Add to Dictionary.
     pub user_dictionary: Vec<String>,
     /// View › Show › Formula Bar (an application option in Excel, not saved in the file).
     pub formula_bar: bool,
+    /// The formatting and date-text region, independent of interface language. `auto` uses the
+    /// host default, or en-US in headless mode. This runtime option is not saved in XLSX.
+    /// Stored as `numberRegion`: builds before System existed wrote `region: "en-US"` for everyone,
+    /// which would otherwise pin those users to en-US.
+    #[serde(rename = "numberRegion")]
+    pub region: String,
     /// The statistics the status bar shows for a selection (right-click the status bar).
     pub status_bar: StatusBarStats,
     /// Formulas › Recently Used: the functions most recently entered in a formula, newest first
     /// (at most [`recent::MAX`]; see [`recent`]). An application list, as in Excel.
     #[serde(deserialize_with = "recent::lenient")]
     pub recent_functions: Vec<String>,
+}
+
+/// Reads a saved string leniently: one of `allowed`, else `default` (a value of another type
+/// included), so a hand-edited or damaged `prefs.json` loses this setting, never the other
+/// preferences.
+fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D, allowed: &[&str], default: &str) -> std::result::Result<String, D::Error> {
+    let raw = <Json as serde::Deserialize>::deserialize(d)?;
+    Ok(raw.as_str().filter(|v| allowed.contains(v)).unwrap_or(default).to_string())
+}
+
+fn lenient_accounting_currency<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["USD", "EUR", "GBP", "CHF"], "USD")
+}
+
+fn lenient_accounting_position<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["auto", "before", "after"], "auto")
 }
 
 /// The selection statistics shown on the status bar, set with `view.statusBar`. Excel turns on
@@ -510,6 +562,7 @@ impl Default for StatusBarStats {
 }
 
 impl Default for Prefs {
+    /// Start sessions with canonical interface options and the default en-US formula region.
     fn default() -> Self {
         Prefs {
             enter_direction: "down".into(),
@@ -517,10 +570,14 @@ impl Default for Prefs {
             user_name: "GridCraft User".into(),
             default_font: gridcraft_model::DEFAULT_FONT.into(),
             default_font_size: gridcraft_model::DEFAULT_FONT_SIZE,
+            default_zoom: 100,
+            default_accounting_currency: "USD".into(),
+            accounting_symbol_position: "auto".into(),
             sheets_in_new_workbook: 1,
             r1c1: false,
             user_dictionary: vec![],
             formula_bar: true,
+            region: "auto".into(),
             status_bar: StatusBarStats::default(),
             recent_functions: recent::defaults(),
         }
@@ -561,11 +618,14 @@ pub struct Session {
     activation: u64,
     pub clipboard: Option<Clipboard>,
     pub prefs: Prefs,
+    /// Per-launch selection; serialized preferences retain the user's deliberate choice.
+    region_override: Option<&'static gridcraft_core::Region>,
+    /// A native host's effective settings. Headless sessions leave this unset.
+    system_region: Option<&'static gridcraft_core::Region>,
+    /// Running commands' content snapshots, rebound when only their runtime region changes.
+    /// One entry per active execute call; released as that call returns, including on panic.
+    region_frames: Vec<Option<(u64, Arc<Workbook>)>>,
     pub mode: Mode,
-    /// The region new documents are opened in, and that the active document reads typed input
-    /// and writes displayed numbers in: the system's regional settings unless a command, the
-    /// CLI or a front end sets another.
-    region: Option<&'static gridcraft_core::Region>,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]).
     pub journal: Vec<(String, Json)>,
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
@@ -588,6 +648,10 @@ pub struct Session {
     pub recorder: Option<record::Recorder>,
     /// How many `execute` calls are running (0 between top-level commands).
     depth: u32,
+    /// How many journaled commands are running, plus one while Run Script runs its steps (it
+    /// raises the count itself, as it is not a journaled command). Only the outermost one is
+    /// journaled; Run Script stores its steps together so replay preserves its single undo boundary.
+    journal_nesting: u32,
     /// The steps the last successful `automate.runScript` or `macro.run` ran while a recorder was
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
@@ -597,6 +661,10 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
+    /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
+    /// macro run or dry run that is rolled back puts it back, so a debugger can tell whether a
+    /// kept top-level command chose the zoom, at any depth, even to the value it already had.
+    pub(crate) default_zoom_writes: u64,
     /// Where the macro recorder started (beside `recorder`, its buffer).
     pub macro_recording: Option<macros::recorder::RecordingStart>,
     /// Draw tab tool: "" (select), "pen" or "eraser"; pen colour and width.
@@ -627,36 +695,120 @@ pub struct Session {
     pub text_width: Option<TextWidth>,
 }
 
+/// The region a tag names (`pt-BR`, case and `_` insensitive); an error listing the valid tags
+/// when there is none.
+pub fn find_region(tag: &str) -> Result<&'static gridcraft_core::Region> {
+    gridcraft_core::region::find(tag).ok_or_else(|| {
+        let tags: Vec<&str> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
+        EngineError::Other(format!("unknown region {tag:?} (use one of {})", tags.join(", ")))
+    })
+}
+
 impl Session {
+    /// Create an empty session with canonical defaults and no launch override.
     pub fn new() -> Session {
         Session::default()
     }
-    /// The region typed input is read in and displayed values are written in.
+    /// Effective region: a launch override, an explicit preference, then system or canonical defaults.
     pub fn region(&self) -> &'static gridcraft_core::Region {
-        self.region.unwrap_or_else(gridcraft_core::region::default_region)
+        self.region_override
+            .or_else(|| gridcraft_core::region::find(&self.prefs.region))
+            .or(self.system_region)
+            .unwrap_or_else(gridcraft_core::region::default_region)
     }
-    /// Checks a region command before the UI commits drafts. `None` follows the system.
-    pub fn region_from_params(p: &Json) -> Result<Option<&'static gridcraft_core::Region>> {
-        let tag = p.get("region").or_else(|| p.get("tag")).and_then(Json::as_str).unwrap_or("");
-        if tag.eq_ignore_ascii_case("auto") {
-            return Ok(None);
+
+    /// The active choice for the regional-format picker, including a one-launch override.
+    pub fn region_choice(&self) -> &str {
+        self.region_override.map_or(self.prefs.region.as_str(), |region| region.tag)
+    }
+
+    /// Supplies a host formatting default without persisting it in preferences or workbook files.
+    pub fn set_system_region(&mut self, region: &'static gridcraft_core::Region) {
+        self.system_region = Some(region);
+        self.apply_region();
+    }
+
+    /// Whether an interactive editor uses the region's numeric marks, not the formula dialect.
+    pub fn regional_number_entry(&self) -> bool {
+        self.system_region.is_some() || self.region_override.is_some() || self.prefs.region != "auto"
+    }
+    /// Sets the region (a tag such as `pt-BR`) and recalculates every open document.
+    /// This leaves source formulas, workbook dirty state and PivotTable reports unchanged;
+    /// refresh PivotTables separately after changing their calculated source dates.
+    pub fn set_region(&mut self, tag: &str) -> Result<&'static gridcraft_core::Region> {
+        let setting = if tag.eq_ignore_ascii_case("auto") { "auto" } else { find_region(tag)?.tag };
+        self.region_override = None;
+        self.prefs.region = setting.into();
+        self.apply_region();
+        Ok(self.region())
+    }
+    /// Selects a per-launch region without changing serialized preferences.
+    /// A later deliberate [`Session::set_region`] choice replaces this override and is persisted.
+    pub fn set_region_override(&mut self, region: &'static gridcraft_core::Region) {
+        self.region_override = Some(region);
+        self.apply_region();
+    }
+    /// Applies the effective region to every open document after startup or preference changes.
+    /// DATEVALUE and TIMEVALUE recalculate; input commands remain canonical en-US.
+    pub fn apply_region(&mut self) {
+        let region = self.region();
+        for doc in &mut self.docs {
+            let before = doc.wb.clone();
+            doc.apply_region(region);
+            Self::rebind_region_snapshots(&mut self.groups, &mut self.group_step, &mut self.region_frames, doc.uid, &before, &doc.wb);
         }
-        gridcraft_core::region::find(tag).map(Some).ok_or_else(|| {
-            let known: Vec<_> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
-            cmd::bad("app.region.set", format!("unknown region {tag:?} (use auto or one of {})", known.join(", ")))
-        })
     }
-    /// Sets the region, applies it to every open document, and opens the next documents in it.
-    pub fn set_region(&mut self, region: &'static gridcraft_core::Region) {
-        self.region = Some(region);
-        for d in &mut self.docs {
-            let before = d.wb.clone();
-            d.adopt_region(region);
-            // The region belongs to the window, not to an edit: an undo group open since before
-            // the change follows it, so ending the group records no step for it and rolling it
-            // back neither undoes the region nor leaves a clean workbook dirty.
-            for g in self.groups.iter_mut().filter(|g| g.doc == d.uid && Arc::ptr_eq(&g.wb, &before)) {
-                g.wb = d.wb.clone();
+    /// Retains group and running-command snapshot identity when only the runtime region changes.
+    /// Matching aliases move together, so a clean group stays clean and a region-only change
+    /// does not manufacture an undo step. Saved content and unrelated history are untouched.
+    fn rebind_region_snapshots(
+        groups: &mut [OpenGroup],
+        step: &mut Option<GroupStep>,
+        frames: &mut [Option<(u64, Arc<Workbook>)>],
+        uid: u64,
+        before: &Arc<Workbook>,
+        after: &Arc<Workbook>,
+    ) {
+        if Arc::ptr_eq(before, after) {
+            return;
+        }
+        for (doc, snapshot) in frames.iter_mut().flatten() {
+            if *doc == uid && Arc::ptr_eq(snapshot, before) {
+                *snapshot = after.clone();
+            }
+        }
+        for group in groups.iter_mut().filter(|g| g.doc == uid) {
+            if Arc::ptr_eq(&group.wb, before) {
+                group.wb = after.clone();
+            }
+            for entry in &mut group.redo {
+                if Arc::ptr_eq(&entry.wb, before) {
+                    entry.wb = after.clone();
+                }
+            }
+        }
+        if let Some(step) = step.as_mut().filter(|s| s.doc == uid && Arc::ptr_eq(&s.after, before)) {
+            step.after = after.clone();
+        }
+    }
+    /// Rebind only aliases of the command's pre-region workbook in its rollback snapshots.
+    /// Snapshots of different content retain their identity and undo/redo save points.
+    fn rebind_command_snapshots(
+        history: &mut Option<(Vec<HistoryEntry>, Vec<HistoryEntry>)>,
+        groups: &mut [(u64, String, Arc<Workbook>, Selection)],
+        before: &Arc<Workbook>,
+        after: &Arc<Workbook>,
+    ) {
+        if let Some((undo, redo)) = history {
+            for entry in undo.iter_mut().chain(redo) {
+                if Arc::ptr_eq(&entry.wb, before) {
+                    entry.wb = after.clone();
+                }
+            }
+        }
+        for (_, _, snapshot, _) in groups {
+            if Arc::ptr_eq(snapshot, before) {
+                *snapshot = after.clone();
             }
         }
     }
@@ -704,11 +856,9 @@ impl Session {
         }
         cmd::locked_cell_error(sh, at, &d.unlocked_ranges)
     }
-    /// Opens a workbook in a new window, which becomes the active one.
+    /// Opens a workbook in a new window, which becomes the active one, using the session region.
     pub fn add_document(&mut self, mut d: DocState) -> usize {
-        // Only when the regions differ does `adopt_region` give the workbook a new `Arc`; a new
-        // window in the same region keeps sharing the `Arc` of the window it came from.
-        d.adopt_region(self.region());
+        d.apply_region(self.region());
         let uid = d.uid;
         self.docs.push(d);
         let w = self.push_window(uid);
@@ -721,8 +871,10 @@ impl Session {
             let d = self.docs.remove(i);
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
-            if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
-                self.macro_debug = None;
+            if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid)
+                && let Some(dbg) = self.macro_debug.take()
+            {
+                self.prefs.default_zoom = dbg.rollback_default_zoom();
             }
             self.windows.retain(|w| w.doc_uid != d.uid);
             if self.active_window.is_some_and(|w| self.window(w).is_none()) {
@@ -736,10 +888,23 @@ impl Session {
     pub fn new_workbook(&mut self) -> usize {
         let n = (1..).find(|n| !self.docs.iter().any(|d| d.title == format!("Book{n}") && d.path.is_none())).unwrap_or(1);
         let mut wb = Workbook::new();
+        wb.region = self.region();
         wb.props.author = self.prefs.user_name.clone();
         for _ in 1..self.prefs.sheets_in_new_workbook.clamp(1, 255) {
             let name = wb.next_sheet_name();
             wb.sheets.push(Arc::new(gridcraft_model::Sheet::new(name)));
+        }
+        // Apply the preference only when creating a blank workbook.
+        // Opening an existing workbook must preserve its saved sheet zooms.
+        // While a debug run is paused, its own zoom change is not the person's choice: it goes
+        // back if the run is discarded, and a workbook made now must not keep it.
+        let zoom = match self.macro_debug.as_ref().filter(|d| !d.stepping()) {
+            Some(d) => d.rollback_default_zoom(),
+            None => self.prefs.default_zoom,
+        }
+        .clamp(10, 400);
+        for sheet in &mut wb.sheets {
+            Arc::make_mut(sheet).zoom = zoom;
         }
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
     }
@@ -794,14 +959,22 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
-    /// Runs a command by id. Undoable commands record a history step when the workbook changed,
-    /// unless an undo group is open on the document (the group then makes the step).
-    /// Panics inside commands are caught and reported; the workbook is restored.
-    pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
-        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
-        if let Err(why) = (spec.enabled)(self) {
-            return Err(EngineError::Disabled(id.to_string(), why));
+    fn ensure_command_enabled(&self, id: &str, spec: &CommandSpec) -> Result<()> {
+        (spec.enabled)(self).map_err(|why| EngineError::Disabled(id.to_string(), why))
+    }
+
+    fn ensure_command_unlocked(&self, id: &str, query: bool) -> Result<()> {
+        let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
+        if locked && !macros::debug::runs_while_locked(id, query) {
+            Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()))
+        } else {
+            Ok(())
         }
+    }
+
+    fn prepare_command(&mut self, id: &str) -> Result<(&'static CommandSpec, bool)> {
+        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        self.ensure_command_enabled(id, spec)?;
         // A debugger whose undo group something else ended locks nothing any more (`macro.debug`
         // itself says that the run had ended).
         if id != "macro.debug" {
@@ -813,11 +986,56 @@ impl Session {
         // (`macros::debug::LOOKS_AROUND`). Anything else waits, undoable or not (saving, view
         // modes, stopping Record Actions, which saves a script), also when another command runs
         // it. Only the run's own steps go ahead. Other workbooks stay editable.
-        let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
-        if locked && !macros::debug::runs_while_locked(id, query) {
-            return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
+        self.ensure_command_unlocked(id, query)?;
+        Ok((spec, query))
+    }
+
+    fn record_and_journal(
+        &mut self,
+        id: &str,
+        params: &Json,
+        result: &Result<Json>,
+        journal_recording: (bool, bool),
+        recording_context: (Option<(u64, usize, String, Selection)>, usize),
+        before: Option<&(u64, Arc<Workbook>, Selection)>,
+    ) {
+        let (journals, records_script) = journal_recording;
+        let (place, requests_before) = recording_context;
+        if !(journals || records_script) || result.is_err() {
+            return;
         }
-        let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
+        let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
+        let changed = before.is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
+        if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
+            && let Some(rec) = self.recorder.as_mut()
+        {
+            let params = match result {
+                Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(params), r),
+                _ => cmd::journal_params(params),
+            };
+            let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
+            if let Some(ran) = self.script_ran.take()
+                && kept
+                && matches!(id, "automate.runScript" | "macro.run")
+            {
+                rec.attach_ran(ran);
+            }
+        }
+        if journals && self.journal_paused == 0 {
+            self.push_journal(id, cmd::journal_params(params));
+        }
+    }
+
+    /// Runs a command by id. Undoable commands record a history step when the workbook changed,
+    /// unless an undo group is open on the document (the group then makes the step).
+    /// Panics inside commands are caught and reported; the workbook is restored.
+    pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        let (spec, query) = self.prepare_command(id)?;
+        // Independent preference commands during a paused debug run must survive
+        // a later macro rollback. Steps execute with the debugger's machine out.
+        let external_zoom = (self.depth == 0 && id != "macro.debug" && self.macro_debug.as_ref().is_some_and(|d| !d.stepping()))
+            .then_some((self.prefs.default_zoom, self.default_zoom_writes));
+        let mut before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -830,20 +1048,20 @@ impl Session {
         // because a nested `edit.undo` removes entries. A query runs nothing that changes the
         // history (`every_query_leaves_the_history_alone` runs each one), so it needs no
         // copy; front ends run queries all the time.
-        let history_before = before.as_ref().filter(|_| !query).and_then(|(uid, ..)| {
+        let mut history_before = before.as_ref().filter(|_| !query).and_then(|(uid, ..)| {
             #[cfg(test)]
             tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
             self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
         });
         // The groups open on the document before the command (usually none), for the same reason.
-        let groups_before: Vec<(u64, String, Arc<Workbook>, Selection)> = match &before {
+        let mut groups_before: Vec<(u64, String, Arc<Workbook>, Selection)> = match &before {
             Some((uid, ..)) => {
                 self.groups.iter().filter(|g| g.doc == *uid).map(|g| (g.id, g.label.clone(), g.wb.clone(), g.selection.clone())).collect()
             }
             None => Vec::new(),
         };
         // The recorder keeps top-level calls with the place they ran in.
-        let place = (self.depth == 0 && self.recorder.is_some()).then(|| match self.active() {
+        let place = (self.journal_nesting == 0 && self.recorder.is_some()).then(|| match self.active() {
             Some(d) => (d.uid, d.wb.active_sheet(), d.wb.active().map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.clone()),
             None => (0, 0, String::new(), Selection::default()),
         });
@@ -851,9 +1069,38 @@ impl Session {
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
+        self.region_frames.push(before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone())));
+        // Only the outermost command is journaled: the commands it runs for itself are part of it,
+        // so replaying the journal or a recorded script doesn't run them and then the command again.
+        let journals = spec.journal && self.journal_nesting == 0;
+        // Run Script writes its own composite journal entry, but remains one recorder step with
+        // the exact commands it ran attached for the macro recorder.
+        let records_script = id == "automate.runScript" && self.journal_nesting == 0;
+        // A panic leaves the counter as it was, also when a command raised it by hand (Run Script).
+        let nesting_before = self.journal_nesting;
         self.depth = self.depth.saturating_add(1);
+        if spec.journal {
+            self.journal_nesting = self.journal_nesting.saturating_add(1);
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
         self.depth = self.depth.saturating_sub(1);
+        if spec.journal {
+            self.journal_nesting = self.journal_nesting.saturating_sub(1);
+        }
+        // A failed command's automatic group rollback can also rebind its starting snapshot.
+        // Keep the command frame alive until that rollback has restored the regional content.
+        if matches!(&result, Ok(Err(_))) {
+            self.rollback_groups_from(first_group);
+        }
+        // A nested app.region call only reinterprets the same content. Carry that identity
+        // into this command's before/rollback snapshots instead of recording a false edit.
+        if let (Some((uid, wb, _)), Some(Some((frame_uid, regional)))) = (&mut before, self.region_frames.pop())
+            && *uid == frame_uid
+            && !Arc::ptr_eq(wb, &regional)
+        {
+            Self::rebind_command_snapshots(&mut history_before, &mut groups_before, wb, &regional);
+            *wb = regional;
+        }
         if marked.is_some() {
             self.marks.pop();
         }
@@ -868,7 +1115,9 @@ impl Session {
                 // Restore the workbook and its history as they were, and drop the undo groups the
                 // command opened.
                 self.groups.retain(|g| g.id < first_group);
+                self.journal_nesting = nesting_before;
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
+                let region = self.region();
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
                 {
@@ -888,6 +1137,8 @@ impl Session {
                         push_entry(&mut d.undo, label, wb, &d.wb, selection);
                         d.redo.clear();
                     }
+                    // The application option survives rollback even when content changed first.
+                    d.apply_region(region);
                     d.calc.rebuild(&d.wb);
                 }
                 if self.journal_paused != paused_before {
@@ -906,45 +1157,11 @@ impl Session {
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
-        // A command that fails leaves none of its own undo groups open (a `?` between
-        // `group_begin` and `group_end`): each is rolled back as `group_rollback` does. Only a
-        // command that succeeds keeps a group it opened (a debugger's start).
-        if result.is_err() {
-            self.rollback_groups_from(first_group);
-        }
-        if spec.journal && result.is_ok() {
-            // A command that started recording is not part of the recording; one that stopped it
-            // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
-            // file, `home.formatCells` with no style) is not recorded either: the dialog's own
-            // call is, so playing the recording back runs the command once, with its parameters.
-            // A call that opened a dialog and changed the workbook too (a script with an edit before
-            // a menu-style step) is recorded: the edit happened, and the dialog's confirming call
-            // is a step of its own.
-            let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
-            let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
-            if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
-                && let Some(rec) = self.recorder.as_mut()
-            {
-                // A toggle (Bold) is recorded with the state it set, as Excel records
-                // `Bold = True`: playing it back sets that state rather than flipping it again.
-                let params = match &result {
-                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                    _ => cmd::journal_params(&params),
-                };
-                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                // A script or macro run is kept with the steps it ran, so editing or deleting the
-                // script or macro before the recording stops does not change what was recorded.
-                if let Some(ran) = self.script_ran.take()
-                    && kept
-                    && matches!(id, "automate.runScript" | "macro.run")
-                {
-                    rec.attach_ran(ran);
-                }
-            }
-            if self.journal_paused == 0 {
-                self.push_journal(id, cmd::journal_params(&params));
-                recent::note(&mut self.prefs.recent_functions, id, &params);
-            }
+        self.record_and_journal(id, &params, &result, (journals, records_script), (place, requests_before), before.as_ref());
+        // Recently Used follows every journaled command that succeeded, at any depth: the steps a
+        // script or another command runs enter formulas as well.
+        if spec.journal && result.is_ok() && self.journal_paused == 0 {
+            recent::note(&mut self.prefs.recent_functions, id, &params);
         }
         // Inside an undo group the group owns the step. A command that ended a group open before
         // it leaves the group its step and makes one of its own for what it changed after the end.
@@ -996,6 +1213,10 @@ impl Session {
                     {
                         label = last.label.clone();
                     }
+                }
+                // A command that runs other commands (Subtotal, From Text/CSV, Remove Duplicates)
+                // is one step: the steps its nested commands made are taken back here.
+                if let Some((_, len)) = start {
                     d.undo.truncate(len);
                 }
                 push_entry(&mut d.undo, label, wb, &d.wb, sel);
@@ -1012,6 +1233,9 @@ impl Session {
             self.group_step = None;
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
+        }
+        if let Some((before_zoom, before_writes)) = external_zoom {
+            macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
         result
     }
@@ -1150,26 +1374,28 @@ impl Session {
     }
 
     /// Ends an undo group by putting back the workbook, selection, undo and redo history as they
-    /// were when it began.
+    /// were when it began, while retaining the current formula region and save point.
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
         let g = self.take_group(&token)?;
+        let region = self.region();
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
-        if !Arc::ptr_eq(&d.wb, &g.wb) {
-            // The snapshot keeps the region of its time; the window's current one stays.
-            let region = d.wb.region;
-            let restored = Arc::clone(&g.wb);
+        let restored = !Arc::ptr_eq(&d.wb, &g.wb);
+        if restored {
             d.wb = g.wb;
-            d.calc.rebuild(&d.wb);
-            d.adopt_region(region);
-            // An enclosing group that held the restored snapshot follows the adopted copy, as in
-            // `set_region`, so ending it records no step and rolling it back keeps the workbook clean.
-            for o in self.groups.iter_mut().filter(|o| o.doc == d.uid && Arc::ptr_eq(&o.wb, &restored)) {
-                o.wb = d.wb.clone();
-            }
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);
         d.redo = g.redo;
+        let before = d.wb.clone();
+        let region_changed = *d.wb.region != *region;
+        d.apply_region(region);
+        Self::rebind_region_snapshots(&mut self.groups, &mut self.group_step, &mut self.region_frames, d.uid, &before, &d.wb);
+        // Region recalculation already rebuilds; an unchanged snapshot needs no graph work.
+        if restored && !region_changed {
+            #[cfg(test)]
+            GROUP_ROLLBACK_REBUILDS.with(|count| count.set(count.get() + 1));
+            d.calc.rebuild(&d.wb);
+        }
         d.revision += 1;
         // The steps recorded while the group was open go with their edits (all of them when the
         // recording started inside the group).
@@ -1252,7 +1478,8 @@ impl Session {
     pub fn execute_headless(&mut self, id: &str, params: Json) -> Result<Json> {
         let r = self.execute(id, params);
         let requests = self.take_ui_requests();
-        let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if name == "open" || name == "saveAs"));
+        let file_dialog = |name: &str| matches!(name, "open" | "saveAs" | "getData");
+        let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if file_dialog(name.as_str())));
         // A call that only opened a dialog is not recorded (see `execute`), so the recording
         // has no step to take back here.
         if r.is_ok() && asked_for_file {
@@ -1276,6 +1503,10 @@ pub fn active_sheet(s: &Session) -> Option<&gridcraft_model::Sheet> {
 pub fn cell(r: u32, c: u32) -> CellRef {
     CellRef::new(r, c)
 }
+
+// Observe real rollback rebuild calls without adding production state or timing assertions.
+#[cfg(test)]
+thread_local! { static GROUP_ROLLBACK_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 mod tests;

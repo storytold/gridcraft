@@ -1,14 +1,6 @@
 use super::show::ok_cancel;
 use super::{Dialog, SheetApp, json, theme};
 
-/// The `d.values` key of the Number tab's code as the region writes it (`#.##0,00` in pt-BR).
-const REGIONAL_CODE: &str = "regional_num_fmt";
-/// The `d.values` key of the region tag [`REGIONAL_CODE`] is written in. After a region change
-/// the draft is spelled again from the canonical code in the style draft.
-const REGIONAL_CODE_REGION: &str = "regional_num_fmt_region";
-/// Replacing the style through dialog controls invalidates the previous draft.
-const REGIONAL_CODE_SOURCE: &str = "regional_num_fmt_source";
-
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     // `d.tab` stays the English name (it is what `open_dialog` and tests pass); only the drawn
@@ -32,42 +24,36 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     ui.separator();
     let mut st: gridcraft_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
-    // The style draft keeps the canonical code; the Number tab edits the code in the region's
-    // separators in its own draft, converted once from the style when the tab first shows.
-    let region = app.session.active().map(|doc| doc.wb.region).unwrap_or_else(gridcraft_engine::core::region::default_region);
     match d.tab.as_str() {
         "Number" => {
-            let same_region = d.values.get(REGIONAL_CODE_REGION).and_then(serde_json::Value::as_str) == Some(region.tag);
-            let same_source = d.values.get(REGIONAL_CODE_SOURCE).and_then(serde_json::Value::as_str) == Some(st.num_fmt.as_str());
-            let original = gridcraft_engine::display::regional_code(st.num_fmt.as_str(), region);
-            let draft = d.values.get(REGIONAL_CODE).and_then(serde_json::Value::as_str).filter(|_| same_region && same_source).unwrap_or(&original);
-            let mut code = draft.to_string();
+            let mut code = st.num_fmt.as_str().to_string();
+            let mut number_format_edited = false;
             ui.columns(2, |cols| {
                 cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
                 for name in
                     ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
                 {
-                    let c = gridcraft_engine::display::regional_code(gridcraft_engine::cmd::format::format_code_for(name), region);
-                    if cols[0].selectable_label(code == c, lang.tr(name)).clicked() {
+                    let c = if name == "Accounting" {
+                        gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
+                    } else {
+                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+                    };
+                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+                    // box, so a cell formatted before the default currency changed stays highlighted.
+                    let selected = code == c
+                        || (name == "Accounting"
+                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
+                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
                         code = c;
+                        number_format_edited = true;
                     }
                 }
                 cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
-                let preview = app
-                    .session
-                    .active()
-                    .map(|doc| {
-                        if code == original {
-                            gridcraft_engine::display::format(&sample, st.num_fmt.as_str(), &doc.wb).text
-                        } else {
-                            gridcraft_engine::display::format_regional(&sample, &code, &doc.wb).text
-                        }
-                    })
-                    .unwrap_or_default();
+                let preview = app.session.active().map(|doc| gridcraft_engine::display::format(&sample, &code, &doc.wb).text).unwrap_or_default();
                 cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
                 cols[1].add_space(8.0);
                 let label = cols[1].label(lang.tr("Type (custom format code):"));
-                cols[1].text_edit_singleline(&mut code).labelled_by(label.id);
+                number_format_edited |= cols[1].text_edit_singleline(&mut code).labelled_by(label.id).changed();
                 for c in [
                     "0",
                     "0.00",
@@ -87,18 +73,14 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     "@",
                 ] {
                     if cols[1].small_button(c).clicked() {
-                        code = gridcraft_engine::display::regional_code(c, region);
+                        code = c.to_string();
+                        number_format_edited = true;
                     }
                 }
             });
-            // Only an edited code is stored: converting an unchanged one back could escape a
-            // literal and push a code at the length limit past it.
-            if code != original {
-                st.num_fmt = gridcraft_engine::model::NumFmt::new(&gridcraft_engine::display::canonical_code(&code, region));
+            if number_format_edited {
+                st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);
             }
-            d.values.insert(REGIONAL_CODE.into(), serde_json::Value::String(code));
-            d.values.insert(REGIONAL_CODE_REGION.into(), serde_json::Value::String(region.tag.to_string()));
-            d.values.insert(REGIONAL_CODE_SOURCE.into(), serde_json::Value::String(st.num_fmt.as_str().to_string()));
         }
         "Alignment" => {
             use gridcraft_engine::model::{HAlign, ReadingOrder, VAlign};
@@ -255,17 +237,26 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         _ => {}
     }
-    if let Ok(v) = serde_json::to_value(&st) {
+    if let Ok(v) = gridcraft_engine::cmd::format::format_cells_style_json(&st) {
         d.values.insert("style".into(), v);
     }
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
-    // The style draft holds the canonical code, which is what `home.formatCells` stores.
     if *confirm && let Some(style) = d.values.get("style").cloned() {
-        app.run_or_alert("home.formatCells", json!({"style": style}));
+        app.run_or_alert("home.formatCells", json!({"style": dialog_style_patch(style)}));
     }
     if !open {
         app.dialog = None;
         *confirm = true; // closes
     }
+}
+
+fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
+    // These effects have no controls in this dialog. Keep each selected cell's values.
+    if let Some(font) = style.get_mut("font").and_then(serde_json::Value::as_object_mut) {
+        for effect in ["shadow", "condense", "extend"] {
+            font.remove(effect);
+        }
+    }
+    style
 }
