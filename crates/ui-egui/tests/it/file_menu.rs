@@ -879,6 +879,12 @@ fn the_palette_export_as_pdf_asks_where_to_save() {
     assert!(h.state().message.is_none());
     let d = h.state().session.active().unwrap();
     assert!(d.path.is_none(), "a PDF is a copy, not the workbook's file");
+    // The picker returns Report.xlsx, so it never asked about replacing Report.pdf.
+    std::fs::write(dir.join("Report.pdf"), "keep").unwrap();
+    h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({}));
+    assert_eq!(std::fs::read_to_string(dir.join("Report.pdf")).unwrap(), "keep");
+    assert!(h.state_mut().message.take().is_some(), "the refusal is reported");
+    std::fs::remove_file(dir.join("Report.pdf")).unwrap();
     // Other params survive the round trip through the picker.
     h.state_mut().run_or_alert("file.exportPdf", serde_json::json!({"range": "nope"}));
     assert!(h.state().message.is_some(), "a bad range is reported, not swallowed");

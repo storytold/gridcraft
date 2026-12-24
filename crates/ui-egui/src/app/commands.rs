@@ -175,7 +175,7 @@ impl SheetApp {
             _ => None,
         };
         if let Some(fmt) = export_fmt.filter(|_| params.get("path").and_then(Json::as_str).is_none_or(str::is_empty)) {
-            backstage::export_as(self, fmt);
+            backstage::export_as(self, fmt, params);
             return;
         }
         // Menu-style AutoSum on one cell proposes its formula in the editor with the range
