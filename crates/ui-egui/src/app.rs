@@ -32,6 +32,7 @@ impl SheetApp {
             session,
             ui: UiState::default(),
             chrome: Chrome::default(),
+            suppress_passive_grid_ime: false,
             views: HashMap::new(),
             editor: None,
             text_box_editor: None,
