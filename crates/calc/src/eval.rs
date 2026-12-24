@@ -569,9 +569,6 @@ impl<'h> Evaluator<'h> {
             return Err(CellError::Calc);
         }
         let unread = (u64::from(a.range.height()) * u64::from(a.range.width())).saturating_sub(cells);
-        if range.is_single() {
-            return Ok((self.host.cell_value(a.sheet, range.start), unread));
-        }
         let data = self.host.range_values(a.sheet, range);
         Array::new(h, w, data).map(|block| (Value::from(block), unread)).ok_or(CellError::Value)
     }

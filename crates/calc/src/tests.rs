@@ -4225,3 +4225,45 @@ fn whole_columns_of_two_sheets_pair_row_by_row() {
         assert_eq!(t.get(at), Value::Number(want), "{formula}");
     }
 }
+
+/// A `T` whose sheet `Data` holds `x` in A1 only, beside the empty sheets named in `more`.
+fn data_sheet_of_one_cell(more: &[(&str, CellRef)]) -> T {
+    let mut t = T::new();
+    for &(name, at) in [("Data", CellRef::new(0, 0))].iter().chain(more) {
+        let mut sheet = gridcraft_model::Sheet::new(name);
+        sheet.set_value(at, Value::Number(1.0));
+        t.wb.sheets.push(std::sync::Arc::new(sheet));
+    }
+    t
+}
+
+/// A column that holds data in row 1 only is read as one cell, and stays an array.
+#[test]
+fn a_whole_column_read_as_one_cell_is_still_an_array() {
+    let mut t = data_sheet_of_one_cell(&[]);
+    let formula = "=TYPE(Data!A:A+0)";
+    t.set("A1", formula);
+    assert_eq!(t.get("A1"), Value::Number(64.0), "{formula}");
+}
+
+/// Two ranges written at one size whose blocks don't fit one array together are `#NUM!`, not a
+/// count of nothing.
+#[test]
+fn ranges_too_large_to_pair_are_an_error() {
+    // `Data` holds data down to row 5000 and `Wide` across to column GJH (the 5000th).
+    let mut t = data_sheet_of_one_cell(&[("Wide", CellRef::new(0, 4999))]);
+    t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(4999, 0), Value::Number(1.0));
+    for (at, formula) in [("A1", "=COUNTIFS(Data!A1:GJH5000,\"\",Wide!A1:GJH5000,\"\")"), ("A2", "=SUMIFS(Data!A1:GJH5000,Wide!A1:GJH5000,\"\")")] {
+        t.set(at, formula);
+        assert_eq!(t.get(at), Value::Error(CellError::Num), "{formula}");
+    }
+}
+
+/// Ranges written at different sizes can leave out as many cells each. Their blanks don't pair.
+#[test]
+fn ranges_written_at_different_sizes_count_no_left_out_blanks() {
+    let mut t = data_sheet_of_one_cell(&[]);
+    let formula = "=COUNTIFS(Data!A1:B1048576,\"\",Data!A1:XFD128,\"\")";
+    t.set("A1", formula);
+    assert_eq!(t.get("A1"), Value::Number(0.0), "{formula}");
+}

@@ -427,7 +427,12 @@ impl<'h> Evaluator<'h> {
         }
         if pairs_ranges(spec.name) {
             written.retain(|(i, _, _)| !spec.is_scalar_arg(*i));
-            align_ranges(&mut evaluated, &written);
+            if spec.name == "COUNTIFS" && evaluated.len() > 2 {
+                forget_unpaired_blanks(&mut evaluated, &written);
+            }
+            if let Err(e) = self.align_ranges(&mut evaluated, &written) {
+                return err(e);
+            }
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
@@ -444,6 +449,66 @@ impl<'h> Evaluator<'h> {
             return err(CellError::Calc);
         }
         Ev::V(v)
+    }
+
+    /// Ranges written at the same size can be read at different ones, each cut to its own sheet's
+    /// used range. Fills each with blanks up to the largest block read for that written size, so
+    /// they pair row by row. `written` holds (argument, height, width) of the references. The
+    /// padded blocks are charged before any is built; `Err` is the result of the call when they
+    /// can't be.
+    fn align_ranges(&mut self, args: &mut [Arg], written: &[(usize, u32, u32)]) -> Result<(), CellError> {
+        let shape = |value: &Value| match value {
+            Value::Array(a) => (a.rows, a.cols),
+            _ => (1, 1),
+        };
+        let mut largest: std::collections::HashMap<(u32, u32), (usize, usize)> = std::collections::HashMap::new();
+        for &(i, height, width) in written {
+            let Some(arg) = args.get(i) else { continue };
+            let (rows, cols) = shape(&arg.value);
+            let max = largest.entry((height, width)).or_default();
+            *max = (max.0.max(rows), max.1.max(cols));
+        }
+        // The arguments to pad: (argument, rows, cols, cells left out of the written size).
+        let mut pads = Vec::new();
+        let mut padded = 0u64;
+        for &(i, height, width) in written {
+            let Some(&(rows, cols)) = largest.get(&(height, width)) else { continue };
+            if args.get(i).is_none_or(|arg| shape(&arg.value) == (rows, cols)) {
+                continue;
+            }
+            let cells = (rows as u64).saturating_mul(cols as u64);
+            if cells > MAX_CELLS {
+                return Err(CellError::Num);
+            }
+            padded = padded.saturating_add(cells);
+            pads.push((i, rows, cols, (u64::from(height) * u64::from(width)).saturating_sub(cells)));
+        }
+        if !self.spend(padded) {
+            return Err(CellError::Calc);
+        }
+        for (i, rows, cols, unread) in pads {
+            let Some(arg) = args.get_mut(i) else { continue };
+            let mut data = vec![Value::Empty; rows * cols];
+            match &arg.value {
+                Value::Array(block) => {
+                    for (to, from) in data.chunks_mut(cols).zip(block.data.chunks(block.cols.max(1))) {
+                        for (to, from) in to.iter_mut().zip(from) {
+                            *to = from.clone();
+                        }
+                    }
+                }
+                value => {
+                    if let Some(first) = data.first_mut() {
+                        *first = value.clone();
+                    }
+                }
+            }
+            if let Some(block) = Array::new(rows, cols, data) {
+                arg.value = Value::from(block);
+                arg.unread_blanks = unread;
+            }
+        }
+        Ok(())
     }
 
     /// Performs aggregation operations without copying its ranges: blocks are folded over the stored
@@ -548,51 +613,14 @@ fn pairs_ranges(name: &str) -> bool {
     matches!(name, "COUNTIFS" | "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS")
 }
 
-/// Ranges written at the same size can be read at different ones, each cut to its own sheet's used
-/// range. Fills each with blanks up to the largest block read for that written size, so they pair
-/// row by row. `written` holds (argument, height, width) of the references.
-fn align_ranges(args: &mut [Arg], written: &[(usize, u32, u32)]) {
-    let shape = |value: &Value| match value {
-        Value::Array(a) => (a.rows, a.cols),
-        _ => (1, 1),
-    };
-    let mut largest: std::collections::HashMap<(u32, u32), (usize, usize)> = std::collections::HashMap::new();
-    for &(i, height, width) in written {
-        let Some(arg) = args.get(i) else { continue };
-        let (rows, cols) = shape(&arg.value);
-        let max = largest.entry((height, width)).or_default();
-        *max = (max.0.max(rows), max.1.max(cols));
-    }
-    for &(i, height, width) in written {
-        let Some(&(rows, cols)) = largest.get(&(height, width)) else { continue };
-        let Some(arg) = args.get_mut(i) else { continue };
-        if shape(&arg.value) == (rows, cols) {
-            continue;
-        }
-        let cells = (rows as u64).saturating_mul(cols as u64);
-        arg.unread_blanks = (u64::from(height) * u64::from(width)).saturating_sub(cells);
-        if cells > MAX_CELLS {
-            arg.value = Value::Error(CellError::Num);
-            continue;
-        }
-        let mut data = vec![Value::Empty; rows * cols];
-        match &arg.value {
-            Value::Array(block) => {
-                for (to, from) in data.chunks_mut(cols).zip(block.data.chunks(block.cols.max(1))) {
-                    for (to, from) in to.iter_mut().zip(from) {
-                        *to = from.clone();
-                    }
-                }
-            }
-            value => {
-                if let Some(first) = data.first_mut() {
-                    *first = value.clone();
-                }
-            }
-        }
-        if let Some(block) = Array::new(rows, cols, data) {
-            arg.value = Value::from(block);
-        }
+/// The blanks left out of COUNTIFS' ranges pair only between ranges written at one size: unless
+/// every pair has such a range, no left-out cell counts. `written` holds (argument, height, width)
+/// of the ranges.
+fn forget_unpaired_blanks(args: &mut [Arg], written: &[(usize, u32, u32)]) {
+    let size = |&(_, height, width): &(usize, u32, u32)| (height, width);
+    let one_size = written.len().saturating_mul(2) == args.len() && written.iter().map(size).all(|s| Some(s) == written.first().map(size));
+    if !one_size {
+        args.iter_mut().for_each(|a| a.unread_blanks = 0);
     }
 }
 
