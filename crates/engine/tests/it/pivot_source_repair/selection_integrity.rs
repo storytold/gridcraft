@@ -73,6 +73,30 @@ fn repaired_single_page_selection_still_excludes_new_items() {
     assert_eq!(value(&s, &total), Value::Number(26.0));
 }
 
+/// With only one distinct item, hiding it would leave an invalid empty selection.
+#[test]
+fn single_axis_item_can_be_recovered_by_restoring_an_excluded_item_or_clearing() {
+    for clear in [false, true] {
+        let mut s = filtered(true, &["Open"], json!(["Open", "Open", "Open"]));
+        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPLACEMENT}), "Restore an excluded item");
+        s.execute("cell.set", json!({"cell":"L3","input":"Closed"})).unwrap();
+        s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":REPLACEMENT})).unwrap();
+        s.execute("cell.set", json!({"cell":"L3","input":"Open"})).unwrap();
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "Restore an excluded item");
+        rejects_without_edit(&mut s, "pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":[]}), "at least one item");
+        if clear {
+            s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":null})).unwrap();
+        } else {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        let mut s = reopen(&mut s);
+        s.execute("cell.set", json!({"cell":"L3","input":"Future"})).unwrap();
+        s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+        let total = s.doc().unwrap().wb.active().unwrap().pivots[0].last_range.unwrap().end.a1();
+        assert_eq!(value(&s, &total), Value::Number(if clear { 51.0 } else { 26.0 }));
+    }
+}
+
 /// Both the engine and XLSX accept a lowercase exponent in a selected number.
 #[test]
 fn scientific_filter_matches_the_same_record_after_reopening() {

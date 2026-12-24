@@ -109,9 +109,13 @@ items, formatted numbers that differ from their cache labels, and different item
 that share a label. Selecting every current item explicitly still excludes future
 items. An axis filter or a multi-item page filter needs at least one hidden item
 to preserve that restriction in the current XLSX representation. A single page
-item can be stored by index even if it is the only item. When every item is
-selected and the restriction cannot be saved, the message explains how to
-exclude an item or clear the filter to include future items.
+item can be stored by index even if it is the only item.
+
+On a row or column axis, hiding the only remaining item would leave an empty
+selection, which `pivot.filter` rejects. To keep the restriction, restore a
+previously excluded item in the source if possible. For example, if only
+`Open` remains, restoring a `Closed` record lets XLSX store it as hidden.
+To include future items instead, clear the filter with `selected: null`.
 
 GridCraft rejects a lossy replacement before changing the report. XLSX save also
 checks existing reports, including those edited after a repair. If save reports a
@@ -143,6 +147,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Explain how to keep a single-item axis filter and recover values with no recorded origin in older native workbooks. |
 | 2026-12-24 | Protect dependent filters when a report already has an export error. Explain explicit selections of every item. |
 | 2026-12-24 | Check retained calculated results and dependent reports after recalculation. |
 | 2026-12-24 | Validate recalculated replacement data before committing a repair. Check the source names written in calculated formulas against the XLSX cache. |
@@ -193,12 +198,34 @@ and refresh, plus collisions and missing dependencies. Both fail before the corr
 
 Each value records whether it selected a source column or a calculated field. XLSX
 import reads this from the indexed cache field, and XLSX export uses the stored origin
-to choose the field it writes. If XLSX export would bind the value to the wrong field
-or resolve an ambiguous legacy value as a calculation, saving is refused. If the source column was renamed and the replacement
-no longer provides it, repair reports it as dropped and keeps any separately defined
-calculated field intact. A legacy value with no recorded origin is rejected when its
-name matches a calculation. Restore the old source if necessary and reselect the value
-to establish its origin before retrying.
+to choose the field it writes. If a selected source column was renamed and the
+replacement no longer provides it, repair reports it as dropped and keeps any
+separately defined calculated field intact.
+
+Older native GridCraft files can store a value name without its origin. When
+that name matches a calculated field, repair and XLSX export require an explicit
+choice. A renamed source column and a calculation can leave identical names,
+headers and totals in the file. Guessing can change the total on refresh.
+
+Save a native JSON copy before changing the report. Removing a value requires
+a working current source. Restore the original sheet, table or defined name
+and its headers if needed. If you cannot restore them, keep the copy until
+you can verify the source. Use distinct names for the column and calculation.
+
+Note the value's caption, position and settings. Remove the affected entry from Values
+and add the intended field again using its current name. For example, if the
+column `Margin` became `Reported margin`, choose `Reported margin` for the
+stored amounts or `Margin` for the calculation. Reapply the settings and
+check the refreshed totals before retrying. Changing the caption alone
+does not record the origin.
+
+If an imported calculation has spaces around its name and cannot be selected,
+check the formula and any references to it first. If the report has room for
+another calculated field, remove the old value from Values and recreate the
+calculation under a new name without outer spaces. Pick a name such as `Net`
+for ` Margin ` that remains distinct even when ignoring case and outer spaces.
+GridCraft keeps the original definition and leaves existing formulas as written.
+Check their results and verify that the new calculation appears once in Values.
 
 Repair still checks the previous source's canonical headers, including generated
 duplicate-name suffixes and the lookup that ignores outer spaces, before retaining a

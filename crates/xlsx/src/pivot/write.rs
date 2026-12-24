@@ -922,8 +922,10 @@ fn filter_layout(pt: &PivotTable, cache: &Cache, known: &mut dyn FnMut(PivotConf
                 // even an empty cache already lacks an excluded item. Adding its
                 // first selected record cannot have removed an exclusion.
                 if !hidden.contains(&true) && !known(PivotConflict::NoExcludedItem(pos)) {
+                    // Several cache entries may still have just one selectable label.
+                    let recovery = if found.len() == 1 { "Restore an excluded item in the source if possible" } else { "Hide at least one item" };
                     return Err(format!(
-                        "field `{}` cannot keep its XLSX filter selection because every item in the source is selected. Hide at least one item or clear the filter to include future items",
+                        "field `{}` cannot keep its XLSX filter selection because every item in the source is selected. {recovery} or clear the filter to include future items",
                         filter.source_col
                     ));
                 }
@@ -947,7 +949,7 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotCo
     let mut values = Vec::new();
     for (pos, v) in pt.values.iter().enumerate() {
         let source = find_db(&v.source_col);
-        let matches_calculation = || pt.calculated_fields.iter().any(|field| same(field.name.trim(), v.source_col.trim()));
+        let matches_calculation = || pt.has_calculated_name_alias(&v.source_col);
         let (binding, ambiguous) = match v.origin {
             PivotValueOrigin::Source => (source, source.is_none() && matches_calculation()),
             PivotValueOrigin::Calculated => {
@@ -957,6 +959,12 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotCo
             PivotValueOrigin::Unknown => (source, matches_calculation()),
         };
         if ambiguous && !known(PivotConflict::AmbiguousValue(pos)) {
+            if v.origin == PivotValueOrigin::Unknown {
+                return Err(format!(
+                    "ambiguous binding for value `{}`. The workbook does not say whether `{}` was a source column or a calculated field. With a valid source, remove it from Values and add the intended field again",
+                    v.name, v.source_col
+                ));
+            }
             return Err(format!("ambiguous binding for value `{}`. Restore the source header or reselect the value", v.name));
         }
         if let Some(i) = binding {

@@ -309,13 +309,22 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                     .is_none_or(|headers| headers.iter().any(String::is_empty) || contains_source_header(headers, &value.source_col))
             };
             let ambiguous = match value.origin {
-                PivotValueOrigin::Unknown => calculation.is_some(),
+                PivotValueOrigin::Unknown => pt.has_calculated_name_alias(&value.source_col),
                 PivotValueOrigin::Source => calculation.is_some() && ambiguous_headers(),
                 PivotValueOrigin::Calculated => {
                     calculation.is_none_or(|field| !field.name.eq_ignore_ascii_case(&value.source_col)) || ambiguous_headers()
                 }
             };
             if ambiguous {
+                if value.origin == PivotValueOrigin::Unknown {
+                    return Err(bad(
+                        C,
+                        format!(
+                            "cannot identify calculated field `{}`. If necessary, restore the current source first. To confirm the origin of `{}`, remove it from Values and add the intended field again",
+                            value.source_col, value.name
+                        ),
+                    ));
+                }
                 return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
             }
         }

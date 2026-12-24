@@ -235,6 +235,15 @@ pub struct PivotCalcField {
     pub formula: String,
 }
 
+impl PivotTable {
+    /// A possible name collision, not proof that the value selected this calculation.
+    /// Repair and XLSX export must agree even when imported names have outer spaces.
+    pub fn has_calculated_name_alias(&self, name: &str) -> bool {
+        let key = name.trim().to_lowercase();
+        self.calculated_fields.iter().any(|field| field.name.trim().to_lowercase() == key)
+    }
+}
+
 /// One value cell of a computed PivotTable report: the value field, the row and column items
 /// that locate it (fewer for subtotals, none for the grand total) and where the report shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

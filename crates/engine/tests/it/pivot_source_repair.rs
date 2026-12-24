@@ -10,6 +10,7 @@ mod axis_integrity;
 mod dependent_integrity;
 mod formula_integrity;
 mod indirect_integrity;
+mod legacy_integrity;
 mod recalc_integrity;
 mod selection_integrity;
 
