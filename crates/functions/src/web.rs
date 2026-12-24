@@ -21,10 +21,11 @@ pub struct WebOrigin {
     pub document: Option<u64>,
     /// Where the document was opened from or last saved to, if it has a file.
     pub path: Option<String>,
-    /// Whether the workbook's content all comes from this session: true for one made here, until
-    /// content from a file is pasted into it. False for one read from a file, and when nothing is
-    /// known. It is where the content came from, not a decision that the workbook may use the
-    /// network.
+    /// The engine's trust state of the document: true for one made in this session, until a paste
+    /// that brings formulas or other active content from a file. False for one read from a file,
+    /// and when nothing is known. It does not prove that all the content originated in this session
+    /// (a values-only paste from a file leaves it true), and it is not a decision that the workbook
+    /// may use the network.
     pub trusted: bool,
 }
 

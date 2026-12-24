@@ -628,6 +628,9 @@ fn a_failed_paste_leaves_the_fetcher_told_the_documents_own_trust() {
     s.execute("review.protectSheet", json!({})).unwrap();
     assert!(s.execute("edit.paste", json!({})).is_err(), "A1 is locked");
     asked.take();
-    s.set_region("de-DE").unwrap();
+    // The host calculates by itself, with no command in between to refresh anything.
+    let d = s.active_mut().unwrap();
+    let mut wb = (*d.wb).clone();
+    d.calc.recalc_all(&mut wb);
     assert!(told(&asked).0.trusted);
 }
