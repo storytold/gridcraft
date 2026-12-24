@@ -205,9 +205,10 @@ pub struct PivotTable {
     /// with the report, so a reopened unrefreshed pivot still reads the report it stored. Only a
     /// pivot loaded without one (XLSX) builds it on first use, checked against the stored report.
     pub data_index: PivotLookup,
-    /// `data_index` describes the report as a file stored it, not refreshed since. Its captions may
-    /// be ones GridCraft wouldn't write (another language), so the index can't be built from the
-    /// source again: the XLSX writer keeps it with the report.
+    /// `data_index` describes the report as a file stored it, or with lines inserted or deleted in
+    /// it, not refreshed since. Its captions may be ones GridCraft wouldn't write (another
+    /// language) and its cells elsewhere, so the index can't be built from the source again: the
+    /// XLSX writer keeps it with the report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored_report: bool,
     /// The Σ Values pseudo-field (it exists with two or more value fields) sits in Rows rather

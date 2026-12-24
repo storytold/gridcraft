@@ -674,7 +674,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32, sheet: &Sheet)
         cx.warn(format!("PivotTable \"{}\": field lists past {MAX_FIELDS} entries were dropped; the table is incomplete", pt.name));
     }
     pt.anchor = loc.start;
-    let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
+    let above = super::stored::kept_above(x).unwrap_or_else(|| super::stored::usual_above(pages.len()));
     let report = RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end);
     pt.last_range = Some(report);
     if let Some(cells) = super::stored::read(x, &cache.fields, loc, report, sheet, cx.date_system, &mut cx.pivot_bytes) {

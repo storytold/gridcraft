@@ -27,15 +27,21 @@ const MAX_CELLS: usize = 1_000_000;
 /// own size doesn't bound them. A report past it is read as one the file doesn't describe.
 pub(crate) const MAX_BYTES: usize = 256 << 20;
 
-/// Takes the memory of a line or cell with these items and names from what is `left`; `None` when
-/// it is more. (An item's value shares its text with the file's list of them.)
-fn take<'a>(left: &mut usize, items: impl IntoIterator<Item = &'a PivotItemRef>, names: &[&str]) -> Option<()> {
-    let size = |it: &PivotItemRef| size_of::<PivotItemRef>().saturating_add(it.field.len()).saturating_add(it.label.len());
+/// Takes the memory of a line or cell with these items (field and label) and names from what is
+/// `left`, before they are copied; `None` when it is more. (An item's value shares its text with
+/// the file's list of them.)
+fn take<'a>(left: &mut usize, items: impl IntoIterator<Item = (&'a str, &'a str)>, names: &[&str]) -> Option<()> {
+    let size = |(field, label): (&str, &str)| size_of::<PivotItemRef>().saturating_add(field.len()).saturating_add(label.len());
     let bytes = names.iter().fold(size_of::<PivotDataCell>(), |n, name| n.saturating_add(name.len()));
     let bytes = items.into_iter().fold(bytes, |n, it| n.saturating_add(size(it)));
     let rest = left.checked_sub(bytes);
     *left = rest.unwrap_or(0);
     rest.map(|_| ())
+}
+
+/// An item's texts, for [`take`].
+fn texts(it: &PivotItemRef) -> (&str, &str) {
+    (&it.field, &it.label)
 }
 
 /// A row or column of the report's data area.
@@ -67,10 +73,12 @@ pub(super) fn read(
         .map(|d| {
             let source = fields.get(d.attr_u32("fld")? as usize)?.name.as_str();
             let func = d.attr("subtotal").and_then(func_from).unwrap_or(PivotFunc::Sum);
-            Some((d.attr("name").map_or_else(|| default_caption(func, source), str::to_string), source))
+            let named = d.attr("name");
+            take(left, [], &[named.unwrap_or(source)])?;
+            Some((named.map_or_else(|| default_caption(func, source), str::to_string), source))
         })
         .collect::<Option<_>>()?;
-    let (rows, cols) = match kept_lines(x, sys) {
+    let (rows, cols) = match kept_lines(x, sys, left) {
         Some(lines) => lines,
         None => {
             let loc = x.child("location")?;
@@ -105,7 +113,7 @@ pub(super) fn read(
                 (None, _) => None,
             };
             let Some((caption, source)) = field else { continue };
-            take(left, row.items.iter().chain(&col.items), &[caption, source])?;
+            take(left, row.items.iter().chain(&col.items).map(texts), &[caption, source])?;
             cells.push(PivotDataCell {
                 data_field: caption.clone(),
                 source_col: (*source).to_string(),
@@ -129,6 +137,7 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], tags: [&str; 2], lines:
     if !axis.iter().all(|i| seen.insert(*i)) {
         return None;
     }
+    let pivot_fields: Vec<&El> = x.child("pivotFields").map(|e| e.kids("pivotField").collect()).unwrap_or_default();
     // Each level's items as `<items>` lists them; `None` for Σ Values.
     let levels: Vec<Option<(&FieldIn, Vec<&El>)>> = axis
         .iter()
@@ -138,7 +147,7 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], tags: [&str; 2], lines:
             }
             let i = usize::try_from(i).ok()?;
             let field = fields.get(i).filter(|f| f.group.is_none())?;
-            let listed = x.child("pivotFields")?.kids("pivotField").nth(i)?.child("items")?.kids("item").collect();
+            let listed = pivot_fields.get(i)?.child("items")?.kids("item").collect();
             Some(Some((field, listed)))
         })
         .collect::<Option<_>>()?;
@@ -152,7 +161,7 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], tags: [&str; 2], lines:
     for (at, line) in lines.zip(listed) {
         path.truncate(line.attr_u32("r").unwrap_or(0) as usize);
         path.extend(line.kids("x").map(|x| x.attr_u32("v").unwrap_or(0) as usize));
-        let items = match line.attr("t").unwrap_or("data") {
+        let items: Option<Vec<(&FieldIn, &String, &Value)>> = match line.attr("t").unwrap_or("data") {
             "grand" => Some(vec![]),
             "data" | "default" => path
                 .iter()
@@ -160,29 +169,45 @@ fn axis_lines(x: &El, fields: &[FieldIn], data: &[&str], tags: [&str; 2], lines:
                 .filter_map(|(v, level)| {
                     let (field, listed) = level.as_ref()?;
                     let item = listed.get(*v).and_then(|it| it.attr_u32("x")).map(|x| x as usize);
-                    Some(item.and_then(|k| {
-                        let (label, value) = (field.labels().get(k)?.clone(), field.values.get(k)?.clone());
-                        Some(PivotItemRef { field: field.name.clone(), label, value })
-                    }))
+                    Some(item.and_then(|k| Some((*field, field.labels().get(k)?, field.values.get(k)?))))
                 })
                 .collect(),
             // A blank line, or a subtotal by a function of its own.
             _ => None,
         };
         if let Some(items) = items {
-            let name = if has_values { Some((*data.get(line.attr_u32("i").unwrap_or(0) as usize)?).to_string()) } else { None };
-            take(left, &items, &name.as_deref().map_or([""], |n| [n]))?;
-            out.push(Line { at, items, data: name });
+            let name = if has_values { Some(*data.get(line.attr_u32("i").unwrap_or(0) as usize)?) } else { None };
+            take(left, items.iter().map(|(field, label, _)| (field.name.as_str(), label.as_str())), &[name.unwrap_or_default()])?;
+            let items = items
+                .into_iter()
+                .map(|(field, label, value)| PivotItemRef { field: field.name.clone(), label: label.clone(), value: value.clone() })
+                .collect();
+            out.push(Line { at, items, data: name.map(str::to_string) });
         }
     }
     Some(out)
 }
 
-/// The lines [`ext`] wrote.
-fn kept_lines(x: &El, sys: DateSystem) -> Option<(Vec<Line>, Vec<Line>)> {
-    let ext = x.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some(EXT_GC_REPORT))?;
-    let report = ext.child("report")?;
-    let lines = |tag: &str| -> Option<Vec<Line>> {
+/// How many rows a file has a report's filters start above it, when it doesn't say: one for each of
+/// its `pages` and a blank one.
+pub(super) fn usual_above(pages: usize) -> u32 {
+    if pages == 0 { 0 } else { u32::try_from(pages).unwrap_or(u32::MAX).saturating_add(1) }
+}
+
+/// What [`ext`] wrote.
+fn kept(x: &El) -> Option<&El> {
+    x.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some(EXT_GC_REPORT))?.child("report")
+}
+
+/// How many rows the report's filters start above it, when [`ext`] says it.
+pub(super) fn kept_above(x: &El) -> Option<u32> {
+    kept(x)?.attr_u32("above")
+}
+
+/// The lines [`ext`] wrote. Each is as long as the file has it, so its memory is taken once it is read.
+fn kept_lines(x: &El, sys: DateSystem, left: &mut usize) -> Option<(Vec<Line>, Vec<Line>)> {
+    let report = kept(x)?;
+    let mut lines = |tag: &str| -> Option<Vec<Line>> {
         report
             .kids(tag)
             .map(|l| {
@@ -192,17 +217,31 @@ fn kept_lines(x: &El, sys: DateSystem) -> Option<(Vec<Line>, Vec<Line>)> {
                         let v = it.children.first()?;
                         Some(PivotItemRef { field: it.attr("field")?.to_string(), label: item_label_el(v, sys), value: item_value_el(v, sys) })
                     })
-                    .collect::<Option<_>>()?;
-                Some(Line { at: l.attr_u32("at")?, items, data: l.attr("data").map(str::to_string) })
+                    .collect::<Option<Vec<_>>>()?;
+                let data = l.attr("data");
+                take(left, items.iter().map(texts), &[data.unwrap_or_default()])?;
+                Some(Line { at: l.attr_u32("at")?, items, data: data.map(str::to_string) })
             })
             .collect()
     };
     Some((lines("row")?, lines("col")?))
 }
 
-/// The extension that keeps where the report shows its values, for a report as a file stored it;
-/// empty for any other, whose index is built from the source.
-pub(super) fn ext(pt: &PivotTable) -> String {
+/// The extension that keeps what a file can't say of the report: how many rows its filters start above
+/// it, unless they are the `usual` ones, and where a report as a file stored it shows its values (the
+/// index of any other is built from the source). Empty without either.
+pub(super) fn ext(pt: &PivotTable, usual: Option<u32>) -> String {
+    let above = pt.last_range.map(|r| pt.anchor.row.saturating_sub(r.start.row)).filter(|n| Some(*n) != usual);
+    let lines = lines_xml(pt);
+    if lines.is_empty() && above.is_none() {
+        return String::new();
+    }
+    let above = above.map(|n| format!(" above=\"{n}\"")).unwrap_or_default();
+    format!("<ext uri=\"{EXT_GC_REPORT}\" xmlns:gc=\"{NS_GC}\"><gc:report{above}>{lines}</gc:report></ext>")
+}
+
+/// The lines of a report as a file stored it.
+fn lines_xml(pt: &PivotTable) -> String {
     let Some(cells) = pt.data_index.cells().filter(|_| pt.stored_report) else { return String::new() };
     let on_rows = |field: &str| pt.rows.iter().any(|f| f.source_col == field);
     // The lines by position. A line shows one value field when Σ Values is on its axis, or when
@@ -219,16 +258,18 @@ pub(super) fn ext(pt: &PivotTable) -> String {
         let data = c.data_field.as_str();
         let Some(row) = c.row.checked_sub(above).filter(|_| names.contains(&data.to_lowercase())) else { return String::new() };
         for (axis, at, rows) in axes.iter_mut().zip([(row, true), (c.col, false)]).map(|(axis, (at, rows))| (axis, at, rows)) {
-            let line = axis.entry(at).or_insert_with(|| {
-                let items: Vec<&PivotItemRef> = c.items.iter().filter(|it| on_rows(&it.field) == rows).collect();
-                (items, Some(data))
-            });
+            let items: Vec<&PivotItemRef> = c.items.iter().filter(|it| on_rows(&it.field) == rows).collect();
+            let line = axis.entry(at).or_insert_with(|| (items.clone(), Some(data)));
+            // Every cell of a line has its items, or the lines don't say what this one is.
+            if line.0 != items {
+                return String::new();
+            }
             if line.1 != Some(data) {
                 line.1 = None;
             }
         }
     }
-    let mut s = format!("<ext uri=\"{EXT_GC_REPORT}\" xmlns:gc=\"{NS_GC}\"><gc:report>");
+    let mut s = String::new();
     for (axis, tag) in axes.iter().zip(["row", "col"]) {
         for (at, (items, data)) in axis {
             let _ = write!(s, "<gc:{tag} at=\"{at}\"");
@@ -245,7 +286,6 @@ pub(super) fn ext(pt: &PivotTable) -> String {
             let _ = write!(s, "</gc:{tag}>");
         }
     }
-    s.push_str("</gc:report></ext>");
     s
 }
 
@@ -257,11 +297,8 @@ pub(crate) fn moved_part(k: &KeptPivot, data: &[u8]) -> Option<Vec<u8>> {
     let pt = &k.report;
     let end = pt.last_range?.end;
     let place = RangeRef::new(pt.anchor, CellRef::new(end.row.max(pt.anchor.row), end.col.max(pt.anchor.col)));
-    // Without lines the reader finds no values, rather than those of the old place.
-    let mut report = ext(pt);
-    if report.is_empty() {
-        report = format!("<ext uri=\"{EXT_GC_REPORT}\" xmlns:gc=\"{NS_GC}\"><gc:report/></ext>");
-    }
+    // Written also without lines: the reader finds no values then, rather than those of the old place.
+    let report = ext(pt, None);
     let text = crate::xml::to_utf8(data);
     let mut reader = Reader::from_reader(text.as_ref());
     let mut writer = Writer::new(Vec::with_capacity(data.len().saturating_add(report.len())));
@@ -315,7 +352,7 @@ pub(crate) fn moved_part(k: &KeptPivot, data: &[u8]) -> Option<Vec<u8>> {
                 writer.write_event(Event::End(e)).ok()?;
                 depth = depth.checked_sub(1)?;
             }
-            ev => writer.write_event(ev).ok()?,
+            ev => writer.write_event(crate::xml::as_utf8(ev)).ok()?,
         }
         buf.clear();
     }
@@ -341,4 +378,41 @@ fn at_place(e: BytesStart<'static>, place: RangeRef) -> Option<BytesStart<'stati
         out.push_attribute(a);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_are_not_kept_past_the_memory_left_for_them() {
+        let xml = format!(
+            r#"<pivotTableDefinition><extLst><ext uri="{EXT_GC_REPORT}"><report><row at="1" data="Sum"><item field="Region"><s v="North"/></item></row><col at="1"/></report></ext></extLst></pivotTableDefinition>"#
+        );
+        let x = crate::xml::parse(xml.as_bytes()).unwrap();
+        let mut left = MAX_BYTES;
+        let (rows, cols) = kept_lines(&x, DateSystem::D1900, &mut left).unwrap();
+        assert_eq!((rows.len(), cols.len(), rows[0].items[0].label.as_str()), (1, 1, "North"));
+        let used = MAX_BYTES - left;
+        assert!(used > 0);
+        assert!(kept_lines(&x, DateSystem::D1900, &mut { used }).is_some());
+        assert!(kept_lines(&x, DateSystem::D1900, &mut { used - 1 }).is_none());
+    }
+
+    #[test]
+    fn captions_are_not_copied_past_the_memory_left_for_them() {
+        let source = "x".repeat(1000);
+        let xml = format!(
+            r#"<pivotTableDefinition><location ref="A1:B2" firstDataRow="1" firstDataCol="1"/><dataFields>{}</dataFields></pivotTableDefinition>"#,
+            r#"<dataField fld="0"/>"#.repeat(10)
+        );
+        let x = crate::xml::parse(xml.as_bytes()).unwrap();
+        let mut field = FieldIn::default();
+        field.name = source;
+        let fields = [field];
+        let report = RangeRef::parse("A1:B2").unwrap();
+        let mut left = 5000;
+        assert!(read(&x, &fields, report, report, &Sheet::new("S"), DateSystem::D1900, &mut left).is_none());
+        assert_eq!(left, 0, "it stopped at the limit");
+    }
 }

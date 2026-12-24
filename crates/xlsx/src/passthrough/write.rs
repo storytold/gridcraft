@@ -100,7 +100,7 @@ fn map_style_ids(data: &[u8], dxfs: &HashMap<u32, u32>, fmts: &HashMap<u32, u32>
             Event::Eof => break,
             Event::Start(e) => writer.write_event(Event::Start(map(&e)?)).ok()?,
             Event::Empty(e) => writer.write_event(Event::Empty(map(&e)?)).ok()?,
-            ev => writer.write_event(ev).ok()?,
+            ev => writer.write_event(xml::as_utf8(ev)).ok()?,
         }
         buf.clear();
     }

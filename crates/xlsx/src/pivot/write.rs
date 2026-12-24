@@ -825,7 +825,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
-    let report = super::stored::ext(pt);
+    let report = super::stored::ext(pt, Some(super::stored::usual_above(layout.page_fields.len())));
     if !pt.show_values_row || overridden || !report.is_empty() {
         s.push_str("<extLst>");
         if !pt.show_values_row {

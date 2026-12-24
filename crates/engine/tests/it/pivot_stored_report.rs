@@ -422,3 +422,103 @@ fn a_stored_report_is_still_one_after_a_json_round_trip() {
     let saved = gridcraft_engine::io::save_bytes(&wb, "bericht.xlsx").unwrap();
     assert_eq!(eval(&mut open(&saved), LOOKUPS[2].0), LOOKUPS[2].1.into());
 }
+
+/// Runs `command` on the Bericht sheet with `range` selected; what it said when it was refused.
+fn shift(s: &mut Session, range: &str, command: &str, params: serde_json::Value) -> Result<(), String> {
+    s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();
+    s.execute("selection.set", json!({"range": range})).unwrap();
+    s.execute(command, params).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn cells_inserted_or_deleted_beside_an_editable_stored_report_move_it_whole() {
+    for (range, command, way, header) in [
+        ("H1:J1", "home.insertCells", "down", "$H$4"),
+        ("G1:G6", "home.insertCells", "right", "$I$3"),
+        ("H2:J2", "home.deleteCells", "up", "$H$2"),
+        ("H5:J5", "home.insertCells", "down", "$H$3"),
+    ] {
+        let mut s = open(&two_values());
+        shift(&mut s, range, command, json!({"shift": way})).unwrap();
+        for when in ["edited", "saved"] {
+            assert_eq!(region(&mut s, header, "DE"), Value::Number(5.0), "{command} {way} at {range}, {when}");
+            assert_eq!(region(&mut s, header, "EU"), Value::Number(7.0), "{command} {way} at {range}, {when}");
+            s = open(&save(&s));
+        }
+    }
+    for (range, command, way) in [("H4:I4", "home.insertCells", "down"), ("J1", "home.deleteCells", "up"), ("H4", "home.insertCells", "right")] {
+        let mut s = open(&two_values());
+        let said = shift(&mut s, range, command, json!({"shift": way})).unwrap_err();
+        assert!(said.contains("PivotTable"), "{command} at {range}: {said}");
+        assert_eq!(region(&mut s, "$H$3", "EU"), Value::Number(7.0));
+    }
+}
+
+#[test]
+fn columns_are_moved_with_a_whole_report_or_none_of_it() {
+    // Bericht!A3:E6 is an editable report, H3:I7 one with an outside source.
+    for (cols, before) in [("I:I", 12), ("H:H", 1), ("A:B", 12), ("E:H", 12)] {
+        let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+        let said = shift(&mut s, "A1", "sheet.moveColumns", json!({"cols": cols, "before": before})).unwrap_err();
+        assert!(said.contains("PivotTable"), "{cols}: {said}");
+        assert_lookups(&mut s, cols);
+    }
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    shift(&mut s, "A1", "sheet.moveColumns", json!({"cols": "A:E", "before": 12})).unwrap();
+    for when in ["moved", "saved"] {
+        assert_eq!(eval(&mut s, r#"=GETPIVOTDATA("Menge",Bericht!$H$3,"Jahr",2025,"Monat",1)"#), Value::Number(10.0), "{when}");
+        assert_eq!(region(&mut s, "$C$3", "EU"), Value::Number(7.0), "{when}");
+        s = open(&save(&s));
+    }
+}
+
+#[test]
+fn a_report_keeps_its_filter_cells_however_far_above_it_they_are() {
+    let at_filter = |s: &mut Session| eval(s, r#"=GETPIVOTDATA("Wert",Bericht!$H$1,"Region","DE")"#);
+    for (command, refreshed) in [("home.insertRows", false), ("home.insertRows", true), ("home.deleteRows", false)] {
+        let mut s = open(&two_values());
+        if refreshed {
+            shift(&mut s, "H3", "pivot.refresh", json!({})).unwrap();
+        }
+        on_report(&mut s, "A2", command);
+        for when in ["edited", "saved", "saved twice"] {
+            assert_eq!(at_filter(&mut s), Value::Number(5.0), "{command}, refreshed: {refreshed}, {when}");
+            s = open(&save(&s));
+        }
+    }
+}
+
+#[test]
+fn a_moved_part_that_was_utf_16_says_it_is_utf_8() {
+    let name = "xl/pivotTables/pivotTable2.xml";
+    let mut src = zip::ZipArchive::new(std::io::Cursor::new(workbook(LINKS[0].0, LINKS[0].1))).unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut part = src.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        let part = part.name().unwrap().into_owned();
+        if part == name {
+            let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>{}"#, String::from_utf8(bytes).unwrap());
+            bytes = [0xFEFF].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        }
+        zip.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    let mut s = open(&zip.finish().unwrap().into_inner());
+    on_report(&mut s, "A1", "home.insertRows");
+    let saved = save(&s);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
+    let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).filter(|n| n.contains("pivotTables/pivotTable")).collect();
+    let parts: Vec<String> = names
+        .iter()
+        .map(|n| {
+            let mut xml = String::new();
+            zip.by_name(n).unwrap().read_to_string(&mut xml).unwrap();
+            xml
+        })
+        .collect();
+    let part = parts.iter().find(|xml| xml.contains(r#"name="Regionen""#)).unwrap();
+    assert!(part.starts_with("<?xml ") && part.contains(r#"encoding="UTF-8""#) && !part.contains("UTF-16"), "{part}");
+    assert_eq!(region(&mut open(&saved), "$H$4", "DE"), Value::Number(5.0));
+}
