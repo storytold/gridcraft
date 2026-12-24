@@ -493,14 +493,19 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
     }
 }
 
-/// Check the retained selections against the replacement before changing the workbook.
+/// Check the retained values and selections against a candidate source.
 /// Use the same grouping and shared items as export, without building any records XML.
 pub fn validate_pivot_replacement(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<(), String> {
-    if pt.filters.iter().all(|f| f.selected.is_none()) && pt.rows.iter().chain(&pt.columns).all(|f| f.date_group == PivotDateGroup::None) {
+    if pt.calculated_fields.is_empty()
+        && !pt.values.iter().any(|v| v.origin == PivotValueOrigin::Calculated)
+        && pt.filters.len() < 2
+        && pt.filters.iter().all(|f| f.selected.is_none())
+        && pt.rows.iter().chain(&pt.columns).all(|f| f.date_group == PivotDateGroup::None)
+    {
         return Ok(());
     }
     let cache = build_cache(wb, pt, pivot_sheet, false).ok_or("cannot build the replacement PivotTable cache")?;
-    filter_layout(pt, &cache).map(|_| ())
+    table_layout(pt, &cache).map(|_| ())
 }
 
 fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, include_records: bool) -> Option<Cache> {
@@ -512,9 +517,14 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, include_recor
     let mut fields = cache_fields(sh, r);
     let find = find_db_field;
 
+    // Repair needs statistics only for the columns used by date groups.
+    let grouped: HashSet<_> =
+        pt.rows.iter().chain(&pt.columns).filter(|f| f.date_group != PivotDateGroup::None).filter_map(|f| find(&fields, &f.source_col)).collect();
+    // A check of calculated or duplicate field bindings needs only the headers.
+    let need_rows = include_records || !grouped.is_empty() || pt.filters.iter().any(|f| f.selected.is_some());
     // Records (rows that aren't entirely blank), read once.
     let mut rows: Vec<u32> = Vec::new();
-    if r.end.row > r.start.row {
+    if need_rows && r.end.row > r.start.row {
         for row in r.start.row + 1..=r.end.row {
             let blank = (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(row, c)).scalar().is_empty());
             if !blank {
@@ -522,9 +532,6 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, include_recor
             }
         }
     }
-    // Repair needs statistics only for the columns used by date groups.
-    let grouped: HashSet<_> =
-        pt.rows.iter().chain(&pt.columns).filter(|f| f.date_group != PivotDateGroup::None).filter_map(|f| find(&fields, &f.source_col)).collect();
     for (i, field) in fields.iter_mut().enumerate() {
         if include_records || grouped.contains(&i) {
             let c = r.start.col + field.col.unwrap_or(0);
@@ -870,11 +877,12 @@ fn filter_layout(pt: &PivotTable, cache: &Cache) -> Result<FilterLayout, String>
     Ok(layout)
 }
 
-fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Result<String, IoError> {
+/// The writer and source repair must agree on which bindings can be exported.
+fn table_layout<'a>(pt: &'a PivotTable, c: &Cache) -> Result<PivotTableLayout<'a>, String> {
     let find_db = |name: &str| find_db_field(&c.fields, name);
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
     let column_fields: Vec<usize> = c.axis_map.iter().skip(pt.rows.len()).filter_map(|x| *x).collect();
-    let filters = filter_layout(pt, c).map_err(|why| IoError::Format(format!("cannot save PivotTable `{}`: {why}", pt.name)))?;
+    let filters = filter_layout(pt, c)?;
     let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
     let mut values = Vec::new();
     for v in &pt.values {
@@ -889,10 +897,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
             PivotValueOrigin::Unknown => (source, matches_calculation()),
         };
         if ambiguous {
-            return Err(IoError::Format(format!(
-                "cannot save PivotTable `{}` with an ambiguous binding for value `{}`. Restore the source header or reselect the value",
-                pt.name, v.name
-            )));
+            return Err(format!("ambiguous binding for value `{}`. Restore the source header or reselect the value", v.name));
         }
         if let Some(i) = binding {
             values.push((i, v));
@@ -900,13 +905,16 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     // Refuse the export when a database field has taken a calculated field's name.
     if let Some(field) = pt.calculated_fields.iter().find(|calc| c.fields.iter().any(|field| field.col.is_some() && same(&field.name, &calc.name))) {
-        return Err(IoError::Format(format!(
-            "cannot save PivotTable `{}`: calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
-            pt.name, field.name
-        )));
+        return Err(format!(
+            "calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
+            field.name
+        ));
     }
-    let layout = PivotTableLayout { row_fields, column_fields, filters, values };
+    Ok(PivotTableLayout { row_fields, column_fields, filters, values })
+}
 
+fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn Fn(&str) -> Option<u32>) -> Result<String, IoError> {
+    let layout = table_layout(pt, c).map_err(|why| IoError::Format(format!("cannot save PivotTable `{}`: {why}", pt.name)))?;
     let compact = pt.layout == PivotLayout::Compact;
     let name = if pt.name.trim().is_empty() { format!("PivotTable{}", idx + 1) } else { pt.name.clone() };
     let mut s = format!(

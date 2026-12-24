@@ -22,6 +22,9 @@ mod charts;
 mod compute;
 mod items;
 mod output;
+mod repair;
+
+pub(crate) use repair::validate_repair;
 
 use charts::rebind_charts;
 pub use charts::{chart_link, chart_series, clear_output, links_to, parse_chart_link};
@@ -267,24 +270,23 @@ pub(crate) fn xlsx_binding_conflict(
     None
 }
 
+/// The engine check used both by save and by the post-recalculation repair check.
+fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable) -> Option<String> {
+    if pivot.filters.is_empty() && pivot.rows.is_empty() && pivot.columns.is_empty() && pivot.values.is_empty() && pivot.calculated_fields.is_empty()
+    {
+        return None;
+    }
+    let (index, range) = resolve_source(wb, &pivot.source, si).ok()?;
+    let headers = source_headers(wb, index, range).ok()?;
+    xlsx_binding_conflict(wb, wb.sheet(index)?, range, pivot, &headers, &CalcSet::new(pivot, &headers))
+}
+
 /// Rejects a save when a retained field still resolves in the engine but would bind differently
 /// in XLSX. A stale selection that no longer resolves in the engine keeps its prior behavior.
 pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String> {
     for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
         for pivot in &sheet.pivots {
-            if pivot.filters.is_empty()
-                && pivot.rows.is_empty()
-                && pivot.columns.is_empty()
-                && pivot.values.is_empty()
-                && pivot.calculated_fields.is_empty()
-            {
-                continue;
-            }
-            if let Ok((index, range)) = resolve_source(wb, &pivot.source, pivot_sheet)
-                && let Some(source) = wb.sheet(index)
-                && let Ok(headers) = source_headers(wb, index, range)
-                && let Some(reason) = xlsx_binding_conflict(wb, source, range, pivot, &headers, &CalcSet::new(pivot, &headers))
-            {
+            if let Some(reason) = report_binding_conflict(wb, pivot_sheet, pivot) {
                 return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
             }
         }
@@ -346,10 +348,20 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
 }
 
+/// The field names used directly by the report, apart from calculated formulas.
+fn source_fields(pt: &PivotTable) -> impl Iterator<Item = &str> {
+    pt.rows
+        .iter()
+        .chain(&pt.columns)
+        .map(|f| f.source_col.as_str())
+        .chain(pt.filters.iter().map(|f| f.source_col.as_str()))
+        .chain(pt.values.iter().map(|v| v.source_col.as_str()))
+}
+
 /// A replacement can read cells that refreshing the report writes or clears.
 /// Compare the inputs used for rendering against the actual recalculated cells,
 /// including spill results and raw header values used by the XLSX cache.
-pub(crate) fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usize, pi: usize) -> bool {
+fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usize, pi: usize) -> bool {
     let Some(pt) = after.sheet(si).and_then(|sheet| sheet.pivots.get(pi)) else { return false };
     let Ok((index, old)) = resolve_source(before, &pt.source, si) else { return false };
     let Ok((sheet, new)) = resolve_source(after, &pt.source, si) else { return false };
@@ -359,16 +371,8 @@ pub(crate) fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usi
     let (Some(a), Some(b)) = (before.sheet(index), after.sheet(sheet)) else { return false };
     let Ok(headers) = source_headers(before, index, old) else { return false };
     let calc = CalcSet::new(pt, &headers);
-    let mut used: HashSet<_> = pt
-        .rows
-        .iter()
-        .chain(&pt.columns)
-        .map(|f| f.source_col.as_str())
-        .chain(pt.filters.iter().map(|f| f.source_col.as_str()))
-        .chain(pt.values.iter().map(|v| v.source_col.as_str()))
-        .filter_map(|name| source_header_col(&headers, name))
-        .map(|offset| old.start.col + offset as u32)
-        .collect();
+    let mut used: HashSet<_> =
+        source_fields(pt).filter_map(|name| source_header_col(&headers, name)).map(|offset| old.start.col + offset as u32).collect();
     for i in pt.values.iter().filter_map(|value| calc.index(&value.source_col)) {
         for name in calc.source_refs(i) {
             if let Some(offset) = source_header_col(&headers, &name) {
@@ -400,15 +404,24 @@ pub(crate) fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usi
 
 /// Computes a PivotTable report from the workbook.
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
+    compute_at(wb, pt, pivot_sheet, None)
+}
+
+fn compute_at(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, fixed_now: Option<f64>) -> Result<Output, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
-    compute_from(wb, pt, &src, None)
+    compute_from(wb, pt, &src, None, fixed_now)
 }
 
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
+    refresh_at(wb, sheet, idx, replace, None)
+}
+
+/// Use a fixed clock when checking the same report again after recalculation.
+pub(crate) fn refresh_at(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool, fixed_now: Option<f64>) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
-    let out = compute(wb, &pt, sheet)?;
+    let out = compute_at(wb, &pt, sheet, fixed_now)?;
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;

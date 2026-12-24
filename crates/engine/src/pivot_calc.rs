@@ -187,6 +187,10 @@ fn literal(v: &Value) -> Expr {
 
 /// Evaluates a compiled formula with the given field values (in `refs` order).
 pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
+    eval_at(wb, c, args, gridcraft_calc::now_serial())
+}
+
+fn eval_at(wb: &Workbook, c: &Compiled, args: &[Value], now: f64) -> Value {
     let expr = if c.refs.is_empty() {
         c.body.clone()
     } else {
@@ -198,7 +202,7 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
         call.push(c.body.clone());
         Expr::Call("LET".into(), call)
     };
-    match gridcraft_calc::recalc::evaluate_expr(wb, 0, CellRef::default(), &expr).scalar() {
+    match gridcraft_calc::recalc::evaluate_expr_with_now(wb, 0, CellRef::default(), &expr, now).scalar() {
         Value::Empty => Value::Number(0.0),
         v => v,
     }
@@ -209,6 +213,8 @@ pub struct CalcSet {
     names: Vec<String>,
     compiled: Vec<Result<Compiled, String>>,
     source_columns: HashMap<String, usize>,
+    /// Source replacement renders and checks the same set of values at one instant.
+    pub(crate) fixed_now: Option<f64>,
 }
 
 impl CalcSet {
@@ -231,7 +237,7 @@ impl CalcSet {
                 .cloned()
         };
         let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
-        CalcSet { names, compiled, source_columns }
+        CalcSet { names, compiled, source_columns, fixed_now: None }
     }
 
     pub fn index(&self, name: &str) -> Option<usize> {
@@ -334,7 +340,7 @@ impl CalcSet {
                 None => sum(r),
             })
             .collect();
-        let v = eval(wb, c, &args);
+        let v = eval_at(wb, c, &args, self.fixed_now.unwrap_or_else(gridcraft_calc::now_serial));
         if let Some(a) = active.get_mut(i) {
             *a = false;
         }

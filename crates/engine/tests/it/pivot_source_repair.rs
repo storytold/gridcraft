@@ -7,7 +7,9 @@ use gridcraft_engine::core::{CellRef, Value};
 use serde_json::{Value as Json, json};
 
 mod axis_integrity;
+mod dependent_integrity;
 mod formula_integrity;
+mod indirect_integrity;
 mod recalc_integrity;
 mod selection_integrity;
 

@@ -78,6 +78,19 @@ and remove the only record selected by a filter. Use stable inputs, including
 for volatile formulas in fields used by the report. An unchanged result is safe
 even if its formula reads the old report.
 
+A retained calculated value can also read a cell outside the source through
+`INDIRECT`. GridCraft checks that refreshing the completed report would keep
+the same results at the workbook's precision. Both evaluations of calculated
+fields use the same time for `NOW()` and `TODAY()`. If the check fails, move the
+calculation's input outside the area the report updates or clears.
+
+A second PivotTable can depend on that area too. For example, clearing the old
+total can change a status in the second source and remove the last item selected
+by a page filter. GridCraft rejects a repair that would newly prevent saving
+that report to XLSX or lose a field binding when a header changes. The error
+names the affected report. An existing export
+error in a different report does not prevent the repair or hide a new error.
+
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
 
@@ -126,6 +139,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Check retained calculated results and dependent reports after recalculation. |
 | 2026-12-24 | Validate recalculated replacement data before committing a repair. Check the source names written in calculated formulas against the XLSX cache. |
 | 2026-12-24 | Check row and column bindings, date grouping and filter membership during repair and XLSX save. Cover later edits, recovery and refreshed totals with fictional workbooks. |
 | 2026-12-23 | Check retained filters during repair and XLSX save. Protect replacement data from cleanup when a report shrinks. |

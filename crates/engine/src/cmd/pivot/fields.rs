@@ -290,18 +290,12 @@ pub(super) fn update_with_source(
                 }
             }
         }
-        let area = pv::refresh(&mut cx.wb, si, pi, replace).map_err(other)?;
+        let fixed_now = source.map(|_| gridcraft_calc::now_serial());
+        let area = pv::refresh_at(&mut cx.wb, si, pi, replace, fixed_now).map_err(other)?;
         cx.structural = true;
-        if source.is_some() {
-            cx.check_recalc = Some(Box::new(move |before, after| {
-                if !pv::replacement_is_stable(before, after, si, pi) {
-                    return Err(bad(
-                        "pivot.changeSource",
-                        "The PivotTable source changed during repair. Use a stable source independent of the report.",
-                    ));
-                }
-                Ok(())
-            }));
+        if let Some(now) = fixed_now {
+            cx.check_recalc =
+                Some(Box::new(move |before, after| pv::validate_repair(before, after, si, pi, now).map_err(|why| bad("pivot.changeSource", why))));
         }
         if out.is_null() {
             out = json!({});

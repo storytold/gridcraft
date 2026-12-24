@@ -19,7 +19,7 @@ pub const NOT_A_VALUE_CELL: &str = "select a value cell in a PivotTable";
 pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u32, col: u32) -> Result<Option<(Source, Vec<usize>)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     let mut probe = Probe { at: Some((row as usize, col as usize)), hit: None, paths: Some(Vec::new()), cells: None };
-    let out = compute_from(wb, pt, &src, Some(&mut probe))?;
+    let out = compute_from(wb, pt, &src, Some(&mut probe), None)?;
     // Checked first: in a stale report even a cell that computes as a label may show a value.
     check_current(wb, pt, pivot_sheet, &out)?;
     let Some((rp, cp)) = probe.hit else { return Ok(None) };
@@ -34,7 +34,7 @@ pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u
 pub fn detail_cells(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<HashSet<(u32, u32)>, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     let mut probe = Probe { at: None, hit: None, paths: None, cells: Some(HashSet::new()) };
-    let out = compute_from(wb, pt, &src, Some(&mut probe))?;
+    let out = compute_from(wb, pt, &src, Some(&mut probe), None)?;
     check_current(wb, pt, pivot_sheet, &out)?;
     Ok(probe.cells.unwrap_or_default().into_iter().map(|(r, c)| (r as u32, c as u32)).collect())
 }
@@ -548,12 +548,19 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
     Ok(columns)
 }
 
-pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut probe: Option<&mut Probe>) -> Result<Output, String> {
+pub(super) fn compute_from(
+    wb: &Workbook,
+    pt: &PivotTable,
+    src: &Source,
+    mut probe: Option<&mut Probe>,
+    fixed_now: Option<f64>,
+) -> Result<Output, String> {
     let fmt_of = |c: usize| src.formats.get(c).cloned().unwrap_or_else(|| "General".into());
     let rows: Vec<(usize, &PivotField)> = pt.rows.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     let cols: Vec<(usize, &PivotField)> = pt.columns.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     // Value fields: a source column, or a calculated field evaluated on sums (see `pivot_calc`).
-    let calc = CalcSet::new(pt, &src.headers);
+    let mut calc = CalcSet::new(pt, &src.headers);
+    calc.fixed_now = fixed_now;
     let vals: Vec<(ValSrc, &PivotValue)> = pt
         .values
         .iter()

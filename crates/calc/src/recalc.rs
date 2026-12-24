@@ -1011,19 +1011,24 @@ pub fn evaluate(wb: &Workbook, sheet: usize, at: CellRef, formula: &str) -> Valu
 }
 
 pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, true)
+    evaluate_expr_with_now(wb, sheet, at, expr, now_serial())
+}
+
+/// Evaluate a formula with the same clock reading as other evaluations in one operation.
+pub fn evaluate_expr_with_now(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, now: f64) -> Value {
+    evaluate_expr_at(wb, sheet, at, expr, true, now)
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
 /// snap to zero applies at a formula's root only, so an inner `A1-B1` keeps its IEEE residue.
 pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, false)
+    evaluate_expr_at(wb, sheet, at, expr, false, now_serial())
 }
 
-fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
+fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool, now: f64) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    let mut host = PassHost::new(wb, &exprs, &mut rng, now);
     host.one_shot = true;
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
