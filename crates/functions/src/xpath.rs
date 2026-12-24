@@ -801,6 +801,10 @@ impl Eval<'_> {
             Expr::Filter(base, preds) => {
                 let Val::Nodes(mut ns) = self.run(base, cx)? else { return None };
                 for p in preds {
+                    // A predicate keeps nothing of nothing; the rest would only loop.
+                    if ns.is_empty() {
+                        break;
+                    }
                     ns = self.filter(ns, p)?;
                 }
                 Some(Val::Nodes(ns))
@@ -940,6 +944,9 @@ impl Eval<'_> {
             self.axis(n, step.axis, &mut cands)?;
             cands.retain(|&c| self.matches(c, step));
             for p in &step.preds {
+                if cands.is_empty() {
+                    break;
+                }
                 cands = self.filter(cands, p)?;
             }
             out.extend(cands);
