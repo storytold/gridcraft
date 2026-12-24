@@ -967,7 +967,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Format as Table" => "Formatar como Tabela",
         "Hide" => "Ocultar",
         "Hide Sheet" => "Ocultar Planilha",
-        "Hierarchy" => "Hierarquia",
+        "Hierarchy & more" => "Hierarquia e mais",
         "Highlighter" => "Marca-texto",
         "How agents drive GridCraft (MCP / control channel)" => "Como os agentes controlam o GridCraft (MCP / canal de controle)",
         "Import a text or CSV file" => "Importar um arquivo de texto ou CSV",
