@@ -2262,6 +2262,18 @@ fn sheet_overflow_finds_text_cut_off_where_it_prints() {
     assert!(!overflow_items(&mut s).iter().any(|i| i["cell"] == "A5"));
 }
 
+/// Show Formulas prints a literal text as it is, so it is still checked; a formula's text is not.
+#[test]
+fn sheet_overflow_checks_literal_text_while_formulas_are_shown() {
+    let mut s = s();
+    let long = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+    s.execute("range.setValues", json!({"range": "A1", "values": [[long, "x"], [format!("=\"{long}\""), "x"]]})).unwrap();
+    let cells = |s: &mut Session| overflow_items(s).iter().filter_map(|i| i["cell"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(cells(&mut s), ["A1", "A2"]);
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    assert_eq!(cells(&mut s), ["A1"]);
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]

@@ -30,7 +30,11 @@ pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
     let merges = &sh.merges;
     for (c, cell) in sh.cells.iter() {
         let Value::Text(text) = &cell.value else { continue };
-        if text.is_empty() || sh.show_formulas {
+        if text.is_empty() {
+            continue;
+        }
+        // Show Formulas prints a formula in place of its result; literal text prints as it is
+        if sh.show_formulas && cell.formula.is_some() && !crate::display::formula_hidden(wb, sh, c) {
             continue;
         }
         // a merged range is measured from its first cell; its other cells are covered
