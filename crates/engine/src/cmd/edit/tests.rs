@@ -841,6 +841,26 @@ fn paste_special_merge_over_spill_recalculates_it() {
 }
 
 #[test]
+fn paste_special_replacing_a_larger_merge_unblocks_a_spill_outside_the_pasted_area() {
+    // C2:D2 replaces D2:F4, which blocked F1:F4: the spill comes back at once, though column F
+    // is outside the pasted area.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.mergeCells", json!({"range": "D2:F4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SEQUENCE(4)"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "F1"})).unwrap()["value"]["error"], "#SPILL!");
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "C2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders"})).unwrap();
+    let merges: Vec<String> = s.doc().unwrap().wb.sheet(0).unwrap().merges.iter().map(|m| m.a1()).collect();
+    assert_eq!(merges, ["A1:B1", "C2:D2"]);
+    for (cell, value) in [("F1", 1.0), ("F2", 2.0), ("F3", 3.0), ("F4", 4.0)] {
+        assert_eq!(s.execute("cell.get", json!({"cell": cell})).unwrap()["value"], value, "{cell}");
+    }
+}
+
+#[test]
 fn paste_special_tiled_merges_large_selection_and_preserves_non_overlapping() {
     // Non-overlapping destination merges inside the pasted rectangle stay intact while
     // overlapping ones are replaced.

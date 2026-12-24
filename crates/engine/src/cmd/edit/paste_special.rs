@@ -363,7 +363,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 let mode = PasteMergeTiles { src, at, h, w, tiles_r, tiles_c, skip_rows: &skip_rows, tables: &tables };
                 // Resolve intersections with existing destination merges once before appending
                 // the translated tiles so we never rescan newly inserted non-overlapping merges.
-                sh.merges.retain(|x| !x.intersects(&pasted) || !merges.iter().any(|m| mode.hits(x, m)));
+                // `affected` covers the pasted area and every merge removed, which may reach past it.
+                let mut affected = pasted;
+                sh.merges.retain(|x| {
+                    let keep = !x.intersects(&pasted) || !merges.iter().any(|m| mode.hits(x, m));
+                    if !keep {
+                        affected = affected.union(x);
+                    }
+                    keep
+                });
                 // Every tile of a tiled paste gets its own copy; a row a filter hides keeps its merges.
                 for m in merges {
                     for tr in 0..tiles_r {
@@ -374,11 +382,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         }
                     }
                 }
-                // A merge blocks a spill, and a removed one may unblock it: spills over the pasted
-                // area, and blocked ones that could reach it, are evaluated again (as Merge Cells does).
+                // A merge blocks a spill, and a removed one may unblock it: spills over the
+                // affected area, and blocked ones that could reach it, are evaluated again (as Merge Cells does).
                 let mut again: Vec<(usize, CellRef)> =
-                    sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&pasted)).map(|(a, _)| (dest_sheet, *a)).collect();
-                let reach = RangeRef::new(CellRef::new(0, 0), pasted.end);
+                    sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&affected)).map(|(a, _)| (dest_sheet, *a)).collect();
+                let reach = RangeRef::new(CellRef::new(0, 0), affected.end);
                 again.extend(
                     sh.cells
                         .iter_range(reach)
