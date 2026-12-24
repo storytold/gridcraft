@@ -200,18 +200,21 @@ pub fn labels_for_file_values(wb: &mut Workbook) {
                 continue;
             }
             let Ok(src) = read_source(wb, &pt.source, si) else { continue };
-            // The label of each number value in a number column that isn't a date, keyed by the
-            // text the file reader gives the value.
+            // The label of each number value in a column that isn't a date, keyed by the text the
+            // file reader gives the value. In a column that also holds text, a value whose text is
+            // one of those texts is left alone: the file's text can't tell the two apart.
             let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
-                if !src.numeric.get(col).copied().unwrap_or(false) || src.dates.get(col).copied().unwrap_or(false) {
+                if src.dates.get(col).copied().unwrap_or(false) || crate::display::parsed(fmt).is_date() {
                     return HashMap::new();
                 }
+                let texts: HashSet<&str> = src.rows.iter().filter_map(|r| r.get(col).and_then(Value::as_text)).collect();
                 src.rows
                     .iter()
                     .filter_map(|r| match r.get(col) {
                         Some(v @ Value::Number(n)) => Some((number_to_text(*n), item_label(wb, v, PivotDateGroup::None, fmt))),
                         _ => None,
                     })
+                    .filter(|(text, _)| !texts.contains(text.as_str()))
                     .collect()
             };
             let relabel = |items: &mut [String], labels: &HashMap<String, String>| {

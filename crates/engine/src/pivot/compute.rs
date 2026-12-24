@@ -549,8 +549,24 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
 }
 
 /// Collects the lowercased literal `item_label` strings present in `src.rows` for column `col`.
-fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str) -> HashSet<String> {
-    src.rows.iter().map(|rec| item_label(wb, rec.get(col).unwrap_or(&Value::Empty), group, fmt).to_ascii_lowercase()).collect()
+/// A column's item labels, lowercased: every item's, and those of the items that are numbers.
+#[derive(Default)]
+struct ColumnLabels {
+    all: HashSet<String>,
+    numbers: HashSet<String>,
+}
+
+fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str) -> ColumnLabels {
+    let mut labels = ColumnLabels::default();
+    for rec in &src.rows {
+        let v = rec.get(col).unwrap_or(&Value::Empty);
+        let label = item_label(wb, v, group, fmt).to_ascii_lowercase();
+        if matches!(v, Value::Number(_)) {
+            labels.numbers.insert(label.clone());
+        }
+        labels.all.insert(label);
+    }
+    labels
 }
 
 /// Resolves a date filter or collapsed item label against `src`'s formatted labels for that column.
@@ -559,17 +575,18 @@ fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGro
 /// `dd/mm/yyyy` and numeric-looking date formats like `yyyy`). Otherwise, only unambiguous
 /// representations are converted: strict ISO 8601 date/datetime/time strings, (for
 /// date-formatted columns) finite serial numbers, and a number whose formatted label is one of
-/// the column's: a file keeps a selection as the item's value (`1000`), not as the label its
-/// format shows (`1` under `#,##0,`).
-fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &str, existing: &HashSet<String>) -> String {
-    if group != PivotDateGroup::None || existing.contains(&raw.to_ascii_lowercase()) {
+/// the column's number items: a file keeps a selection as the item's value (`1000`), not as the
+/// label its format shows (`1` under `#,##0,`). A text item (`0012`) is never read as a number,
+/// so it can't stand for the text item `12`.
+fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &str, labels: &ColumnLabels) -> String {
+    if group != PivotDateGroup::None || labels.all.contains(&raw.to_ascii_lowercase()) {
         return raw.to_string();
     }
     let trimmed = raw.trim();
     let is_date = crate::display::parsed(fmt).is_date();
     if let Some((n, _)) = gridcraft_core::date::parse_strict_iso_datetime(trimmed, wb.date_system) {
         let label = item_label(wb, &Value::Number(n), group, fmt);
-        if is_date || existing.contains(&label.to_ascii_lowercase()) {
+        if is_date || labels.numbers.contains(&label.to_ascii_lowercase()) {
             return label;
         }
     }
@@ -588,7 +605,7 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
         && n.is_finite()
     {
         let label = item_label(wb, &Value::Number(n), group, fmt);
-        if existing.contains(&label.to_ascii_lowercase()) {
+        if labels.numbers.contains(&label.to_ascii_lowercase()) {
             return label;
         }
     }
@@ -652,7 +669,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
 
     // ---- aggregate
     let filter_fmts: Vec<String> = filters.iter().map(|f| fmt_of(f.0)).collect();
-    let filter_existing: Vec<Option<HashSet<String>>> = filters
+    let filter_existing: Vec<Option<ColumnLabels>> = filters
         .iter()
         .zip(&filter_fmts)
         .map(|((col, field, group, _), fmt)| field.selected.is_some().then(|| column_label_set(wb, src, *col, *group, fmt)))
@@ -663,8 +680,8 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         .zip(&filter_existing)
         .map(|(((_, field, group, _), fmt), existing)| {
             field.selected.as_ref().map(|s| {
-                let empty_set = HashSet::new();
-                let labels = existing.as_ref().unwrap_or(&empty_set);
+                let none = ColumnLabels::default();
+                let labels = existing.as_ref().unwrap_or(&none);
                 s.iter().map(|v| resolve_filter_label(wb, v, *group, fmt, labels).to_ascii_lowercase()).collect()
             })
         })

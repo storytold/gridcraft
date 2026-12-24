@@ -974,6 +974,19 @@ fn mark_matching_labels(haystack: &[String], needle: &str, matched: &mut [bool])
     hit
 }
 
+/// Like [`mark_matching_labels`], for the number items alone: a number a selection names can't
+/// stand for a text item that shows the same (`0012` is not the text `12`).
+fn mark_matching_number_labels(items: &[Value], display: &[String], needle: &str, matched: &mut [bool]) -> bool {
+    let mut hit = false;
+    for ((item, label), slot) in items.iter().zip(display).zip(matched.iter_mut()) {
+        if matches!(item, Value::Number(_)) && same(label, needle) {
+            *slot = true;
+            hit = true;
+        }
+    }
+    hit
+}
+
 /// Standalone `write_xlsx` matcher (when no engine `ValueFormatter` was supplied): exact literal
 /// match first, then strict ISO 8601 and serial matching for ungrouped items.
 fn match_without_formatter(f: &CField, labels: &[String], sel: &str, flags: DateFmtFlags, sys: DateSystem, matched: &mut [bool]) {
@@ -1043,7 +1056,7 @@ fn match_with_formatter(
         let target_serial = parse_strict_iso_datetime(trimmed, sys).map(|(t, _)| t).or_else(|| {
             f.is_date.then(|| trimmed.parse::<f64>().ok().filter(|&n| n.is_finite() && datetime_from_serial(sys, n).is_some())).flatten()
         });
-        let hit = target_serial.is_some_and(|n| mark_matching_labels(&display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched));
+        let hit = target_serial.is_some_and(|n| mark_matching_number_labels(&f.items, &display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched));
         // A number that isn't a date stands for every item showing its label (`1.2` under `0` is
         // the `1` that `1` and `1.4` also show), as the report filters it.
         let hit = hit
@@ -1052,7 +1065,7 @@ fn match_with_formatter(
                     .parse::<f64>()
                     .ok()
                     .filter(|n| n.is_finite())
-                    .is_some_and(|n| mark_matching_labels(&display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched)));
+                    .is_some_and(|n| mark_matching_number_labels(&f.items, &display, &fmt_fn(&Value::Number(n), fmt, wb), &mut matched)));
         if !hit {
             // Preserve raw cache label matches (e.g. imported currency `<n v="12"/>` stored as `"12"`).
             mark_matching_labels(labels, sel, &mut matched);

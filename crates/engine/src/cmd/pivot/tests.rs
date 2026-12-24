@@ -2485,6 +2485,38 @@ fn formatted_number_filters_keep_their_items_through_xlsx() {
     s.execute("pivot.filter", json!({"field": "Price", "selected": ["1"]})).unwrap();
     assert_filter_and_round_trip(&s, "1", 100.0);
 
+    // The same in a column that also holds text.
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1000, "East", 100], [1, "West", 200], [1000000, "North", 400], ["n/a", "South", 800]]),
+        "0,",
+        "A2:A5",
+        "Price",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1"]})).unwrap();
+    assert_filter_and_round_trip(&s, "1", 100.0);
+
+    // A text item that looks like a number is not one: once `0012` is gone, the filter still asks
+    // for it rather than taking the text item `12`, in the report and in the file.
+    let mut s = pivot_with_filter(json!([["Id", "Region", "Amount"], ["a", "East", 100], ["b", "West", 200]]), "General", "A2:A3", "Id", d1900);
+    let set_text = |s: &mut Session, row: u32, t: &str| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(row, 0), Value::text(t));
+    };
+    set_text(&mut s, 1, "0012");
+    set_text(&mut s, 2, "12");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Id", "selected": ["0012"]})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    set_text(&mut s, 1, "0099");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    assert!(find_row(&s, "Grand Total").is_none_or(|gt| val(&s, &CellRef::new(gt, 5).a1()) != Value::Number(200.0)));
+    let alone = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap().0;
+    for wb in [alone, saved(&s)] {
+        assert_ne!(wb.sheet(0).unwrap().pivots[0].filters[0].selected, Some(vec!["12".to_string()]));
+    }
+
     // Under `0`, 1.2 and 1.4 both show "1": the report filters both, and so does the file.
     let mut s = pivot_with_filter(
         json!([["Price", "Region", "Amount"], [1.2, "East", 100], [1.4, "West", 200], [2.2, "North", 400]]),
