@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{MAX_COLS, MAX_ROWS};
 use gridcraft_formula::{Dialect, Expr, Reference, SheetSel, StructRef, fold_name, print_with, printer};
-use gridcraft_model::{Cell, CellPicture, Formula, Sheet};
+use gridcraft_model::{CellPicture, Formula, Sheet, Workbook};
 
 use super::{CellRef, EngineError, Json, MAX_SPECIAL_CELLS, RangeRef, Result, Session, Value, bad, select_cells};
 
@@ -47,7 +47,7 @@ pub(super) fn select_differences(s: &mut Session, by: Line) -> Result<Json> {
     if areas.iter().map(RangeRef::count).fold(0, u64::saturating_add) > MAX_SPECIAL_CELLS {
         return Err(bad("edit.goToSpecial", "range too large"));
     }
-    let hits = differing_cells(sheet, &areas, d.selection.active, by);
+    let hits = differing_cells(&d.wb, sheet, &areas, d.selection.active, by);
     select_cells(s, &hits)
 }
 
@@ -69,8 +69,8 @@ fn stop_at_last_used(area: RangeRef, last_used: CellRef) -> Option<RangeRef> {
 }
 
 /// The cells of `areas` that differ from their line's comparison cell, row by row, each once.
-fn differing_cells(sheet: &Sheet, areas: &[RangeRef], active: CellRef, by: Line) -> Vec<CellRef> {
-    let contents = Contents::new(sheet);
+fn differing_cells(wb: &Workbook, sheet: &Sheet, areas: &[RangeRef], active: CellRef, by: Line) -> Vec<CellRef> {
+    let contents = Contents::new(wb, sheet);
     let mut hits = Vec::new();
     for line in areas.iter().flat_map(|area| by.split(*area)) {
         let expected = contents.at(by.comparison_cell(line, active));
@@ -95,38 +95,40 @@ enum Content<'a> {
 
 /// Reads the content of a sheet's cells.
 struct Contents<'a> {
+    wb: &'a Workbook,
     sheet: &'a Sheet,
     /// The anchor of the array each spilled value belongs to.
     spilled_from: HashMap<CellRef, CellRef>,
 }
 
 impl<'a> Contents<'a> {
-    fn new(sheet: &'a Sheet) -> Self {
-        Self { sheet, spilled_from: spill_anchors(sheet) }
+    fn new(wb: &'a Workbook, sheet: &'a Sheet) -> Self {
+        Self { wb, sheet, spilled_from: spill_anchors(sheet) }
     }
 
-    /// The content of `c`. A spilled value counts as the formula or code that filled it.
+    /// The content of `c`. A spilled value counts as the formula or code that filled it, and
+    /// where that is hidden, as the value it shows.
     fn at(&self, c: CellRef) -> Content<'a> {
         if let Some(picture) = self.sheet.cell_pictures.get(&c) {
             return Content::Picture(picture);
         }
-        match self.sheet.cell(c).filter(|cell| cell.has_content()) {
-            Some(cell) => own_content(cell, c),
-            None => {
-                self.spilled_from.get(&c).and_then(|&anchor| self.sheet.cell(anchor).map(|cell| own_content(cell, anchor))).unwrap_or(Content::Blank)
-            }
-        }
+        let source = if self.sheet.cell(c).is_some_and(|cell| cell.has_content()) { c } else { self.spilled_from.get(&c).copied().unwrap_or(c) };
+        self.source_text(source).unwrap_or_else(|| self.shown_value(c))
     }
-}
 
-fn own_content(cell: &Cell, at: CellRef) -> Content<'_> {
-    if let Some(py) = &cell.py {
-        return Content::Python(&py.code, py.object);
+    /// The formula or code of a cell, unless the sheet's protection hides it.
+    fn source_text(&self, at: CellRef) -> Option<Content<'a>> {
+        let cell = self.sheet.cell(at)?;
+        let source = match (&cell.py, &cell.formula) {
+            (Some(py), _) => Content::Python(&py.code, py.object),
+            (None, Some(formula)) => Content::Formula(relative_text(formula, at), formula.array.is_some()),
+            (None, None) => return None,
+        };
+        (!crate::display::formula_hidden(self.wb, self.sheet, at)).then_some(source)
     }
-    match &cell.formula {
-        Some(formula) => Content::Formula(relative_text(formula, at), formula.array.is_some()),
-        None if cell.value.is_empty() => Content::Blank,
-        None => Content::Constant(&cell.value),
+
+    fn shown_value(&self, c: CellRef) -> Content<'a> {
+        self.sheet.value_ref(c).filter(|value| !value.is_empty()).map_or(Content::Blank, Content::Constant)
     }
 }
 

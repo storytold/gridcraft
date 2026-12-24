@@ -1,4 +1,4 @@
-use gridcraft_model::PyCode;
+use gridcraft_model::{Cell, PyCode};
 
 use super::*;
 use crate::cmd::edit::json;
@@ -193,6 +193,27 @@ fn python_cells_are_compared_by_code_not_by_result() {
         }
     });
     assert_eq!(found(&mut s, COLUMNS, "A1:A6", "A2"), "A1,A4:A6");
+}
+
+#[test]
+fn hidden_formulas_of_a_protected_sheet_are_compared_by_value() {
+    let mut s = book(&[("A1", "=1+1"), ("A2", "=2"), ("A3", "=3"), ("A4", "2"), ("C1", "=SEQUENCE(3)*0"), ("D1", "=SEQUENCE(3)")]);
+    change_sheet(&mut s, |sheet| {
+        for (cell, code) in [("B1", "1"), ("B2", "2 - 1")] {
+            sheet.set_cell(at(cell), Cell { py: Some(Arc::new(PyCode::new(code))), ..Cell::value(Value::Number(1.0)) });
+        }
+    });
+    let hidden = json!({"range": "A1:D4", "style": {"protection": {"locked": true, "hidden": true}}});
+    s.execute("home.formatCells", hidden).unwrap();
+    let differences = [("A1:A4", "A2:A4"), ("B1:B2", "B2"), ("C1:C3", ""), ("D1:D3", "")];
+    let shown_differences = [("A1:A4", "A3"), ("B1:B2", ""), ("C1:C3", ""), ("D1:D3", "D2:D3")];
+    for (range, expected) in differences {
+        assert_eq!(found(&mut s, COLUMNS, range, &range[..2]), expected, "{range}");
+    }
+    s.execute("review.protectSheet", json!({})).unwrap();
+    for (range, expected) in shown_differences {
+        assert_eq!(found(&mut s, COLUMNS, range, &range[..2]), expected, "{range} on a protected sheet");
+    }
 }
 
 #[test]
