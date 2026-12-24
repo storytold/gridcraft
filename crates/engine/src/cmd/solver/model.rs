@@ -1,5 +1,7 @@
 use gridcraft_core::split_areas;
 
+use crate::cmd::analysis::optional_number;
+
 use super::{
     CMD, CellRef, DEFAULT_EVALS, DefinedName, EngineError, Json, MAX_CONSTRAINTS, MAX_EVALS, MAX_POPULATION, MAX_VARS, MIN_POPULATION, RangeRef,
     Result, Session, Workbook, bad, bool_param, f64_param, json, split_sheet, str_param,
@@ -106,17 +108,17 @@ impl Default for EvoOptions {
     }
 }
 
-fn evo_options(p: &Json) -> EvoOptions {
+fn evo_options(p: &Json) -> Result<EvoOptions> {
     let d = EvoOptions::default();
-    let num = |k: &str| p.get(k).and_then(Json::as_f64).or_else(|| str_param(p, k).and_then(num_text)).filter(|v| v.is_finite());
-    EvoOptions {
-        population: num("populationSize").map_or(d.population, |v| v.clamp(MIN_POPULATION as f64, MAX_POPULATION as f64) as usize),
-        mutation: num("mutationRate").map_or(d.mutation, |v| v.clamp(0.0, 1.0)),
-        seed: num("randomSeed").map_or(d.seed, |v| v.clamp(0.0, f64::from(u32::MAX)) as u64),
-        convergence: num("convergence").map_or(d.convergence, |v| v.clamp(0.0, 1.0)),
-        stall: num("generationsWithoutImprovement").map_or(d.stall, |v| v.clamp(1.0, 100_000.0) as u64),
+    let num = |k: &str| optional_number(p, k, num_text);
+    Ok(EvoOptions {
+        population: num("populationSize")?.map_or(d.population, |v| v.clamp(MIN_POPULATION as f64, MAX_POPULATION as f64) as usize),
+        mutation: num("mutationRate")?.map_or(d.mutation, |v| v.clamp(0.0, 1.0)),
+        seed: num("randomSeed")?.map_or(d.seed, |v| v.clamp(0.0, f64::from(u32::MAX)) as u64),
+        convergence: num("convergence")?.map_or(d.convergence, |v| v.clamp(0.0, 1.0)),
+        stall: num("generationsWithoutImprovement")?.map_or(d.stall, |v| v.clamp(1.0, 100_000.0) as u64),
         require_bounds: bool_param(p, "requireBounds").unwrap_or(d.require_bounds),
-    }
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -317,17 +319,12 @@ pub(super) fn parse_model(s: &Session, p: &Json) -> Result<Model> {
         "evolutionary" | "evo" | "genetic" => Method::Evolutionary,
         m => return Err(bad(CMD, format!("unknown method `{m}` (grg, simplex or evolutionary)"))),
     };
-    let num = |k: &str| p.get(k).and_then(Json::as_f64).or_else(|| str_param(p, k).and_then(num_text)).filter(|v| v.is_finite());
-    let max_evals = num("maxEvaluations").filter(|v| *v >= 1.0).map_or(DEFAULT_EVALS, |v| (v as u64).min(MAX_EVALS));
+    let max_evals = optional_number(p, "maxEvaluations", num_text)?.map_or(DEFAULT_EVALS, |v| v.clamp(1.0, MAX_EVALS as f64) as u64);
     // Integer Optimality is in percent: "5" and "5%" both mean 5 % (number parsing would read
     // "5%" as 0.05).
-    let percent = p
-        .get("integerOptimality")
-        .and_then(Json::as_f64)
-        .or_else(|| str_param(p, "integerOptimality").and_then(|t| num_text(t.trim().trim_end_matches('%'))))
-        .filter(|v| v.is_finite());
+    let percent = optional_number(p, "integerOptimality", |t| num_text(t.trim().trim_end_matches('%')))?;
     let gap = percent.map_or(0.0, |v| v.clamp(0.0, 100.0) / 100.0);
-    Ok(Model { sheet, objective, goal, vars, vars_text, cons, non_negative, method, evo: evo_options(p), max_evals, gap })
+    Ok(Model { sheet, objective, goal, vars, vars_text, cons, non_negative, method, evo: evo_options(p)?, max_evals, gap })
 }
 
 /// Whether a `data.solver` result status is a solution the Sensitivity report can describe: an
