@@ -390,13 +390,9 @@ impl<'h> Evaluator<'h> {
         result
     }
 
-    /// Whether `e` names a BYROW or BYCOL parameter holding a line of a reference.
-    fn is_line_param(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Paren(x) => self.is_line_param(x),
-            Expr::Name(n) => self.line_params.iter().any(|p| gridcraft_formula::same_name(p, n)),
-            _ => false,
-        }
+    /// Whether `v` is a line that BYROW or BYCOL took from a reference.
+    pub(super) fn is_reference_line(&self, v: &Value) -> bool {
+        matches!(v, Value::Array(a) if self.reference_lines.iter().any(|line| Arc::ptr_eq(line, a)))
     }
 
     pub(super) fn subtotal(&mut self, name: &str, args: &[Expr]) -> Ev {
@@ -462,7 +458,7 @@ impl<'h> Evaluator<'h> {
                 }
                 Ev::V(v) => {
                     // AGGREGATE's reference form (functions 1 to 13) takes no arrays.
-                    if name == "AGGREGATE" && func <= 13 && matches!(v, Value::Array(_)) && !self.is_line_param(e) {
+                    if name == "AGGREGATE" && func <= 13 && matches!(v, Value::Array(_)) && !self.is_reference_line(&v) {
                         return err(CellError::Value);
                     }
                     let n = match &v {

@@ -1823,6 +1823,40 @@ fn aggregate_functions_1_to_13_refuse_arrays() {
     }
 }
 
+/// What AGGREGATE takes is the line itself, under whatever name it reaches it, and no other array
+/// that happens to carry the parameter's name.
+#[test]
+fn a_line_of_a_reference_stays_one_under_another_name() {
+    let mut t = T::new();
+    for (at, input) in [("A1", "1"), ("A2", "2"), ("A3", "4")] {
+        t.set(at, input);
+    }
+    let refused = Value::Error(CellError::Value);
+    let taken = Value::Number(7.0);
+    let mut wrong = Vec::new();
+    for (i, (formula, want)) in [
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,LET(x,line,AGGREGATE(9,0,x)))))", &taken),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,AGGREGATE(9,0,IF(TRUE,line)))))", &taken),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,AGGREGATE(9,0,CHOOSE(1,line)))))", &taken),
+        ("=LET(f,LAMBDA(v,AGGREGATE(9,0,v)),SUM(BYCOL(A1:A3,LAMBDA(line,f(line)))))", &taken),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,SUM(BYROW(line,LAMBDA(one,AGGREGATE(9,0,one)))))))", &taken),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,AGGREGATE(9,0,line*1))))", &refused),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,LET(line,{10,20},AGGREGATE(9,0,line)))))", &refused),
+        ("=LET(f,LAMBDA(line,AGGREGATE(9,0,line)),SUM(BYCOL(A1:A3,LAMBDA(line,f({10,20})))))", &refused),
+        ("=SUM(BYCOL(A1:A3,LAMBDA(line,SUM(BYROW({10,20},LAMBDA(line,AGGREGATE(9,0,line)))))))", &refused),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = format!("C{}", i + 1);
+        t.set(&at, formula);
+        if t.get(&at) != *want {
+            wrong.push(format!("{formula}: {:?}", t.get(&at)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn aggregate_without_data_argument_is_an_error() {
     let mut t = T::new();
