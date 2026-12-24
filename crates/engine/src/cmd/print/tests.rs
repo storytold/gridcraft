@@ -352,7 +352,8 @@ fn wrap_text_keeps_dates_on_one_line_in_pdf() {
 /// Widths of the grid's default font (Carlito), which are smaller than those of the print face.
 fn default_grid_font_width(text: &str, font: &gridcraft_model::Font, _exact: bool) -> f32 {
     let em = |c: char| match c {
-        ',' | '.' => 0.252,
+        ',' => 0.2495,
+        '.' => 0.2524,
         ' ' => 0.226,
         '%' => 0.715,
         '(' | ')' | '-' => 0.306,
@@ -389,7 +390,7 @@ fn numbers_print_in_full_in_a_column_fitted_to_the_grid_font() {
         (1234567890.0, "General", "1234567890"),
     ] {
         for (command, params) in &styles {
-            for scale in [60, 100, 150] {
+            for scale in [10, 60, 100, 150] {
                 let mut s = session_with_grid_font();
                 s.execute("range.setValues", json!({"range": "A1", "values": [[value]]})).unwrap();
                 s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
@@ -420,12 +421,15 @@ fn a_number_too_wide_for_the_grid_still_prints_as_hashes() {
 #[test]
 fn fitted_numbers_print_in_full_without_the_grid_font() {
     // A workbook fitted in the app and exported from the command line, which has no fonts.
-    let mut s = session_with_grid_font();
-    s.execute("range.setValues", json!({"range": "A1", "values": [[1234.56]]})).unwrap();
-    s.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0.00"})).unwrap();
-    s.execute("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
-    s.text_width = None;
-    assert!(pdf_pages(&mut s).remove(0).contains("(1,234.56) Tj"));
+    for (value, size, code, shown) in [(1234.56, 11, "#,##0.00", "(1,234.56) Tj"), (1234567890123.0, 24, "#,##0", "(1,234,567,890,123) Tj")] {
+        let mut s = session_with_grid_font();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[value]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
+        s.execute("home.fontSize", json!({"range": "A1", "size": size})).unwrap();
+        s.execute("home.autofitColumnWidth", json!({"cols": "A:A"})).unwrap();
+        s.text_width = None;
+        assert!(pdf_pages(&mut s).remove(0).contains(shown), "{shown}");
+    }
 }
 
 #[test]

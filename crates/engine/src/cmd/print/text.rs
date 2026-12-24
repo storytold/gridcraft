@@ -302,7 +302,8 @@ fn grid_text_width(b: &Block, font: &crate::model::Font, text: &str, printed: f3
 fn calibri_ems(text: &str) -> f32 {
     let em = |c: char| match c {
         '0'..='9' => 0.507,
-        ',' | '.' | ':' => 0.26,
+        ',' | '.' => 0.25,
+        ':' => 0.26,
         '(' | ')' | '-' => 0.31,
         '%' => 0.73,
         'm' | 'w' | 'M' | 'W' => 0.85,
@@ -379,8 +380,10 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let number_stays_in_cell = is_num && !wrap && !sh.show_formulas;
     let grid_width = fit_width - 2.0 * (GRID_PAD_PX - PAD_PX) * b.k;
     let fits_in_grid = || number_stays_in_cell && grid_text_width(b, &st.font, &text, tw) <= grid_width;
-    if tw > fit_width && tw > 0.0 && (st.align.shrink && !st.align.wrap || fits_in_grid()) {
-        size = (size * fit_width / tw).max(1.0);
+    let shrinks = st.align.shrink && !st.align.wrap;
+    if tw > fit_width && tw > 0.0 && (shrinks || fits_in_grid()) {
+        let smallest = if shrinks { 1.0 } else { 0.0 };
+        size = (size * fit_width / tw).max(smallest);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
     if number_stays_in_cell && tw > fit_width + 0.01 {
