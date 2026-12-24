@@ -83,7 +83,7 @@ fn filter_captions_match(
     let many = filter.selected.as_ref().is_none_or(|v| v.len() != 1);
     match computed.as_text() {
         Some(ALL_ITEMS | MULTIPLE_ITEMS) if many => {
-            matches!(on_sheet.as_text(), Some(t) if !t.is_empty() && !super::items::distinct_labels(wb, src, col, group, usize::MAX).iter().any(|l| l == t))
+            matches!(on_sheet.as_text(), Some(t) if !t.is_empty() && !super::items::has_item_label(wb, src, col, group, t))
         }
         Some(label) => !on_sheet.is_empty() && crate::display::format(on_sheet, wb.styles.get(sh.style_id(at)).num_fmt.as_str(), wb).text == label,
         None => false,

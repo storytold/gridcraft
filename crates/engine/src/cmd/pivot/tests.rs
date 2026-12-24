@@ -2067,6 +2067,36 @@ fn show_details_takes_a_filter_caption_saved_in_another_language() {
 }
 
 #[test]
+fn show_details_checks_an_all_items_caption_against_every_item() {
+    // More distinct items than the field list shows: the last one still names an item.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Id", "Amount"]]})).unwrap();
+    let n = 100_002u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 1..=n {
+            sh.set_value(CellRef::new(r, 0), Value::text(format!("id{r}")));
+            sh.set_value(CellRef::new(r, 1), Value::Number(1.0));
+        }
+    }
+    s.execute("insert.pivotTable", json!({"source": format!("Sheet1!$A$1:$B${}", n + 1), "values": ["Amount"], "filters": ["Id"]})).unwrap();
+    let r = pt(&s).last_range.unwrap();
+    let total = (r.start.row..=r.end.row)
+        .flat_map(|row| (r.start.col..=r.end.col).map(move |col| CellRef::new(row, col)))
+        .find(|at| val(&s, &at.a1()) == Value::Number(f64::from(n)))
+        .unwrap();
+    let pivot_sheet = s.doc().unwrap().wb.active_sheet();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(pivot_sheet).unwrap().set_value(CellRef::new(0, 1), Value::text(format!("id{n}")));
+    }
+    let e = s.execute("pivot.showDetails", json!({"cell": total.a1()})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+}
+
+#[test]
 fn show_details_takes_an_all_items_caption_under_a_header_with_spaces() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
