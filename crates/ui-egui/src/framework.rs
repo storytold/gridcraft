@@ -14,12 +14,17 @@ use std::sync::{Arc, OnceLock};
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
+#[cfg(target_arch = "wasm32")]
+use craft_ui::fonts::FontFetcher;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::fonts::{Emoji, Family, FontRef};
 use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
+use craft_ui::runtime::open::{self, OpenRequest};
 use craft_ui::shell::embed;
 use craft_window::system::WindowSystem;
 
@@ -36,10 +41,96 @@ const APP_ID: &str = "ai.storyteller.gridcraft";
 /// The scripts of the interface languages, for the font stack.
 static SCRIPTS: I18nScripts = I18nScripts;
 
-/// The runtime's first font stack: egui's bundled faces and no installed system fonts. GridCraft's own definitions
-/// ([`SheetApp::setup_context_for_language`]) replace it before anything is drawn.
+/// The runtime's first font stack: egui's bundled faces and no installed system fonts. On native,
+/// GridCraft's own definitions ([`SheetApp::setup_context_for_language`]) replace it before
+/// anything is drawn.
 fn ui_fonts() -> UiFonts<'static> {
     UiFonts::new(&SCRIPTS).system_fonts(SystemFonts::Off)
+}
+
+/// The web build's interface font stack: GridCraft's named role families, the embedded
+/// `WEB_ALLOWED` craft-fonts faces, and the `WEB_SERVED` Indic faces fetched on demand through a
+/// [`FontFetcher`].
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn web_ui_fonts_with(
+    language: crate::i18n::Language,
+    embedded: &[craft_fonts_build::EmbeddedFace],
+    served: &[craft_fonts_build::ServedFace],
+) -> UiFonts<'static> {
+    use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
+    let mut emoji = Emoji::default();
+    emoji.monochrome = craft_ui::fonts::noto_emoji();
+    UiFonts::new(&SCRIPTS)
+        .ui_language(language.code())
+        .craft_faces(embedded)
+        .served_faces(served)
+        .family(Family::named(UI))
+        .family(Family::named(UI_BOLD).weight(600))
+        .family(Family::named(CELL))
+        .family(Family::named(CELL_BOLD).weight(700))
+        .family(Family::named(CELL_ITALIC))
+        .family(Family::named(CELL_BOLD_ITALIC).weight(700))
+        .family(Family::named(SERIF))
+        .family(Family::named(MONO).monospaced())
+        .family(Family::named(MATH))
+        .family(Family::named(MATH_ITALIC))
+        .family(Family::named(MATH_BOLD).weight(700))
+        .egui_face(
+            "Hack",
+            &[
+                FontRef::proportional(),
+                FontRef::named(UI),
+                FontRef::named(UI_BOLD),
+                FontRef::named(CELL),
+                FontRef::named(CELL_BOLD),
+                FontRef::named(CELL_ITALIC),
+                FontRef::named(CELL_BOLD_ITALIC),
+                FontRef::named(SERIF),
+                FontRef::named(MATH),
+                FontRef::named(MATH_ITALIC),
+                FontRef::named(MATH_BOLD),
+            ],
+        )
+        .emoji(emoji)
+        .system_fonts(SystemFonts::Off)
+}
+
+/// The web build's interface font stack using the faces embedded and served by this build.
+#[cfg(target_arch = "wasm32")]
+fn web_ui_fonts(language: crate::i18n::Language, fetcher: Option<Arc<dyn FontFetcher>>) -> UiFonts<'static> {
+    static EMBEDDED: OnceLock<Vec<craft_fonts_build::EmbeddedFace>> = OnceLock::new();
+    let embedded = EMBEDDED.get_or_init(crate::theme::craft_embedded_faces);
+    let fonts = web_ui_fonts_with(language, embedded, crate::theme::SERVED_FONTS);
+    match fetcher {
+        Some(fetcher) => fonts.fetcher(fetcher),
+        None => fonts,
+    }
+}
+
+/// The fetcher installed by [`install_web`], reused by [`install_web_fonts`] so the first logic
+/// pass (`start_font_setup`) and later language switches keep on-demand font loading wired.
+#[cfg(target_arch = "wasm32")]
+static WEB_FETCHER: OnceLock<Arc<dyn FontFetcher>> = OnceLock::new();
+
+/// Reinstalls the web font stack for `language`, keeping the [`FontFetcher`] installed by
+/// [`install_web`] so served Indic faces keep fetching on demand after `start_font_setup` or a
+/// language switch.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn install_web_fonts(ctx: &egui::Context, language: crate::i18n::Language) {
+    let fonts = web_ui_fonts(language, WEB_FETCHER.get().cloned());
+    let _ = fonts.install(ctx);
+}
+
+/// Installs the runtime and the web font stack with `fetcher` on the browser canvas's context,
+/// once, before the first pass.
+#[cfg(target_arch = "wasm32")]
+pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language: crate::i18n::Language) {
+    let _ = WEB_FETCHER.set(Arc::clone(&fetcher));
+    let spec = craft_ui::InstallSpec::new(ShellInfo::default(), Arc::new(craft_window::system::NoWindows)).app_id(APP_ID);
+    let fonts = web_ui_fonts(language, Some(fetcher));
+    if let Err(error) = embed::install(ctx, spec, &fonts) {
+        log::warn!("the UI runtime could not be installed: {error}");
+    }
 }
 
 fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> Result<(), String> {
@@ -88,10 +179,43 @@ fn command_overrides() -> Arc<Overrides> {
 }
 
 impl SheetApp {
-    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: takes what the runtime
-    /// gathered since the last frame and gives the coming passes the root values (theme mode, interface scale).
+    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: runs the requests the
+    /// passes made (links and files), takes what the runtime gathered since the last frame and gives the coming
+    /// passes the root values (theme mode, interface scale). It is `embed::before_input` with GridCraft's link
+    /// route in `run_request`.
     pub fn before_input(&mut self, ctx: &egui::Context) {
-        embed::before_input(ctx, |output| self.frame_input(output));
+        let mut output = frame::take_output(ctx);
+        let from_synthetic = std::mem::take(&mut self.links_from_synthetic);
+        for request in std::mem::take(&mut output.opened) {
+            if let Err(error) = self.run_request(ctx, &request, from_synthetic) {
+                output.open_failures.push((request, error));
+            }
+        }
+        frame::set_input(ctx, self.frame_input(output));
+    }
+
+    /// Runs one request the passes made. A link goes to the host's `open_url`, and only from input the user gave:
+    /// a control-channel step cannot open one, and a link must be `http`, `https` or `mailto`. Without a host
+    /// `open_url`, and for files, the framework's runner opens the request.
+    fn run_request(&self, ctx: &egui::Context, request: &OpenRequest, from_synthetic: bool) -> Result<(), String> {
+        match request {
+            OpenRequest::Url { url, .. } => {
+                if from_synthetic {
+                    return Err(format!("control-channel input cannot open {url:?}"));
+                }
+                if !matches!(gridcraft_engine::links::classify(url.as_str()), gridcraft_engine::links::LinkKind::External(_)) {
+                    return Err(format!("Only http, https and mailto links open, not {url:?}"));
+                }
+                match &self.services.open_url {
+                    Some(open_url) => {
+                        open_url(url.as_str());
+                        Ok(())
+                    }
+                    None => open::run(ctx, request),
+                }
+            }
+            _ => open::run(ctx, request),
+        }
     }
 
     /// The root values of this frame. GridCraft registers no commands with the runtime (it unbinds the framework's
@@ -114,42 +238,10 @@ impl SheetApp {
 
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let (commands_before, releases_url) = (
-            ui.ctx().output(|output| output.commands.len()),
-            // The result dialog can emit its link and close during the same pass.
-            self.services.open_url.as_ref().and_then(|_| crate::updates_ui::result_releases_link(self)),
-        );
+        // A link a pass with control-channel input queues must not open: `before_input` reads this flag.
+        self.links_from_synthetic |= self.synthetic_pending;
         self.framework_dialogs.run(ui);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(open) = &self.services.open_url {
-            let prompt_url =
-                self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>().map(|prompt| prompt.release().html_url.as_str());
-            // Closing the result can open a queued prompt at the end of this pass.
-            for url in prompt_url.into_iter().chain(releases_url.as_deref()) {
-                if take_update_dialog_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
-                    open(url);
-                }
-            }
-        }
     }
-}
-
-/// The shared update dialogs emit egui URL commands that desktop eframe leaves unhandled.
-/// Take the expected link from this pass, leaving earlier and unrelated commands in place.
-#[cfg(not(target_arch = "wasm32"))]
-fn take_update_dialog_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
-    ctx.output_mut(|output| {
-        let mut index = 0;
-        let mut clicked = false;
-        output.commands.retain(|command| {
-            let release_link = index >= commands_before && matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == url);
-            index += 1;
-            clicked |= release_link;
-            !release_link
-        });
-        clicked
-    })
 }
 
 /// Declares the grid `id`, drawn in this pass, as the window's document canvas. Tab, the edit chords and the
@@ -195,6 +287,12 @@ mod tests {
 
     use super::*;
 
+    /// The app's frame boundary: `before_input` runs the requests the passes made, as `raw_input_hook` does.
+    fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().before_input(&ctx);
+    }
+
     #[test]
     fn startup_release_notes_open_through_the_host() {
         const RELEASE_URL: &str = "https://github.com/storytold/gridcraft/releases/tag/v0.20.0";
@@ -222,11 +320,13 @@ mod tests {
         harness.state_mut().synthetic_pending = true;
         harness.get_by_label("What's New").click();
         harness.run();
+        next_frame(&mut harness);
         assert!(opened.borrow().is_empty(), "control-channel input cannot open a browser");
 
         harness.state_mut().synthetic_pending = false;
         harness.get_by_label("What's New").click();
         harness.run();
+        next_frame(&mut harness);
         assert_eq!(opened.borrow().as_slice(), [RELEASE_URL]);
         assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>());
 
@@ -237,5 +337,62 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL));
         assert_eq!(remaining.count(), 1, "the command from the earlier widget is still pending");
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+    use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
+    use craft_fonts_build::{ServedFace, coverage};
+    use craft_ui::fonts::FontRef;
+
+    #[test]
+    fn web_ui_fonts_resolves_devanagari_via_served_faces_and_keeps_role_families() {
+        let coverage = Box::leak(coverage::encode(&[(0x0900, 0x097F)]).into_boxed_slice());
+        let served = [ServedFace {
+            family: "Noto Sans Devanagari",
+            style: "Regular",
+            scripts: &["Deva"],
+            index: 0,
+            url: "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf",
+            size: 1024,
+            integrity: "",
+            coverage,
+        }];
+        let stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &served).stack();
+        for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
+            assert!(
+                stack.flat_definitions().families.contains_key(&egui::FontFamily::Name(role.into())),
+                "web stack must keep GridCraft role family {role}"
+            );
+        }
+        assert!(stack.covers_language("hi", false), "served Devanagari face must cover Hindi");
+        let sample = "हिन्दी क्षेत्र";
+        for family in [FontRef::proportional(), FontRef::named(CELL), FontRef::named(UI)] {
+            for ch in sample.chars().filter(|c| !c.is_whitespace()) {
+                let faces = stack.downloads_for(&family, ch);
+                assert!(
+                    faces.iter().any(|f| f.family == "Noto Sans Devanagari"),
+                    "{family:?} must resolve {ch:?} from {sample:?} via served_faces, got {faces:?}"
+                );
+            }
+        }
+        let empty_stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack();
+        assert!(!empty_stack.covers_language("hi", false), "without served Devanagari, Hindi is not covered");
+        let defs = empty_stack.flat_definitions();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let chain = defs.families.get(&family).cloned().unwrap_or_default();
+            assert!(chain.iter().any(|k| k == "Hack"), "{family:?} must include Hack fallback: {chain:?}");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out.textures_delta.clear();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let font = egui::FontId::new(14.0, family.clone());
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '📋')), "{family:?} must render 📋 via monochrome Noto Emoji");
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '▸')), "{family:?} must render ▸ via Hack fallback");
+        }
     }
 }

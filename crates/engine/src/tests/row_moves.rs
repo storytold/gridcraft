@@ -599,23 +599,31 @@ fn add_tail(sh: &mut Sheet, kind: &str, rows: bool, tail: u32) {
             sh.comments.insert(
                 cell,
                 Comment {
+                    uid: Default::default(),
                     author: "Test".into(),
                     text: "Tail".into(),
                     replies: vec![],
+                    other_threads: vec![],
                     threaded: false,
                     resolved: false,
                     visible: false,
                     dates: vec![],
                     note_box: None,
+                    preserved_note_text: None,
                 },
             );
         }
         "hyperlink" => {
-            sh.hyperlinks.insert(cell, Hyperlink { target: "A1".into(), tooltip: None, external: false });
+            sh.hyperlinks.insert(cell, Hyperlink { target: "A1".into(), tooltip: None, external: false, auto_pasted: false });
         }
-        "sparkline" => {
-            sh.sparklines.push(Sparkline { cell, source: "J11:J12".into(), kind: SparklineKind::Line, color: Default::default(), markers: false })
-        }
+        "sparkline" => sh.sparklines.push(Sparkline {
+            cell,
+            source: "J11:J12".into(),
+            kind: SparklineKind::Line,
+            color: Default::default(),
+            markers: false,
+            group: None,
+        }),
         "print area" => sh.print.print_area = Some(range),
         "pivot anchor" => sh.pivots.push(PivotTable { anchor: cell, ..Default::default() }),
         "pivot range" => sh.pivots.push(PivotTable { anchor: CellRef::new(10, 10), last_range: Some(range), ..Default::default() }),
