@@ -725,53 +725,26 @@ impl Calc {
     }
 
     /// The dynamic formulas that may read cells no graph edge names. Clock and random functions
-    /// mark a formula dynamic but read no cell, so with those calls turned into SUM (their
-    /// arguments stay), in the formulas and in the definitions of the names they use, a formula is
-    /// still dynamic only if something else makes it so (INDIRECT, OFFSET, a name that resolves
-    /// late). Every formula is resolved again as [`Calc::rebuild`] resolves them, in its order and
-    /// with one name cache, so a formula that is dynamic because the build's budgets ran out stays
-    /// so. Iterative calculation is off meanwhile: it makes formulas dynamic for the sake of loops,
-    /// not of what they read. The definitions and the setting are put back afterwards.
-    fn dynamic_readers(&self, wb: &mut Workbook) -> HashSet<Key> {
-        let mask = |e: Expr| {
-            e.map(&mut |x| match x {
-                // By the built-in's own name: a call may be written with a file prefix.
-                Expr::Call(n, args)
-                    if matches!(
-                        gridcraft_functions::lookup(&n).map_or(n.as_str(), |f| f.name),
-                        "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY"
-                    ) =>
-                {
-                    Expr::Call("SUM".into(), args)
-                }
-                other => other,
-            })
-        };
-        if self.graph.dynamic.is_empty() {
-            return HashSet::default();
-        }
-        let mut masked = gridcraft_model::DefinedNames::default();
-        for n in &wb.names {
-            let mut n = n.clone();
-            if let Ok(e) = gridcraft_formula::parse_name(&n.formula) {
-                n.formula = gridcraft_formula::print(&mask(e));
-            }
-            masked.push(n);
-        }
-        let original = std::mem::replace(&mut wb.names, masked);
-        let iterative = std::mem::replace(&mut wb.calc.iterative, false);
+    /// mark a formula dynamic but read no cell, and iterative calculation marks one for the sake of
+    /// loops; without those two rules a formula is still dynamic only if something else makes it so
+    /// (INDIRECT, OFFSET, a name that resolves late). Every formula is resolved again as
+    /// [`Calc::rebuild`] resolves them, in its order, with one name cache and the definitions as
+    /// written, so a formula that is dynamic because the build's budgets ran out stays so.
+    fn dynamic_readers(&self, wb: &Workbook) -> HashSet<Key> {
         let mut readers = HashSet::default();
+        if self.graph.dynamic.is_empty() {
+            return readers;
+        }
         let mut names = NameCache::default();
+        names.reads_only = true;
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
-                let reads = cell.formula.as_deref().and_then(|f| f.with_expr(|e| precedents_with(wb, si, &mask(e.clone()), &mut names).1));
+                let reads = cell.formula.as_deref().and_then(|f| f.with_expr(|e| precedents_with(wb, si, e, &mut names).1));
                 if reads == Some(true) && self.graph.dynamic.contains(&(si, c)) {
                     readers.insert((si, c));
                 }
             }
         }
-        wb.calc.iterative = iterative;
-        wb.names = original;
         readers
     }
 

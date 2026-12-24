@@ -356,33 +356,40 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
-/// Names the scan follows into one another, as deep as evaluation goes. A chain longer than this is
-/// taken to reach WEBSERVICE: calculating a formula that does not is harmless next to missing one.
-const WEB_NAME_DEPTH: usize = 400;
-
 /// A LET variable or LAMBDA parameter in scope, innermost first.
 struct Bound<'e> {
     name: &'e str,
     outer: Option<std::rc::Rc<Bound<'e>>>,
 }
 
-/// Finds the formulas that reach WEBSERVICE, resolving calls and names as evaluation does: a
-/// built-in before a name, a LET/LAMBDA binding before a defined name, a name of the formula's
-/// sheet (or of the sheet in `Sheet!Name`) before a workbook name, and a workbook-scoped
-/// definition read on the sheet of the formula that uses it.
+/// What one expression does towards WEBSERVICE by itself.
+#[derive(Default)]
+struct WebUses {
+    /// It calls WEBSERVICE, or passes it where a function is expected (`MAP(urls,WEBSERVICE)`).
+    calls: bool,
+    /// The defined names it uses: (definition, sheet the definition is read on).
+    names: Vec<(usize, usize)>,
+}
+
+/// Reads formulas for what they use, resolving calls and names as evaluation does: a built-in call
+/// before a name, a LET/LAMBDA binding before a defined name, a name of the formula's sheet (or of
+/// the sheet in `Sheet!Name`) before a workbook name, a workbook-scoped definition read on the sheet
+/// of the formula that uses it, and a function's bare name only where nothing else has it.
 struct WebScan<'a> {
     wb: &'a Workbook,
-    /// Per (definition, sheet it is read on): the answer, or `None` while it is being worked out
-    /// (a cycle of names reaches nothing by itself).
-    memo: HashMap<(usize, usize), Option<bool>>,
+}
+
+fn is_webservice(name: &str) -> bool {
+    gridcraft_functions::lookup(name).is_some_and(|f| f.name == "WEBSERVICE")
 }
 
 impl<'a> WebScan<'a> {
-    /// Whether evaluating `e` on `sheet` calls WEBSERVICE, directly or through a name. Text that only
-    /// spells the word does not count: the parsed calls and names are what is looked at.
-    fn reaches(&mut self, e: &gridcraft_formula::Expr, sheet: usize, depth: usize) -> bool {
+    /// What evaluating `e` on `sheet` uses. Text that only spells the word does not count: the parsed
+    /// calls and names are what is looked at.
+    fn uses(&self, e: &gridcraft_formula::Expr, sheet: usize) -> WebUses {
         use gridcraft_formula::Expr;
         use std::rc::Rc;
+        let mut uses = WebUses::default();
         let mut pending: Vec<(&Expr, Option<Rc<Bound>>)> = vec![(e, None)];
         while let Some((x, env)) = pending.pop() {
             match x {
@@ -390,7 +397,10 @@ impl<'a> WebScan<'a> {
                     // A built-in goes by its own name: a call may be written with a file prefix.
                     let up = gridcraft_functions::lookup(n).map_or_else(|| n.to_ascii_uppercase(), |f| f.name.to_string());
                     match up.as_str() {
-                        "WEBSERVICE" => return true,
+                        "WEBSERVICE" => {
+                            uses.calls = true;
+                            pending.extend(args.iter().map(|a| (a, env.clone())));
+                        }
                         // LET(name, value, ..., result): each value sees the names before it.
                         "LET" => {
                             let mut env = env;
@@ -418,18 +428,14 @@ impl<'a> WebScan<'a> {
                         }
                         _ => {
                             // Not a built-in: the callee is a LAMBDA held by a variable or a name.
-                            if !calc::is_known_function(&up) && self.name_reaches(n, sheet, env.as_deref(), depth) {
-                                return true;
+                            if !calc::is_known_function(&up) {
+                                self.name_use(n, sheet, env.as_deref(), &mut uses);
                             }
                             pending.extend(args.iter().map(|a| (a, env.clone())));
                         }
                     }
                 }
-                Expr::Name(n) => {
-                    if self.name_reaches(n, sheet, env.as_deref(), depth) {
-                        return true;
-                    }
-                }
+                Expr::Name(n) => self.name_use(n, sheet, env.as_deref(), &mut uses),
                 Expr::Array(rows) => pending.extend(rows.iter().flatten().map(|a| (a, env.clone()))),
                 Expr::Unary(_, a) | Expr::Paren(a) => pending.push((a, env)),
                 Expr::Binary(_, a, b) => {
@@ -443,17 +449,16 @@ impl<'a> WebScan<'a> {
                 _ => {}
             }
         }
-        false
+        uses
     }
 
-    /// Whether the name `n`, written on `sheet` with `env` in scope, is a defined name whose
-    /// definition reaches WEBSERVICE.
-    fn name_reaches(&mut self, n: &str, sheet: usize, env: Option<&Bound>, depth: usize) -> bool {
+    /// Adds to `uses` what the name `n`, written on `sheet` with `env` in scope, stands for.
+    fn name_use(&self, n: &str, sheet: usize, env: Option<&Bound>, uses: &mut WebUses) {
         if gridcraft_formula::may_be_bound(n) {
             let mut at = env;
             while let Some(b) = at {
                 if gridcraft_formula::same_name(b.name, n) {
-                    return false;
+                    return;
                 }
                 at = b.outer.as_deref();
             }
@@ -466,37 +471,70 @@ impl<'a> WebScan<'a> {
                 None => wb.name_position(n, sheet),
             },
         };
-        let Some(position) = position else { return false };
-        let Some(scope) = wb.names.get(position).map(|d| d.scope.unwrap_or(sheet)) else { return false };
-        match self.memo.get(&(position, scope)) {
-            Some(Some(known)) => return *known,
-            Some(None) => return false,
-            None => {}
+        match position.and_then(|p| wb.names.get(p).map(|d| (p, d.scope.unwrap_or(sheet)))) {
+            Some(used) => uses.names.push(used),
+            None => uses.calls |= is_webservice(n),
         }
-        let Some(definition) = wb.names.parsed(position).cloned() else { return false };
-        if depth >= WEB_NAME_DEPTH {
-            return true;
-        }
-        self.memo.insert((position, scope), None);
-        let reached = self.reaches(&definition, scope, depth + 1);
-        self.memo.insert((position, scope), Some(reached));
-        reached
     }
 }
 
-/// The formula cells of `wb` that reach WEBSERVICE: they call it, or use a defined name or a named
-/// LAMBDA that does (through other names too), as evaluation resolves them.
+/// The formula cells of `wb` that reach WEBSERVICE: they use it, or a defined name or named LAMBDA
+/// that does (through other names too). Each formula and definition is read once, and what reaches
+/// is then carried back through the names, so cycles and long chains of names need no limit.
 fn web_formula_cells(wb: &Workbook) -> Vec<calc::Key> {
-    let mut scan = WebScan { wb, memo: HashMap::new() };
+    let scan = WebScan { wb };
+    // The names met, numbered as they are found, and for each the names whose definitions use it.
+    let mut ids: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut met: Vec<(usize, usize)> = vec![];
+    let mut used_by: Vec<Vec<usize>> = vec![];
+    let mut intern = |name: (usize, usize), met: &mut Vec<(usize, usize)>, used_by: &mut Vec<Vec<usize>>| {
+        *ids.entry(name).or_insert_with(|| {
+            met.push(name);
+            used_by.push(vec![]);
+            met.len() - 1
+        })
+    };
     let mut cells = vec![];
+    let mut through_names = vec![];
     for (si, s) in wb.sheets.iter().enumerate() {
         let Some(used) = s.used_range() else { continue };
         for (at, c) in s.cells.iter_range(used) {
-            if c.formula.as_ref().and_then(|f| f.with_expr(|e| scan.reaches(e, si, 0))).unwrap_or(false) {
+            let Some(uses) = c.formula.as_ref().and_then(|f| f.with_expr(|e| scan.uses(e, si))) else { continue };
+            if uses.calls {
                 cells.push((si, at));
+            } else if !uses.names.is_empty() {
+                let names: Vec<usize> = uses.names.into_iter().map(|n| intern(n, &mut met, &mut used_by)).collect();
+                through_names.push(((si, at), names));
             }
         }
     }
+    // Reading a definition may meet further names, which are read in turn.
+    let mut reaching = vec![];
+    let mut next = 0;
+    while let Some(&(position, sheet)) = met.get(next) {
+        if let Some(definition) = wb.names.parsed(position) {
+            let uses = scan.uses(definition, sheet);
+            if uses.calls {
+                reaching.push(next);
+            }
+            for name in uses.names {
+                let id = intern(name, &mut met, &mut used_by);
+                if let Some(users) = used_by.get_mut(id) {
+                    users.push(next);
+                }
+            }
+        }
+        next += 1;
+    }
+    let mut reaches = vec![false; met.len()];
+    while let Some(id) = reaching.pop() {
+        if let Some(r) = reaches.get_mut(id)
+            && !std::mem::replace(r, true)
+        {
+            reaching.extend(used_by.get(id).into_iter().flatten().copied());
+        }
+    }
+    cells.extend(through_names.into_iter().filter(|(_, names)| names.iter().any(|&n| reaches.get(n) == Some(&true))).map(|(key, _)| key));
     cells
 }
 
@@ -582,6 +620,9 @@ impl DocState {
         let before = self.wb.clone();
         let mut wb = (*self.wb).clone();
         wb.region = region;
+        // Not every caller is a command, which would have refreshed this: the path or trust may
+        // have changed since the last one (Save As, a paste that failed).
+        self.calc.set_web_origin(self.web_origin(self.trust));
         self.calc.recalc_all(&mut wb);
         self.wb = Arc::new(wb);
         if !dirty {

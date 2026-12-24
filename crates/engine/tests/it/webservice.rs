@@ -530,3 +530,104 @@ fn a_paste_from_a_file_is_not_asked_for_as_trusted() {
     s.execute("edit.paste", json!({})).unwrap();
     assert!(!told(&asked).0.trusted);
 }
+
+/// Canned answers to a session with one new workbook, and the count of requests made.
+fn counting_session() -> (Arc<CountingWeb>, Session) {
+    let web = Arc::new(CountingWeb::default());
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(web.clone()));
+    s.execute("file.new", json!({})).unwrap();
+    (web, s)
+}
+
+#[test]
+fn evaluate_formula_does_not_fetch_from_a_branch_the_formula_skips() {
+    let (web, mut s) = counting_session();
+    let skipped = "=IF(FALSE,WEBSERVICE(\"https://api.test/hello\"),0)";
+    s.execute("formulas.evaluateFormula", json!({"formula": skipped})).unwrap();
+    assert_eq!(web.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// Names that call one another: the one met second is still found to reach WEBSERVICE.
+#[test]
+fn opening_resolves_a_cycle_of_names() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=RemoteA");
+    set(&mut w, "B1", "=RemoteB");
+    let mut wb = (*w.doc().unwrap().wb).clone();
+    wb.names.push(name("RemoteA", "IF(TRUE,WEBSERVICE(\"https://api.test/hello\"),RemoteB)".into()));
+    wb.names.push(name("RemoteB", "RemoteA".into()));
+    wb.calc.mode = gridcraft_model::CalcMode::Manual;
+    let mut s = session_with_fetcher();
+    s.add_document(DocState::new(wb, None, "cycle".into(), Trust::FromFile));
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+    assert_eq!(value(&s, "B1"), Value::from("hello"));
+}
+
+#[test]
+fn opening_finds_webservice_passed_as_a_function() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=MAP({\"https://api.test/hello\"},WEBSERVICE)");
+    let s = session_with_fetcher_for(&w, "callback");
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+}
+
+/// Volatile calls in definitions don't change what the name budget has room for.
+#[test]
+fn opening_keeps_budget_readers_behind_volatile_definitions() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    for i in 0..700 {
+        set(&mut w, &format!("B{}", i + 1), &format!("=Big_{i}"));
+    }
+    set(&mut w, "C800", "=Tail");
+    let mut wb = (*w.doc().unwrap().wb).clone();
+    // 700 definitions of 6,800 characters are past the 4 MiB budget; with the calls renamed to
+    // something shorter they would fit.
+    let long = vec!["RANDBETWEEN(1,2)"; 400].join("+");
+    for i in 0..700 {
+        wb.names.push(name(&format!("Big_{i}"), long.clone()));
+    }
+    wb.names.push(name("Tail", format!("IF(FALSE,{long},Sheet1!$A$1)")));
+    let mut s = session_with_fetcher();
+    s.add_document(DocState::new(wb, None, "volatile-budget".into(), Trust::FromFile));
+    assert_eq!(value(&s, "C800"), Value::from("hello"));
+}
+
+/// A region change recalculates without running a command.
+#[test]
+fn a_region_change_tells_the_fetcher_the_current_path() {
+    let asked = Arc::new(Asked::default());
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(asked.clone()));
+    s.execute("file.new", json!({})).unwrap();
+    set(&mut s, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    asked.take();
+    s.active_mut().unwrap().path = Some("/saved/as.xlsx".into());
+    s.set_region("de-DE").unwrap();
+    assert_eq!(told(&asked).0.path.as_deref(), Some("/saved/as.xlsx"));
+}
+
+#[test]
+fn a_failed_paste_leaves_the_fetcher_told_the_documents_own_trust() {
+    let asked = Arc::new(Asked::default());
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "text");
+    let wb = (*w.doc().unwrap().wb).clone();
+
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(asked.clone()));
+    s.add_document(DocState::from_saved(wb, None, "from file".into(), Trust::FromFile));
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    set(&mut s, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    s.execute("review.protectSheet", json!({})).unwrap();
+    assert!(s.execute("edit.paste", json!({})).is_err(), "A1 is locked");
+    asked.take();
+    s.set_region("de-DE").unwrap();
+    assert!(told(&asked).0.trusted);
+}

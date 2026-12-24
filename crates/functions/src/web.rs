@@ -21,9 +21,10 @@ pub struct WebOrigin {
     pub document: Option<u64>,
     /// Where the document was opened from or last saved to, if it has a file.
     pub path: Option<String>,
-    /// Whether the workbook was made in this session. False for one read from a file, one holding
-    /// content pasted from such a file, and when nothing is known. It is where the content came
-    /// from, not a decision that the workbook may use the network.
+    /// Whether the workbook's content all comes from this session: true for one made here, until
+    /// content from a file is pasted into it. False for one read from a file, and when nothing is
+    /// known. It is where the content came from, not a decision that the workbook may use the
+    /// network.
     pub trusted: bool,
 }
 
@@ -80,7 +81,7 @@ fn is_authority(authority: &str) -> bool {
     let (host_ok, port) = match host_port.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
             Some((host, after)) => {
-                let ok = host.contains(':') && host.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+                let ok = host.parse::<std::net::Ipv6Addr>().is_ok();
                 match after.strip_prefix(':') {
                     Some(port) => (ok, Some(port)),
                     None => (ok && after.is_empty(), None),
@@ -134,6 +135,11 @@ mod tests {
             "http://a]/",
             "http://a\\b/",
             "http://a:1:2/",
+            "http://[::::]/",
+            "http://[:]/",
+            "http://[1:2]/",
+            "http://[::1.2.3]/",
+            "http://[12345::]/",
         ] {
             assert!(!super::is_http_url(bad), "{bad:?}");
         }
