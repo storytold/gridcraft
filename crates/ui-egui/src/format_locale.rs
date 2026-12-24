@@ -144,7 +144,7 @@ impl FormatLocale {
     fn bracket(&self, content: &str, to_local: bool) -> String {
         for (canonical, local) in self.colors {
             let (source, target) = if to_local { (*canonical, *local) } else { (*local, *canonical) };
-            if content.to_lowercase() == source.to_lowercase() {
+            if content.trim().to_lowercase() == source.to_lowercase() {
                 return target.to_owned();
             }
         }

@@ -769,6 +769,7 @@ fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx()
             assert_eq!((style.font.shadow, style.font.condense, style.font.extend), expected, "column {col}");
         }
     }
+}
 
 #[test]
 fn localized_format_presets_keep_engine_codes() {

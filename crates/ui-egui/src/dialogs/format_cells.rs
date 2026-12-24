@@ -36,6 +36,13 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 d.format_code_history_cursor = None;
                 d.format_code_language = Some(lang);
             }
+            if d.format_code_canonical.as_deref() != Some(code.as_str()) {
+                d.format_code_draft = None;
+                d.format_code_cursor = None;
+                d.format_code_history.clear();
+                d.format_code_history_cursor = None;
+                d.format_code_canonical = Some(code.clone());
+            }
             if d.format_code_history.is_empty() {
                 d.format_code_history.push((locale.display(&code), code.clone()));
                 d.format_code_history_cursor = Some(0);
@@ -57,6 +64,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                             && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
                     if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
                         code = c;
+                        d.format_code_canonical = Some(code.clone());
                         number_format_edited = true;
                         d.format_code_draft = Some(locale.display(&code));
                         d.format_code_cursor = None;
@@ -122,6 +130,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                             d.format_code_history_cursor = d.format_code_history_cursor.map(|current| current.saturating_sub(1));
                         }
                     }
+                    d.format_code_canonical = Some(code.clone());
                     number_format_edited = true;
                 }
                 d.format_code_draft = Some(shown);

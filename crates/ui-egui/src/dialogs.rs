@@ -95,6 +95,8 @@ pub struct Dialog {
     pub(crate) format_code_draft: Option<String>,
     pub(crate) format_code_cursor: Option<(usize, usize)>,
     pub(crate) format_code_language: Option<crate::i18n::Language>,
+    /// The canonical code the localized draft was built from; a change from elsewhere rebuilds it.
+    pub(crate) format_code_canonical: Option<String>,
     pub(crate) format_code_history: Vec<(String, String)>,
     pub(crate) format_code_history_cursor: Option<usize>,
     /// The formula box that takes references clicked or dragged on the grid (New Formatting Rule).
@@ -302,6 +304,7 @@ impl Dialog {
             format_code_draft: None,
             format_code_cursor: None,
             format_code_language: None,
+            format_code_canonical: None,
             format_code_history: Vec::new(),
             format_code_history_cursor: None,
             pick: None,
@@ -336,6 +339,7 @@ impl Dialog {
             format_code_draft: None,
             format_code_cursor: None,
             format_code_language: None,
+            format_code_canonical: None,
             format_code_history: Vec::new(),
             format_code_history_cursor: None,
             pick: None,
