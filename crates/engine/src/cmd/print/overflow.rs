@@ -7,13 +7,16 @@
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{HAlign, ShapeKind, Sheet, Style, Workbook};
-use gridcraft_pdf::{Font, TextDirection};
+use gridcraft_pdf::{Font, Page, PdfDoc, TextDirection};
 use serde_json::{Value as Json, json};
 
 use super::PX_TO_PT;
 use super::draw::cell_look;
 use super::objects::anchor_rect;
-use super::text::{PAD_PX, cell_print_text_override, center_across_width, extend_text_bounds, font_for, text_align, text_direction, wrap_lines};
+use super::text::{
+    PAD_PX, cell_print_text_override, center_across_width, extend_text_bounds, font_for, line_extents, line_height, text_align, text_direction,
+    wrap_lines,
+};
 
 /// Below this many points a difference is rounding, not overflow.
 const SLACK: f32 = 0.5;
@@ -40,6 +43,9 @@ pub(super) fn sheet_overflow(wb: &Workbook, si: usize, sh: &Sheet, out: &mut Vec
     let k = PX_TO_PT;
     let merges = &sh.merges;
     let mut cf = crate::cf::CfCache::new();
+    // draw_text asks the page for the ink extents of its lines; this one is only measured on
+    let mut scratch = PdfDoc::new();
+    let pg = scratch.add_page(72.0, 72.0);
     for (c, cell) in sh.cells.iter() {
         let Value::Text(text) = &cell.value else { continue };
         if text.is_empty() {
@@ -76,7 +82,7 @@ pub(super) fn sheet_overflow(wb: &Workbook, si: usize, sh: &Sheet, out: &mut Vec
             continue;
         }
         let printed = Printed { cell: c, style: &look.style, text: &shown, size: (w_px * k, h_px * k), merged: range.is_some() };
-        if let Some(item) = cell_overflow(wb, sh, printed) {
+        if let Some(item) = cell_overflow(wb, sh, pg, printed) {
             out.push(item);
         }
     }
@@ -107,7 +113,7 @@ pub(super) fn sheet_overflow(wb: &Workbook, si: usize, sh: &Sheet, out: &mut Vec
 
 /// One text cell: clipped (doesn't wrap and is wider than its cell plus the empty cells it may spill into), tall
 /// (wraps into more lines than the row height shows) or shrunk (Shrink to fit draws it smaller).
-fn cell_overflow(wb: &Workbook, sh: &Sheet, printed: Printed<'_>) -> Option<Json> {
+fn cell_overflow(wb: &Workbook, sh: &Sheet, pg: &mut Page, printed: Printed<'_>) -> Option<Json> {
     let Printed { cell: c, style: st, text, size: (w, h), merged } = printed;
     let k = PX_TO_PT;
     let merges = &sh.merges;
@@ -131,8 +137,8 @@ fn cell_overflow(wb: &Workbook, sh: &Sheet, printed: Printed<'_>) -> Option<Json
     };
     if wrap {
         let lines = wrap_lines(&text, font, size, avail.max(size), direction);
-        // draw_text's line height is at least 1.2 × size (more for tall glyphs)
-        let needed = lines.len().max(1) as f32 * size * 1.2 + 2.0 * pad;
+        let line_h = line_height(size, line_extents(pg, &lines, font, size));
+        let needed = lines.len().max(1) as f32 * line_h + 2.0 * pad;
         return (needed > h + SLACK).then(|| item("tall", needed, h));
     }
     if st.align.shrink && tw > avail && tw > 0.0 {

@@ -2361,6 +2361,26 @@ fn sheet_overflow_measures_text_through_its_number_format() {
     assert!(!overflow_items(&mut s).iter().any(|i| i["cell"] == "A2"));
 }
 
+/// Wrapped lines are as tall as draw_text sets them: Arabic glyphs need more than the 1.2 × size of the standard
+/// fonts, so a row that holds a Latin line cuts an Arabic one.
+#[test]
+fn sheet_overflow_uses_the_printed_line_height() {
+    if !arabic_face_available() && std::env::var_os("CRAFT_FONTS_REQUIRED").is_none() {
+        return;
+    }
+    let mut s = s();
+    let size = 200.0;
+    s.execute("range.setValues", json!({"range": "A1", "values": [["مرحبا", "ok"]]})).unwrap();
+    s.execute("home.fontSize", json!({"range": "A1:B1", "size": size})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A1:B1", "on": true})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:B", "width": 1200})).unwrap();
+    // one line of 1.2 × size and the padding fit, with 2 points to spare
+    s.execute("home.rowHeight", json!({"rows": "1:1", "points": size * 1.2 + 2.0 * text::PAD_PX * PX_TO_PT + 2.0})).unwrap();
+    let items = overflow_items(&mut s);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!((items[0]["cell"].as_str(), items[0]["kind"].as_str()), (Some("A1"), Some("tall")));
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]

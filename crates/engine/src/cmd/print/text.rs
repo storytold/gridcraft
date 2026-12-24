@@ -259,6 +259,21 @@ fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, sho
     (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
 }
 
+/// The largest ascent and descent of `lines` where the page measures their ink (Arabic text), each at least what the
+/// standard fonts are given.
+pub(super) fn line_extents(pg: &mut Page, lines: &[TextLine], font: Font, size: f32) -> Option<(f32, f32)> {
+    lines
+        .iter()
+        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)))
+}
+
+/// The distance between the baselines of lines with these [`line_extents`].
+pub(super) fn line_height(size: f32, extents: Option<(f32, f32)>) -> f32 {
+    extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2))
+}
+
 pub(super) struct TextPlacement<'a> {
     pub cell: CellRef,
     pub look: &'a Look,
@@ -364,12 +379,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
         (false, _) => vec![TextLine { text, direction }],
     };
-    let extents = lines
-        .iter()
-        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
-        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
-        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)));
-    let line_h = extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2));
+    let extents = line_extents(pg, &lines, font, size);
+    let line_h = line_height(size, extents);
     let n = lines.len().max(1) as f32;
     let first_baseline = if let Some((ascent, descent)) = extents {
         match st.align.v {
