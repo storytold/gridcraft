@@ -36,11 +36,7 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     // shrink the table (moving its totals row up) when trailing data rows are removed. A range
     // that stops above the totals row leaves it where it is, so references to it keep reading it.
     let table_match = sh.tables.iter().enumerate().find_map(|(ti, t)| {
-        if r.start.col == t.range.start.col
-            && r.end.col == t.range.end.col
-            && r.start.row >= t.range.start.row
-            && r.end.row <= t.range.end.row
-        {
+        if r.start.col == t.range.start.col && r.end.col == t.range.end.col && r.start.row >= t.range.start.row && r.end.row <= t.range.end.row {
             let data_end = if t.totals_row { t.range.end.row.saturating_sub(1) } else { t.range.end.row };
             let dedup_end = if t.totals_row && r.end.row == t.range.end.row { data_end } else { r.end.row };
             Some((ti, r.end.row == t.range.end.row, dedup_end))
@@ -137,7 +133,7 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                 for col in c0..=c1 {
                     let src = CellRef::new(old_end, col);
                     let dst = CellRef::new(new_end, col);
-                    let mut cell = shm.cell(src).cloned();
+                    let mut cell = cx.wb.sheet(sheet).and_then(|sh| sh.cell(src)).cloned();
                     if let Some(cell) = cell.as_mut()
                         && let Some(f) = cell.formula.clone()
                     {
@@ -150,11 +146,12 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                         };
                         // A reference reaching past the table's columns keeps its rows, so after the
                         // move it can cover the totals cell itself: refuse rather than make it circular.
-                        if moved.with_expr(|x| refers_to(x, &host, dst)).unwrap_or(false) {
+                        if moved.with_expr(|x| refers_to(&cx.wb, sheet, x, dst)).unwrap_or(false) {
                             return Err(bad("data.removeDuplicates", "moving the totals row would make a totals formula refer to itself"));
                         }
                         cell.formula = Some(std::sync::Arc::new(moved));
                     }
+                    let shm = cx.sheet_mut(sheet)?;
                     let pic = shm.cell_pictures.remove(&src);
                     let note = shm.comments.remove(&src);
                     let link = shm.hyperlinks.remove(&src);
@@ -177,7 +174,7 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                     extra_changed.push(dst);
                 }
             }
-            if let Some(t) = shm.tables.get_mut(ti) {
+            if let Some(t) = cx.sheet_mut(sheet)?.tables.get_mut(ti) {
                 t.range.end.row = new_end;
             }
             cx.structural = true;
@@ -228,24 +225,42 @@ fn adjust_within_table(e: &gridcraft_formula::Expr, host: &str, removed_rows: &[
     changed.then_some(out)
 }
 
-/// Whether `e`, a formula on sheet `host`, reads the cell `at` of that sheet.
-fn refers_to(e: &gridcraft_formula::Expr, host: &str, at: CellRef) -> bool {
-    use gridcraft_formula::{Expr, SheetSel};
+/// Whether `e`, the formula of cell `at` on sheet `sheet`, reads that cell itself, directly, through
+/// a sheet span or through the defined names it uses.
+fn refers_to(wb: &gridcraft_model::Workbook, sheet: usize, e: &gridcraft_formula::Expr, at: CellRef) -> bool {
+    use gridcraft_formula::{Expr, adjust};
 
-    let mut hit = false;
-    e.walk(&mut |x| {
-        if let Expr::Ref(r) = x
-            && match &r.sheet {
-                SheetSel::Current => true,
-                SheetSel::Named(n) => n.eq_ignore_ascii_case(host),
-                SheetSel::Span(..) => false,
-            }
-            && r.range().contains(at)
-        {
-            hit = true;
+    // Each name is followed once per sheet it is read on, so names that use each other end.
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![(std::borrow::Cow::Borrowed(e), sheet)];
+    while let Some((e, on)) = pending.pop() {
+        if gridcraft_calc::eval::precedents(wb, on, &e).0.iter().any(|a| a.sheet == sheet && a.range.contains(at)) {
+            return true;
         }
-    });
-    hit
+        e.walk(&mut |x| {
+            let n = match x {
+                Expr::Name(n) => n,
+                // A name holding a LAMBDA is called like a function.
+                Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() => n,
+                _ => return,
+            };
+            // Looked up as the evaluator does: `Sheet1!Name` from that sheet, others from this one.
+            let (from, bare) = match n.rsplit_once('!') {
+                Some((s, bare)) => (wb.sheet_index(s), bare),
+                None => (Some(on), n.as_str()),
+            };
+            let Some(def) = from.and_then(|from| wb.name(bare, from)) else { return };
+            let on = def.scope.unwrap_or(on);
+            if seen.insert((std::ptr::from_ref(def), on))
+                && let Ok(target) = gridcraft_formula::parse_name(&def.formula)
+            {
+                // Relative references in a name move with the cell that uses it.
+                let target = adjust::shift_relative_wrapping(target, at.row as i64, at.col as i64);
+                pending.push((std::borrow::Cow::Owned(target), on));
+            }
+        });
+    }
+    false
 }
 
 /// Maps a single in-table reference across the strictly increasing `removed_rows` deleted by

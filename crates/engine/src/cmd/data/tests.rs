@@ -746,3 +746,56 @@ fn remove_duplicates_refuses_to_make_a_moved_total_circular() {
     }
     assert!(sh.cell(CellRef::parse("B4").unwrap()).and_then(|c| c.formula.clone()).is_none());
 }
+
+/// The table of the circular test with `total` as its Amount total, and names that reach B4.
+fn orders_with_named_total(total: &str) -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Amount"], ["a", 10], ["a", 99], ["b", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "T"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "T", "on": true})).unwrap();
+    for (name, refers_to) in [
+        ("LastAmount", "=Sheet1!$B$4"),
+        ("Nested", "=LastAmount*2"),
+        ("SumTo", "=LAMBDA(x,x+Sheet1!$B$4)"),
+        ("FirstAmount", "=Sheet1!$B$2"),
+        ("LoopA", "=LoopB"),
+        ("LoopB", "=LoopA"),
+    ] {
+        s.execute("formulas.defineName", json!({"name": name, "refersTo": refers_to})).unwrap();
+    }
+    s.execute("cell.set", json!({"cell": "B5", "input": total})).unwrap();
+    s
+}
+
+#[test]
+fn remove_duplicates_refuses_a_circular_total_through_a_name_or_a_sheet_span() {
+    let mut accepted = Vec::new();
+    for total in ["=LastAmount", "=Nested", "=SumTo(1)", "=Sheet1:Sheet1!B4", "=SUM(Sheet1:Sheet1!B2:B4)"] {
+        let mut s = orders_with_named_total(total);
+        let before = s.doc().unwrap().wb.clone();
+        match s.execute("data.removeDuplicates", json!({"range": "A1:B5", "columns": ["A"], "header": true})) {
+            Ok(_) => accepted.push(total),
+            Err(e) => {
+                assert!(e.to_string().contains("itself"), "{total}: {e}");
+                assert!(s.doc().unwrap().wb == before, "{total}: the refused command changed the workbook");
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "circular totals were committed: {accepted:?}");
+}
+
+#[test]
+fn remove_duplicates_moves_a_total_whose_names_do_not_reach_it() {
+    for (total, value) in [("=FirstAmount", Some(10.0)), ("=LoopA", None)] {
+        let mut s = orders_with_named_total(total);
+        s.execute("data.removeDuplicates", json!({"range": "A1:B5", "columns": ["A"], "header": true})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let at = CellRef::parse("B4").unwrap();
+        assert_eq!(sh.tables[0].range.a1(), "A1:B4", "{total}");
+        assert!(sh.cell(at).is_some_and(|c| c.formula.is_some()), "{total}");
+        if let Some(v) = value {
+            assert_eq!(sh.value(at), Value::Number(v), "{total}");
+        }
+    }
+}
