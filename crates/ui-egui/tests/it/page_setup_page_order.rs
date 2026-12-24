@@ -100,7 +100,7 @@ fn page_order_is_translated_where_page_setup_is() {
         assert!(h.query_by_label(english).is_none(), "{english} is untranslated");
     }
     // Every catalog with the dialog's margin labels has the page order too.
-    for language in Language::ALL {
+    for language in Language::offered() {
         if language.tr("Left margin (in):") == "Left margin (in):" {
             continue;
         }

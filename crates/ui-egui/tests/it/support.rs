@@ -54,18 +54,5 @@ pub fn frames(h: &mut Harness, n: usize) {
 /// It never uses the host's fonts, and the pinned craft-fonts may lack a script's face even when
 /// they are loaded.
 pub fn indian_script_drawable(language: gridcraft_ui_egui::i18n::Language) -> bool {
-    use gridcraft_ui_egui::i18n::Language;
-    !matches!(
-        language,
-        Language::Hi
-            | Language::Bn
-            | Language::Mr
-            | Language::Te
-            | Language::Ta
-            | Language::Gu
-            | Language::Kn
-            | Language::Ml
-            | Language::Or
-            | Language::Pa
-    ) || gridcraft_ui_egui::theme::craft_fonts_cover(language.name())
+    !gridcraft_ui_egui::i18n::Language::INDIAN.contains(&language) || gridcraft_ui_egui::theme::craft_fonts_cover(language.name())
 }

@@ -688,7 +688,7 @@ mod tests {
             let first = RATEX_TEMPLATES.iter().find(|t| unfill(t, &message).is_some());
             assert_eq!(first, Some(template), "{message:?}");
             assert_eq!(parse_error_message(Language::En, &message), message);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
@@ -697,7 +697,7 @@ mod tests {
             }
         }
         for message in RATEX_MESSAGES {
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
                 let shown = parse_error_message(language, message);
                 assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
                 assert_eq!(placeholders(&shown), placeholders(message), "{}: {message:?} => {shown:?}", language.code());
@@ -711,7 +711,7 @@ mod tests {
     fn unknown_parser_messages_stay_as_ratex_wrote_them() {
         use crate::i18n::Language;
         for message in ["Null argument, please report this as a bug", "\\ce: unexpected token", "Expected group as atom", ""] {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 assert_eq!(parse_error_message(language, message), message, "{}", language.code());
             }
         }
@@ -744,7 +744,7 @@ mod tests {
         // Only a panic inside the layout reaches this one.
         messages.push("This equation could not be laid out.".to_string());
         for message in &messages {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let shown = parse_error_text(language, None, message);
                 assert!(!shown.contains('\n'), "{}: {message:?} => {shown:?}", language.code());
                 if language != Language::En {

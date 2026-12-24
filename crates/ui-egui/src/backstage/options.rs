@@ -134,6 +134,8 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             .response
             .labelled_by(label.id);
         ui.end_row();
+        #[cfg(not(target_arch = "wasm32"))]
+        regional_format(app, ui, lang);
         let label = ui.label(lang.tr("Default zoom for new workbooks"));
         let mut zoom = app.session.prefs.default_zoom.clamp(10, 400);
         if ui.add(egui::DragValue::new(&mut zoom).range(10..=400).suffix("%")).labelled_by(label.id).changed() {
@@ -284,4 +286,31 @@ pub(super) fn platform() -> String {
         other => other,
     };
     format!("{os} ({})", std::env::consts::ARCH)
+}
+
+/// The application format can follow the system or choose a separate region, without changing
+/// the interface language. Only the choice is stored; System reads this machine at startup.
+#[cfg(not(target_arch = "wasm32"))]
+fn regional_format(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+    use gridcraft_engine::core::region;
+    let label = ui.label(lang.tr("Regional format"));
+    let current = app.session.region_choice().to_owned();
+    let system = lang.tr("System");
+    let selected = region::find(&current).map_or_else(|| system.to_owned(), |r| format!("{} ({})", r.name, r.tag));
+    egui::ComboBox::from_id_salt("backstage_region")
+        .width(160.0)
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current == "auto", system).clicked() {
+                app.run_or_alert("app.region", json!({"region": "auto"}));
+            }
+            for r in region::all() {
+                if ui.selectable_label(current == r.tag, format!("{} ({})", r.name, r.tag)).clicked() {
+                    app.run_or_alert("app.region", json!({"region": r.tag}));
+                }
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    ui.end_row();
 }

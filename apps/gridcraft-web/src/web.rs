@@ -84,20 +84,9 @@ pub fn start() {
                     let browser = gridcraft_ui_egui::i18n::Language::system();
                     if !matches!(
                         browser,
-                        gridcraft_ui_egui::i18n::Language::Zh
-                            | gridcraft_ui_egui::i18n::Language::Ja
-                            | gridcraft_ui_egui::i18n::Language::Ko
-                            | gridcraft_ui_egui::i18n::Language::Hi
-                            | gridcraft_ui_egui::i18n::Language::Bn
-                            | gridcraft_ui_egui::i18n::Language::Mr
-                            | gridcraft_ui_egui::i18n::Language::Te
-                            | gridcraft_ui_egui::i18n::Language::Ta
-                            | gridcraft_ui_egui::i18n::Language::Gu
-                            | gridcraft_ui_egui::i18n::Language::Kn
-                            | gridcraft_ui_egui::i18n::Language::Ml
-                            | gridcraft_ui_egui::i18n::Language::Or
-                            | gridcraft_ui_egui::i18n::Language::Pa
-                    ) {
+                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
+                    ) && !gridcraft_ui_egui::i18n::Language::INDIAN.contains(&browser)
+                    {
                         app.ui.language = browser;
                     }
                     // Preferences from an earlier visit (#1562), as the desktop app reads `ui.json`
