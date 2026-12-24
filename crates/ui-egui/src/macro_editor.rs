@@ -71,6 +71,8 @@ pub struct Editor {
     pub check: Option<Json>,
     /// The debugger's state while paused.
     pub debug: Option<Json>,
+    /// The debugger action to go on with once the question that starting the run asked is answered.
+    pub then_debug: Option<Json>,
     /// What the last run, check or debug session ended with.
     pub outcome: Option<String>,
     /// Errors from the last check or run, by step path.
@@ -550,6 +552,7 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
         picker: None,
         check: None,
         debug: None,
+        then_debug: None,
         outcome: None,
         errors: BTreeMap::new(),
         ask_stop: false,
@@ -811,10 +814,15 @@ fn with(mut base: Json, extra: Json) -> Json {
 /// Step, Continue or Run to Here: starts debugging if needed (paused before step 1), then acts.
 pub fn debug_action(app: &mut SheetApp, ed: &mut Editor, action: &str) {
     ed.refs.pick = None;
-    let debugging = app.session.macro_debug.is_some();
     // Starting selects the first step: take Run to Here's target before that.
-    let target = ed.selected.clone().filter(|s| split_path(s).is_some());
-    if !debugging {
+    let p = match action {
+        "runTo" => match ed.selected.as_deref().filter(|s| split_path(s).is_some()) {
+            Some(step) => json!({"action": "runTo", "step": step}),
+            None => return,
+        },
+        other => json!({"action": other}),
+    };
+    if app.session.macro_debug.is_none() {
         if !at_home(app, ed, "Debug Macro") || !ensure_saved(app, ed) {
             return;
         }
@@ -822,20 +830,22 @@ pub fn debug_action(app: &mut SheetApp, ed: &mut Editor, action: &str) {
         // A dry run first, so the grid shows the inputs and what the run will write.
         check(app, ed);
         let name = ed.draft.name.clone();
-        let p = with(json!({"name": name, "inputs": run_inputs(ed), "action": "start"}), bp_params(ed));
-        let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", p) else { return };
+        let start = with(json!({"name": name, "inputs": run_inputs(ed), "action": "start"}), bp_params(ed));
+        let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", start) else {
+            // The answer to its question starts the run, and the action goes on from there.
+            ed.then_debug = (action != "step" && app.macros.question.is_some()).then_some(p);
+            return;
+        };
         apply_debug(ed, &v);
         if action == "step" || v["state"] != "paused" {
             return;
         }
     }
-    let p = match action {
-        "runTo" => match target {
-            Some(step) => json!({"action": "runTo", "step": step}),
-            None => return,
-        },
-        other => json!({"action": other}),
-    };
+    go_on(app, ed, p);
+}
+
+/// Runs debugger action `p` in a paused run.
+fn go_on(app: &mut SheetApp, ed: &mut Editor, p: Json) {
     if let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", with(p, bp_params(ed))) {
         apply_debug(ed, &v);
     }
@@ -894,6 +904,12 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
     // A prompt's button re-ran a debugger action (making room for the output, approving).
     if let Some(v) = app.macros.debug_result.take() {
         apply_debug(&mut ed, &v);
+        if let Some(p) = ed.then_debug.take().filter(|_| v["state"] == "paused") {
+            go_on(app, &mut ed, p);
+        }
+    } else if app.macros.question.is_none() {
+        // Cancelled, or the run could not start.
+        ed.then_debug = None;
     }
     if ed.start_check {
         ed.start_check = false;
