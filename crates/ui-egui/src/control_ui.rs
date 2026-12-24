@@ -13,6 +13,7 @@ use serde_json::{Value as Json, json};
 use crate::SheetApp;
 use crate::dialogs::Dialog;
 use crate::grid::Geo;
+use crate::macro_ui::{overwrite_text, question_text};
 use crate::theme::Tokens;
 
 /// The control `id` on the active sheet.
@@ -112,18 +113,6 @@ pub fn edit(app: &mut SheetApp, id: u32) {
 
 // ---------------------------------------------------------------- pressing a button
 
-/// The question in an `approve: …` error, if it is one.
-fn approve_text(e: &str) -> Option<String> {
-    let rest = e.split_once("approve: ")?.1;
-    Some(rest.split_once(" (run again with").map_or(rest, |(q, _)| q).to_string())
-}
-
-/// The question in a `confirm: …` error, if it is one.
-fn confirm_text(e: &str) -> Option<String> {
-    let rest = e.split_once("confirm: ")?.1;
-    Some(rest.split_once(" (run again with").map_or(rest, |(q, _)| q).to_string())
-}
-
 /// What a press of the button `params` names would run, as text: the workbook, the sheet, the
 /// button, its action, the content of the macro it runs, and the selection (a macro on the
 /// selection, or a command without a range, works there). `None` when the active sheet has no
@@ -162,10 +151,10 @@ fn press_binding(app: &SheetApp, params: &Json) -> Option<String> {
 pub fn press(app: &mut SheetApp, params: Json) {
     let bound = press_binding(app, &params);
     let Err(e) = app.run("control.press", params.clone()) else { return };
-    let (text, choices) = if let Some(q) = approve_text(&e) {
+    let (text, choices) = if let Some(q) = question_text(&e, "approve: ") {
         (q, json!([["Run", {"approve": true}]]))
-    } else if let Some(q) = confirm_text(&e) {
-        let what = q.split_once(" Overwrite them").map_or(q.as_str(), |(a, _)| a).trim_end_matches(['.', ' ']).to_string();
+    } else if let Some(q) = question_text(&e, "confirm: ") {
+        let what = overwrite_text(&q);
         // Answering this prompt names its pending question, so a later
         // click cannot consume a newer question for the same macro.
         let mut overwrite = json!({"onConflict": "overwrite", "confirmReply": true});

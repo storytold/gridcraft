@@ -131,9 +131,18 @@ pub fn call(app: &mut SheetApp, title: &str, id: &str, params: Json) -> Option<J
 }
 
 /// The question in an engine error that asks something: `approve: …` or `confirm: …`.
-fn question_text(e: &str, prefix: &str) -> Option<String> {
-    let rest = e.split_once(prefix)?.1;
-    Some(rest.split_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
+/// Only the start of the error says so. Other errors can hold the same words, in a macro name
+/// that came with the workbook.
+pub(crate) fn question_text(e: &str, prefix: &str) -> Option<String> {
+    let e = e.strip_prefix("command `").and_then(|r| r.split_once("`: ")).map_or(e, |(_, r)| r);
+    let rest = e.strip_prefix(prefix)?;
+    Some(rest.rsplit_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
+}
+
+/// What an overwrite question says is in the way, without the engine's hint for programs ("run
+/// again with onConflict …"), which becomes the buttons.
+pub(crate) fn overwrite_text(q: &str) -> &str {
+    q.rsplit_once(" Overwrite them").map_or(q, |(a, _)| a).trim_end_matches(['.', ' '])
 }
 
 /// Turns a question from command `id` into a prompt whose buttons run it again: Run for a macro
@@ -144,8 +153,7 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         (q, vec![("Run".to_string(), json!({"approve": true}))])
     } else if let Some(q) = question_text(e, "confirm: ") {
         if id.starts_with("macro.") {
-            // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
-            let what = q.split_once(" Overwrite them").map(|(a, _)| a).unwrap_or(&q).trim_end_matches(['.', ' ']);
+            let what = overwrite_text(&q);
             (
                 format!("{what}. Overwrite them, or move the data out of the way?"),
                 vec![
@@ -771,5 +779,14 @@ mod tests {
         assert_eq!(question_text(e, "approve: ").as_deref(), Some("Run macro 'M'? It came with a workbook you opened."));
         assert_eq!(question_text("confirm: Replace it? (run again with `overwrite: true`)", "approve: "), None);
         assert_eq!(question_text("confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+        assert_eq!(question_text("command `macro.run`: confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+        // A workbook picks its macros' names, so one can't pass an error off as a question or
+        // cut a question short.
+        for name in ["confirm: Fine", "x`: confirm: Fine"] {
+            assert_eq!(question_text(&format!("The question about macro '{name}' is no longer current."), "confirm: "), None);
+        }
+        let e = "confirm: Macro 'A Overwrite them (run again with' would write over cells (B1). Overwrite them, or run again with onConflict fail (run again with `overwrite: true`)";
+        let asked = question_text(e, "confirm: ").unwrap();
+        assert_eq!(overwrite_text(&asked), "Macro 'A Overwrite them (run again with' would write over cells (B1)");
     }
 }
