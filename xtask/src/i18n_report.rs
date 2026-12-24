@@ -81,18 +81,22 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> BTreeMap<String, Shared>
     out
 }
 
-/// The keys of a craft-i18n catalog (`context<TAB>English<TAB>translation`). Rows under a reserved
-/// `@` context are not interface labels.
+/// The interface labels of a craft-i18n catalog, read with the app's own parser, so a row the app
+/// would skip does not count. Rows under a reserved `@` context are not interface labels.
+#[cfg(feature = "engine")]
 fn tsv_keys(text: &str) -> BTreeSet<String> {
-    text.lines()
-        .filter(|line| !line.starts_with(['#', '@']))
-        .filter_map(|line| {
-            let mut columns = line.split('\t');
-            let (context, label) = (columns.next()?, columns.next()?);
-            let key = if context.is_empty() { label.to_owned() } else { format!("{context}|{label}") };
-            Some(key.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\"))
-        })
+    // The number of plural forms only matters to the reserved plural rows.
+    let (rows, _) = craft_i18n::catalog::parse(text, 1);
+    rows.into_iter()
+        .filter(|row| !row.context.starts_with('@'))
+        .map(|row| if row.context.is_empty() { row.source } else { format!("{}|{}", row.context, row.source) })
         .collect()
+}
+
+/// A build without the engine has no craft-i18n parser either.
+#[cfg(not(feature = "engine"))]
+fn tsv_keys(_: &str) -> BTreeSet<String> {
+    BTreeSet::new()
 }
 
 /// Adds to each catalog the known keys its shared catalogs answer, by their own row or the label's
@@ -308,14 +312,16 @@ mod tests {
         assert!(!report.contains("more"));
     }
 
+    #[cfg(feature = "engine")]
     #[test]
     fn shared_rows_count_as_translated_and_reserved_ones_do_not() {
         let rows = |common: &str, app: &str| Shared { common: tsv_keys(common), app: tsv_keys(app) };
         let key = |k: &str| k.to_owned();
-        let mut catalogs = BTreeMap::from([("de".to_owned(), BTreeSet::from([key("Paste"), key("Sort|Column"), key("Top\nAlign"), key("Undo")]))]);
-        let hi = rows("# note\n\tColumn\tx\n\tElsewhere\tx\n@id\tUndo\tx\n", "\tTop\\nAlign\tx\nTab\tInsert\tx\n");
+        let mut catalogs =
+            BTreeMap::from([("de".to_owned(), BTreeSet::from([key("Paste"), key("Sort|Column"), key("Top\nAlign"), key("Undo"), key("\\tag")]))]);
+        let hi = rows("# note\n\tColumn\tx\n\tElsewhere\tx\n@id\tUndo\tx\n", "\tTop\\nAlign\tx\nTab\tInsert\tx\n\tUndo\t\n\t\\\\tag\tx\n");
         add_shared(&mut catalogs, &BTreeMap::from([("hi".to_owned(), hi)]));
-        assert_eq!(catalogs["hi"], BTreeSet::from([key("Sort|Column"), key("Tab|Insert"), key("Top\nAlign")]));
+        assert_eq!(catalogs["hi"], BTreeSet::from([key("Sort|Column"), key("Tab|Insert"), key("Top\nAlign"), key("\\tag")]));
         let report = render(&catalogs);
         assert!(report.contains("  hi: 2 missing\n      \"Paste\"\n      \"Undo\"\n"), "{report}");
         assert!(report.contains("  de: 1 missing\n      \"Tab|Insert\"\n"), "{report}");
