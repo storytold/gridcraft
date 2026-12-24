@@ -33,6 +33,8 @@ pub struct Ctx<'a> {
     pub(crate) shape_outline_theme: Option<crate::drawing::OutlineTheme>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
+    /// Maximum digit width (px) of the file's Normal style font: the unit of its column widths.
+    pub digit_width: f64,
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
@@ -324,7 +326,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
         let part = cx.pkg.read_xml_with_source(&r.target);
         if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
-            let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            let StylesIn { xfs, dxfs, palette, named, normal_font, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
             if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
                 match crate::table_styles::read(&bytes, &palette) {
                     Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
@@ -338,6 +340,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             if let Some(normal) = xfs.first() {
                 cx.styles = StyleTable::with_default(normal.clone());
             }
+            cx.digit_width = normal_font.map_or_else(|| cx.styles.digit_width(), |f| gridcraft_model::max_digit_width(f.size));
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
             cx.dxfs = dxfs;
             cx.palette = palette;
@@ -445,6 +448,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         shape_outline_theme: None,
         date_system: DateSystem::D1900,
         styles: StyleTable::default(),
+        digit_width: gridcraft_model::DEFAULT_DIGIT_WIDTH,
         persons: Default::default(),
         next_id: 1,
         num_fmts: Default::default(),

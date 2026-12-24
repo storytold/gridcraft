@@ -124,7 +124,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
                 report.warn(warning(&skipped));
             }
         }
-        let sheet = sheet_of(s, &styles, &mut unparsed);
+        let sheet = sheet_of(s, &styles, wb.styles.digit_width(), &mut unparsed);
         wb.sheets.push(Arc::new(sheet));
     }
     if unparsed {
@@ -196,7 +196,7 @@ fn calc_of(c: &x::Calc, report: &mut ReadReport) -> CalcSettings {
 
 /// One worksheet. `unparsed` is set when a formula's text is one GridCraft can't parse: the cell
 /// keeps its saved result.
-fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
+fn sheet_of(s: &x::Sheet, styles: &[StyleId], digit: f64, unparsed: &mut bool) -> Sheet {
     let style = |f: Option<u16>| f.and_then(|i| styles.get(usize::from(i)).copied()).unwrap_or(StyleId::DEFAULT);
     let mut sheet = Sheet::new(&s.name);
     sheet.visibility = match s.visibility {
@@ -223,7 +223,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.default_row_height = pt_to_px(f64::from(h) / 20.0);
     }
     for (&col, c) in &s.columns {
-        let px = col_width_to_px(f64::from(c.width) / 256.0);
+        let px = col_width_to_px(f64::from(c.width) / 256.0, digit);
         let info = LineInfo {
             size: (c.custom_width || px != sheet.default_col_width).then_some(px),
             // fUserSet. craft-xls does not expose fBestFit, so a width AutoFit stored with both
