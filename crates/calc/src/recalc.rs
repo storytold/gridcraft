@@ -38,8 +38,8 @@ use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
 use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
-use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
+use saved_formulas::{SavedFormula, has_saved_scalar};
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -272,7 +272,7 @@ impl Calc {
                 }
             }
         }
-        self.recalc_all_recording(wb, Some(&mut retained));
+        self.recalc_all_recording(wb, Some(&mut retained), false);
         let mut retained: Vec<_> = retained.into_iter().collect();
         retained.sort_by_key(|&((sheet, at), _)| (sheet, at.row, at.col));
         retained
@@ -406,13 +406,39 @@ impl Calc {
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
     }
 
-    /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
+    /// Recalculates every formula (F9 / Ctrl+Alt+F9).
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
-        self.recalc_all_recording(wb, None);
+        self.recalc_all_recording(wb, None, false);
     }
 
-    fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+    /// Recalculates a workbook just read from a file: every formula except those that read a
+    /// PivotTable report the file left blank ([`Calc::unfilled_report_readers`]), which keep
+    /// their saved values.
+    pub fn recalc_loaded(&mut self, wb: &mut Workbook) {
+        self.recalc_all_recording(wb, None, true);
+    }
+
+    /// The formulas with a saved scalar value that read a PivotTable report with no cells in it.
+    /// Some writers (Google Sheets) save a PivotTable's definition without its report, next to
+    /// formulas calculated from the report: calculating those from the blank cells would replace
+    /// good values with `#N/A` or 0. Once the PivotTable is refreshed they calculate normally.
+    fn unfilled_report_readers(&self, wb: &Workbook) -> HashSet<Key> {
+        let mut readers = Vec::new();
+        for (si, sh) in wb.sheets.iter().enumerate() {
+            for report in sh.pivots.iter().filter_map(|p| p.last_range) {
+                let filled = sh.cells.iter_range(report).any(|(_, c)| c.has_content()) || sh.spill_ranges.values().any(|r| r.intersects(&report));
+                if !filled {
+                    self.graph.dependents_of_range(si, report, &mut readers);
+                }
+            }
+        }
+        readers.retain(|&(si, at)| wb.sheet(si).is_some_and(|sh| sh.cell(at).is_some_and(|c| has_saved_scalar(sh, at, c))));
+        readers.into_iter().collect()
+    }
+
+    fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>, loaded: bool) {
         self.rebuild(wb);
+        let keep = if loaded { self.unfilled_report_readers(wb) } else { HashSet::default() };
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
         let mut areas: HashMap<Key, RangeRef> = HashMap::default();
@@ -439,15 +465,22 @@ impl Calc {
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.standing = Standing { held: true, keys: held, areas };
-        self.run_and_resolve(wb, all, true, retained);
+        self.run_and_resolve(wb, all, Some(&keep), retained);
         self.standing = Standing::default();
     }
 
-    /// Runs a pass ([`Calc::run`]), full or incremental, then resolves the GETPIVOTDATA readers
-    /// again if the pass built the value index of some report ([`Calc::resolve_indexed_readers`]).
-    fn run_and_resolve(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+    /// Runs a pass ([`Calc::run`]), full (`keep` given) or incremental, then resolves the
+    /// GETPIVOTDATA readers again if the pass built the value index of some report
+    /// ([`Calc::resolve_indexed_readers`]).
+    fn run_and_resolve(
+        &mut self,
+        wb: &mut Workbook,
+        dirty: Vec<Key>,
+        keep: Option<&HashSet<Key>>,
+        retained: Option<&mut HashMap<Key, SavedFormulaReason>>,
+    ) {
         let unindexed = Self::unindexed_reports(wb);
-        self.run(wb, dirty, full, retained);
+        self.run(wb, dirty, keep, retained);
         if unindexed > 0 && Self::unindexed_reports(wb) < unindexed {
             self.resolve_indexed_readers(wb);
         }
@@ -586,7 +619,7 @@ impl Calc {
         if wb.calc.mode == CalcMode::Manual {
             // Only the edited formulas themselves are evaluated.
             let own: Vec<Key> = changed.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
-            self.run_and_resolve(wb, own, false, None);
+            self.run_and_resolve(wb, own, None, None);
             return;
         }
         let mut seeds: Vec<Key> = changed.to_vec();
@@ -659,7 +692,7 @@ impl Calc {
         let dirty = self.dirty_closure(wb, &seeds, &areas);
         let t1 = prof_now();
         let n = dirty.len();
-        self.run_and_resolve(wb, dirty, false, None);
+        self.run_and_resolve(wb, dirty, None, None);
         if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
             eprintln!("recalc: {} seeds, closure {} cells {:.1} ms, run {:.1} ms", seeds.len(), n, t1 - t0, prof_now() - t1);
         }
@@ -720,8 +753,16 @@ impl Calc {
         seen.into_iter().collect()
     }
 
-    /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+    /// Evaluates the dirty set and writes results (and spills) back. A full pass leaves the
+    /// formulas in `keep` as they are, in every round.
+    fn run(
+        &mut self,
+        wb: &mut Workbook,
+        mut dirty: Vec<Key>,
+        keep: Option<&HashSet<Key>>,
+        mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>,
+    ) {
+        let full = keep.is_some();
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         let mut seen: HashSet<Key> = HashSet::default();
@@ -729,6 +770,9 @@ impl Calc {
             self.standing = Standing::default();
         }
         for _round in 0..8 {
+            if let Some(keep) = keep {
+                dirty.retain(|k| !keep.contains(k));
+            }
             if dirty.is_empty() {
                 break;
             }
