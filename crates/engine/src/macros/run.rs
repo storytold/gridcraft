@@ -107,6 +107,12 @@ pub fn rolled_back(wrote_files: &[String]) -> String {
     }
 }
 
+/// Whether the result `r` of an export hands back the bytes and wrote no file (a PDF with no
+/// path): what the format could not keep is then no loss of a saved file.
+pub fn only_returned_bytes(r: &Json) -> bool {
+    r.get("base64").is_some() && r.get("path").is_none()
+}
+
 /// The size of `v` as JSON text, near enough to bound how much a run passes to its commands.
 fn json_bytes(v: &Json) -> u64 {
     match v {
@@ -882,7 +888,10 @@ impl Machine {
         if writes {
             self.wrote_files.push(format!("step {path} ({id})"));
         }
-        self.keep_warnings(&r, writes);
+        // The run drops the bytes an export returns, and with them what they could not keep.
+        if !only_returned_bytes(&r) {
+            self.keep_warnings(&r, writes);
+        }
         if let Some(b) = blocked {
             return Err(fail(b));
         }

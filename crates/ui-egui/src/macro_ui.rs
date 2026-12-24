@@ -162,12 +162,21 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
 }
 
 /// Shows the `warnings` of a command that ran (an export that lost the workbook's password) in a
-/// message box called `title`.
+/// message box called `title`, or below the message the command itself left open. An export that
+/// wrote no file has nothing to warn about.
 pub fn show_warnings(app: &mut SheetApp, title: &str, r: &Json) {
+    if gridcraft_engine::macros::run::only_returned_bytes(r) {
+        return;
+    }
     let warnings = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
     let text = warnings.map(|w| app.ui.language.tr(w)).collect::<Vec<_>>().join("\n\n");
-    if !text.is_empty() {
-        app.message = Some((title.into(), text));
+    if text.is_empty() {
+        return;
+    }
+    match app.message.as_mut() {
+        Some((_, open)) if open.contains(&text) => {}
+        Some((_, open)) => *open = format!("{open}\n\n{text}"),
+        None => app.message = Some((title.into(), text)),
     }
 }
 
