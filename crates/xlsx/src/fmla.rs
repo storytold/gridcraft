@@ -177,9 +177,11 @@ pub fn from_file(text: &str) -> String {
 pub fn from_file_expr(text: &str, known: Option<&dyn Fn(&str) -> bool>, unwrapped: &mut bool) -> Option<gridcraft_formula::Expr> {
     let body = text.strip_prefix('=').unwrap_or(text);
     let e = gridcraft_formula::parse(body).ok()?;
+    // `unwrap_dummy_functions` takes the tree by value, and the rare wrappers it replaces are
+    // the only case worth a copy; everything else keeps the single parse.
     if let Some(known) = known
         && mentions_dummy_function(body)
-        && let Some(u) = unwrap_dummy_functions(e, known)
+        && let Some(u) = unwrap_dummy_functions(e.clone(), known)
     {
         *unwrapped = true;
         return Some(strip_param_prefixes(u));
