@@ -5,7 +5,8 @@
 //! The reference set is every key any catalog translates. A catalog is a source file with a
 //! `fn translate`; its keys are the string literals that start a match arm (`"key" => …`) or open a
 //! table row (`("key", …)`). With `CRAFT_I18N_DIR` set, the shared craft-i18n catalogs count too, as
-//! the app falls back to them. With the `engine` feature it also lists function help rows keyed by
+//! the app falls back to them; that needs the `engine` feature, and without it the report says they
+//! are not counted. With the `engine` feature it also lists function help rows keyed by
 //! English the function catalog no longer has: those show the English help. It also inventories
 //! the per-argument help of the Function Arguments dialog (`params::described`), whose English
 //! sentences are translation keys of the interface catalogs, and counts what each catalog lacks.
@@ -43,7 +44,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     if let Some(checkout) = std::env::var_os("CRAFT_I18N_DIR").filter(|dir| !dir.is_empty()) {
         let languages = std::fs::read_to_string(dir.with_extension("rs")).unwrap_or_default();
-        add_shared(&mut catalogs, &shared_catalogs(Path::new(&checkout), &languages));
+        print!("{}", count_shared(&mut catalogs, Path::new(&checkout), &languages));
     }
     print!("{}", render(&catalogs));
     print!("{}", function_help(&help));
@@ -51,7 +52,23 @@ pub fn run(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Counts the shared catalogs in `checkout` as the app does. Returns a note for the report when it
+/// can't.
+#[cfg(feature = "engine")]
+fn count_shared(catalogs: &mut BTreeMap<String, BTreeSet<String>>, checkout: &Path, languages: &str) -> &'static str {
+    add_shared(catalogs, &shared_catalogs(checkout, languages));
+    ""
+}
+
+/// A build without the engine has no craft-i18n parser, so it leaves the shared catalogs out.
+#[cfg(not(feature = "engine"))]
+fn count_shared(_: &mut BTreeMap<String, BTreeSet<String>>, _: &Path, _: &str) -> &'static str {
+    "i18n-report: the craft-i18n catalogs in CRAFT_I18N_DIR are not counted: xtask was built without the `engine` feature. \
+     A string listed as missing may be translated there.\n"
+}
+
 /// One language's rows in craft-i18n, as `context|label` keys.
+#[cfg(feature = "engine")]
 #[derive(Default)]
 struct Shared {
     /// `common.tsv`, the rows every Craft app shares.
@@ -60,7 +77,9 @@ struct Shared {
     app: BTreeSet<String>,
 }
 
-/// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for.
+/// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for. `pt-br` also has
+/// the rows of `pt`, the locale the app's lookup falls back to.
+#[cfg(feature = "engine")]
 fn shared_catalogs(checkout: &Path, languages: &str) -> BTreeMap<String, Shared> {
     let mut out = BTreeMap::new();
     for entry in std::fs::read_dir(checkout.join("locales")).into_iter().flatten().flatten() {
@@ -72,11 +91,17 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> BTreeMap<String, Shared>
             "pt" | "zh" | "sr" => continue,
             other => other,
         };
-        let Ok(app) = std::fs::read_to_string(entry.path().join("gridcraft.tsv")) else { continue };
-        if languages.contains(&format!("=> \"{code}\"")) {
-            let common = std::fs::read_to_string(entry.path().join("common.tsv")).unwrap_or_default();
-            out.insert(code.to_owned(), Shared { common: tsv_keys(&common), app: tsv_keys(&app) });
+        if !entry.path().join("gridcraft.tsv").is_file() || !languages.contains(&format!("=> \"{code}\"")) {
+            continue;
         }
+        let mut shared = Shared::default();
+        let parent = (locale == "pt-br").then(|| checkout.join("locales/pt"));
+        for dir in std::iter::once(entry.path()).chain(parent) {
+            let rows = |file: &str| tsv_keys(&std::fs::read_to_string(dir.join(file)).unwrap_or_default());
+            shared.common.extend(rows("common.tsv"));
+            shared.app.extend(rows("gridcraft.tsv"));
+        }
+        out.insert(code.to_owned(), shared);
     }
     out
 }
@@ -93,14 +118,9 @@ fn tsv_keys(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A build without the engine has no craft-i18n parser either.
-#[cfg(not(feature = "engine"))]
-fn tsv_keys(_: &str) -> BTreeSet<String> {
-    BTreeSet::new()
-}
-
 /// Adds to each catalog the known keys its shared catalogs answer, by their own row or the label's
 /// plain one. A label only craft-i18n's `gridcraft.tsv` has is a known key too.
+#[cfg(feature = "engine")]
 fn add_shared(catalogs: &mut BTreeMap<String, BTreeSet<String>>, shared: &BTreeMap<String, Shared>) {
     let mut known: BTreeSet<String> = catalogs.values().flatten().cloned().collect();
     known.extend(shared.values().flat_map(|s| &s.app).cloned());
@@ -325,6 +345,34 @@ mod tests {
         let report = render(&catalogs);
         assert!(report.contains("  hi: 2 missing\n      \"Paste\"\n      \"Undo\"\n"), "{report}");
         assert!(report.contains("  de: 1 missing\n      \"Tab|Insert\"\n"), "{report}");
+    }
+
+    #[test]
+    fn a_checkout_is_counted_or_reported_as_not_counted() {
+        let checkout = std::env::temp_dir().join(format!("gridcraft-i18n-report-{}", std::process::id()));
+        for (file, text) in [
+            ("hi/gridcraft.tsv", "\tPaste\tx\n"),
+            ("pt-br/gridcraft.tsv", "\tPaste\tx\n"),
+            ("pt/common.tsv", "\tUndo\tx\n"),
+            ("xx/gridcraft.tsv", ""),
+        ] {
+            let path = checkout.join("locales").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let own = BTreeMap::from([("de".to_owned(), BTreeSet::from(["Paste".to_owned(), "Undo".to_owned()]))]);
+        let mut catalogs = own.clone();
+        let note = count_shared(&mut catalogs, &checkout, "Self::Hi => \"hi\", Self::PtBr => \"pt\",");
+        std::fs::remove_dir_all(&checkout).unwrap();
+        if cfg!(feature = "engine") {
+            assert_eq!(note, "");
+            assert_eq!(catalogs.keys().collect::<Vec<_>>(), ["de", "hi", "pt"]);
+            assert_eq!(catalogs["hi"], BTreeSet::from(["Paste".to_owned()]));
+            assert_eq!(catalogs["pt"], own["de"], "pt-br falls back to pt");
+        } else {
+            assert!(note.contains("not counted"), "{note}");
+            assert_eq!(catalogs, own, "no language is listed with an empty catalog");
+        }
     }
 
     #[test]
