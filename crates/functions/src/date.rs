@@ -26,7 +26,7 @@ fn serial_value(v: &Value, c: &dyn Ctx) -> R<f64> {
 
 /// A date serial argument; invalid text is `#VALUE!`, out-of-range serials are `#NUM!`.
 fn serial_arg(a: &[Arg], i: usize, c: &dyn Ctx) -> R<f64> {
-    serial_value(&scalar(arg(a, i)?), c)
+    serial_value(arg(a, i)?.value.scalar_leaf(), c)
 }
 
 fn day_arg(a: &[Arg], i: usize, c: &dyn Ctx) -> R<i64> {
@@ -342,7 +342,7 @@ fn holidays(v: Option<&Arg>, c: &dyn Ctx) -> R<Vec<i64>> {
     let mut out = Vec::new();
     if let Some(a) = v {
         for x in as_array(&a.value).iter() {
-            match x {
+            match x.scalar_leaf() {
                 Value::Empty => {}
                 Value::Error(e) => return Err(*e),
                 other => {
@@ -1110,6 +1110,26 @@ mod tests {
                 close(crate::call(crate::lookup("HOUR").unwrap(), &[t(" 45000.5 ")], &mut ctx), 12.0);
             }
         }
+    }
+
+    /// Nested holidays take the same top-left scalar as other arguments, including errors and blanks.
+    #[test]
+    fn regional_date_nested_holidays_preserve_blanks_errors_and_padding() {
+        use gridcraft_core::{Array, DateSystem};
+
+        let nested = |v| Value::from(Array::scalar(Value::from(Array::row(vec![v, Value::Error(CellError::NA)]))));
+        let mut ctx = TestCtx { sys: DateSystem::D1904, region: gridcraft_core::region::find("it-IT").unwrap(), ..TestCtx::default() };
+        let mut count = |start, end, holidays| {
+            let holidays = crate::Arg::reference(Value::from(Array::column(holidays)));
+            crate::call(crate::lookup("NETWORKDAYS").unwrap(), &[start, end, holidays], &mut ctx)
+        };
+        // The first day of 1904 is a Friday. A blank holiday must not exclude serial zero.
+        close(count(n(0.0), n(0.0), vec![nested(Value::Empty)]), 1.0);
+        close(count(n(0.0), n(0.0), vec![nested(Value::text(" 0 "))]), 0.0);
+        let mut jan = |values| count(t("15/01/2026"), t("19/01/2026"), values);
+        close(jan(vec![nested(Value::text("16/01/2026")), Value::text("16-Jan-2026")]), 2.0);
+        is_err(jan(vec![nested(Value::text(" 16-Jan-2026 "))]), CellError::Value);
+        is_err(jan(vec![nested(Value::text("16/01/2026")), nested(Value::Error(CellError::Ref))]), CellError::Ref);
     }
 
     /// Date ranges and holiday arrays share regional date coercion, including the 1904 epoch.

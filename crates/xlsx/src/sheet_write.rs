@@ -858,12 +858,8 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     };
     let value: Value = match (ov, extra) {
         (Some(t), _) => Value::text(t.as_str()),
-        (None, Some(v)) => v.clone(),
-        _ => cell.map(|x| x.value.scalar()).unwrap_or(Value::Empty),
-    };
-    let value = match value {
-        Value::Array(a) => a.get(0, 0).cloned().unwrap_or(Value::Empty),
-        v => v,
+        (None, Some(v)) => v.scalar_leaf().clone(),
+        _ => cell.map(|x| x.value.scalar_leaf().clone()).unwrap_or(Value::Empty),
     };
     let value = match value {
         Value::Error(CellError::Circ) => Value::Number(0.0),

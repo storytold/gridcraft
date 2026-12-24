@@ -817,12 +817,13 @@ impl<'h> Evaluator<'h> {
             return match ev {
                 Ev::R(areas) => match areas.as_slice() {
                     [a] => match self.implicit_intersect(a) {
-                        Some(c) => Ev::V(self.host.cell_value(a.sheet, c)),
+                        // The selected cell can itself hold an array in a JSON workbook.
+                        Some(c) => Ev::V(self.host.cell_value(a.sheet, c).scalar_leaf().clone()),
                         None => err(CellError::Value),
                     },
                     _ => err(CellError::Value),
                 },
-                Ev::V(v) => Ev::V(v.scalar()),
+                Ev::V(v) => Ev::V(v.scalar_leaf().clone()),
                 l => l,
             };
         }

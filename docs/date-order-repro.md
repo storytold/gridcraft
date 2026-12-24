@@ -52,7 +52,16 @@ Implicit date arguments use the same region without needing a `DATEVALUE` wrappe
 The separate `regional_date_arguments` test generates an XLSX in memory, reopens it,
 and checks direct `YEAR`/`MONTH`/`DAY` references and a dependent month label. Changing
 the region recalculates those formulas while retaining the original date text and
-clean/dirty state. `01/13/2026` remains invalid under `it-IT`, with no en-US fallback.
+clean/dirty state. `01/13/2026` remains invalid under `it-IT`.
+
+Implicit date arguments look up named months in the selected region first and
+also accept explicit English names used by older workbooks. In `it-IT`,
+`DAY("31-gen-2026")` and `DAY("31-Jan-2026")` both return 31. Numeric dates keep
+the selected order. A holiday cell in a JSON workbook can itself hold an array.
+`NETWORKDAYS` and `WORKDAY`, including their `.INTL` forms, read its top-left
+scalar in the same region for direct references, ranges and unions. The XLSX
+writer saves that same scalar. An explicit array or a range of multiple cells
+still supplies all of its entries.
 
 Numeric serial text keeps the canonical coercion rules: `HOUR("46035.5")` stays 12,
 `1,234` stays 1234, and dollar currency, percentages, fractions and accounting

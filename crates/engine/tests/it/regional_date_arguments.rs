@@ -138,3 +138,142 @@ fn automatic_region_recalculates_date_arguments_with_system_symbols() {
     s.set_region("auto").unwrap();
     check(&s, Value::Number(16.0), 3.0);
 }
+
+/// A referenced JSON cell contributes one holiday. Actual lists still contribute every entry.
+#[test]
+fn holiday_lists_distinguish_cells_from_explicit_arrays_and_ranges() {
+    use gridcraft_engine::core::{Array, date::serial_from_ymd};
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+    use gridcraft_model::Workbook;
+
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    let dates = vec![Value::text("02/01/2026"), Value::text("05/01/2026")];
+    sheet.set_value(CellRef::parse("A1").unwrap(), Array::row(dates).into());
+    sheet.set_value(CellRef::parse("A3").unwrap(), Value::text("05/01/2026"));
+    let input = save_bytes(&wb, "list.json").unwrap();
+    let mut s = Session::new();
+    s.set_region("it-IT").unwrap();
+    s.execute("file.open", json!({"name":"list.json", "base64":base64_encode(&input)})).unwrap();
+    s.execute("cell.set", json!({"cell":"A5","input":"={\"02/01/2026\",\"05/01/2026\"}"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range":"B1","values":[
+            ["=WORKDAY(DATE(2026,1,1),1,A1)", "=WORKDAY(DATE(2026,1,1),1,A1:A2)",
+             "=WORKDAY(DATE(2026,1,1),1,(A1,A2))", "=WORKDAY(DATE(2026,1,1),1,@A1)",
+             "=WORKDAY(DATE(2026,1,1),1,A5)", "=WORKDAY(DATE(2026,1,1),1,@TRANSPOSE(A1:A2))"],
+            ["=WORKDAY(DATE(2026,1,1),1,{\"02/01/2026\",\"05/01/2026\"})", "=WORKDAY(DATE(2026,1,1),1,A1:A3)",
+             "=WORKDAY(DATE(2026,1,1),1,(A1,A3))", "=WORKDAY(DATE(2026,1,1),1,(A1:A2,A3))",
+             "=WORKDAY(DATE(2026,1,1),1,A5#)", "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A1:A3))"]
+        ]}),
+    )
+    .unwrap();
+    let check = |s: &Session| {
+        for (row, day) in [(1, 5), (2, 6)] {
+            for col in ["B", "C", "D", "E", "F", "G"] {
+                let cell = format!("{col}{row}");
+                assert_eq!(value(s, &cell), Value::Number(serial_from_ymd(wb.date_system, 2026, 1, day).unwrap()), "{cell}");
+            }
+        }
+    };
+    check(&s);
+    let bytes = save_bytes(&s.doc().unwrap().wb, "list.xlsx").unwrap();
+    s.execute("file.open", json!({"name":"list.xlsx", "base64":base64_encode(&bytes)})).unwrap();
+    check(&s);
+}
+
+/// A JSON cell can hold a nested array. A range containing it must read the same holiday as a direct reference.
+#[test]
+fn nested_holiday_references_agree_in_json_and_in_the_xlsx_cache() {
+    use gridcraft_engine::core::{Array, DateSystem, date::serial_from_ymd};
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+    use gridcraft_model::Workbook;
+
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let mut wb = Workbook::new();
+        wb.date_system = sys;
+        let mut holiday = Value::from(Array::scalar(Value::text("02/01/2026")));
+        if sys == DateSystem::D1904 {
+            holiday = Array::scalar(Array::scalar(holiday).into()).into();
+        }
+        wb.sheet_mut(0).unwrap().set_value(CellRef::parse("A1").unwrap(), holiday);
+        let input = save_bytes(&wb, "holidays.json").unwrap();
+        let mut s = Session::new();
+        s.set_region("it-IT").unwrap();
+        s.execute("file.open", json!({"name":"holidays.json", "base64":base64_encode(&input)})).unwrap();
+        assert!(matches!(value(&s, "A1"), Value::Array(_)));
+        s.execute(
+            "range.setValues",
+            json!({"range":"B1","values":[
+                ["=NETWORKDAYS(DATE(2026,1,1),DATE(2026,1,2),A1)", "=NETWORKDAYS(DATE(2026,1,1),DATE(2026,1,2),A1:A2)",
+                 "=WORKDAY(DATE(2026,1,1),1,A1)", "=WORKDAY(DATE(2026,1,1),1,A1:A2)"],
+                ["=NETWORKDAYS.INTL(DATE(2026,1,1),DATE(2026,1,2),1,A1)", "=NETWORKDAYS.INTL(DATE(2026,1,1),DATE(2026,1,2),1,A1:A2)",
+                 "=WORKDAY.INTL(DATE(2026,1,1),1,1,A1)", "=WORKDAY.INTL(DATE(2026,1,1),1,1,A1:A2)"]
+            ]}),
+        )
+        .unwrap();
+
+        let check = |book: &Workbook, count, day| {
+            let read = |cell| book.active().unwrap().value(CellRef::parse(cell).unwrap());
+            for cell in ["B1", "C1", "B2", "C2"] {
+                assert_eq!(read(cell), Value::Number(count), "{sys:?} {cell}");
+            }
+            for cell in ["D1", "E1", "D2", "E2"] {
+                assert_eq!(read(cell), Value::Number(serial_from_ymd(sys, 2026, 1, day).unwrap()), "{sys:?} {cell}");
+            }
+        };
+        check(&s.doc().unwrap().wb, 1.0, 5);
+        s.set_region("en-US").unwrap();
+        check(&s.doc().unwrap().wb, 2.0, 2);
+        s.set_region("it-IT").unwrap();
+        let bytes = save_bytes(&s.doc().unwrap().wb, "holidays.xlsx").unwrap();
+        let (cached, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        check(&cached, 1.0, 5);
+        let mut reopened = Session::new();
+        reopened.set_region("it-IT").unwrap();
+        reopened.execute("file.open", json!({"name":"holidays.xlsx", "base64":base64_encode(&bytes)})).unwrap();
+        check(&reopened.doc().unwrap().wb, 1.0, 5);
+        assert_eq!(value(&reopened, "A1"), Value::text("02/01/2026"));
+        reopened.execute("cell.set", json!({"cell":"A1","input":"'06/01/2026"})).unwrap();
+        check(&reopened.doc().unwrap().wb, 2.0, 2);
+        let updated = save_bytes(&reopened.doc().unwrap().wb, "updated.xlsx").unwrap();
+        let (cached, _) = gridcraft_xlsx::read_xlsx(&updated).unwrap();
+        check(&cached, 2.0, 2);
+    }
+}
+
+/// Preserve explicit English months in old workbooks without accepting a US numeric date in a day-first region.
+#[test]
+fn implicit_english_months_survive_regional_recalculation() {
+    let mut source = Session::new();
+    source.set_region("en-US").unwrap();
+    source.new_workbook();
+    source
+        .execute(
+            "range.setValues",
+            json!({"range":"A1","values":[
+                ["'31-Jan-2026", "=DAY(A1)", "=A1+0"],
+                ["'January 31, 2026 12:30", "=HOUR(A2)"],
+                ["'31-gen-2026", "=DAY(A3)"],
+                ["'01/31/2026", "=DAY(A4)"],
+                ["'02/01/2026", "=DAY(A5)"],
+                ["' 31-Jan-2026 ", "=DAY(A6)"]
+            ]}),
+        )
+        .unwrap();
+    let saved = source.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+    let mut s = Session::new();
+    s.set_region("it-IT").unwrap();
+    s.execute("file.open", json!({"name":"months.xlsx","base64":saved["base64"]})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Number(31.0));
+    assert_eq!(value(&s, "B2"), Value::Number(12.0));
+    assert_eq!(value(&s, "B3"), value(&s, "B1"));
+    assert_eq!(value(&s, "B4"), Value::Error(CellError::Value));
+    assert_eq!(value(&s, "B5"), Value::Number(2.0));
+    assert_eq!(value(&s, "B6"), Value::Error(CellError::Value));
+    assert!(!s.doc().unwrap().is_dirty());
+    assert_eq!(value(&s, "C1"), Value::Number(46053.0));
+    s.execute("cell.set", json!({"cell":"A1","input":"'February 1, 2026"})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Number(1.0));
+    assert_eq!(value(&s, "C1"), Value::Number(46054.0));
+}
