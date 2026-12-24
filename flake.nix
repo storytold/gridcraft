@@ -1,15 +1,16 @@
 {
-  description = "GridCraft — spreadsheet, a free alternative to Excel, in pure Rust";
+  description = "GridCraft: open-source spreadsheet in Rust";
 
   inputs = {
-    # GridCraft needs edition 2024 and rustc ≥ 1.90, so the flake tracks unstable. Consumers on a
+    # GridCraft needs edition 2024 and rustc ≥ 1.95, so the flake tracks unstable. Consumers on a
     # release channel can retarget it: `inputs.gridcraft.inputs.nixpkgs.follows = "nixpkgs";`
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
     # is set. Official releases always build with them; without them everything works but some
-    # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
-    # (`nix flake update craft-fonts`).
+    # scripts have no glyphs. Pinned to `craft-fonts-ref` in
+    # .github/workflows/release.yml: when that moves, change the URL here and run
+    # `nix flake update craft-fonts`.
     craft-fonts = {
       url = "github:storytold/craft-fonts/37827adc41fd165f9a9234ac40f94dbad353aa69";
       flake = false;
@@ -28,7 +29,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "aarch64-darwin"
       ];
 
       # The AppStream metadata carries a release date. The flake source's own commit date is
@@ -70,6 +70,7 @@
           default = {
             type = "app";
             program = lib.getExe self.packages.${system}.gridcraft;
+            meta.description = self.packages.${system}.gridcraft.meta.description;
           };
         }
       );

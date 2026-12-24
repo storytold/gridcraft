@@ -4,9 +4,9 @@
 #   nix build          # → ./result/bin/gridcraft, ./result/bin/gridcraft-cli
 #
 # Kept in step with the release workflow (.github/workflows/release.yml) and packaging/:
-#   * `Cargo.lock` drives the dependencies (`cargoLock`), so there is no vendorHash to bump — only
-#     crates.io plus a few git sources (storytold/craft-libs, egui, winit, ...) pinned by revision in
-#     Cargo.lock (`allowBuiltinFetchGit` below);
+#   * `Cargo.lock` drives the dependencies (`cargoLock`), so there is no vendorHash to bump. The git
+#     sources (craft-libs, egui, winit, ...) are fetched at the revision it pins
+#     (`allowBuiltinFetchGit`);
 #   * the desktop file, hicolor icons, MIME types and AppStream metadata are the same files the
 #     .deb/.rpm ship (packaging/linux/), so `apt` and NixOS users see one identical GridCraft;
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
@@ -30,6 +30,7 @@
   rustPlatform,
   pkg-config,
   makeWrapper,
+  installShellFiles,
   # Windowing/GPU libraries: needed at build time by the crates that link them, at run time by the
   # ones that open them with dlopen() (see `runtimeLibs`), and by the dev shell (flake.nix).
   wayland,
@@ -100,7 +101,11 @@ rustPlatform.buildRustPackage {
     # The Nix files are not part of the build: editing them must not rebuild any Rust.
     filter =
       path: _type:
-      !(builtins.elem (baseNameOf path) [
+      let
+        # Relative to the source root, so only the top-level Nix files are dropped.
+        rel = lib.removePrefix "${toString root}/" (toString path);
+      in
+      !(builtins.elem rel [
         "flake.nix"
         "flake.lock"
         "nix"
@@ -136,10 +141,18 @@ rustPlatform.buildRustPackage {
     mv Cargo.lock.new Cargo.lock
   '';
 
+  # gridcraft-cli's man pages and shell completions, written by the example the .deb/.rpm use. A separate
+  # cargo run, so its dev-dependencies' features are not unified into the binaries.
+  postBuild = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    cargo run --release --locked --offline --target ${stdenv.hostPlatform.rust.rustcTargetSpec} \
+      -p gridcraft-cli --example man-and-completions -- "$NIX_BUILD_TOP/cli-docs"
+  '';
+
   strictDeps = true;
 
   nativeBuildInputs = [
     pkg-config
+    installShellFiles
   ]
   ++ lib.optionals isLinux [
     makeWrapper
@@ -161,6 +174,8 @@ rustPlatform.buildRustPackage {
 
   env = lib.optionalAttrs (craft-fonts != null) {
     CRAFT_FONTS_DIR = toString craft-fonts;
+    # A malformed font input must fail the build rather than silently ship without glyphs.
+    CRAFT_FONTS_REQUIRED = "1";
   };
 
   postInstall = ''
@@ -175,14 +190,20 @@ rustPlatform.buildRustPackage {
       --subst-var-by VERSION ${version} \
       --subst-var-by DATE ${buildDate}
 
+    if [ -d "$NIX_BUILD_TOP/cli-docs" ]; then
+      installManPage "$NIX_BUILD_TOP"/cli-docs/*.1
+      installShellCompletion --cmd gridcraft-cli \
+        --bash "$NIX_BUILD_TOP/cli-docs/gridcraft-cli.bash" \
+        --zsh "$NIX_BUILD_TOP/cli-docs/_gridcraft-cli" \
+        --fish "$NIX_BUILD_TOP/cli-docs/gridcraft-cli.fish"
+    fi
+
     # Licences for everything embedded in the binaries.
     doc=$out/share/doc/gridcraft
-    for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/ATTRIBUTION.md; do
+    for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/*/OFL*.txt assets/*/LICENSE-*.txt; do
       if [ -f "$f" ]; then install -Dm644 "$f" "$doc/$(basename "$f")"; fi
     done
-    for f in assets/fonts/OFL-*.txt; do
-      if [ -f "$f" ]; then install -Dm644 "$f" "$doc/$(basename "$f")"; fi
-    done
+    if [ -d licenses ]; then cp -r licenses $doc/; fi
   ''
   + lib.optionalString (craft-fonts != null) ''
     for lic in ${toString craft-fonts}/fonts/*/OFL.txt; do
@@ -212,12 +233,15 @@ rustPlatform.buildRustPackage {
       gridcraft-cli, a headless converter, command runner and MCP server for AI agents.
     '';
     homepage = "https://getartcraft.com/apps/gridcraft";
-    license = with lib.licenses; [
-      mit
-      asl20
-    ];
+    license =
+      with lib.licenses;
+      [
+        mit
+        asl20
+      ]
+      ++ lib.optional (craft-fonts != null) ofl;
     sourceProvenance = with lib.sourceTypes; [ fromSource ];
-    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+    platforms = lib.platforms.linux;
     # `nix run` and the desktop entry both start the GUI.
     mainProgram = "gridcraft";
   };
