@@ -2498,3 +2498,30 @@ fn pdf_output_checks_desktop_links_outside_the_destination_parent() {
     assert!(std::fs::read(link).unwrap().starts_with(b"%PDF"));
     assert_eq!(std::fs::read(alias).unwrap(), b"other");
 }
+
+#[test]
+fn text_no_font_can_draw_still_exports_and_warns_the_caller() {
+    // U+0A84 is an unassigned Gujarati code point: no font draws it, whether or not a Gujarati
+    // face is installed, so the export continues with a missing glyph.
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "ગુજરાતી \u{0a84}"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "Total"})).unwrap();
+    s.take_ui_requests();
+    let path = std::env::temp_dir().join(format!("gridcraft-missing-font-warning-{}.pdf", std::process::id()));
+    let path_text = path.to_str().unwrap();
+    let r = s.execute("file.exportPdf", json!({"path": path_text})).unwrap();
+    let warning = r["warning"].as_str().expect("the caller gets the warning");
+    assert!(warning.contains("Gujarati"), "{warning}");
+    let pdf = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(pdf.starts_with(b"%PDF") && r["bytes"].as_u64() == Some(pdf.len() as u64), "the PDF is written alongside the warning");
+    assert!(contains(&pdf, "(Total)"), "the rest of the sheet is drawn");
+    assert!(s.take_ui_requests().contains(&crate::UiRequest::Message(warning.into())), "the window shows the same warning");
+
+    let r = s.execute("file.print", json!({})).unwrap();
+    assert_eq!(r["warning"].as_str(), Some(warning), "printing warns the same way");
+    assert!(crate::io::base64_decode(r["base64"].as_str().unwrap()).unwrap().starts_with(b"%PDF"));
+
+    s.execute("cell.set", json!({"cell": "A1", "input": "Total"})).unwrap();
+    assert!(s.execute("file.exportPdf", json!({})).unwrap().get("warning").is_none(), "no warning when everything draws");
+}

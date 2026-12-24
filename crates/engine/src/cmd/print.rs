@@ -121,14 +121,30 @@ pub(crate) const PX_TO_PT: f32 = 0.75;
 /// Most pages one export produces.
 pub const MAX_PAGES: usize = 2000;
 
-/// A rendered PDF and whether some of its Arabic text was set without an Arabic face.
+/// A rendered PDF, and whether some of its Arabic, Devanagari or Gujarati text was set without a
+/// face for its script.
 pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    pub missing_indic_font: bool,
 }
 
-const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
+// No usable face was found, or the face found lacks a character or a readable outline.
+const MISSING_ARABIC_FONT: &str = "Some Arabic text in this PDF shows as missing characters because no available font could draw it.";
+const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
+const MISSING_SCRIPT_FONTS: &str =
+    "Some Arabic, Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
+
+/// The warning for text a PDF could not draw, if any. One message, because the window shows one.
+fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {
+    match (pdf.missing_arabic_font, pdf.missing_indic_font) {
+        (true, true) => Some(MISSING_SCRIPT_FONTS),
+        (true, false) => Some(MISSING_ARABIC_FONT),
+        (false, true) => Some(MISSING_INDIC_FONT),
+        (false, false) => None,
+    }
+}
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
@@ -242,23 +258,27 @@ fn render_pdf_with_image_budget(
     }
     let pages = doc.page_count();
     let missing_arabic_font = doc.missing_arabic_font();
+    let missing_indic_font = doc.missing_indic_font();
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, missing_indic_font })
 }
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+/// The PDF's bytes and page count, and the warning (also shown in the window) for text it could
+/// not draw, which headless callers get in the command's result.
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
-    if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+    let warning = missing_font_warning(&pdf);
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.into()));
     }
-    Ok((pdf.bytes, pdf.pages))
+    Ok((pdf.bytes, pdf.pages, warning))
 }
 
 fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option<crate::io::WriteTarget<'a>>> {
@@ -306,21 +326,28 @@ fn pdf_output_path<'a>(s: &Session, p: &'a Json, command: &str) -> Result<Option
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
     let path = pdf_output_path(s, p, "file.exportPdf")?;
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match path {
+    let (bytes, pages, warning) = build_pdf(s, p, "file.exportPdf")?;
+    let mut out = match path {
         Some(target) => {
             let path = target.path;
             target.write(&bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            json!({"pages": pages, "bytes": bytes.len(), "path": path})
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+    };
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
     }
+    Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
     let path = pdf_output_path(s, p, "file.print")?;
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, warning) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
+    }
     if let Some(target) = path {
         let path = target.path;
         target.write(&bytes)?;
