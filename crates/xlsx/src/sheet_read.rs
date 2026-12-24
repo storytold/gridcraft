@@ -17,7 +17,7 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
+use crate::fmla::{from_file_expr, mentions_dummy_function};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
@@ -1046,25 +1046,30 @@ fn read_craft_formula_text(
     dynamic: bool,
     unwrapped: &mut bool,
 ) -> Option<Formula> {
-    let mut model = from_file(f.text.trim());
-    if let Some(known) = cx.known_function
-        && mentions_dummy_function(&model)
-    {
-        if let Some(u) = unwrap_google_sheets(&model, known) {
-            model = u;
-            *unwrapped = true;
-        }
-        st.may_keep_google_sheets_fallbacks |= !*unwrapped || mentions_dummy_function(&model);
+    let raw = f.text.trim();
+    // Parsed once: `from_file_expr` keeps the tree, so no second parse and print follows here.
+    let expr = from_file_expr(raw, cx.known_function, unwrapped);
+    if cx.known_function.is_some() && mentions_dummy_function(raw) {
+        st.may_keep_google_sheets_fallbacks |= !*unwrapped;
     }
-    let text = model.as_str();
+    let body = raw.strip_prefix('=').unwrap_or(raw);
     match f.kind {
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
-            if !text.is_empty() {
-                let expr = gridcraft_formula::parse(text).ok();
-                let cost = shared_cost(text, expr.as_ref());
-                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
-                Some(Formula::new(text))
+            if !body.is_empty() {
+                match expr {
+                    Some(e) => {
+                        let fm = Formula::from_expr(e.clone());
+                        let cost = shared_cost(&fm.text, Some(&e));
+                        st.shared.insert(si, Shared { anchor: pos, expr: Some(e), text: fm.text.clone(), unwrapped: *unwrapped, cost });
+                        Some(fm)
+                    }
+                    None => {
+                        let cost = shared_cost(body, None);
+                        st.shared.insert(si, Shared { anchor: pos, expr: None, text: body.to_string(), unwrapped: *unwrapped, cost });
+                        Some(Formula::new(body))
+                    }
+                }
             } else {
                 let Some(sh) = st.shared.get(&si) else {
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
@@ -1098,10 +1103,10 @@ fn read_craft_formula_text(
             }
         }
         CraftFormulaKind::Array => {
-            if text.is_empty() {
+            if body.is_empty() {
                 return None;
             }
-            let mut fm = Formula::new(text);
+            let mut fm = expr.map(Formula::from_expr).unwrap_or_else(|| Formula::new(body));
             let range = f.range.map(to_range_ref).unwrap_or(RangeRef::cell(pos));
             if !range.is_single() {
                 push_dynamic(st, range);
@@ -1116,10 +1121,10 @@ fn read_craft_formula_text(
             None
         }
         CraftFormulaKind::Normal => {
-            if text.is_empty() {
+            if body.is_empty() {
                 None
             } else {
-                Some(Formula::new(text))
+                Some(expr.map(Formula::from_expr).unwrap_or_else(|| Formula::new(body)))
             }
         }
     }

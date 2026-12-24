@@ -170,6 +170,23 @@ pub fn from_file(text: &str) -> String {
     }
 }
 
+/// The expression a formula read from a file holds, parsed once: prefixes stripped, Google
+/// Sheets export wrappers replaced. `known` says whether a function GridCraft can calculate is
+/// known (as [`from_file`] and [`unwrap_google_sheets`] check); `unwrapped` reports that a
+/// wrapper was replaced. `None` when the text doesn't parse.
+pub fn from_file_expr(text: &str, known: Option<&dyn Fn(&str) -> bool>, unwrapped: &mut bool) -> Option<gridcraft_formula::Expr> {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    let e = gridcraft_formula::parse(body).ok()?;
+    if let Some(known) = known
+        && mentions_dummy_function(body)
+        && let Some(u) = unwrap_dummy_functions(e, known)
+    {
+        *unwrapped = true;
+        return Some(strip_param_prefixes(u));
+    }
+    Some(strip_param_prefixes(e))
+}
+
 fn strip_param_prefixes(e: Expr) -> Expr {
     e.map(&mut |x| match x {
         Expr::Name(n) => Expr::Name(strip_param_prefix(n)),
@@ -190,6 +207,7 @@ pub(crate) fn mentions_dummy_function(text: &str) -> bool {
 
 /// The model text of `text` (a formula as read, see [`from_file`]) with its Google Sheets export
 /// wrappers replaced (see [`crate::read_xlsx_with`]), or `None` when nothing changes.
+#[cfg(test)]
 pub(crate) fn unwrap_google_sheets(text: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
     if !mentions_dummy_function(text) {
         return None;
