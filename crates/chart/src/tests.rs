@@ -720,6 +720,8 @@ fn value_axis_leaves_zero_out_only_when_every_value_is_far_from_it() {
     for (lo, hi) in [(84.0, 100.0), (95.0, 100.0), (1e15, 1e15 + 0.75), (1e15 + 0.125, 1e15 + 0.25)] {
         let s = value_axis_scale(lo, hi);
         assert!(s.min > 0.0 && s.min < lo && s.max >= hi, "{lo}…{hi}: {s:?}");
+        // Each tick is a value of its own, also where the step is below the float spacing.
+        assert!(s.ticks().windows(2).all(|t| t[0] < t[1]), "{lo}…{hi}: {:?}", s.ticks());
     }
     // All negative: the same axis, mirrored.
     let (pos, neg) = (value_axis_scale(95.0, 100.0), value_axis_scale(-100.0, -95.0));

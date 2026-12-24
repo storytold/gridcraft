@@ -22,7 +22,7 @@ impl Scale {
             return vec![self.min];
         }
         let n = ((span / self.step).round() as i64).clamp(1, 50);
-        (0..=n)
+        let mut ticks: Vec<f64> = (0..=n)
             .map(|i| {
                 let v = self.min + i as f64 * self.step;
                 // Snap away accumulated float error, but only onto a multiple of the step that is
@@ -31,7 +31,11 @@ impl Scale {
                 let v = if (snapped - v).abs() < self.step * 1e-9 { snapped } else { v };
                 if v.abs() < self.step * 1e-9 { 0.0 } else { v }
             })
-            .collect()
+            .collect();
+        // A step below the float spacing of the bounds (a few spacings wide near 1e15) lands
+        // several ticks on the same value: keep one, so its gridline and label are drawn once.
+        ticks.dedup();
+        ticks
     }
     /// Position of `v` along the axis, 0 at `min`, 1 at `max` (clamped to a sane band).
     pub fn frac(&self, v: f64) -> f32 {
