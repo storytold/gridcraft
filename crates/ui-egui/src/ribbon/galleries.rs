@@ -124,7 +124,7 @@ pub(super) fn cell_style_gallery(app: &mut SheetApp, ui: &mut Ui) {
                 // The built-in style keeps its English name: it is stored in the workbook and sent
                 // by `home.cellStyle`, so only the painted label is translated.
                 let label = app.ui.language.tr(n);
-                let st = gridcraft_engine::cmd::format::builtin_cell_style(n, &wb.theme).unwrap_or_default();
+                let st = gridcraft_engine::cmd::format::builtin_cell_style(n, &wb).unwrap_or_default();
                 let (r, resp) = ui.allocate_exact_size(vec2(82.0, 24.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
                 let fill = st
