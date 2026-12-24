@@ -185,6 +185,8 @@ a workbook save inside the group established a different save point. It does not
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
 not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+`cell.set` and `range.fill` also take `textInput`: a cell with the Text format holds it, as given,
+instead of `input`. The editor sends both when what was typed differs from its canonical form.
 The default is `auto`: the desktop follows the system's regional format, and a session
 without a host region (headless, or the browser without one) uses en-US. The region is
 independent of UI language.

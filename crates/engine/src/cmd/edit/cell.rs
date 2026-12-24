@@ -126,6 +126,27 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
     }
 }
 
+/// Why an entry that holds only `textInput` is refused: a cell it goes to isn't Text.
+pub const NEEDS_INPUT: &str = "missing `input`: a cell without the Text format takes it";
+
+/// One entry for cells of any format: a Text cell takes `text_input`, the characters as typed, and
+/// every other cell `input`, their canonical en-US reading. They differ when the entry was typed in
+/// another formula language or with a region's number marks.
+struct Entry {
+    input: Option<String>,
+    text_input: Option<String>,
+}
+
+impl Entry {
+    /// What the entry gives the cell at `at`, see [`input_to_cell`].
+    fn cell(&self, cmd: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
+        let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+        let as_typed = self.text_input.as_ref().filter(|_| wb.styles.get(style).num_fmt.as_str() == "@");
+        let input = as_typed.or(self.input.as_ref()).ok_or_else(|| bad(cmd, NEEDS_INPUT))?;
+        input_to_cell(input, sheet, at, wb)
+    }
+}
+
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {
@@ -133,7 +154,11 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let entry =
+        Entry { input: p.get("input").or_else(|| p.get("value")).map(json_to_input), text_input: str_param(p, "textInput").map(str::to_string) };
+    if entry.input.is_none() && entry.text_input.is_none() {
+        return Err(bad("cell.set", "missing `input` (or `value`)"));
+    }
     let array = bool_param(p, "array").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
@@ -151,7 +176,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = entry.cell("cell.set", sheet, range.start, &mut cx.wb)?.unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -163,7 +188,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled = entry.cell("cell.set", sheet, c, &mut cx.wb)?;
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -213,7 +238,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let cell = entry.cell("cell.set", sheet, at, &mut cx.wb)?;
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -368,7 +393,9 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
-    let input = str_param(p, "input").unwrap_or("").to_string();
+    let text_input = str_param(p, "textInput").map(str::to_string);
+    let input = str_param(p, "input").map(str::to_string).or_else(|| text_input.is_none().then(String::new));
+    let entry = Entry { input, text_input };
     let origin = s.doc()?.selection.active;
     edit(s, |cx| {
         cx.entry = true;
@@ -389,7 +416,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
-                        let c = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+                        let c = entry.cell("range.fill", sheet, at, &mut cx.wb)?;
                         by_style.insert(style, c.clone());
                         c
                     }
