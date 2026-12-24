@@ -340,14 +340,16 @@ fn arabic_with_characters_its_font_lacks_still_exports() {
 fn thousands_grouped_with_a_narrow_space_fit_their_column() {
     use gridcraft_core::region::{EN_US, Region};
     static FRENCH_MARKS: Region = Region { decimal: ',', group: '\u{202f}', ..EN_US };
-    for (number, code, width) in [("1234.5", "#,##0.00", 64), ("1234567", "#,##0", 70), ("1234.56", "_($* #,##0.00_)", 84)] {
+    for (number, code, width, printed) in
+        [("1234.5", "#,##0.00", 64, r"1\240234,50"), ("1234567", "#,##0", 70, r"1\240234\240567"), ("1234.56", "_($* #,##0.00_)", 84, r"1\240234,56")]
+    {
         let mut s = s();
         s.set_system_region(&FRENCH_MARKS);
         s.execute("cell.set", json!({"cell": "A1", "input": number})).unwrap();
         s.execute("home.numberFormat", json!({"range": "A1", "code": code})).unwrap();
         s.execute("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
         let (pdf, _) = pdf_of(&mut s, json!({}));
-        assert!(!contains(&pdf, "(##"), "{code} prints as hashes");
+        assert!(contains(&pdf, printed), "{code} does not print {printed}");
     }
 }
 
