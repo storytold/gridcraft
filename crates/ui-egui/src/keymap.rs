@@ -229,7 +229,7 @@ fn lookup_platform_letters(ctx: LookupContext) -> Option<Shortcut> {
         E if ctrl && mac && !s => run("edit.flashFill"),
         F if cmd && s && !mac => Shortcut::Dialog("formatCells", json!({"tab": "Font"})),
         G if cmd && s && !mac => Shortcut::Dialog("statistics", json!({})),
-        // Excel for Mac: Cmd+G repeats the last Find, so Go To is Control+G there.
+        // On a Mac, Cmd+G repeats the last Find, so Go To is Control+G there.
         G if cmd && mac && !m.ctrl => Shortcut::RepeatFind { previous: s },
         G if ctrl && mac && !m.command && !s => Shortcut::Dialog("goTo", json!({})),
         H if cmd && s && mac => Shortcut::Dialog("find", json!({"replace": true})),

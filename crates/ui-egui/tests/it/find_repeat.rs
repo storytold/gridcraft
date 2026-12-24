@@ -1,4 +1,4 @@
-//! Finding the previous match and repeating the last Find with the dialog closed, as in Excel
+//! Finding the previous match and repeating the last Find with the dialog closed
 //! (#4873): Shift+Enter in Find and Replace, Shift+F4 and Ctrl+Shift+F4 (Cmd+G and Cmd+Shift+G on
 //! a Mac).
 
@@ -96,7 +96,7 @@ fn mac_cmd_g_repeats_the_find_and_other_g_shortcuts_stay() {
     let g = |m, mac| lookup(Key::G, Some(Key::G), m, mac);
     assert_eq!(g(mac_cmd, true), Some(Shortcut::RepeatFind { previous: false }));
     assert_eq!(g(Modifiers { shift: true, ..mac_cmd }, true), Some(Shortcut::RepeatFind { previous: true }));
-    // Go To moves to Control+G on a Mac, as in Excel for Mac.
+    // Go To moves to Control+G on a Mac, where Cmd+G repeats the last Find.
     assert_eq!(g(Modifiers::CTRL, true), Some(Shortcut::Dialog("goTo", json!({}))));
     // Ctrl+Shift+G elsewhere is still Workbook Statistics, and plain Ctrl+G still Go To.
     assert_eq!(g(CTRL_SHIFT, false), Some(Shortcut::Dialog("statistics", json!({}))));
