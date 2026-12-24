@@ -843,9 +843,15 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
-        let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
+        let Some(picked) = pick(&format!("{stem}.{fmt}")) else { return false };
         // The picker may suggest a workbook extension; the export writes the chosen format.
-        let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
+        let target = std::path::Path::new(&picked).with_extension(fmt);
+        let path = target.to_string_lossy().into_owned();
+        // The picker asked about replacing only the name it returned.
+        if !path.eq_ignore_ascii_case(&picked) && target.exists() {
+            app.message = Some(("GridCraft".into(), format!("Nothing was written: {path} already exists. Pick that file to replace it.")));
+            return false;
+        }
         params["path"] = json!(path);
         return match app.run(id, params) {
             Ok(_) => true,

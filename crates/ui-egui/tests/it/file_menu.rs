@@ -904,6 +904,11 @@ fn export_as_csv_without_a_path_asks_where_to_save_instead_of_opening_the_legacy
     assert!(h.state().message.is_none());
     h.state_mut().run_or_alert("file.exportHtml", serde_json::json!({}));
     assert!(dir.join("Report.html").exists());
+    // The picker returns Report.xlsx, so it never asked about replacing Report.csv.
+    std::fs::write(dir.join("Report.csv"), "keep").unwrap();
+    h.state_mut().run_or_alert("file.exportCsv", serde_json::json!({}));
+    assert_eq!(std::fs::read_to_string(dir.join("Report.csv")).unwrap(), "keep");
+    assert!(h.state().message.is_some(), "the refusal is reported");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
