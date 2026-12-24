@@ -101,7 +101,7 @@ fn cell_center(h: &Harness, a1: &str) -> egui::Pos2 {
     geo.cell_rect(sheet, gridcraft_engine::core::CellRef::parse(a1).unwrap()).center()
 }
 
-/// #4587: Find and Replace is modeless, as in Excel. With it open, a click on the sheet gives the
+/// #4587: Find and Replace is modeless. With it open, a click on the sheet gives the
 /// grid the keyboard: typing edits the clicked cell and Enter commits it, and the dialog stays
 /// open with its search. With the cursor back in "Find what", typing goes there, not to a cell.
 #[test]
