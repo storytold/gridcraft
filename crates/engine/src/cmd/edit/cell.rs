@@ -1,6 +1,6 @@
 use super::{
     Cell, CellRef, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json,
-    locked_cell_error, str_param, target_range, target_ranges, target_sheet,
+    locked_cell_error, target_range, target_ranges, target_sheet,
 };
 
 // ---------------------------------------------------------------- entry
@@ -138,9 +138,9 @@ struct Entry {
 }
 
 impl Entry {
-    /// The `textInput` parameter: a string, number or boolean, as `input` in `cell.set`.
-    fn text_param(p: &Json) -> Option<String> {
-        p.get("textInput").filter(|v| !v.is_null()).map(json_to_input)
+    /// The parameter `key`: a string, number or boolean, and null as if it weren't there.
+    fn param(p: &Json, key: &str) -> Option<String> {
+        p.get(key).filter(|v| !v.is_null()).map(json_to_input)
     }
 
     /// What the entry gives the cell at `at`, see [`input_to_cell`].
@@ -159,7 +159,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let entry = Entry { input: p.get("input").or_else(|| p.get("value")).map(json_to_input), text_input: Entry::text_param(p) };
+    let entry = Entry { input: p.get("input").or_else(|| p.get("value")).map(json_to_input), text_input: Entry::param(p, "textInput") };
     if entry.input.is_none() && entry.text_input.is_none() {
         return Err(bad("cell.set", "missing `input` (or `value`)"));
     }
@@ -397,8 +397,8 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
-    let text_input = Entry::text_param(p);
-    let input = str_param(p, "input").map(str::to_string).or_else(|| text_input.is_none().then(String::new));
+    let text_input = Entry::param(p, "textInput");
+    let input = Entry::param(p, "input").or_else(|| text_input.is_none().then(String::new));
     let entry = Entry { input, text_input };
     let origin = s.doc()?.selection.active;
     edit(s, |cx| {

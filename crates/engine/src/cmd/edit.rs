@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Enter Cell",
             [],
             None,
-            "{cell?: \"B2\", input: \"text, number or =formula\", textInput?: \"what a cell with the Text format holds instead\", sheet?, array?: bool (a formula becomes one array over the selection, Text cells included, unless the selection's first cell is Text)}",
+            "{cell?: \"B2\", input: \"text, number or =formula\", textInput?: \"what a cell with the Text format holds instead\", sheet?, array?: bool (a formula becomes one array over the selection when its last area holds the cell, else over the cell alone; Text cells are included unless the range's first cell is Text)}",
             has_doc,
             cell_set
         ),
