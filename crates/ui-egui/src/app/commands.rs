@@ -206,6 +206,8 @@ impl SheetApp {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
+            // Stopping a macro being debugged leaves the files it wrote, with what they lost.
+            Ok(r) if id == "automate.stopAction" => crate::macro_ui::show_warnings(self, "Debug Macro", &r),
             Ok(_) => {}
         }
     }
