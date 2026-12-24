@@ -60,7 +60,7 @@ fn find_all_with_a_range_selected_searches_only_the_range() {
 }
 
 /// Ctrl+A in the Find All list selects every found cell on the focused result's sheet, each as
-/// its own area, and leaves out the results on other sheets, as in Excel (#4874). The rows show
+/// its own area, and leaves out the results on other sheets (#4874). The rows show
 /// which are selected, and the count is in a live region.
 #[test]
 fn ctrl_a_in_find_all_results_selects_the_found_cells_on_that_sheet() {

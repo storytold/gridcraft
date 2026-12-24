@@ -140,7 +140,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 );
                 let resp = ui.selectable_label(picked_set.contains(&i), label);
                 any_focused |= resp.has_focus();
-                // Ctrl+A (Cmd+A) in the list selects every result on the focused result's sheet, as in Excel.
+                // Ctrl+A (Cmd+A) in the list selects every result on the focused result's sheet.
                 if resp.has_focus() && ui.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, Key::A)) {
                     pick = Some(((0..list.len()).filter(on_sheet_of(i)).collect(), i, false));
                 }
