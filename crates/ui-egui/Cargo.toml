@@ -16,6 +16,7 @@ craft-behavior = { workspace = true }
 craft-fonts-build = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true }
+craft-math = { workspace = true }
 craft-print = { workspace = true }
 craft-theme = { workspace = true }
 craft-window = { workspace = true }

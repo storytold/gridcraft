@@ -3372,6 +3372,7 @@ dependencies = [
  "craft-fonts-build",
  "craft-host",
  "craft-keymap",
+ "craft-math",
  "craft-print",
  "craft-theme",
  "craft-ui",
