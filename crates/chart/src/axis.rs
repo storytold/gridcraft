@@ -117,7 +117,16 @@ pub fn value_axis_scale(lo: f64, hi: f64) -> Scale {
     if lo < 0.0 {
         lo -= room * 0.05;
     }
-    nice_steps(lo, hi)
+    // Far from 0, rounding to the step can land just inside the data (1e15 + 0.75 with a step of
+    // 0.2); widen by a step so every value stays on the axis.
+    let mut s = nice_steps(lo, hi);
+    if s.max < hi {
+        s.max += s.step;
+    }
+    if s.min > lo {
+        s.min -= s.step;
+    }
+    s
 }
 
 /// Steps of 1, 2 or 5 × 10ⁿ giving at most 8 intervals over `lo..=hi`, and the bounds rounded

@@ -715,8 +715,9 @@ fn value_axis_leaves_zero_out_only_when_every_value_is_far_from_it() {
     // Just below ⅚ of the largest: 0 stays.
     let s = value_axis_scale(83.0, 100.0);
     assert!(s.min <= 0.0, "{s:?}");
-    // At or above it: 0 is left out, and the smallest bar still has room below it.
-    for (lo, hi) in [(84.0, 100.0), (95.0, 100.0)] {
+    // At or above it: 0 is left out, and the smallest bar still has room below it, also where
+    // rounding to the step is coarse next to the values.
+    for (lo, hi) in [(84.0, 100.0), (95.0, 100.0), (1e15, 1e15 + 0.75)] {
         let s = value_axis_scale(lo, hi);
         assert!(s.min > 0.0 && s.min < lo && s.max >= hi, "{lo}…{hi}: {s:?}");
     }
@@ -879,21 +880,59 @@ fn negative_bars_hang_from_the_axis_line() {
     }
 }
 
-/// A blank cell in a stacked line or area series still gets a stack position (the running total,
-/// 0 with nothing under it); it isn't a plotted value, so it doesn't pull 0 onto the axis.
+/// A blank cell in a stacked line is drawn at the running total (0 with nothing under it), so
+/// the axis covers it and the line stays inside the plot, above the category labels.
 #[test]
-fn blank_stacked_values_dont_pull_zero_onto_the_axis() {
-    for kind in [ChartKind::LineStacked, ChartKind::AreaStacked] {
-        let mut c = chart(kind);
+fn a_blank_in_a_stacked_line_is_drawn_inside_the_plot() {
+    for values in [[None, Some(95.0), Some(100.0)], [Some(95.0), None, Some(100.0)]] {
+        let mut c = chart(ChartKind::LineStacked);
         c.data_labels = false;
-        c.x_title = None;
-        c.y_title = None;
-        let mut s = general("S", &[95.0, 0.0, 100.0], [10, 20, 30, 255], kind);
-        s.values[1] = None;
+        c.legend = LegendPos::None;
+        let mut s = general("S", &[0.0, 0.0, 0.0], [10, 20, 30, 255], ChartKind::LineStacked);
+        s.values = values.to_vec();
         let d = ChartData { categories: vec!["A".into(), "B".into(), "C".into()], series: vec![s], ..ChartData::default() };
-        let (min, max, _) = drawn_value_axis(&render(&c, &d, 480.0, 288.0, &ApproxMeasure));
-        assert!(min > 0.0 && min <= 95.0 && max >= 100.0, "{kind:?}: axis {min}..{max}");
+        let p = render(&c, &d, 480.0, 288.0, &ApproxMeasure);
+        let label_y = p.iter().find_map(|q| match q {
+            Prim::Text { text, y, .. } if text == "A" => Some(*y),
+            _ => None,
+        });
+        let line_bottom = p
+            .iter()
+            .filter_map(|q| match q {
+                Prim::Line { pts, color, .. } if *color == [10, 20, 30, 255] => pts.iter().map(|p| p[1]).reduce(f32::max),
+                _ => None,
+            })
+            .reduce(f32::max);
+        assert!(matches!((line_bottom, label_y), (Some(b), Some(l)) if b < l), "{values:?}: line {line_bottom:?} vs label {label_y:?}");
     }
+}
+
+/// An all-negative scatter chart keeps its category axis line at the bottom of the plot: only
+/// the column, bar, line and area value axis crosses at the end nearest 0.
+#[test]
+fn an_all_negative_scatter_keeps_its_axis_line_at_the_bottom() {
+    let mut c = chart(ChartKind::Scatter);
+    c.data_labels = false;
+    c.legend = LegendPos::None;
+    let d = ChartData {
+        categories: vec![],
+        series: vec![general("S", &[-100.0, -95.0, -90.0], [10, 20, 30, 255], ChartKind::Scatter)],
+        ..ChartData::default()
+    };
+    let p = render(&c, &d, 480.0, 288.0, &ApproxMeasure);
+    let lowest_point = p
+        .iter()
+        .filter_map(|q| match q {
+            Prim::Circle { cy, fill: Some(f), .. } if *f == [10, 20, 30, 255] => Some(*cy),
+            _ => None,
+        })
+        .reduce(f32::max);
+    let axis = [0xBF, 0xBF, 0xBF, 0xFF];
+    let axis_y = p.iter().find_map(|q| match q {
+        Prim::Line { pts, color, .. } if *color == axis && pts.len() == 2 && (pts[0][1] - pts[1][1]).abs() < 0.01 => Some(pts[0][1]),
+        _ => None,
+    });
+    assert!(matches!((axis_y, lowest_point), (Some(a), Some(l)) if a > l), "axis line {axis_y:?} vs lowest point {lowest_point:?}");
 }
 
 #[test]

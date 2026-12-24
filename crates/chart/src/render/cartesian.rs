@@ -262,15 +262,9 @@ fn axis_scales(data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option
         }
         let all100 = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_100(*f)));
         // The plotted values: the top of each point, bar or stack segment. The 0 a bar or stack
-        // starts from doesn't count, so bars far from 0 don't force it onto the axis (#1688); nor
-        // does the stack position of a blank cell, which is 0 with nothing stacked under it.
-        let range = value_range(members.iter().flat_map(|i| {
-            let values = data.series.get(*i).map(|s| &s.values);
-            spans.get(*i).into_iter().flatten().enumerate().filter_map(move |(j, sp)| {
-                let present = values.and_then(|v| v.get(j)).copied().flatten().is_some();
-                sp.filter(|_| present).map(|(_, t)| t)
-            })
-        }));
+        // starts from doesn't count, so bars far from 0 don't force it onto the axis (#1688). A
+        // blank cell in a stacked line or area is drawn at the running total, so it counts.
+        let range = value_range(members.iter().flat_map(|i| spans.get(*i).into_iter().flatten().flatten().map(|(_, t)| *t)));
         let (lo, hi) = range.unwrap_or((0.0, 0.0));
         let (scale, fmt) = if all100 {
             (Scale { min: if lo < -1e-9 { -1.0 } else { 0.0 }, max: if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, step: 0.2 }, Fmt::new("0%"))
@@ -331,8 +325,8 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
 
     let axes = axis_scales(data, &fams, &sec, &spans);
     let Some((s1, f1)) = axes.first() else { return };
-    let y1 = ValAxis { scale: *s1, fmt: f1 };
-    let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f });
+    let y1 = ValAxis { scale: *s1, fmt: f1, cross_nearest_zero: true };
+    let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f, cross_nearest_zero: true });
     // A forward forecast on a category axis adds empty category slots after the data.
     let fwd = data
         .series
@@ -532,7 +526,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let ys = nice_scale(ylo, yhi, false);
     let fx = Fmt::new("General");
     let fy = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
-    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy }, None, false, chart.gridlines);
+    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy, cross_nearest_zero: false }, None, false, chart.gridlines);
     if !plot.ok() {
         return;
     }
