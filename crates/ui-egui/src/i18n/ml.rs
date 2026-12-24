@@ -1135,7 +1135,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Scatter or Bubble" => "ചിതറിയത് അല്ലെങ്കിൽ കുമിള",
         "Scatter with Lines" => "രേഖകളോടെ ചിതറിയത്",
         "Scope" => "വ്യാപ്തി",
-        "Scope (Workbook or sheet name):" => "വ്യാപ്തി (വർക്ക്ബുക്ക് അല്ലെങ്കിൽ ഷീറ്റ് പേര്):",
+        "Scope (Workbook or sheet name):" => "വ്യാപ്തി (Workbook അല്ലെങ്കിൽ ഷീറ്റ് പേര്):",
         "ScreenTip:" => "സൂചനാവാക്യം:",
         "Search" => "തിരയുക",
         "Search Commands" => "കമാൻഡുകൾ തിരയുക",

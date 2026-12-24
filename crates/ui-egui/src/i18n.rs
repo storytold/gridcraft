@@ -948,6 +948,24 @@ mod tests {
         }
         assert_eq!(Language::from_tag("pap-CW"), None, "Papiamento is another language");
     }
+
+    /// These labels quote text the user can type, and what reads it knows only the English words.
+    #[test]
+    fn indian_catalogs_keep_the_words_the_user_types() {
+        use Language::{Bn, Gu, Hi, Kn, Ml, Mr, Or, Pa, Ta, Te};
+        for (label, typed) in [
+            ("Scope (Workbook or sheet name):", "Workbook"),
+            ("Seasonality (auto, 0 for none, or a season length):", "auto"),
+            ("e.g. lookup, average, date", "lookup, average, date"),
+            ("Type a command, e.g. freeze, chart, bold…", "freeze, chart, bold"),
+        ] {
+            for language in [Hi, Bn, Mr, Te, Ta, Gu, Kn, Ml, Or, Pa] {
+                let shown = language.translated(label).unwrap_or_else(|| panic!("{language:?}: no row for {label:?}"));
+                assert!(shown.contains(typed), "{language:?}: {shown:?} does not name {typed:?}");
+            }
+        }
+    }
+
     #[test]
     fn an_unset_language_preference_is_english_until_the_app_applies_the_system_one() {
         // Deserializing never reads the host locale (tests stay deterministic); the desktop app

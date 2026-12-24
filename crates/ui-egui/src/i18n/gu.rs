@@ -643,7 +643,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Add subtotal to (columns, e.g. C,D):" => "આમાં પેટા સરવાળો ઉમેરો (કૉલમ, દા.ત. C,D):",
         "Magnification" => "વિવર્ધન",
         "Custom (%):" => "કસ્ટમ (%):",
-        "Scope (Workbook or sheet name):" => "વ્યાપ (વર્કબુક કે શીટનું નામ):",
+        "Scope (Workbook or sheet name):" => "વ્યાપ (Workbook કે શીટનું નામ):",
         "Comment:" => "ટિપ્પણી:",
         "Refers to:" => "આનો સંદર્ભ આપે છે:",
         "Allow" => "આની છૂટ આપો",

@@ -628,7 +628,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Add subtotal to (columns, e.g. C,D):" => "ఉపమొత్తం జోడించాల్సినవి (నిలువు వరుసలు, ఉదా. C,D):",
         "Magnification" => "జూమ్ స్థాయి",
         "Custom (%):" => "అనుకూల (%):",
-        "Scope (Workbook or sheet name):" => "వర్తించే చోటు (వర్క్‌బుక్ లేదా షీట్ పేరు):",
+        "Scope (Workbook or sheet name):" => "వర్తించే చోటు (Workbook లేదా షీట్ పేరు):",
         "Comment:" => "వ్యాఖ్య:",
         "Refers to:" => "సూచించేది:",
         "Allow" => "అనుమతించు",
