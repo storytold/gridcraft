@@ -2923,3 +2923,24 @@ fn line_charts_keep_their_own_axis() {
     });
     assert!(matches!((axis_y, lowest), (Some(a), Some(l)) if a > l), "axis line {axis_y:?} vs lowest line point {lowest:?}");
 }
+
+/// Value-axis labels far from 0 with a step below 1 (1e15 and a little) still read apart.
+#[test]
+fn value_axis_labels_far_from_zero_read_apart() {
+    for (lo, hi) in [(1e15, 1e15 + 0.75), (1e15 + 0.125, 1e15 + 0.25)] {
+        let mut c = chart(ChartKind::ColumnClustered);
+        c.data_labels = false;
+        c.legend = LegendPos::None;
+        let d = ChartData {
+            categories: vec!["A".into(), "B".into()],
+            series: vec![general("V", &[lo, hi], [10, 20, 30, 255], ChartKind::ColumnClustered)],
+            ..ChartData::default()
+        };
+        let p = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        let mut labels: Vec<&str> = texts(&p).into_iter().filter(|t| t.parse::<f64>().is_ok()).collect();
+        let n = labels.len();
+        labels.sort_unstable();
+        labels.dedup();
+        assert!(n >= 2 && labels.len() == n, "{lo}…{hi}: {n} labels, distinct {labels:?}");
+    }
+}

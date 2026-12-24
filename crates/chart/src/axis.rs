@@ -209,8 +209,12 @@ fn general_text(v: f64, step: Option<f64>) -> String {
     if v == 0.0 {
         return "0".into();
     }
+    // Past 1e11 General shows 15 significant digits (1E+15), except with a step below 1: ticks
+    // that far from 0 and that close together keep the step's decimals, so they read apart. A
+    // step below 1 needs floats closer than 1, which they are only below about 9e15.
+    let fine_step = step.is_some_and(|s| s < 1.0) && v.abs() < 1e16;
     match step {
-        Some(s) if s.is_finite() && s > 0.0 && v.abs() < 1e11 && v.abs() >= 1e-9 => {
+        Some(s) if s.is_finite() && s > 0.0 && (v.abs() < 1e11 || fine_step) && v.abs() >= 1e-9 => {
             let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
             let t = format!("{:.*}", d, v);
             if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
