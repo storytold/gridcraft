@@ -208,7 +208,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let n = out.tables;
             // A name that can be written as it is stays with the first table that has it: formulas and
             // PivotTable sources are written with the workbook's names and must still find that table.
-            let first = wb.table(&t.name).and_then(|(s, i)| wb.sheet(s)?.tables.get(i)).is_some_and(|x| x.id == t.id);
+            let first = out.seen_table_names.insert(t.name.to_ascii_lowercase());
             let keeps = first && table_name(&t.name, &mut HashSet::new(), out.table_id) == t.name;
             let name = if keeps { t.name.clone() } else { table_name(&t.name, &mut out.table_names, out.table_id) };
             let filter = table_filter(sheet, t);

@@ -19,7 +19,10 @@ pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> Stri
     let mut out = s.clone();
     let mut k = 2;
     while !used.insert(out.to_ascii_lowercase()) {
-        out = format!("{s}{sep}{k}");
+        // The name and its number together stay within the 255 characters a table name can have.
+        let suffix = format!("{sep}{k}");
+        let base: String = s.chars().take(255 - suffix.len()).collect();
+        out = format!("{base}{suffix}");
         k += 1;
     }
     out
@@ -628,6 +631,11 @@ mod tests {
         let mut used = HashSet::new();
         let names: Vec<String> = ["Tax", "tax", "Tax", "Sales", "Sales"].iter().map(|n| table_name(n, &mut used, 1)).collect();
         assert_eq!(names, ["Tax", "tax_2", "Tax_3", "Sales", "Sales2"]);
+        let long = "a".repeat(255);
+        let first = table_name(&long, &mut used, 1);
+        let second = table_name(&long, &mut used, 1);
+        assert_ne!(first, second);
+        assert_eq!(second.chars().count(), first.chars().count());
     }
 
     #[test]
