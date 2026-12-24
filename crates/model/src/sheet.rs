@@ -217,7 +217,7 @@ pub struct Sheet {
     /// only where their stored report shows its values, for GETPIVOTDATA. The file's own parts for
     /// them are in `preserved`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kept_pivots: Vec<PivotTable>,
+    pub kept_pivots: Vec<crate::KeptPivot>,
     pub protection: Option<SheetProtection>,
     /// Allow Edit Ranges (meaningful while the sheet is protected).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -310,7 +310,7 @@ impl Sheet {
     /// The PivotTable whose report overlaps `r`, for GETPIVOTDATA: one that can only be read
     /// ([`Sheet::kept_pivots`]) counts too.
     pub fn pivot_report_at(&self, r: &RangeRef) -> Option<&PivotTable> {
-        self.pivots.iter().chain(&self.kept_pivots).find(|p| p.last_range.is_some_and(|lr| lr.intersects(r)))
+        self.pivots.iter().chain(self.kept_pivots.iter().map(|k| &k.report)).find(|p| p.last_range.is_some_and(|lr| lr.intersects(r)))
     }
 
     pub fn cell(&self, c: CellRef) -> Option<&Cell> {

@@ -1,5 +1,5 @@
 use super::read::{first_free_block, merge_vml};
-use super::write::{NameMap, attach, part_rels_xml, remap, write_parts};
+use super::write::{NameMap, attach, deleted_pivot, part_rels_xml, remap, write_parts};
 use super::*;
 
 /// A sheet's kept content being written.
@@ -13,12 +13,16 @@ impl<'a> SheetKept<'a> {
     /// Writes the sheet's kept parts and adds their relationships to the sheet's.
     pub fn write(sheet: &'a Sheet, rels: &mut Rels, out: &mut Out) -> SheetKept<'a> {
         let Some(p) = sheet.preserved.as_deref() else { return SheetKept { p: None, names: NameMap::new(), ids: HashMap::new() } };
-        // A kept PivotTable whose cache wasn't kept with the workbook is left out.
+        // A kept PivotTable whose cache wasn't kept with the workbook, or whose cells were
+        // deleted, is left out.
         let (wb_names, cache_ids) = (&out.kept.wb_names, &out.kept.cache_ids);
         let orphan: HashSet<String> = p
             .parts
             .iter()
             .filter(|q| {
+                if deleted_pivot(sheet, &q.name) {
+                    return true;
+                }
                 let direct = q.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]));
                 // A table with no relationship to its cache names it by `cacheId` instead.
                 let by_id = || {
@@ -30,7 +34,7 @@ impl<'a> SheetKept<'a> {
             })
             .map(|q| normalize(&q.name))
             .collect();
-        let (parts, sheet_rels): (Cow<'_, [PreservedPart]>, Cow<'_, [PreservedRel]>) = if orphan.is_empty() {
+        let (mut parts, sheet_rels): (Cow<'_, [PreservedPart]>, Cow<'_, [PreservedRel]>) = if orphan.is_empty() {
             (Cow::Borrowed(&p.parts), Cow::Borrowed(&p.rels))
         } else {
             (
@@ -38,6 +42,15 @@ impl<'a> SheetKept<'a> {
                 p.rels.iter().filter(|r| r.external || !orphan.contains(&normalize(&r.target))).cloned().collect(),
             )
         };
+        for k in sheet.kept_pivots.iter().filter(|k| k.moved) {
+            let name = normalize(&k.part);
+            let Some(i) = parts.iter().position(|q| normalize(&q.name) == name) else { continue };
+            if let Some(data) = parts.get(i).and_then(|q| crate::pivot::moved_part(k, &q.data))
+                && let Some(q) = parts.to_mut().get_mut(i)
+            {
+                q.data = data.into();
+            }
+        }
         let names = write_parts(out, &parts);
         let ids = attach(rels, &sheet_rels, &names);
         SheetKept { p: Some(p), names, ids }

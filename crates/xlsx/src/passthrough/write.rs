@@ -310,6 +310,11 @@ impl WorkbookKept {
     }
 }
 
+/// Whether a sheet's kept part is a PivotTable whose cells were all deleted.
+pub(super) fn deleted_pivot(sheet: &Sheet, part: &str) -> bool {
+    sheet.kept_pivots.iter().any(|k| k.moved && k.report.last_range.is_none() && normalize(&k.part) == normalize(part))
+}
+
 /// The part names reachable from `root` through kept parts' relationships (normalized).
 fn reachable(p: &Preserved, root: &PreservedRel) -> HashSet<String> {
     let by_name: HashMap<String, &PreservedPart> = p.parts.iter().map(|q| (normalize(&q.name), q)).collect();
@@ -541,10 +546,12 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         })
     };
     let kept_parts = || {
-        p.parts
-            .iter()
-            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
-            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+        p.parts.iter().filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name)).chain(
+            wb.sheets
+                .iter()
+                .filter_map(|s| Some((s, s.preserved.as_deref()?)))
+                .flat_map(|(s, q)| q.parts.iter().filter(|part| !deleted_pivot(s, &part.name))),
+        )
     };
     let mut used_caches: HashSet<String> = kept_parts()
         .flat_map(|part| part.rels.iter())

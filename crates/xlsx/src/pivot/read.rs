@@ -1,7 +1,7 @@
 use super::{
     CUSTOM_SUBTOTALS, CellError, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
-    MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotLookup, PivotScopeItem, PivotShowAs, PivotSort,
-    PivotTable, PivotValue, RangeRef, Sheet, VALUES_FIELD, Value, abs_range, func_caption, func_from, number_to_text, quote_sheet,
+    KeptPivot, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotLookup, PivotScopeItem, PivotShowAs,
+    PivotSort, PivotTable, PivotValue, RangeRef, Sheet, VALUES_FIELD, Value, abs_range, default_caption, func_from, number_to_text, quote_sheet,
     serial_from_iso_ymd,
 };
 
@@ -79,7 +79,7 @@ pub struct SheetPivots {
     pub tables: Vec<PivotTable>,
     pub external: Vec<ExternalPivot>,
     /// Of those kept as they are, the ones whose stored report GETPIVOTDATA can read.
-    pub readable: Vec<PivotTable>,
+    pub readable: Vec<KeptPivot>,
 }
 
 /// Workbook-level pivot cache lookup, filled from `<pivotCaches>`; caches are parsed once.
@@ -307,7 +307,7 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
             let said = cx.report.warnings.len();
             let readable = read_table(cx, &x, &cache, 0, sheet).filter(|pt| pt.data_index.cells().is_some());
             cx.report.warnings.truncate(said);
-            out.readable.extend(readable);
+            out.readable.extend(readable.map(|report| KeptPivot { part: rel.target.clone(), report, moved: false }));
             continue;
         }
         if let Some(pt) = read_table(cx, &x, &cache, caches.next_id, sheet) {
@@ -609,7 +609,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32, sheet: &Sheet)
                 .attr_u32("numFmtId")
                 .filter(|id| *id != 0)
                 .and_then(|id| crate::tables::builtin_format(id).map(str::to_string).or_else(|| cx.num_fmts.get(&id).cloned()));
-            let name = d.attr("name").map(str::to_string).unwrap_or_else(|| format!("{} of {}", func_caption(func), f.name));
+            let name = d.attr("name").map(str::to_string).unwrap_or_else(|| default_caption(func, &f.name));
             if let Some(last) = data_value.last_mut() {
                 *last = Some(pt.values.len());
             }

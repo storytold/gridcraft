@@ -38,8 +38,8 @@ use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
 use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
-    PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotScopeItem,
-    PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
+    KeptPivot, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLookup,
+    PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
 
 use crate::IoError;
@@ -50,6 +50,8 @@ use crate::xml::{El, esc_attr};
 mod read;
 mod stored;
 mod write;
+
+pub(crate) use stored::moved_part;
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
 pub use write::PivotWriter;
@@ -156,6 +158,11 @@ fn func_from(s: &str) -> Option<PivotFunc> {
         "varp" => PivotFunc::VarP,
         _ => return None,
     })
+}
+
+/// The caption of a value field the file gives no name.
+fn default_caption(f: PivotFunc, source: &str) -> String {
+    format!("{} of {source}", func_caption(f))
 }
 
 fn func_caption(f: PivotFunc) -> &'static str {

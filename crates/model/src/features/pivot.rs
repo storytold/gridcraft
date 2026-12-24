@@ -237,6 +237,17 @@ pub struct PivotDataCell {
     pub col: u32,
 }
 
+/// A PivotTable that is kept as the file has it (see [`crate::Sheet::kept_pivots`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptPivot {
+    /// Its part's name in the source file, as [`crate::PreservedPart::name`].
+    pub part: String,
+    pub report: PivotTable,
+    /// Inserted or deleted rows or columns moved its cells, so its part no longer says where they
+    /// are: the XLSX writer brings that part up to date.
+    pub moved: bool,
+}
+
 /// Builds a PivotTable's value cells from its source (`sheet` is the pivot's sheet). The engine
 /// sets it; the model can't compute reports.
 pub type PivotIndexer = fn(&crate::Workbook, usize, &PivotTable) -> Result<Vec<PivotDataCell>, String>;

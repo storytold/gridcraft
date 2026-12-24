@@ -35,6 +35,7 @@
 //!   A kept pivot cache no kept PivotTable uses any more is dropped with it.
 //!   Cell references inside kept parts (a control's linked cell, a query table's range, a cell
 //!   mapped to an XML element) are kept as they were, not adjusted to inserted or deleted rows.
+//!   The place of a PivotTable whose report GETPIVOTDATA reads is the exception.
 //! - An embedded chart's original XML is written back only while the model's chart still equals
 //!   what was read from it (its position aside) and every sheet its formulas name still exists;
 //!   otherwise GridCraft writes the chart from the model, as it does for charts it created.

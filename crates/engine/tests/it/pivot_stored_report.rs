@@ -2,10 +2,10 @@
 //! ("Gesamtergebnis", "(Leer)") and header cells aren't the ones GridCraft writes, and one report's
 //! source is in another workbook. The workbook is built here, in code, with invented data.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 
 use gridcraft_engine::Session;
-use gridcraft_engine::core::Value;
+use gridcraft_engine::core::{CellError, CellRef, Value};
 use serde_json::json;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -139,7 +139,7 @@ fn open(bytes: &[u8]) -> Session {
 fn eval(s: &mut Session, formula: &str) -> Value {
     s.execute("cell.set", json!({"cell": "Daten!K1", "input": formula})).unwrap();
     let wb = &s.doc().unwrap().wb;
-    wb.sheet(0).unwrap().value(gridcraft_engine::core::CellRef::parse("K1").unwrap())
+    wb.sheet(0).unwrap().value(CellRef::parse("K1").unwrap())
 }
 
 /// A link to a saved workbook, and to one that had no path yet.
@@ -168,7 +168,7 @@ fn assert_lookups(s: &mut Session, when: &str) {
         r#"=GETPIVOTDATA("Wert",Bericht!$H$3,"Region","(blank)")"#,
         r#"=GETPIVOTDATA("Wert",Bericht!$H$3,"Land","DE")"#,
     ] {
-        assert!(matches!(eval(s, formula), Value::Error(_)), "{when}: {formula}");
+        assert_eq!(eval(s, formula), Value::Error(CellError::Ref), "{when}: {formula}");
     }
 }
 
@@ -193,5 +193,163 @@ fn getpivotdata_follows_a_stored_report_moved_by_an_inserted_row() {
     s.execute("home.insertRows", json!({})).unwrap();
     // The reference in K1 moved with the report, and still finds the same cell.
     let wb = &s.doc().unwrap().wb;
-    assert_eq!(wb.sheet(0).unwrap().value(gridcraft_engine::core::CellRef::parse("K1").unwrap()), Value::Number(5.0));
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("K1").unwrap()), Value::Number(5.0));
+}
+
+/// `bytes` with `from` replaced by `to` in the part `name`.
+fn changed(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut src = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut xml = String::new();
+        let mut part = src.by_index(i).unwrap();
+        part.read_to_string(&mut xml).unwrap();
+        let part = part.name().unwrap().into_owned();
+        if part == name {
+            assert!(xml.contains(from), "{name} has no {from}");
+            xml = xml.replace(from, to);
+        }
+        zip.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn save(s: &Session) -> Vec<u8> {
+    gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "bericht.xlsx").unwrap()
+}
+
+/// Selects `range` of the Bericht sheet and runs `command`.
+fn on_report(s: &mut Session, range: &str, command: &str) {
+    s.execute("sheet.activate", json!({"sheet": "Bericht"})).unwrap();
+    s.execute("selection.set", json!({"range": range})).unwrap();
+    s.execute(command, json!({})).unwrap();
+}
+
+/// What the report at Bericht!H3 (its header cell now at `at`) shows for a region.
+fn region(s: &mut Session, at: &str, name: &str) -> Value {
+    eval(s, &format!(r#"=GETPIVOTDATA("Wert",Bericht!{at},"Region","{name}")"#))
+}
+
+#[test]
+fn a_moved_report_with_an_outside_source_is_saved_at_its_new_place() {
+    let (link, target) = LINKS[0];
+    // Rows above it, a column left of it, a row between its items, and one of its items deleted.
+    for (range, command, header, de) in [
+        ("A1:A2", "home.insertRows", "$H$5", Value::Number(5.0)),
+        ("F1", "home.insertColumns", "$I$3", Value::Number(5.0)),
+        ("H5", "home.insertRows", "$H$3", Value::Number(5.0)),
+        ("H4", "home.deleteRows", "$H$3", Value::Error(CellError::Ref)),
+    ] {
+        let mut s = open(&workbook(link, target));
+        on_report(&mut s, range, command);
+        // Saved, opened, and once more, when the file already says where the values are.
+        for when in ["edited", "saved", "saved twice"] {
+            assert_eq!(region(&mut s, header, "DE"), de, "{command} at {range}, {when}");
+            assert_eq!(region(&mut s, header, "EU"), Value::Number(7.0), "{command} at {range}, {when}");
+            s = open(&save(&s));
+        }
+        // It moves on from there.
+        on_report(&mut s, "A1", "home.insertRows");
+        let mut s = open(&save(&s));
+        let row: u32 = header[3..].parse().unwrap();
+        assert_eq!(region(&mut s, &format!("{}{}", &header[..3], row + 1), "EU"), Value::Number(7.0), "{command} at {range}, moved again");
+    }
+}
+
+#[test]
+fn a_deleted_report_with_an_outside_source_is_not_saved() {
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    on_report(&mut s, "H1:I1", "home.deleteColumns");
+    let saved = save(&s);
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(saved.as_slice())).unwrap();
+    let pivots: Vec<String> = zip
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .filter(|n| n.contains("pivotTables/pivotTable") || n.contains("pivotCache/pivotCacheDefinition"))
+        .collect();
+    assert_eq!(pivots.len(), 2, "the other report and its cache: {pivots:?}");
+    assert_eq!(eval(&mut open(&saved), LOOKUPS[0].0), Value::Number(10.0));
+}
+
+#[test]
+fn a_value_field_without_a_name_has_the_usual_caption() {
+    let bytes = workbook(LINKS[0].0, LINKS[0].1);
+    let table = "xl/pivotTables/pivotTable2.xml";
+    for (attrs, caption) in [("", "Sum of Wert"), (r#" subtotal="average""#, "Average of Wert")] {
+        let mut s = open(&changed(&bytes, table, r#" name="Summe von Wert""#, attrs));
+        assert_eq!(eval(&mut s, &format!(r#"=GETPIVOTDATA("{caption}",Bericht!$H$3,"Region","DE")"#)), Value::Number(5.0));
+        assert_eq!(region(&mut s, "$H$3", "DE"), Value::Number(5.0));
+    }
+}
+
+#[test]
+fn a_report_that_lists_a_field_twice_on_an_axis_is_not_read() {
+    let twice = r#"<rowFields count="2"><field x="0"/><field x="0"/></rowFields>"#;
+    let bytes =
+        changed(&workbook(LINKS[0].0, LINKS[0].1), "xl/pivotTables/pivotTable2.xml", r#"<rowFields count="1"><field x="0"/></rowFields>"#, twice);
+    assert_eq!(region(&mut open(&bytes), "$H$3", "DE"), Value::Error(CellError::Ref));
+}
+
+/// The report at Bericht!H3 with its source on the Daten sheet (E1:H3), a report filter at H1, and
+/// two value fields side by side: "Preis" and "Wert".
+fn two_values() -> Vec<u8> {
+    let bytes = workbook(LINKS[0].0, LINKS[0].1);
+    let source: String = [("1", ["Region", "Preis", "Wert", "Art"]), ("2", ["DE", "100", "5", "neu"]), ("3", ["EU", "200", "7", "neu"])]
+        .iter()
+        .map(|(r, row)| {
+            let cells: String = ["E", "F", "G", "H"]
+                .iter()
+                .zip(row)
+                .map(|(c, v)| format!(r#"<c r="{c}{r}" t="{}"><v>{v}</v></c>"#, if v.parse::<f64>().is_ok() { "n" } else { "str" }))
+                .collect();
+            format!(r#"<row r="{r}">{cells}</row>"#)
+        })
+        .collect();
+    let data = format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{source}</sheetData></worksheet>"#);
+    let report = sheet(&[
+        (1, &[("H1", "Art"), ("I1", "(Alle)")]),
+        (3, &[("H3", "Zeilenbeschriftungen"), ("I3", "Summe von Preis"), ("J3", "Summe von Wert")]),
+        (4, &[("H4", "DE"), ("I4", "100"), ("J4", "5")]),
+        (5, &[("H5", "EU"), ("I5", "200"), ("J5", "7")]),
+        (6, &[("H6", "Gesamtergebnis"), ("I6", "300"), ("J6", "12")]),
+    ]);
+    let cache = format!(
+        r#"<pivotCacheDefinition xmlns="{MAIN}" saveData="0"><cacheSource type="worksheet"><worksheetSource ref="E1:H3" sheet="Daten"/></cacheSource><cacheFields count="4"><cacheField name="Region" numFmtId="0"><sharedItems count="2"><s v="DE"/><s v="EU"/></sharedItems></cacheField><cacheField name="Preis" numFmtId="0"><sharedItems/></cacheField><cacheField name="Wert" numFmtId="0"><sharedItems/></cacheField><cacheField name="Art" numFmtId="0"><sharedItems count="1"><s v="neu"/></sharedItems></cacheField></cacheFields></pivotCacheDefinition>"#
+    );
+    let table = format!(
+        r#"<pivotTableDefinition xmlns="{MAIN}" name="Regionen" cacheId="2" dataCaption="Werte" outline="1" outlineData="1"><location ref="H3:J6" firstHeaderRow="0" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="1"/><pivotFields count="4"><pivotField axis="axisRow" showAll="0"><items count="3"><item x="0"/><item x="1"/><item t="default"/></items></pivotField><pivotField dataField="1" showAll="0"/><pivotField dataField="1" showAll="0"/><pivotField axis="axisPage" showAll="0"><items count="2"><item x="0"/><item t="default"/></items></pivotField></pivotFields><rowFields count="1"><field x="0"/></rowFields><rowItems count="3"><i><x/></i><i><x v="1"/></i><i t="grand"><x/></i></rowItems><colFields count="1"><field x="-2"/></colFields><colItems count="2"><i><x/></i><i i="1"><x v="1"/></i></colItems><pageFields count="1"><pageField fld="3" hier="-1"/></pageFields><dataFields count="2"><dataField name="Summe von Preis" fld="1" baseField="0" baseItem="0"/><dataField name="Summe von Wert" fld="2" baseField="0" baseItem="0"/></dataFields></pivotTableDefinition>"#
+    );
+    let whole = |bytes: &[u8], name: &str, xml: &str| {
+        let mut old = String::new();
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap().by_name(name).unwrap().read_to_string(&mut old).unwrap();
+        changed(bytes, name, &old, xml)
+    };
+    let bytes = whole(&bytes, "xl/worksheets/sheet1.xml", &data);
+    let bytes = whole(&bytes, "xl/worksheets/sheet2.xml", &report);
+    let bytes = whole(&bytes, "xl/worksheets/_rels/sheet2.xml.rels", &rels(&[("pivotTable", "../pivotTables/pivotTable2.xml")]));
+    let bytes = whole(&bytes, "xl/pivotCache/pivotCacheDefinition2.xml", &cache);
+    whole(&bytes, "xl/pivotTables/pivotTable2.xml", &table)
+}
+
+#[test]
+fn rows_inserted_between_a_report_and_its_filter_do_not_shift_its_saved_values() {
+    let mut s = open(&two_values());
+    assert_eq!(region(&mut s, "$H$3", "DE"), Value::Number(5.0));
+    on_report(&mut s, "A2", "home.insertRows");
+    for when in ["edited", "saved", "saved twice"] {
+        assert_eq!(region(&mut s, "$H$4", "DE"), Value::Number(5.0), "{when}");
+        assert_eq!(region(&mut s, "$H$4", "EU"), Value::Number(7.0), "{when}");
+        s = open(&save(&s));
+    }
+}
+
+#[test]
+fn a_value_field_that_lost_its_source_does_not_lend_its_cells_to_the_next() {
+    let mut s = open(&two_values());
+    s.execute("cell.set", json!({"cell": "Daten!F1", "input": "Kosten"})).unwrap();
+    let mut s = open(&save(&s));
+    // "Summe von Preis" isn't saved, its source being gone; "Summe von Wert" keeps its own cells.
+    assert_eq!(eval(&mut s, r#"=GETPIVOTDATA("Summe von Wert",Bericht!$H$3,"Region","DE")"#), Value::Number(5.0));
+    assert_eq!(eval(&mut s, r#"=GETPIVOTDATA("Summe von Preis",Bericht!$H$3,"Region","DE")"#), Value::Error(CellError::Ref));
 }
