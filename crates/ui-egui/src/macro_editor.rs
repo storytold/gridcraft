@@ -114,6 +114,13 @@ pub struct PendingClose {
     pub params: Json,
 }
 
+/// What goes on after the Stop debugging question when no step editor is open to ask it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterStop {
+    Close(PendingClose),
+    Quit,
+}
+
 /// Which reference box grid selections write into, and the selection to put back on closing.
 #[derive(Clone, Debug, Default)]
 pub struct RefPick {
@@ -641,12 +648,13 @@ impl Editor {
 }
 
 /// Closing the editor's workbook (File › Close, Cmd+W, the Backstage Close, a window's close
-/// button) while the draft has unsaved changes: the editor asks about them first, as its own
-/// close button does, and the close (`id` with `params`) goes on once the editor has closed, in
-/// the window it was asked in; Cancel keeps both. Closing the window that shows the editor asks
-/// too, even when the workbook stays open in another window. A close of another of the
-/// workbook's windows, or a forced one, is none of the editor's business (`None`) and goes ahead
-/// as before.
+/// button) while a macro is being debugged in it or the draft has unsaved changes: the editor
+/// asks about them first, as its own close button does, and the close (`id` with `params`) goes
+/// on once the editor has closed, in the window it was asked in; Cancel keeps both. Closing the
+/// window that shows the editor asks too, even when the workbook stays open in another window. A
+/// close of another of the workbook's windows, or a forced one, is none of the editor's business
+/// (`None`) and goes ahead as before. A workbook debugged with no editor open asks about the run
+/// alone ([`stop_before_closing_box`]).
 ///
 /// While the editor is asking, one question stands for one close: a further request for the
 /// same close (Cmd+W pressed again, the close button after Cmd+W) waits for the answer without a
@@ -659,26 +667,45 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
     if flag("force") {
         return None;
     }
-    let doc = app.macros.editor.as_ref().filter(|ed| ed.has_unsaved_changes()).map(|ed| ed.doc)?;
     let window = match id {
         "file.close" => app.session.active_window(),
         "window.close" => gridcraft_engine::Target::from_json(params).ok().and_then(|t| app.session.target_window(t).ok()),
         _ => None,
-    };
-    let owner = window.and_then(|w| app.session.window(w)).map(|w| w.doc_uid)?;
-    // The editor asks in the window it is shown in.
-    let home = app.window_with_dialog("macroEditor")?;
+    }?;
+    let owner = app.session.window(window).map(|w| w.doc_uid)?;
+    let debugging = app.session.macro_debug.as_ref().is_some_and(|m| m.doc == owner);
     let only = app.session.windows().iter().filter(|w| w.doc_uid == owner).count() <= 1;
     // The workbook closes, or the window that shows the editor does (taking the editor with it).
     let whole = only || (id == "file.close" && flag("document"));
-    if owner != doc || !(whole || window == Some(home)) {
+    let asks = app.macros.editor.as_ref().is_some_and(|ed| ed.doc == owner && (debugging || ed.has_unsaved_changes()));
+    // The editor asks in the window it is shown in.
+    if let Some(home) = app.window_with_dialog("macroEditor").filter(|home| asks && (whole || window == *home)) {
+        let close = PendingClose { window: home, whole, id: id.to_string(), params: params.clone() };
+        return ask_in_editor(app, close, debugging);
+    }
+    if !(debugging && whole) {
         return None;
     }
-    if app.ui_window() != Some(home) {
-        app.enter_window(home);
+    app.enter_window(window);
+    // A quit already asking covers this close too.
+    if app.macros.after_stop != Some(AfterStop::Quit) {
+        app.macros.after_stop = Some(AfterStop::Close(PendingClose { window, whole, id: id.to_string(), params: params.clone() }));
+    }
+    let dirty = app.session.active().is_some_and(|d| d.is_dirty());
+    Some(Ok(json!({"closed": false, "dirty": dirty, "macroDebug": true})))
+}
+
+/// Has the open editor ask before `close` goes on (see [`ask_before_closing`]).
+fn ask_in_editor(app: &mut SheetApp, close: PendingClose, debugging: bool) -> Option<Result<Json, String>> {
+    if app.ui_window() != Some(close.window) {
+        app.enter_window(close.window);
     }
     let ed = app.macros.editor.as_mut()?;
-    let waiting = json!({"closed": false, "dirty": true, "macroDraft": true});
+    let whole = close.whole;
+    let mut waiting = json!({"closed": false, "dirty": true, "macroDraft": ed.has_unsaved_changes()});
+    if debugging {
+        waiting["macroDebug"] = json!(true);
+    }
     // Quitting: the quit asks about every unsaved workbook itself once the editor has closed,
     // and Cancel keeps them all.
     if ed.quit {
@@ -686,6 +713,7 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
     }
     match &ed.then_close {
         Some(pending) if pending.whole == whole => {}
+        Some(_) if debugging => return Some(Err(STOP_FIRST.into())),
         Some(pending) => {
             let what = |whole: bool| if whole { "the workbook" } else { "its window" };
             return Some(Err(format!(
@@ -695,11 +723,59 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
             )));
         }
         None => {
-            ed.then_close = Some(PendingClose { window: home, whole, id: id.to_string(), params: params.clone() });
+            ed.then_close = Some(close);
             ed.close_requested = true;
         }
     }
     Some(Ok(waiting))
+}
+
+/// A different close asked for while the editor asks whether to stop debugging.
+const STOP_FIRST: &str = "GridCraft is asking whether to stop debugging. Answer that first, then close again.";
+
+/// Quitting: the step editor asks about its debug run and unsaved steps in the window it is shown
+/// in, and a run with no editor open is asked about alone. Returns whether the quit waits for the
+/// answer; it goes on after it, and Cancel stops it.
+pub fn ask_before_quitting(app: &mut SheetApp) -> bool {
+    if let Some(window) = app.window_with_dialog("macroEditor") {
+        if app.ui_window() != Some(window) {
+            app.enter_window(window);
+        }
+        request_close(app, true);
+        return true;
+    }
+    let Some(doc) = app.session.macro_debug.as_ref().map(|m| m.doc) else { return false };
+    if let Some(window) = app.session.doc_window(doc) {
+        app.enter_window(window);
+        app.bring_forward = true;
+    }
+    app.macros.after_stop = Some(AfterStop::Quit);
+    true
+}
+
+/// Goes on with a quit the step editor or the Stop debugging question held.
+fn resume_quit(app: &mut SheetApp, ctx: &egui::Context) {
+    // A quit takes over a workbook close waiting on the question: it asks about every unsaved
+    // workbook itself, and the close replayed after it would act on whichever workbook the quit
+    // is asking about.
+    if app.native_windows {
+        // Each workbook window is a native window whose close button closes only it: the quit
+        // goes on directly.
+        app.continue_quit(ctx);
+    } else {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+/// Runs a close that waited for an answer in the window it was asked in, not in whichever window
+/// the person activated meanwhile: `file.close` acts on the active window and workbook.
+fn resume_close(app: &mut SheetApp, close: PendingClose) {
+    if app.session.window(close.window).is_some() {
+        app.enter_window(close.window);
+        app.run_or_alert(&close.id, close.params);
+    } else {
+        app.message = Some(("Close".into(), "The window that was closing has closed already; nothing else was closed.".into()));
+    }
 }
 
 /// The inputs a run from the editor uses: the first input's example.
@@ -972,25 +1048,9 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
             restore_home(app, &ed.refs);
         }
         if ed.quit {
-            // A quit takes over a workbook close waiting on the editor: it asks about every
-            // unsaved workbook itself, and the close replayed after it would act on whichever
-            // workbook the quit is asking about.
-            if app.native_windows {
-                // Each workbook window is a native window whose close button closes only it:
-                // the quit goes on directly.
-                app.continue_quit(ctx);
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            resume_quit(app, ctx);
         } else if let Some(close) = ed.then_close.take() {
-            // The close runs in the window it was asked in, not in whichever window the person
-            // activated meanwhile: `file.close` acts on the active window and workbook.
-            if app.session.window(close.window).is_some() {
-                app.enter_window(close.window);
-                app.run_or_alert(&close.id, close.params);
-            } else {
-                app.message = Some(("Close".into(), "The window that was closing has closed already; nothing else was closed.".into()));
-            }
+            resume_close(app, close);
         }
     }
 }
@@ -1100,28 +1160,62 @@ fn ref_edit(app: &SheetApp, ui: &mut Ui, d: &mut Dialog, refs: &mut RefPick, key
     d.values.insert(key.into(), json!(s));
 }
 
+/// Asks whether to keep what the debugged run did: `Some(Some(keep))` once answered,
+/// `Some(None)` for Cancel.
+fn stop_question(ctx: &egui::Context) -> Option<Option<bool>> {
+    let mut answer: Option<Option<bool>> = None;
+    let id = Id::unique("gridcraft.macro_editor.stop");
+    // The Enter that asked for the close (a focused Close button) must not answer the question.
+    let seen = ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id)));
+    egui::Modal::new(id).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(egui::RichText::new("Stop debugging").strong());
+        ui.label("Keep the changes the macro has made so far? They are one undo step either way.");
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                answer = Some(None);
+            }
+            if ui.button("Undo Changes").clicked() {
+                answer = Some(Some(false));
+            }
+            if ui.button("Keep Changes").clicked() || (seen && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                answer = Some(Some(true));
+            }
+        });
+    });
+    answer
+}
+
+/// The Stop debugging question for a close or quit with no step editor open
+/// ([`macro_ui::MacroUi::after_stop`]). The answer stops the run and the close goes on; Cancel,
+/// or a run that can't be stopped, keeps everything open.
+pub fn stop_before_closing_box(app: &mut SheetApp, ctx: &egui::Context) {
+    if app.macros.after_stop.is_none() || app.message.is_some() {
+        return;
+    }
+    // The run ended elsewhere meanwhile (an agent): there is nothing to ask, and nothing closes.
+    if app.session.macro_debug.is_none() {
+        app.macros.after_stop = None;
+        return;
+    }
+    let Some(answer) = stop_question(ctx) else { return };
+    let after = app.macros.after_stop.take();
+    let Some(keep) = answer else { return };
+    if macro_ui::call(app, "Debug Macro", "macro.debug", json!({"action": "stop", "keep": keep})).is_none() {
+        return;
+    }
+    match after {
+        Some(AfterStop::Quit) => resume_quit(app, ctx),
+        Some(AfterStop::Close(close)) => resume_close(app, close),
+        None => {}
+    }
+}
+
 /// Keep changes? (stopping a debugged run) and Save changes? (closing with unsaved edits).
 fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut bool) {
     if ed.ask_stop {
-        let mut answer: Option<Option<bool>> = None;
-        egui::Modal::new(Id::unique("gridcraft.macro_editor.stop")).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(egui::RichText::new("Stop debugging").strong());
-            ui.label("Keep the changes the macro has made so far? They are one undo step either way.");
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
-                    answer = Some(None);
-                }
-                if ui.button("Undo Changes").clicked() {
-                    answer = Some(Some(false));
-                }
-                if ui.button("Keep Changes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    answer = Some(Some(true));
-                }
-            });
-        });
-        match answer {
+        match stop_question(ctx) {
             Some(Some(keep)) => {
                 ed.ask_stop = false;
                 stop(app, ed, keep);

@@ -188,7 +188,8 @@ Stop step, or a failed step, which rolls it back) or is stopped answers with `st
 While a macro is being debugged, its workbook is locked between steps: only `macro.debug`, queries
 (commands that only read), commands that look around (`selection.*`, Select All, `sheet.activate`,
 `sheet.next` and `sheet.previous`, Go To, Go To Special, Find, Copy and the zoom commands), Switch
-Window, Close (which ends the run with its workbook) and Automate › Stop Action run there.
+Window, closing one of several windows and Automate › Stop Action run there. `file.close`
+and `window.close` refuse to close the workbook itself unless `force`, which ends the run with it.
 Everything else, undoable or not, saving included, is refused with "Finish or stop the macro
 first", also when another command runs it (stopping Record Actions saves a script), and so is
 `macro.check`, whose dry run runs the macro's steps. Other
@@ -338,14 +339,15 @@ other macros open; a macro that was left out is not in the saved file.
   workbook stays open in another: the editor first asks Save changes to the macro, even if the
   workbook itself is saved; Save or Don't Save goes on with the close, in the window it was asked
   in (whichever window was activated meanwhile), and a workbook that closes then asks about its
-  own unsaved changes, and Cancel keeps both open. While the question stands, a further request
+  own unsaved changes, and Cancel keeps both open. Closing the workbook while a macro is debugged in
+  it asks Stop debugging the same way, with or without the editor open. While the question stands, a further request
   for the same close (Cmd+W again, the window's close button) waits for the answer without a
   second question, and the close then runs once; a request for a different close (the whole
   workbook while only the editor's window was closing, or the reverse) is refused with the reason
   until the question is answered. A new macro that has not been edited does not ask. It keeps its
   window until it closes itself: another dialog asked for meanwhile is refused with a message, and
-  closing the app (its window's close button, Quit, Cmd+Q) first asks about the editor's debug
-  run and unsaved steps, in the editor's window, then about each unsaved workbook in its window;
+  closing the app (its window's close button, Quit, Cmd+Q) first asks about a debug run, even
+  with the editor closed, and the editor's unsaved steps, then about each unsaved workbook in its window;
   Cancel at any of these questions stops the quit with every window open (a draft already
   discarded with Don't Save stays discarded).
 - **Debug bar.** Check dry-runs the macro and colours the grid: inputs blue, the cells it writes

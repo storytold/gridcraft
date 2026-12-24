@@ -24,8 +24,9 @@ const MAX_LISTED: usize = 500;
 
 /// Commands that run on the debugged workbook between steps, besides `macro.debug` and queries.
 /// They only look around (the selection, the active sheet, Go To, Find, zoom, copying), switch to
-/// another window, close the workbook (which ends the run) or stop the run (Stop Action). The
-/// debugger puts the run's active sheet and selection back before its next step runs.
+/// another window, close a window (closing the workbook itself is refused without `force`, which
+/// ends the run) or stop the run (Stop Action). The debugger puts the run's active sheet and
+/// selection back before its next step runs.
 pub const LOOKS_AROUND: &[&str] = &[
     "selection.set",
     "selection.move",
@@ -45,6 +46,7 @@ pub const LOOKS_AROUND: &[&str] = &[
     "view.zoom100",
     "view.zoomToSelection",
     "window.activate",
+    "window.close",
     "file.close",
     "automate.stopAction",
 ];

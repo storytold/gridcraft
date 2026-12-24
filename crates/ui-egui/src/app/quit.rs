@@ -22,10 +22,9 @@ impl SheetApp {
         if !self.commit_edit(0, 0, false, false) {
             return CloseDecision::Hold;
         }
-        // The macro step editor asks about its own unsaved steps and debug run first; once it has
-        // closed, the window close goes on.
-        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
-            crate::macro_editor::request_close(self, true);
+        // A debugged macro and the step editor's unsaved steps are asked about first; once that
+        // is answered, the window close goes on.
+        if crate::macro_editor::ask_before_quitting(self) {
             return CloseDecision::Hold;
         }
         if !self.session.documents().iter().any(|d| d.is_dirty()) {
@@ -210,9 +209,9 @@ impl SheetApp {
         }
     }
 
-    /// Quit (the macOS app menu, ⌘Q): commits every window's cell draft as Enter would, lets the
-    /// macro step editor ask about its unsaved steps, then asks about each unsaved workbook in its
-    /// window; Cancel on any of them stops the quit. A draft its
+    /// Quit (the macOS app menu, ⌘Q): commits every window's cell draft as Enter would, asks about
+    /// a debugged macro and the macro step editor's unsaved steps, then about each unsaved
+    /// workbook in its window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
         while let Some(window) = self.parked_window_with_draft() {
@@ -224,14 +223,8 @@ impl SheetApp {
         if self.settle_drafts().is_err() {
             return;
         }
-        // The macro step editor asks about its own unsaved steps and debug run first, as for the
-        // window's close button, in the window it is shown in; once it has closed, the quit goes
-        // on, and Cancel stops it.
-        if let Some(window) = self.window_with_dialog("macroEditor") {
-            if self.ui_window() != Some(window) {
-                self.enter_window(window);
-            }
-            crate::macro_editor::request_close(self, true);
+        // As for the window's close button.
+        if crate::macro_editor::ask_before_quitting(self) {
             return;
         }
         if let Some(d) = self.dialog.as_mut().filter(|d| d.name() == "saveChanges") {
