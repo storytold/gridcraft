@@ -86,6 +86,7 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         cx.sheet_mut(i)?.name = name.clone();
         // Every reference the workbook holds follows the sheet.
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name));
+        gridcraft_xlsx::rename_in_chart_sheets(&mut cx.wb, &old, &name);
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
         // copied, so the others stay shared with undo snapshots.
         let on_old = |link: Option<&str>| link.and_then(crate::pivot::parse_chart_link).is_some_and(|(sheet, _)| sheet.eq_ignore_ascii_case(&old));

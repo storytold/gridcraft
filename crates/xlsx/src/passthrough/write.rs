@@ -356,19 +356,22 @@ fn chart_formulas(el: &xml::El, out: &mut Vec<String>) {
 /// The sheet names a formula such as `'My Sheet'!$A$1:$A$9,Data!$B$1` refers to. References to
 /// other workbooks (`[1]Sheet!A1`) are not sheets of this one and are left out.
 pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
-    let mut names = qualifiers_in(formula);
-    names.retain(|name| !name.starts_with('['));
-    names
+    qualifiers_in(formula).into_iter().map(|q| q.name).filter(|name| !name.starts_with('[')).collect()
 }
 
 /// Whether a formula refers into a linked workbook (`[1]Sheet!A1`, `[1]!Name`); `[0]` is the
 /// workbook itself.
 fn names_linked_workbook(formula: &str) -> bool {
-    qualifiers_in(formula).iter().any(|q| q.starts_with('[') && !q.starts_with("[0]"))
+    qualifiers_in(formula).iter().any(|q| q.name.starts_with('[') && !q.name.starts_with("[0]"))
 }
 
-/// What stands before each `!` of a formula, without its quotes.
-fn qualifiers_in(formula: &str) -> Vec<String> {
+/// What stands before a `!` of a formula: its characters there, and the name without its quotes.
+struct Qualifier {
+    at: std::ops::Range<usize>,
+    name: String,
+}
+
+fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
     let mut names = vec![];
     let chars: Vec<char> = formula.chars().collect();
     let at = |i: usize| chars.get(i).copied();
@@ -399,7 +402,7 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
         }
         if at(i) == Some('!') {
             if !name.is_empty() {
-                names.push(name);
+                names.push(Qualifier { at: start..i, name });
             }
             i += 1;
         } else if i == start {
@@ -409,9 +412,79 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
     names
 }
 
+/// `formula` with its references to the sheet `old` on `new`; `None` when it has none.
+fn rename_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
+    let chars: Vec<char> = formula.chars().collect();
+    let (mut out, mut last) = (String::new(), 0);
+    for q in qualifiers_in(formula).into_iter().filter(|q| same_sheet(&q.name, old)) {
+        out.extend(chars.get(last..q.at.start)?);
+        out.push_str(&gridcraft_core::addr::quote_sheet(new));
+        last = q.at.end;
+    }
+    if last == 0 {
+        return None;
+    }
+    out.extend(chars.get(last..)?);
+    Some(out)
+}
+
+/// A chart part with its formulas' references to the sheet `old` on `new`, every other byte as it
+/// was. `None` when it has none, or its XML is damaged or not UTF-8.
+fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = Reader::from_str(body);
+    let mut out = text.get(..text.len() - body.len())?.to_string();
+    let mut last = 0;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Start(e) if e.local_name().as_ref() == "f" => {
+                let start = usize::try_from(reader.buffer_position()).ok()?;
+                let span = reader.read_to_end(e.name()).ok()?;
+                let end = usize::try_from(span.end).ok()?;
+                let inner = body.get(start..end)?;
+                // A comment or CDATA in a formula is left alone.
+                if !inner.contains('<')
+                    && let Some(formula) = rename_in_formula(&quick_xml::escape::unescape(inner).ok()?, old, new)
+                {
+                    out.push_str(body.get(last..start)?);
+                    out.push_str(&xml::esc(&formula));
+                    last = end;
+                }
+            }
+            _ => {}
+        }
+    }
+    if last == 0 {
+        return None;
+    }
+    out.push_str(body.get(last..)?);
+    Some(out.into_bytes())
+}
+
+/// Moves what the kept chart sheets plot on the sheet `old` to `new`, the name it was just given,
+/// so that a save still writes them back (see [`chart_sheet_usable`]).
+pub fn rename_in_chart_sheets(wb: &mut Workbook, old: &str, new: &str) {
+    let Some(p) = wb.preserved.as_deref().filter(|p| !p.sheets.is_empty()) else { return };
+    let roots: HashSet<&str> = p.sheets.iter().map(|s| s.rel_id.as_str()).collect();
+    let plotted: HashSet<String> = p.rels.iter().filter(|r| roots.contains(r.id.as_str())).flat_map(|r| reachable(p, r)).collect();
+    let is_chart = |q: &PreservedPart| q.content_type.contains("chart") && plotted.contains(&normalize(&q.name));
+    let renamed: HashMap<usize, Vec<u8>> =
+        p.parts.iter().enumerate().filter(|(_, q)| is_chart(q)).filter_map(|(i, q)| Some((i, rename_in_chart(&q.data, old, new)?))).collect();
+    if let Some(kept) = wb.preserved.as_mut().filter(|_| !renamed.is_empty()) {
+        let parts = &mut Arc::make_mut(kept).parts;
+        for (i, data) in renamed {
+            if let Some(part) = parts.get_mut(i) {
+                part.data = data.into();
+            }
+        }
+    }
+}
+
 /// Whether a kept chart sheet can be written back: its chart's series must still refer to sheets
-/// that exist under the same names (the chart is kept as it was, so a series on a deleted or
-/// renamed sheet would be left pointing at nothing), and no worksheet may have taken its name.
+/// that exist (the chart is kept as it was, so a series on a deleted sheet would be left pointing
+/// at nothing), and no worksheet may have taken its name.
 ///
 /// `usable` caches, by the normalized target of the chart sheet's relationship, whether its graph
 /// refers only to sheets that exist (`false` when the relationship is missing): entries sharing one
@@ -445,6 +518,13 @@ fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
 fn chart_sheet_linked(p: &Preserved, s: &PreservedSheet, linked: &mut HashMap<String, bool>) -> bool {
     let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
     *linked.entry(normalize(&root.target)).or_insert_with(|| chart_sheet_formulas(p, root).iter().any(|f| names_linked_workbook(f)))
+}
+
+/// The chart sheets no save of `wb` can write back (see [`chart_sheet_usable`]).
+pub fn unusable_chart_sheets(wb: &Workbook) -> Vec<&PreservedSheet> {
+    let Some(p) = wb.preserved.as_deref() else { return vec![] };
+    let mut usable = HashMap::new();
+    p.sheets.iter().filter(|s| !chart_sheet_usable(wb, p, s, &mut usable)).collect()
 }
 
 /// The chart sheets an XLSX save of `wb` keeps and a native JSON save can't: their charts plot a
