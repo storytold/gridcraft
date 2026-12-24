@@ -120,4 +120,5 @@ fn arrows_enter_the_next_entry_again() {
     key(&mut h, Key::ArrowDown);
     assert_eq!(entry(&h), None);
     assert_eq!(c3(&h), Value::Number(7.0));
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(3, 2), "on to C4");
 }
