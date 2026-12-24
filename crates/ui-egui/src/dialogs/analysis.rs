@@ -1,6 +1,6 @@
 use super::ref_edit::{RefLabel, SHEET_DELETED, current_area_ref, end_pick, home_sheet_deleted, ref_edit};
-use super::show::{build_params, form_fields, ok_cancel};
-use super::{Dialog, Field, Json, Map, SheetApp, json, vec2};
+use super::show::{build_params, form_fields, ok_cancel, take_first_focus};
+use super::{Dialog, Field, Json, Map, SheetApp, json, typed_number, vec2};
 
 /// Data › What-If Analysis › Goal Seek. OK runs `data.goalSeek` here; Cancel clears `open`, as
 /// the shared buttons do, so cancelling is never taken for a confirmation.
@@ -11,8 +11,12 @@ pub(super) fn goal_seek(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         ui.end_row();
         let l = ui.label("To value:");
         let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("").to_string();
-        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(170.0)).labelled_by(l.id).changed() {
+        let field = ui.add(egui::TextEdit::singleline(&mut to).desired_width(170.0)).labelled_by(l.id);
+        if field.changed() {
             d.values.insert("to".into(), json!(to));
+        }
+        if app.message.is_none() {
+            take_first_focus(d, &field);
         }
         ui.end_row();
         let l = ui.label("By changing cell:");
@@ -32,27 +36,20 @@ pub(super) fn goal_seek(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         app.message = Some((d.title.clone(), crate::clean_error(&e)));
         *confirm = false;
     }
+    let to = typed_number(&to, d.region);
+    if *confirm && to.is_none() {
+        app.message = Some((d.title.clone(), app.ui.language.tr("To value must be a number.").into()));
+        // Once the message closes, the refused value is selected, ready to type over.
+        d.focus_first_field = true;
+        *confirm = false;
+    }
     if *confirm {
-        // The target is typed in the workbook's region, as a cell is ("25,5" in pt-BR). Text that
-        // is not a number is refused: a target of 0 would overwrite the changing cell for nothing.
-        match super::parse_in_region(&to, d.region) {
-            Some(to) => match app.run("data.goalSeek", json!({"set": set, "to": to, "changing": changing})) {
-                Ok(r) => {
-                    // Shown as a General cell shows it, in the workbook's region ("25,5" in pt-BR).
-                    let value = r["value"]
-                        .as_f64()
-                        .and_then(|v| gridcraft_engine::numfmt::format_general_fit_in(v, 11, d.region.decimal))
-                        .unwrap_or_else(|| r["value"].to_string());
-                    let text = app.ui.language.tr_fill("Goal Seeking found a solution: {value}", &[("value", &value)]);
-                    app.toast = Some((text, crate::now_ms()));
-                }
-                Err(e) => app.message = Some(("Goal Seek".into(), crate::clean_error(&e))),
-            },
-            None => {
-                app.message = Some(("Goal Seek".into(), app.ui.language.tr("To value must be a number.").into()));
-                // The dialog stays open, so the references typed in it are kept for a correction.
-                *confirm = false;
+        match app.run("data.goalSeek", json!({"set": set, "to": to, "changing": changing})) {
+            Ok(r) => {
+                let text = app.ui.language.tr_fill("Goal Seeking found a solution: {value}", &[("value", &r["value"].to_string())]);
+                app.toast = Some((text, crate::now_ms()));
             }
+            Err(e) => app.message = Some(("Goal Seek".into(), crate::clean_error(&e))),
         }
     }
 }

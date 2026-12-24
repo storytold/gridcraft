@@ -13,8 +13,27 @@ use super::paste::{paste_special, paste_special_shortcuts};
 use super::ref_edit::{RefLabel, SHEET_DELETED, end_pick, home_sheet_deleted, place_window, ref_edit, window_shown};
 use super::spelling::spelling;
 use super::zoom::zoom;
-use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
+use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, typed_number, vec2};
 use gridcraft_engine::model::PageOrder;
+
+const GO_TO_SPECIAL_VALUE_TYPES: [(&str, &str); 4] = [("numbers", "Numbers"), ("text", "Text"), ("logicals", "Logical"), ("errors", "Errors")];
+
+fn go_to_special_includes(d: &Dialog, value_type: &str) -> bool {
+    d.values.get(value_type).and_then(Json::as_bool).unwrap_or(true)
+}
+
+fn go_to_special_params(d: &Dialog) -> Json {
+    let kind = d.values.get("kind").and_then(Json::as_str).unwrap_or("blanks");
+    let mut params = json!({"kind": kind});
+    if matches!(kind, "constants" | "formulas") {
+        let types: Vec<_> =
+            GO_TO_SPECIAL_VALUE_TYPES.iter().filter_map(|&(value_type, _)| go_to_special_includes(d, value_type).then_some(value_type)).collect();
+        if types.len() != GO_TO_SPECIAL_VALUE_TYPES.len() {
+            params["valueTypes"] = json!(types);
+        }
+    }
+    params
+}
 
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
@@ -58,6 +77,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
+        "goToSpecial" => v = go_to_special_params(d),
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
                 Some("semicolon") => ";",
@@ -104,8 +124,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         }
         "newFormattingRule" => v = super::cond_format_rules::rule_params(d),
         "series" => {
-            // Typed in the workbook's region, as a cell is: "2,5" in pt-BR.
-            if let Some(s) = d.values.get("stop").and_then(Json::as_str).and_then(|s| super::parse_in_region(s, d.region)) {
+            if let Some(s) = d.values.get("stop").and_then(Json::as_str).and_then(|s| typed_number(s, d.region)) {
                 v["stop"] = json!(s);
             } else if let Some(m) = v.as_object_mut() {
                 m.remove("stop");
@@ -404,6 +423,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             ("Save Anyway", crate::SaveLossAnswer::Anyway),
                             ("Save as GridCraft Workbook…", crate::SaveLossAnswer::Json),
                         ] {
+                            if answer == crate::SaveLossAnswer::Json && pending.as_ref().is_some_and(|p| !p.losses.offers_native_alternative()) {
+                                continue;
+                            }
                             if ui.button(lang.tr(label)).clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
                                 open = false;
                             }
@@ -616,6 +638,18 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
 
 fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     form_fields(app, ui, d);
+    if d.name == "goToSpecial" && matches!(d.values.get("kind").and_then(Json::as_str), Some("constants" | "formulas")) {
+        ui.separator();
+        let lang = crate::i18n::current(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            for (value_type, label) in GO_TO_SPECIAL_VALUE_TYPES {
+                let mut checked = go_to_special_includes(d, value_type);
+                if ui.checkbox(&mut checked, lang.tr(label)).changed() {
+                    d.set_value(value_type, json!(checked));
+                }
+            }
+        });
+    }
     ok_cancel(ui, confirm, open);
 }
 
@@ -737,7 +771,15 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
-                        let r = ui.add(super::region_drag_value(&mut n, d.region).speed(0.5).update_while_editing(true)).labelled_by(label.id);
+                        let region = d.region;
+                        let field = egui::DragValue::new(&mut n)
+                            .speed(0.5)
+                            .update_while_editing(true)
+                            .custom_formatter(|n, decimals| {
+                                egui::emath::format_with_decimals_in_range(n, decimals).replace('.', &region.decimal.to_string())
+                            })
+                            .custom_parser(|text| typed_number(text, region));
+                        let r = ui.add(field).labelled_by(label.id);
                         // Later Page Setup margins must not replace the first margin's initial focus request.
                         if d.name != "pageSetup" || key == "left" {
                             take_first_focus(d, &r);

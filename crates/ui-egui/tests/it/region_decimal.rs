@@ -1,7 +1,6 @@
-//! Numbers in the workbook's region (pt-BR writes "1,5"): dialogs read them, the grid paints them
-//! and the status bar shows them with the region's decimal separator.
+//! Numbers typed in dialogs are read in the workbook's region (pt-BR writes "1,5").
 
-use egui::{Event, Key, Shape, vec2};
+use egui::{Event, Key, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
@@ -14,8 +13,7 @@ type H = egui_kittest::Harness<'static, SheetApp>;
 fn harness(cells: &[(&str, &str)], select: &str) -> H {
     let mut session = Session::new();
     session.new_workbook();
-    let pt_br = gridcraft_engine::core::region::find("pt-BR").unwrap();
-    session.set_region(pt_br);
+    session.set_region("pt-BR").unwrap();
     for (cell, input) in cells {
         session.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
     }
@@ -64,28 +62,4 @@ fn dialogs_read_numbers_in_the_workbook_region() {
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
     let chars = gridcraft_engine::cmd::format::points_to_chars(sheet.col_width(CellRef::parse("B5").unwrap().col) as f64);
     assert!((chars - 12.5).abs() < 0.2, "column B is 12,5 characters wide, got {chars}");
-}
-
-#[test]
-fn general_numbers_paint_the_region_decimal() {
-    let h = harness(&[("A1", "1,5")], "H20");
-    let painted: Vec<String> = h
-        .output()
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Text(t) => Some(t.galley.job.text.clone()),
-            _ => None,
-        })
-        .collect();
-    assert!(painted.iter().any(|t| t == "1,5"), "A1 is painted as 1,5");
-    assert!(!painted.iter().any(|t| t == "1.5"), "A1 is not painted with a point");
-}
-
-#[test]
-fn status_bar_statistics_use_the_region_decimal() {
-    let h = harness(&[("A1", "4"), ("A2", "5")], "A1:A2");
-    // A whole sum shows no bare separator ("9," before) and the average its comma.
-    assert!(h.query_by_label("Sum: 9").is_some(), "the sum is 9");
-    assert!(h.query_by_label("Average: 4,5").is_some(), "the average is 4,5");
 }

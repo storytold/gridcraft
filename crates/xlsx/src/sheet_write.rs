@@ -13,7 +13,8 @@ use craft_xlsx::{
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
     Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner, Orientation,
-    PageOrder, Sheet, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
+    PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook,
+    default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{Obj, image_content_type, image_ext};
@@ -357,6 +358,82 @@ struct CellWriteInput<'a> {
     dynamic_range: Option<&'a RangeRef>,
 }
 
+fn write_sparkline_axis(s: &mut String, attribute: &str, manual: &str, axis: Option<SparklineAxis>) {
+    let kind = match axis {
+        Some(SparklineAxis::Individual) => "individual",
+        Some(SparklineAxis::Group) => "group",
+        Some(SparklineAxis::Custom(bound)) => {
+            if let Some(value) = bound.filter(|value| value.is_finite()) {
+                let _ = write!(s, r#" {manual}="{}""#, num(value));
+            }
+            "custom"
+        }
+        None => return,
+    };
+    let _ = write!(s, r#" {attribute}="{kind}""#);
+}
+
+fn write_sparkline_groups(s: &mut String, sheet: &Sheet) {
+    let mut groups: BTreeMap<usize, Vec<&Sparkline>> = BTreeMap::new();
+    for member in &sheet.sparklines {
+        if let Some(settings) = member.group {
+            groups.entry(settings.id).or_default().push(member);
+        }
+    }
+    // Emit each group where its first surviving member occurs. Ungrouped sparklines stream
+    // through the existing singleton path without building one vector per sparkline.
+    for member in &sheet.sparklines {
+        if let Some(settings) = member.group {
+            if let Some(members) = groups.remove(&settings.id) {
+                write_sparkline_group(s, sheet, member, &members);
+            }
+        } else {
+            write_sparkline_group(s, sheet, member, std::slice::from_ref(&member));
+        }
+    }
+}
+
+fn write_sparkline_group(s: &mut String, sheet: &Sheet, first: &Sparkline, members: &[&Sparkline]) {
+    let ty = match first.kind {
+        SparklineKind::Line => "",
+        SparklineKind::Column => r#" type="column""#,
+        SparklineKind::WinLoss => r#" type="stacked""#,
+    };
+    s.push_str("<x14:sparklineGroup");
+    if let Some(settings) = first.group {
+        write_sparkline_axis(s, "minAxisType", "manualMin", settings.minimum);
+        write_sparkline_axis(s, "maxAxisType", "manualMax", settings.maximum);
+        if let Some(empty) = settings.empty {
+            let value = match empty {
+                SparklineEmpty::Gap => "gap",
+                SparklineEmpty::Zero => "zero",
+                SparklineEmpty::Span => "span",
+            };
+            let _ = write!(s, r#" displayEmptyCellsAs="{value}""#);
+        }
+        if let Some(hidden) = settings.display_hidden {
+            let _ = write!(s, r#" displayHidden="{}""#, u8::from(hidden));
+        }
+    } else {
+        s.push_str(r#" displayEmptyCellsAs="gap""#);
+    }
+    s.push_str(ty);
+    if first.markers {
+        s.push_str(r#" markers="1""#);
+    }
+    let color = if first.color == Color::Auto { r#"rgb="FF376092""#.to_string() } else { color_attrs(&first.color) };
+    let _ = write!(s, "><x14:colorSeries {color}/><x14:sparklines>");
+    for member in members {
+        let src = if member.source.contains('!') {
+            member.source.clone()
+        } else {
+            format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), member.source)
+        };
+        let _ = write!(s, "<x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline>", esc(&src), member.cell.a1());
+    }
+    s.push_str("</x14:sparklines></x14:sparklineGroup>");
+}
+
 fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     // Excel 2010 extensions: conditional formats, then sparklines.
     let has_kept_exts = !crate::extlist::sheet_exts(sheet, "").is_empty();
@@ -370,23 +447,7 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     }
     if !sheet.sparklines.is_empty() {
         let _ = write!(s, "<ext uri=\"{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}\" xmlns:x14=\"{X14_NS}\"><x14:sparklineGroups xmlns:xm=\"{XM_NS}\">");
-        for sp in &sheet.sparklines {
-            let ty = match sp.kind {
-                SparklineKind::Line => "",
-                SparklineKind::Column => " type=\"column\"",
-                SparklineKind::WinLoss => " type=\"stacked\"",
-            };
-            let src =
-                if sp.source.contains('!') { sp.source.clone() } else { format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), sp.source) };
-            let color = if sp.color == Color::Auto { "rgb=\"FF376092\"".to_string() } else { color_attrs(&sp.color) };
-            let _ = write!(
-                s,
-                "<x14:sparklineGroup displayEmptyCellsAs=\"gap\"{ty}{}><x14:colorSeries {color}/><x14:sparklines><x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>",
-                if sp.markers { " markers=\"1\"" } else { "" },
-                esc(&src),
-                sp.cell.a1()
-            );
-        }
+        write_sparkline_groups(s, sheet);
         s.push_str("</x14:sparklineGroups></ext>");
     }
     if has_exts {
@@ -535,9 +596,12 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         first_page_number: p.first_page_number,
         fit_to_width: p.fit_to.map(|(w, _)| u32::from(w)),
         fit_to_height: p.fit_to.map(|(_, h)| u32::from(h)),
+        black_and_white: p.black_and_white,
         page_order: (p.page_order != PageOrder::DownThenOver).then(|| p.page_order.id().to_string()),
         orientation: Some(if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" }.to_string()),
+        draft: p.draft.then_some(true),
         use_first_page_number: p.first_page_number.map(|_| true),
+        errors: p.error_print_mode.map(|mode| mode.id().into()),
         rel_id: kept.page_setup_id().map(str::to_string),
         ..Default::default()
     });
@@ -568,11 +632,18 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
 fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String) {
     let mut frag = String::new();
     if let Some(p) = &sheet.protection {
-        frag.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"");
+        frag.push_str("<sheetProtection sheet=\"1\"");
+        if !p.edit_objects {
+            frag.push_str(" objects=\"1\"");
+        }
+        if !p.edit_scenarios {
+            frag.push_str(" scenarios=\"1\"");
+        }
         for (attr, allowed) in [
             ("formatCells", p.format_cells),
             ("formatColumns", p.format_columns),
             ("formatRows", p.format_rows),
+            ("insertHyperlinks", p.insert_hyperlinks),
             ("insertColumns", p.insert_columns),
             ("insertRows", p.insert_rows),
             ("deleteColumns", p.delete_columns),

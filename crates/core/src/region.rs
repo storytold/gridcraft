@@ -41,6 +41,8 @@
 /// How digits are grouped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grouping {
+    /// A desktop setting with no grouping mark.
+    None,
     /// Groups of three (`1,234,567`).
     Thousands,
     /// The Indian system: three digits, then groups of two (`12,34,567`).
@@ -642,70 +644,6 @@ pub fn default_region() -> &'static Region {
     &EN_US
 }
 
-/// The region the operating system or browser reports: `LC_ALL`, `LC_NUMERIC` and `LANG` in
-/// POSIX precedence order, then the user's format setting on macOS (`NSLocale.currentLocale`)
-/// and Windows (`Control Panel\International` `LocaleName`), `navigator.languages` on wasm. The
-/// first variable that is set and not empty decides, so `LC_ALL=C` wins over `LANG`. A
-/// `C`/`POSIX` locale, or none at all, is English (United States).
-pub fn system() -> &'static Region {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(tag) = web_locale() {
-        return lookup(&tag);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    for key in ["LC_ALL", "LC_NUMERIC", "LANG"] {
-        if let Ok(tag) = std::env::var(key)
-            && let Some(region) = from_locale(&tag)
-        {
-            return region;
-        }
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    if let Some(region) = os_locale().as_deref().and_then(from_locale) {
-        return region;
-    }
-    default_region()
-}
-
-/// The format locale chosen in System Settings › General › Language & Region (`pt_BR`).
-#[cfg(target_os = "macos")]
-fn os_locale() -> Option<String> {
-    Some(objc2_foundation::NSLocale::currentLocale().localeIdentifier().to_string())
-}
-
-/// The format locale chosen in Settings › Time & language › Region (`pt-BR`).
-#[cfg(windows)]
-fn os_locale() -> Option<String> {
-    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Control Panel\\International").ok()?;
-    key.get_value("LocaleName").ok()
-}
-
-/// A locale as the environment writes it (`pt_BR.UTF-8`); `C` and `POSIX` (`C.UTF-8` too) are
-/// English (United States). None when the value is empty, so the next variable decides.
-#[cfg(not(target_arch = "wasm32"))]
-fn from_locale(tag: &str) -> Option<&'static Region> {
-    let base = tag.split(['.', '@']).next().unwrap_or("").trim();
-    if base.is_empty() {
-        return None;
-    }
-    if base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
-        return Some(default_region());
-    }
-    Some(lookup(base))
-}
-
-/// The first of the browser's languages, as a locale tag.
-#[cfg(target_arch = "wasm32")]
-fn web_locale() -> Option<String> {
-    let key = |k: &str| js_sys::JsString::from(k);
-    let global = js_sys::global();
-    let navigator = js_sys::Reflect::get(&global, key("navigator").as_ref()).ok()?;
-    let get = |name| js_sys::Reflect::get(&navigator, key(name).as_ref()).ok();
-    get("languages")
-        .and_then(|languages| js_sys::Reflect::get(&languages, key("0").as_ref()).ok()?.as_string())
-        .or_else(|| get("language")?.as_string())
-}
-
 /// The region with exactly this tag (`pt-BR`; case and `_` don't matter).
 pub fn find(tag: &str) -> Option<&'static Region> {
     let t = tag.trim().replace('_', "-");
@@ -787,7 +725,24 @@ impl Region {
     /// space), as people type and paste any of them; one that groups with an apostrophe accepts
     /// both `'` and `’`.
     pub fn is_group(&self, c: char) -> bool {
-        c == self.group || (is_space_like(self.group) && is_space_like(c)) || (is_apostrophe_like(self.group) && is_apostrophe_like(c))
+        self.grouping != Grouping::None
+            && c != self.decimal
+            && (c == self.group || (is_space_like(self.group) && is_space_like(c)) || (is_apostrophe_like(self.group) && is_apostrophe_like(c)))
+    }
+
+    /// Overlay the system's numeric symbols, without changing dates, formula language or currency.
+    /// An absent or colliding grouping mark disables grouping for both output and input.
+    pub fn with_number_symbols(mut self, decimal: char, group: Option<char>) -> Self {
+        let usable = |c: char| !c.is_alphanumeric() && !c.is_control() && !matches!(c, '+' | '-' | '%' | '/' | ':' | '(' | ')' | '=' | '$' | '"');
+        if usable(decimal) && !decimal.is_whitespace() && decimal != '\'' {
+            self.decimal = decimal;
+        }
+        if let Some(group) = group.filter(|&c| usable(c) && c != self.decimal) {
+            self.group = group;
+        } else {
+            self.grouping = Grouping::None;
+        }
+        self
     }
 
     /// True when the currency symbol comes before the number.

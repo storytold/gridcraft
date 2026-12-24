@@ -7,7 +7,7 @@
 use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
-use gridcraft_engine::core::{CellRef, RangeRef, Region};
+use gridcraft_engine::core::{CellRef, RangeRef, Region, parse};
 use gridcraft_engine::model::Orientation;
 use serde_json::{Map, Value as Json, json};
 
@@ -97,28 +97,22 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
-    /// The workbook's region when the dialog opened: its number fields show and read that
-    /// region's decimal separator ("1,5" in pt-BR).
-    pub(crate) region: &'static Region,
+    /// The workbook's region when the dialog opened, whose marks its typed numbers use.
+    region: &'static Region,
 }
 
-/// The active workbook's region (the default region without a workbook).
+/// The active workbook's region.
 pub(crate) fn workbook_region(app: &SheetApp) -> &'static Region {
-    app.session.active().map_or_else(gridcraft_engine::core::region::default_region, |d| d.wb.region)
+    app.session.active().map_or_else(|| app.session.region(), |d| d.wb.region)
 }
 
-/// A number typed in `region` ("1,5" or "1.200,5" in pt-BR), read as a cell reads typed text.
-pub(crate) fn parse_in_region(text: &str, region: &Region) -> Option<f64> {
-    gridcraft_engine::core::parse::parse_number_text_in_region(text, gridcraft_engine::core::DateSystem::D1900, region).filter(|v| v.is_finite())
-}
-
-/// A number field in `region`: egui's own parser and formatter only know ".", so in pt-BR "1,5"
-/// would be refused and 1.5 shown with a point.
-pub(crate) fn region_drag_value<'a, N: egui::emath::Numeric>(value: &'a mut N, region: &'static Region) -> egui::DragValue<'a> {
-    let decimal = region.decimal.to_string();
-    egui::DragValue::new(value)
-        .custom_formatter(move |n, decimals| egui::emath::format_with_decimals_in_range(n, decimals).replace('.', &decimal))
-        .custom_parser(move |text| parse_in_region(text, region))
+/// A number typed outside the grid, read with `region`'s marks as a cell reads it: `25,5` is 25.5
+/// in pt-BR. Text the region can't read as a number is still read with a decimal point.
+pub(crate) fn typed_number(text: &str, region: &Region) -> Option<f64> {
+    parse::canonical_number_input(text, region)
+        .and_then(|number| parse::parse_number_text(&number))
+        .or_else(|| text.trim().parse().ok())
+        .filter(|n| n.is_finite())
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -374,12 +368,12 @@ impl Dialog {
         use Field::{Choice, Number};
 
         // Open on the active sheet's saved settings and apply them in one undo step.
-        let (margins, order, orientation) = app
+        let (margins, order, orientation, draft) = app
             .session
             .active()
             .and_then(|d| d.wb.active())
-            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation))
-            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait));
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false));
         let orientation = match orientation {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
@@ -403,9 +397,10 @@ impl Dialog {
                     label: "Page order",
                     options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
                 },
+                Field::Check { key: "draft", label: "Draft quality" },
             ],
             json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
-                "orientation": orientation, "pageOrder": order.id()}),
+                "orientation": orientation, "pageOrder": order.id(), "draft": draft}),
         );
         dialog.page_setup_target = app.sheet_key();
         dialog
@@ -1119,6 +1114,7 @@ impl Dialog {
                         ("numbers", "Numbers"),
                         ("text", "Text"),
                         ("currentRegion", "Current region"),
+                        ("currentArray", "Current array"),
                         ("lastCell", "Last cell"),
                         ("visible", "Visible cells only"),
                         ("conditionalFormats", "Conditional formats"),
@@ -1319,8 +1315,8 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| analysis::goal_seek(&mut app, ui, &mut d, &mut true, &mut true));
         out.textures_delta.clear();
         assert_eq!(app.message, None);
-        // The value is shown as a General cell shows it, in the workbook's region.
-        let want = it.tr("Goal Seeking found a solution: {value}").replace("{value}", "5");
+        // The value is shown as before (the JSON number the command returns).
+        let want = it.tr("Goal Seeking found a solution: {value}").replace("{value}", "5.0");
         assert_eq!(app.toast.map(|t| t.0), Some(want.clone()));
         assert!(!want.starts_with("Goal Seeking"));
     }
