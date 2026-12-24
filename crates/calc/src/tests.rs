@@ -4267,3 +4267,16 @@ fn ranges_written_at_different_sizes_count_no_left_out_blanks() {
     t.set("A1", formula);
     assert_eq!(t.get("A1"), Value::Number(0.0), "{formula}");
 }
+
+/// Blocks of one written size pad each other to a common shape. That must not bring back the
+/// left-out blanks of a call whose ranges are written at two sizes: it stays `#VALUE!`, as the
+/// blocks read have different shapes.
+#[test]
+fn blocks_of_two_written_sizes_are_not_padded() {
+    // `Data` holds data down to row 2 and `Wide` across to column B.
+    let mut t = data_sheet_of_one_cell(&[("Wide", CellRef::new(0, 1))]);
+    t.wb.sheet_mut(1).unwrap().set_value(CellRef::new(1, 0), Value::Number(1.0));
+    let formula = "=COUNTIFS(Data!A1:B1048576,\"\",Wide!A1:B1048576,\"\",Data!A1:XFD128,\"\",Wide!A1:XFD128,\"\")";
+    t.set("C1", formula);
+    assert_eq!(t.get("C1"), Value::Error(CellError::Value), "{formula}");
+}

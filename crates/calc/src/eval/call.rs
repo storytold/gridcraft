@@ -427,11 +427,12 @@ impl<'h> Evaluator<'h> {
         }
         if pairs_ranges(spec.name) {
             written.retain(|(i, _, _)| !spec.is_scalar_arg(*i));
-            if spec.name == "COUNTIFS" && evaluated.len() > 2 {
-                forget_unpaired_blanks(&mut evaluated, &written);
-            }
             if let Err(e) = self.align_ranges(&mut evaluated, &written) {
                 return err(e);
+            }
+            // After the alignment, which sets the counts of the blocks it pads.
+            if spec.name == "COUNTIFS" && evaluated.len() > 2 {
+                forget_unpaired_blanks(&mut evaluated, &written);
             }
         }
         // The function may go through every value it is given (a SUM inside each call of a
@@ -452,41 +453,36 @@ impl<'h> Evaluator<'h> {
     }
 
     /// Ranges written at the same size can be read at different ones, each cut to its own sheet's
-    /// used range. Fills each with blanks up to the largest block read for that written size, so
-    /// they pair row by row. `written` holds (argument, height, width) of the references. The
-    /// padded blocks are charged before any is built; `Err` is the result of the call when they
-    /// can't be.
+    /// used range. When all of them are written at one size, fills each with blanks up to the
+    /// largest block read, so they pair row by row; ranges written at several sizes stay as read.
+    /// `written` holds (argument, height, width) of the references. The padded blocks are charged
+    /// before any is built; `Err` is the result of the call when they can't be.
     fn align_ranges(&mut self, args: &mut [Arg], written: &[(usize, u32, u32)]) -> Result<(), CellError> {
         let shape = |value: &Value| match value {
             Value::Array(a) => (a.rows, a.cols),
             _ => (1, 1),
         };
-        let mut largest: std::collections::HashMap<(u32, u32), (usize, usize)> = std::collections::HashMap::new();
-        for &(i, height, width) in written {
-            let Some(arg) = args.get(i) else { continue };
-            let (rows, cols) = shape(&arg.value);
-            let max = largest.entry((height, width)).or_default();
-            *max = (max.0.max(rows), max.1.max(cols));
+        let Some(&(_, height, width)) = written.first() else { return Ok(()) };
+        if written.iter().any(|&(_, h, w)| (h, w) != (height, width)) {
+            return Ok(());
         }
-        // The arguments to pad: (argument, rows, cols, cells left out of the written size).
-        let mut pads = Vec::new();
-        let mut padded = 0u64;
-        for &(i, height, width) in written {
-            let Some(&(rows, cols)) = largest.get(&(height, width)) else { continue };
-            if args.get(i).is_none_or(|arg| shape(&arg.value) == (rows, cols)) {
-                continue;
-            }
-            let cells = (rows as u64).saturating_mul(cols as u64);
-            if cells > MAX_CELLS {
-                return Err(CellError::Num);
-            }
-            padded = padded.saturating_add(cells);
-            pads.push((i, rows, cols, (u64::from(height) * u64::from(width)).saturating_sub(cells)));
+        let blocks = written.iter().filter_map(|&(i, ..)| args.get(i)).map(|arg| shape(&arg.value));
+        let (rows, cols) = blocks.fold((0, 0), |max, block| (max.0.max(block.0), max.1.max(block.1)));
+        // The arguments to pad.
+        let pads: Vec<usize> =
+            written.iter().map(|&(i, ..)| i).filter(|&i| args.get(i).is_some_and(|arg| shape(&arg.value) != (rows, cols))).collect();
+        if pads.is_empty() {
+            return Ok(());
         }
-        if !self.spend(padded) {
+        let cells = (rows as u64).saturating_mul(cols as u64);
+        if cells > MAX_CELLS {
+            return Err(CellError::Num);
+        }
+        if !self.spend(cells.saturating_mul(pads.len() as u64)) {
             return Err(CellError::Calc);
         }
-        for (i, rows, cols, unread) in pads {
+        let unread = (u64::from(height) * u64::from(width)).saturating_sub(cells);
+        for i in pads {
             let Some(arg) = args.get_mut(i) else { continue };
             let mut data = vec![Value::Empty; rows * cols];
             match &arg.value {
