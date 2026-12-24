@@ -29,7 +29,8 @@ fn locale(language: Language) -> &'static str {
     }
 }
 
-/// The shared translation of `label`: its row under `context`, else its plain row.
+/// The shared translation of `label`: in each locale of the language's chain, its row under
+/// `context`, else its plain row, so `pt-br`'s plain row beats `pt`'s context row.
 pub(super) fn translate<'a>(language: Language, context: &str, label: &'a str) -> Option<&'a str> {
     if language == Language::En {
         return None;
@@ -39,7 +40,9 @@ pub(super) fn translate<'a>(language: Language, context: &str, label: &'a str) -
 
 fn find<'a>(catalogs: &'a I18n, locale: &str, context: &str, label: &'a str) -> Option<&'a str> {
     let lang = catalogs.from_code(locale)?;
-    catalogs.get(lang, context, label).or_else(|| catalogs.get(lang, "", label))
+    // `tc` gives `label` itself back when no catalog has a row for it.
+    let shown = catalogs.tc(lang, context, label);
+    (!std::ptr::eq(shown, label)).then_some(shown)
 }
 
 #[cfg(test)]
@@ -56,6 +59,17 @@ mod tests {
         assert_eq!(find(&catalogs, "fr", "", "Cell"), Some("Cellule"));
         assert_eq!(find(&catalogs, "fr", "", "Row"), None);
         assert_eq!(find(&catalogs, "de", "", "Open"), None);
+    }
+
+    /// From #3663.
+    #[test]
+    fn regional_plain_rows_precede_parent_context_rows() {
+        static TABLE: &craft_i18n::Embedded =
+            &[("pt", "", "menu\tOpen\tAbrir contextual\nmenu\tCell\tCélula\n"), ("pt-br", "", "\tOpen\tAbrir regional\n")];
+        let (catalogs, problems) = I18n::new(TABLE, &["pt-br"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(find(&catalogs, "pt-br", "menu", "Open"), Some("Abrir regional"));
+        assert_eq!(find(&catalogs, "pt-br", "menu", "Cell"), Some("Célula"), "the parent answers what pt-br lacks");
     }
 
     /// A locale code that names no craft-i18n folder would silently show English.
