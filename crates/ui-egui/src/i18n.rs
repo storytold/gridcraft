@@ -746,6 +746,17 @@ mod tests {
         }
     }
 
+    /// The Page Setup test covers GridCraft's own catalogs; a craft-i18n one may lack these labels,
+    /// but a row that is there is not English.
+    #[test]
+    fn indian_page_order_rows_are_translated() {
+        for label in ["Page order", "Down, then over", "Over, then down"] {
+            for language in Language::INDIAN.into_iter().filter(|l| !l.may_lack(label)) {
+                assert_ne!(language.tr(label), label, "{} leaves {label:?} in English", language.code());
+            }
+        }
+    }
+
     #[test]
     fn fill_puts_each_value_in_once() {
         // A value holding a placeholder (a macro named `{steps}`) is shown as it is.
