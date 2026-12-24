@@ -725,16 +725,19 @@ mod tests {
 
     #[test]
     fn whole_statistics_end_without_the_regions_decimal_mark() {
-        for (tag, average) in [("en-US", "Average: 1,234.5"), ("de-DE", "Average: 1.234,5"), ("fr-FR", "Average: 1\u{a0}234,5")] {
-            let mut session = gridcraft_engine::Session::new();
-            session.new_workbook();
-            session.execute("app.region", serde_json::json!({"region": tag})).unwrap();
-            session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [[1], [2468]]})).unwrap();
-            session.execute("selection.set", serde_json::json!({"range": "A1:A2"})).unwrap();
-            let app = crate::SheetApp::new(session, Default::default());
-            let shown = super::selection_statistics(&app);
-            assert_eq!(shown.first().map(String::as_str), Some(average), "{tag}");
-            assert!(shown.last().is_some_and(|sum| sum.ends_with("469")), "{tag}: {shown:?}");
+        for (tag, thousands, decimal) in [("en-US", ",", "."), ("de-DE", ".", ","), ("fr-FR", "\u{a0}", ",")] {
+            let fraction = ([1, 2468], format!("1{thousands}234{decimal}5"), format!("2{thousands}469"));
+            let whole = ([2000, 2468], format!("2{thousands}234"), format!("4{thousands}468"));
+            for ([first, second], average, sum) in [fraction, whole] {
+                let mut session = gridcraft_engine::Session::new();
+                session.new_workbook();
+                session.execute("app.region", serde_json::json!({"region": tag})).unwrap();
+                session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [[first], [second]]})).unwrap();
+                session.execute("selection.set", serde_json::json!({"range": "A1:A2"})).unwrap();
+                let app = crate::SheetApp::new(session, Default::default());
+                let expected = [format!("Average: {average}"), "Count: 2".to_string(), format!("Sum: {sum}")];
+                assert_eq!(super::selection_statistics(&app), expected, "{tag}");
+            }
         }
     }
 
