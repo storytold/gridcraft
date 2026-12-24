@@ -2424,8 +2424,8 @@ fn clearing_ranges_that_together_cover_a_legacy_array_works() {
     assert!(e.to_string().contains("part of an array"), "{e}");
 }
 
-#[test]
-fn clearing_a_legacy_array_across_a_filtered_row_is_refused() {
+/// The array C2:C4 over A2:A4, with row 3 hidden by a filter.
+fn legacy_array_c2_c4_filtered() -> Session {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["h"], [1], [2], [3]]})).unwrap();
     s.execute("selection.set", json!({"range": "C2:C4"})).unwrap();
@@ -2434,6 +2434,12 @@ fn clearing_a_legacy_array_across_a_filtered_row_is_refused() {
     s.execute("data.filter", json!({})).unwrap();
     s.execute("data.filterBy", json!({"column": "A", "values": ["1", "3"]})).unwrap();
     assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&2).is_some_and(|r| r.hidden), "row 3 is filtered out");
+    s
+}
+
+#[test]
+fn clearing_a_legacy_array_across_a_filtered_row_is_refused() {
+    let mut s = legacy_array_c2_c4_filtered();
     let e = s.execute("edit.clearContents", json!({"range": "C2:C4"})).unwrap_err();
     assert!(e.to_string().contains("part of an array"), "{e}");
     assert_eq!([v(&s, "C2"), v(&s, "C3"), v(&s, "C4")], [2.0, 4.0, 6.0].map(Value::Number));
@@ -2479,6 +2485,53 @@ fn a_blank_written_over_a_legacy_arrays_formula_cell_alone_is_refused() {
     // Blanks over the whole array clear it.
     s.execute("range.setValues", json!({"range": "C1", "values": [[null], [null], [null]]})).unwrap();
     assert_eq!(v(&s, "C2"), Value::Empty);
+}
+
+#[test]
+fn an_empty_entry_or_fill_over_part_of_a_legacy_array_is_refused() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    for (id, params) in [
+        ("cell.set", json!({"cell": "C1", "input": ""})),
+        ("cell.set", json!({"cell": "C1", "input": "", "array": true})),
+        ("range.fill", json!({"range": "C1", "input": ""})),
+        ("range.fill", json!({"range": "C1:C2", "input": ""})),
+        // Cells named twice are still two of the array's three.
+        ("range.fill", json!({"range": "C1:C2,C1:C2", "input": ""})),
+    ] {
+        let e = s.execute(id, params.clone()).expect_err(&format!("{id} {params}"));
+        assert!(e.to_string().contains("part of an array"), "{id} {params}: {e}");
+        assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number), "{id} {params}");
+    }
+    // A blank fill over the whole array clears it, in one range or several.
+    for range in ["C1:C3", "C1:C2,C2:C3"] {
+        let mut s = legacy_array_c1_c3();
+        s.execute("range.fill", json!({"range": range, "input": ""})).unwrap();
+        assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [Value::Empty, Value::Empty, Value::Empty], "{range}");
+    }
+}
+
+#[test]
+fn a_blank_fill_that_skips_a_filtered_row_of_a_legacy_array_is_refused() {
+    let mut s = legacy_array_c2_c4_filtered();
+    let e = s.execute("range.fill", json!({"range": "C2:C4", "input": ""})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C2"), v(&s, "C3"), v(&s, "C4")], [2.0, 4.0, 6.0].map(Value::Number));
+}
+
+#[test]
+fn pasting_a_whole_legacy_array_with_skip_blanks_works() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("edit.copy", json!({"range": "C1:C3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "C1", "what": "all", "skipBlanks": true})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+    // Skipped blanks aren't written, so a paste with one covers only part of the array.
+    let mut s = legacy_array_c1_c3();
+    s.execute("range.setValues", json!({"range": "G1", "values": [[7], [null], [9]]})).unwrap();
+    s.execute("edit.copy", json!({"range": "G1:G3"})).unwrap();
+    let e = s.execute("edit.pasteSpecial", json!({"at": "C1", "what": "all", "skipBlanks": true})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
 }
 
 #[test]

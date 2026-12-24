@@ -723,6 +723,9 @@ fn replaced_part_of_array(sh: &gridcraft_model::Sheet, after: &gridcraft_model::
         // The cells a command wrote in full (blanks too) plus the other changed cells inside the
         // range: `diff` lists each changed cell once, and `written` ranges don't overlap.
         let wrote: u64 = written.iter().filter_map(|w| w.intersection(&range)).map(|i| i.count()).sum();
+        if wrote >= range.count() {
+            return false;
+        }
         let changed = diff.iter().filter(|c| range.contains(**c) && !written.iter().any(|w| w.contains(**c))).count() as u64;
         wrote.saturating_add(changed) < range.count()
     })

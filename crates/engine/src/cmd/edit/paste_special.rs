@@ -125,6 +125,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let no_cells = std::collections::BTreeSet::new();
+        // With blanks skipped, the cells that are pasted, joined along each row or column.
+        let mut kept: Vec<RangeRef> = Vec::new();
         for tr in 0..tiles_r {
             for tc in 0..tiles_c {
                 let merged;
@@ -152,6 +154,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         && src_cell.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none())
                     {
                         continue;
+                    }
+                    if skip_blanks {
+                        match kept.last_mut() {
+                            Some(k) if k.start.row == dest.row && k.end.offset(0, 1) == Some(dest) => k.end = dest,
+                            Some(k) if k.start.col == dest.col && k.end.offset(1, 0) == Some(dest) => k.end = dest,
+                            _ => kept.push(RangeRef::cell(dest)),
+                        }
                     }
                     let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
                     let old_picture = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell_pictures.get(&dest)).cloned();
@@ -334,9 +343,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-        // Every pasted cell is written, blank ones too, unless blanks are skipped: a blank over
+        // Every pasted cell is written, blank ones too (a skipped blank isn't pasted): a blank over
         // an unstored array cell leaves no diff, so the partial-array check reads the area here.
-        if !skip_cells && !skip_blanks {
+        if skip_blanks {
+            cx.written.extend(kept.into_iter().map(|r| (dest_sheet, r)));
+        } else if !skip_cells {
             cx.written.extend(without_rows(pasted, &skip_rows).into_iter().map(|r| (dest_sheet, r)));
         }
         if !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
@@ -418,7 +429,7 @@ struct PasteMode<'a> {
 }
 
 /// `range` less the rows in `skip`: the runs of rows between them, as ranges of its columns.
-fn without_rows(range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Vec<RangeRef> {
+pub(super) fn without_rows(range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Vec<RangeRef> {
     let mut out = Vec::new();
     let mut next = range.start.row;
     for &row in skip.range(range.start.row..=range.end.row) {

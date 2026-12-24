@@ -160,6 +160,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             sh.set_cell(range.start, cell);
+            cx.written.push((sheet, range));
             cx.touch(sheet, range.start);
             return Ok(Json::Null);
         }
@@ -172,6 +173,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         crate::cmd::data::grow_autofilter(sh, at);
+        cx.written.push((sheet, RangeRef::cell(at)));
         cx.touch(sheet, at);
         Ok(Json::Null)
     })?;
@@ -329,11 +331,14 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         // it's General, its own format otherwise, text where it's Text. That depends only on
         // the cell's style, so the input is parsed once per style.
         let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
-        for r in &ranges {
+        for (i, r) in ranges.iter().enumerate() {
             if r.count() > 2_000_000 {
                 return Err(bad("range.fill", "range too large"));
             }
             let skip = cx.wb.sheet(sheet).map(|sh| super::filtered_rows(sh, *r)).unwrap_or_default();
+            // Cells an earlier range already covered are recorded once.
+            let new = crate::cmd::data::subtract_ranges(*r, ranges.get(..i).unwrap_or_default());
+            cx.written.extend(new.into_iter().flat_map(|n| super::paste_special::without_rows(n, &skip)).map(|n| (sheet, n)));
             for at in r.iter() {
                 if skip.contains(&at.row) {
                     continue;

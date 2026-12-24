@@ -316,8 +316,10 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
         let d = s.doc()?;
         if let Some(sh) = d.wb.sheet(sheet) {
             let partial = sh.spill_ranges.keys().any(|&anchor| {
-                let cleared_anchor = ranges.iter().any(|r| r.contains(anchor) && !filtered_rows(sh, *r).contains(&anchor.row));
-                cleared_anchor && super::legacy_array_at(sh, anchor).is_some_and(|a| !clear_covers(sh, &ranges, a))
+                super::legacy_array_at(sh, anchor).is_some_and(|a| {
+                    let cleared_anchor = ranges.iter().any(|r| r.contains(anchor) && !filtered_rows(sh, *r).contains(&anchor.row));
+                    cleared_anchor && !clear_covers(sh, &ranges, a)
+                })
             });
             if partial {
                 return Err(EngineError::Other(super::PART_OF_ARRAY.into()));

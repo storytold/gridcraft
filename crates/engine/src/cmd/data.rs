@@ -33,7 +33,7 @@ use tools::split_delimited;
 use tools::{remove_duplicates, text_to_columns};
 pub use validation::{check_validation, list_items};
 use validation::{circle_invalid, validate_cmd, validation};
-pub(super) use validation::{move_rule_formula, remove_validation_cells};
+pub(super) use validation::{move_rule_formula, remove_validation_cells, subtract_ranges};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
