@@ -25,6 +25,10 @@ pub(super) fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Resp
     {
         app.grid.hover_cell = in_cells.then(|| geo.cell_at(sh, p));
     }
+    if in_cells && let Some(cursor) = pos.and_then(|p| super::eyedropper::cursor(app, geo, sh, p)) {
+        ctx.set_cursor_icon(cursor);
+        return;
+    }
     // Draw tools and Insert › Controls placement own the cursor over cells, including while
     // recording a stroke or drawing the control.
     if (!app.session.draw_tool.is_empty() || app.grid.placing.is_some()) && in_cells {

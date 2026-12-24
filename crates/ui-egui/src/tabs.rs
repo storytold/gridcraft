@@ -493,6 +493,11 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ui.add_space(12.0);
                     text(ui, egui::RichText::new(app.ui.language.tr(label)).font(theme::ui_font(12.5)).color(t.text_dim));
                 }
+                if app.grid.eyedropper.is_some() {
+                    ui.add_space(12.0);
+                    let hint = app.ui.language.tr("Click a cell to pick its color, or press Esc to cancel");
+                    text(ui, egui::RichText::new(hint).font(theme::ui_font(12.5)).color(t.text_dim));
+                }
                 crate::macro_ui::status(app, ui);
                 if let Some(d) = app.session.active() {
                     if d.wb.vba_project.is_some() {
