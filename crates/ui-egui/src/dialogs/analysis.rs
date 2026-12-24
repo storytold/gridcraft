@@ -1,6 +1,24 @@
 use super::ref_edit::{RefLabel, SHEET_DELETED, current_area_ref, end_pick, home_sheet_deleted, ref_edit};
 use super::show::{build_params, form_fields, ok_cancel, take_first_focus};
-use super::{Dialog, Field, Json, Map, SheetApp, json, typed_number, vec2};
+use super::{Dialog, Field, Json, Map, Region, SheetApp, canonical_number, json, number_in_region, typed_number, vec2};
+
+/// The text boxes of `d` that take a number, typed in the workbook's region.
+pub(super) fn number_fields(d: &Dialog) -> Vec<&'static str> {
+    match d.name.as_str() {
+        "cfQuick" => vec!["value", "value2"],
+        "forecastSheet" => vec!["end", "forecastStart", "confidence", "seasonality"],
+        "solver" => std::iter::once("value").chain(SOLVER_OPTIONS.iter().map(|(key, _, _)| *key)).collect(),
+        "analysisToolPak" => {
+            let tool = d.values.get("tool").and_then(Json::as_str).unwrap_or_default();
+            let number = |f| match f {
+                Field::Text { key, .. } if key != "valueRange" => Some(key),
+                _ => None,
+            };
+            toolpak_fields(tool, &d.values).into_iter().filter_map(number).collect()
+        }
+        _ => vec![],
+    }
+}
 
 /// Data › What-If Analysis › Goal Seek. OK runs `data.goalSeek` here; Cancel clears `open`, as
 /// the shared buttons do, so cancelling is never taken for a confirmation.
@@ -194,12 +212,14 @@ fn toolpak_fields(tool: &str, values: &Map<String, Json>) -> Vec<Field> {
     }
 }
 
-/// The starting values of a tool's form: the selection as its input, a new sheet as output.
-pub(super) fn toolpak_defaults(sel: &str, tool: &str) -> Map<String, Json> {
+/// The starting values of a tool's form: the selection as its input, a new sheet as output, and
+/// numbers as `region` writes them.
+pub(super) fn toolpak_defaults(sel: &str, tool: &str, region: &Region) -> Map<String, Json> {
+    let number = |n: &str| number_in_region(n, region);
     let mut v = json!({
         "tool": tool, "range": sel, "inputY": "", "inputX": "", "range1": sel, "range2": "", "bins": "",
         "groupedBy": "columns", "labels": false, "summary": true, "confidence": "", "kthLargest": "", "kthSmallest": "",
-        "interval": "3", "damping": "0.3", "alpha": "0.05", "hypothesizedDifference": "0",
+        "interval": "3", "damping": number("0.3"), "alpha": number("0.05"), "hypothesizedDifference": "0",
         "rowsPerSample": "", "variance1": "", "variance2": "", "inverse": false,
         "outputTo": "newSheet", "output": "", "newSheet": "",
     });
@@ -212,7 +232,7 @@ pub(super) fn toolpak_defaults(sel: &str, tool: &str) -> Map<String, Json> {
         ("to", "1"),
         ("mean", "0"),
         ("standardDeviation", "1"),
-        ("p", "0.5"),
+        ("p", number("0.5").as_str()),
         ("trials", "10"),
         ("lambda", "1"),
         ("step", "1"),
@@ -278,7 +298,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
             // The selection becomes the input range, with its sheet's name when another sheet
             // than the dialog's own is shown.
             let sel = current_area_ref(app, d);
-            d.values = toolpak_defaults(&sel, &pick);
+            d.values = toolpak_defaults(&sel, &pick, d.region);
         }
         return;
     };
@@ -392,7 +412,7 @@ pub(super) fn cancel_solver_options(d: &mut Dialog) {
 pub(super) fn open_solver_options(d: &mut Dialog) {
     let mut backup = serde_json::Map::new();
     for (key, _, default) in SOLVER_OPTIONS {
-        let v = d.values.get(key).cloned().unwrap_or_else(|| json!(default));
+        let v = d.values.get(key).cloned().unwrap_or_else(|| json!(number_in_region(default, d.region)));
         backup.insert(key.into(), v.clone());
         d.values.insert(key.into(), v);
     }
@@ -457,7 +477,11 @@ fn save_solver_model(app: &mut SheetApp, d: &mut Dialog, range: &str, overwrite:
 /// in the same window.
 pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
-    let text = |d: &Dialog, k: &str| d.values.get(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+    // A number (from a saved or loaded model) shows as the region writes it; text is as typed.
+    let text = |d: &Dialog, k: &str| {
+        let shown = |v: &Json| v.as_str().map_or_else(|| number_in_region(&v.to_string(), d.region), str::to_string);
+        d.values.get(k).map(shown).unwrap_or_default()
+    };
     let edit = |ui: &mut egui::Ui, d: &mut Dialog, k: &str, width: f32, label: &str| {
         let mut t = text(d, k);
         if ui.add(egui::TextEdit::singleline(&mut t).desired_width(width)).accessible_name(lang.tr(label)).changed() {
@@ -495,7 +519,12 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
         ui.set_min_size(vec2(420.0, 90.0));
         egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
             for (i, c) in list.iter().enumerate() {
-                if ui.selectable_label(d.list_index == i, c).clicked() {
+                // The list keeps canonical constraints, as saved models do.
+                let shown = match c.rsplit_once(' ') {
+                    Some((left, n)) if n.parse::<f64>().is_ok() => format!("{left} {}", number_in_region(n, d.region)),
+                    _ => c.clone(),
+                };
+                if ui.selectable_label(d.list_index == i, shown).clicked() {
                     d.list_index = i;
                 }
             }
@@ -522,7 +551,9 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
         if ui.button("Add").clicked() {
             let lhs = text(d, "newLhs");
             if !lhs.trim().is_empty() {
-                let rhs = if matches!(op.as_str(), "int" | "bin") { String::new() } else { format!(" {}", text(d, "newRhs").trim()) };
+                let typed = text(d, "newRhs");
+                let rhs = canonical_number(typed.trim().trim_start_matches('='), d.region).unwrap_or_else(|| typed.trim().to_string());
+                let rhs = if matches!(op.as_str(), "int" | "bin") { String::new() } else { format!(" {rhs}") };
                 let mut list = list.clone();
                 list.push(format!("{} {op}{rhs}", lhs.trim()));
                 d.values.insert("constraints".into(), json!(list));
@@ -621,7 +652,7 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
                             // The loaded model's options only: one it omits takes its default.
                             clear_solver_options(d);
                             for (k, x) in m {
-                                d.values.insert(k.clone(), if k == "value" { json!(x.to_string()) } else { x.clone() });
+                                d.values.insert(k.clone(), x.clone());
                             }
                         }
                         d.values.insert("modelNote".into(), json!("The model was loaded."));

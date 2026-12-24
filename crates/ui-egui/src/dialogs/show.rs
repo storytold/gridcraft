@@ -150,7 +150,18 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         }
         _ => {}
     }
+    numbers_in_canonical_form(d, &mut v);
     v
+}
+
+/// Rewrites what was typed in the number boxes of `d` as commands read it.
+fn numbers_in_canonical_form(d: &Dialog, params: &mut Json) {
+    let params = if d.name == "cfQuick" { &mut params["rule"] } else { params };
+    for key in super::analysis::number_fields(d) {
+        if let Some(n) = d.values.get(key).and_then(Json::as_str).and_then(|t| super::canonical_number(t, d.region)) {
+            params[key] = json!(n);
+        }
+    }
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
@@ -771,15 +782,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
-                        let region = d.region;
-                        let field = egui::DragValue::new(&mut n)
-                            .speed(0.5)
-                            .update_while_editing(true)
-                            .custom_formatter(|n, decimals| {
-                                egui::emath::format_with_decimals_in_range(n, decimals).replace('.', &region.decimal.to_string())
-                            })
-                            .custom_parser(|text| typed_number(text, region));
-                        let r = ui.add(field).labelled_by(label.id);
+                        let r = ui.add(super::region_drag_value(&mut n, d.region).speed(0.5).update_while_editing(true)).labelled_by(label.id);
                         // Later Page Setup margins must not replace the first margin's initial focus request.
                         if d.name != "pageSetup" || key == "left" {
                             take_first_focus(d, &r);
