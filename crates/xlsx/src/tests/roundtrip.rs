@@ -2930,6 +2930,12 @@ struct Uses<'a> {
     column: &'a str,
     /// The list source of a data validation.
     validation: &'a str,
+    /// The formula of a conditional format.
+    format: &'a str,
+    /// The ranges of the validation and the conditional format, `F1` when empty.
+    sqref: &'a str,
+    /// The text of cell A4.
+    text: &'a str,
 }
 
 /// A one-table file whose table part names its columns `names` while row 1 holds `headers` (cell
@@ -2951,16 +2957,27 @@ fn resave_table(names: &[&str], headers: &str, uses: Uses) -> Vec<u8> {
     );
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
     let below = if uses.cell.is_empty() { String::new() } else { format!(r#"<row r="3"><c r="A3"><f>{}</f></c></row>"#, uses.cell) };
+    let text =
+        if uses.text.is_empty() { String::new() } else { format!(r#"<row r="4"><c r="A4" t="inlineStr"><is><t>{}</t></is></c></row>"#, uses.text) };
+    let sqref = if uses.sqref.is_empty() { "F1" } else { uses.sqref };
+    let format = if uses.format.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<conditionalFormatting sqref="{sqref}"><cfRule type="expression" priority="1"><formula>{}</formula></cfRule></conditionalFormatting>"#,
+            uses.format
+        )
+    };
     let validation = if uses.validation.is_empty() {
         String::new()
     } else {
         format!(
-            r#"<dataValidations count="1"><dataValidation type="list" sqref="F1"><formula1>{}</formula1></dataValidation></dataValidations>"#,
+            r#"<dataValidations count="1"><dataValidation type="list" sqref="{sqref}"><formula1>{}</formula1></dataValidation></dataValidations>"#,
             uses.validation
         )
     };
     let body = format!(
-        r#"<sheetData><row r="1">{headers}</row><row r="2"><c r="A2"><v>1</v></c></row>{below}</sheetData>{validation}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#
+        r#"<sheetData><row r="1">{headers}</row><row r="2"><c r="A2"><v>1</v></c></row>{below}{text}</sheetData>{format}{validation}<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#
     );
     let defined = if uses.name.is_empty() {
         String::new()
@@ -3031,4 +3048,28 @@ fn a_placeholder_name_that_a_formula_uses_is_kept() {
     let headers = r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Column1</t></is></c>"#;
     let uses = Uses { cell: "SUM(T[Column1])", ..Uses::default() };
     assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), ["Column1", "Column2"]);
+}
+
+/// A name may hold a reference without a table name, or several references joined by commas.
+/// Validations and conditional formats apply in every cell of their ranges, not only the first.
+/// INDIRECT may read a reference from the text of a cell.
+#[test]
+fn a_placeholder_name_used_indirectly_is_kept() {
+    let headers = r#"<c r="A1" t="inlineStr"><is><t>Amount</t></is></c><c r="B1" t="inlineStr"><is><t>Note</t></is></c>"#;
+    let one: &[&str] = &["Column1", "Note"];
+    let both: &[&str] = &["Column1", "Column2"];
+    let renamed: &[&str] = &["Amount", "Note"];
+    for (case, uses, expected) in [
+        ("unqualified name", Uses { name: "SUM([Column1])", ..Uses::default() }, one),
+        ("name of two references", Uses { name: "T[Column1],T[Column2]", ..Uses::default() }, both),
+        ("validation", Uses { validation: "LEN([@Column1])", sqref: "F1 A2", ..Uses::default() }, one),
+        ("conditional format", Uses { format: "LEN([@Column1])", sqref: "F1 A2", ..Uses::default() }, one),
+        ("validation outside the table", Uses { validation: "LEN([@Column1])", ..Uses::default() }, renamed),
+        ("cell text", Uses { cell: "SUM(INDIRECT(A4))", text: "T[Column1]", ..Uses::default() }, one),
+        ("cell text without a table name", Uses { text: "[@Column1]", ..Uses::default() }, one),
+        // Text that only mentions a reference is not one.
+        ("prose", Uses { text: "see T[Column1]", ..Uses::default() }, renamed),
+    ] {
+        assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), expected, "{case}");
+    }
 }
