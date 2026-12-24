@@ -49,7 +49,8 @@ pub(crate) fn clean(v: f64) -> f64 {
 
 /// Picks a "nice" scale (steps of 1, 2 or 5 × 10ⁿ, 4–9 gridlines) covering `lo..=hi`.
 ///
-/// `force_zero` always includes 0 (columns, bars, areas). Otherwise 0 is still included when the
+/// `force_zero` always includes 0 (histogram, Pareto, waterfall and radar charts; column, bar and
+/// area charts use [`value_axis_scale`]). Otherwise 0 is still included when the
 /// data sits reasonably close to it (min below 5/6 of max), like common spreadsheet behaviour.
 /// A little headroom is added past the data so the extreme value doesn't touch the frame.
 pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
@@ -74,6 +75,54 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
     if lo < 0.0 {
         lo -= range * 0.05;
     }
+    nice_steps(lo, hi)
+}
+
+/// The automatic value axis of column, bar, line, area and combo charts (#1688). Bars are not
+/// forced to include 0: when every value is at least ⅚ of the largest one, the axis leaves 0 out
+/// and starts half the data range below the smallest value, so the differences between the bars
+/// stay readable. All-negative data mirrors this at the top. Otherwise the axis runs to 0. `lo`
+/// and `hi` are the plotted values: for a stacked chart the stacked positions, not the 0 a stack
+/// starts from.
+pub fn value_axis_scale(lo: f64, hi: f64) -> Scale {
+    let (mut lo, mut hi) = (clean(lo), clean(hi));
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    if lo == hi {
+        // One value: include 0, as `nice_scale` does.
+        lo = lo.min(0.0);
+        hi = hi.max(0.0);
+        if lo == hi {
+            return Scale { min: 0.0, max: 1.0, step: 0.2 };
+        }
+    }
+    let span = hi - lo;
+    let (padded_low, padded_high) = (lo > 0.0 && lo >= hi * 5.0 / 6.0, hi < 0.0 && hi <= lo * 5.0 / 6.0);
+    if padded_low {
+        lo -= span / 2.0;
+    } else if padded_high {
+        hi += span / 2.0;
+    } else {
+        lo = lo.min(0.0);
+        hi = hi.max(0.0);
+    }
+    // 5% headroom past the end away from 0: of the data range when 0 is left out, so the longest
+    // bar doesn't end a whole step short of the top, and of the whole axis otherwise, as
+    // `nice_scale` adds it.
+    let room = if padded_low || padded_high { span } else { hi - lo };
+    if hi > 0.0 {
+        hi += room * 0.05;
+    }
+    if lo < 0.0 {
+        lo -= room * 0.05;
+    }
+    nice_steps(lo, hi)
+}
+
+/// Steps of 1, 2 or 5 × 10ⁿ giving at most 8 intervals over `lo..=hi`, and the bounds rounded
+/// out to them.
+fn nice_steps(lo: f64, hi: f64) -> Scale {
     let range = hi - lo;
     if !range.is_finite() || range <= 0.0 {
         return Scale { min: 0.0, max: 1.0, step: 0.2 };

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, SparklineKind, Style, Workbook};
 
+use crate::axis::value_axis_scale;
 use crate::render::{DOWN, MAX_MARKERS};
 use crate::*;
 
@@ -703,6 +704,195 @@ fn nice_axis() {
     for hi in [1.0, 7.0, 13.0, 99.0, 250.0, 1234.0, 61870.0, 999999.0] {
         let n = nice_scale(0.0, hi, true).ticks().len();
         assert!((4..=10).contains(&n), "{hi}: {n}");
+    }
+}
+
+/// The automatic value axis keeps 0 unless every value is at least ⅚ of the largest. When it
+/// leaves 0 out, it still covers every value, with room below the smallest, and all-negative data
+/// mirrors that at the top (#1688).
+#[test]
+fn value_axis_leaves_zero_out_only_when_every_value_is_far_from_it() {
+    // Just below ⅚ of the largest: 0 stays.
+    let s = value_axis_scale(83.0, 100.0);
+    assert!(s.min <= 0.0, "{s:?}");
+    // At or above it: 0 is left out, and the smallest bar still has room below it.
+    for (lo, hi) in [(84.0, 100.0), (95.0, 100.0)] {
+        let s = value_axis_scale(lo, hi);
+        assert!(s.min > 0.0 && s.min < lo && s.max >= hi, "{lo}…{hi}: {s:?}");
+    }
+    // All negative: the same axis, mirrored.
+    let (pos, neg) = (value_axis_scale(95.0, 100.0), value_axis_scale(-100.0, -95.0));
+    assert!(neg.max < 0.0 && (neg.min, neg.max) == (-pos.max, -pos.min), "{pos:?} vs {neg:?}");
+    // Hostile and degenerate input still gives a usable scale.
+    for (lo, hi) in [(0.0, 0.0), (5.0, 5.0), (-5.0, -5.0), (f64::NAN, 5.0), (-1e308, 1e308), (1e15, 1e15 + 1.0), (0.001, 0.0013), (100.0, 95.0)] {
+        let s = value_axis_scale(lo, hi);
+        assert!(s.min.is_finite() && s.max.is_finite() && s.step > 0.0 && s.max > s.min, "{lo} {hi} {s:?}");
+        assert!((2..=51).contains(&s.ticks().len()), "{lo} {hi} {s:?}");
+    }
+}
+
+fn general(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesData {
+    let mut s = series(name, values, color, kind);
+    s.number_format = "General".into();
+    s
+}
+
+/// The value axis a render draws, read back from its numeric labels: (min, max, step).
+fn drawn_value_axis(p: &[Prim]) -> (f64, f64, f64) {
+    let mut v: Vec<f64> = texts(p).iter().filter_map(|t| t.parse::<f64>().ok()).collect();
+    v.sort_by(f64::total_cmp);
+    v.dedup();
+    let (Some(min), Some(max)) = (v.first().copied(), v.last().copied()) else { return (f64::NAN, f64::NAN, f64::NAN) };
+    let step = v.get(1).map_or(f64::NAN, |s| s - min);
+    (min, max, step)
+}
+
+#[test]
+fn bars_far_from_zero_start_at_the_axis_minimum() {
+    let cats: Vec<String> = ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect();
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered, ChartKind::Area] {
+        let mut c = chart(kind);
+        c.data_labels = false;
+        let d = ChartData {
+            palette: vec![],
+            categories: cats.clone(),
+            series: vec![general("V", &[95.0, 97.0, 99.0, 100.0], [10, 20, 30, 255], kind)],
+            ..ChartData::default()
+        };
+        let p = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        // The axis leaves 0 out and still covers every value.
+        let (min, max, _) = drawn_value_axis(&p);
+        assert!(min > 0.0 && min < 95.0 && max >= 100.0, "{kind:?}: axis {min}..{max}");
+        // Every shape stays on the canvas.
+        for q in &p {
+            if let Prim::Rect { x, y, w, h, .. } = q {
+                assert!(*x >= -0.5 && *y >= -0.5 && x + w <= 640.5 && y + h <= 400.5, "{kind:?} {q:?}");
+            }
+        }
+        if kind == ChartKind::Area {
+            // The area's base is cut off at the axis minimum too, so it stays above the category
+            // labels. (`render` clamps every shape to the canvas, so a canvas check can't catch a
+            // base left at 0 below the plot.)
+            let label_y = p.iter().find_map(|q| match q {
+                Prim::Text { text, y, .. } if text == "A" => Some(*y),
+                _ => None,
+            });
+            let area_bottom = p
+                .iter()
+                .filter_map(|q| match q {
+                    Prim::Polygon { pts, fill, .. } if *fill == [10, 20, 30, 255] => pts.iter().map(|p| p[1]).reduce(f32::max),
+                    _ => None,
+                })
+                .reduce(f32::max);
+            assert!(matches!((area_bottom, label_y), (Some(b), Some(l)) if b < l), "{area_bottom:?} vs label {label_y:?}");
+        } else {
+            // Bars rise from one baseline (the axis minimum), and their lengths keep the order
+            // of the values.
+            let bars: Vec<_> = p
+                .iter()
+                .filter_map(|q| match q {
+                    Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == [10, 20, 30, 255] && w.max(*h) > 14.0 => Some((*x, *y, *w, *h)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), 4, "{kind:?}");
+            let (base, len): (Vec<f32>, Vec<f32>) =
+                bars.iter().map(|(x, y, w, h)| if kind == ChartKind::BarClustered { (*x, *w) } else { (y + h, *h) }).unzip();
+            assert!(base.windows(2).all(|b| (b[0] - b[1]).abs() < 0.01), "{kind:?} {base:?}");
+            assert!(len.windows(2).all(|l| l[0] < l[1]), "{kind:?} {len:?}");
+        }
+    }
+}
+
+/// A stacked bar chart of start dates (serial numbers far from 0) plus durations of a few days:
+/// the axis scales on the stacked positions, so it leaves 0 out even though the durations alone
+/// are close to 0, and the duration bars are long enough to see (#1688).
+#[test]
+fn stacked_bar_of_dates_and_durations_uses_the_stacked_positions() {
+    let mut c = chart(ChartKind::BarStacked);
+    c.data_labels = false;
+    let start = general("Start", &[45200.0, 45207.0, 45214.0, 45221.0], [10, 20, 30, 255], ChartKind::BarStacked);
+    let days = general("Days", &[5.0, 10.0, 3.0, 8.0], [200, 80, 40, 255], ChartKind::BarStacked);
+    let d = ChartData {
+        palette: vec![],
+        categories: ["T1", "T2", "T3", "T4"].iter().map(|s| s.to_string()).collect(),
+        series: vec![start, days],
+        ..ChartData::default()
+    };
+    let p = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let (min, max, _) = drawn_value_axis(&p);
+    assert!(min > 0.0 && min < 45200.0 && max >= 45229.0, "axis {min}..{max}");
+    // On an axis from 0, these bars are a fraction of a pixel wide.
+    let widths: Vec<f32> = p
+        .iter()
+        .filter_map(|q| match q {
+            Prim::Rect { w, h, fill: Some(f), .. } if *f == [200, 80, 40, 255] && *h > 14.0 => Some(*w),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths.len(), 4);
+    assert!(widths.iter().all(|w| *w > 5.0), "{widths:?}");
+}
+
+/// All-negative data far from 0: the axis leaves 0 out at the top, the bars hang from the top,
+/// and the category axis line is drawn where they start.
+#[test]
+fn negative_bars_hang_from_the_axis_line() {
+    let cats: Vec<String> = ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect();
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered] {
+        let mut c = chart(kind);
+        c.data_labels = false;
+        let d = ChartData {
+            categories: cats.clone(),
+            series: vec![general("V", &[-95.0, -97.0, -99.0, -100.0], [10, 20, 30, 255], kind)],
+            ..ChartData::default()
+        };
+        let p = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+        let bars: Vec<(f32, f32, f32, f32)> = p
+            .iter()
+            .filter_map(|q| match q {
+                Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == [10, 20, 30, 255] && w.max(*h) > 14.0 => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 4, "{kind:?}");
+        // The edge every bar starts from: the top of a column, the right end of a bar.
+        let starts: Vec<f32> = bars.iter().map(|(x, y, w, _)| if kind == ChartKind::BarClustered { x + w } else { *y }).collect();
+        assert!(starts.windows(2).all(|s| (s[0] - s[1]).abs() < 0.01), "{kind:?} {starts:?}");
+        // The axis line (the one drawn in the axis colour across the whole plot) is at that edge.
+        let axis = [0xBF, 0xBF, 0xBF, 0xFF];
+        let at = p.iter().find_map(|q| match q {
+            Prim::Line { pts, color, .. } if *color == axis && pts.len() == 2 => {
+                let [a, b] = [pts[0], pts[1]];
+                if kind == ChartKind::BarClustered && (a[0] - b[0]).abs() < 0.01 {
+                    Some(a[0])
+                } else if kind != ChartKind::BarClustered && (a[1] - b[1]).abs() < 0.01 {
+                    Some(a[1])
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        });
+        let at = at.unwrap_or_else(|| panic!("{kind:?}: no axis line"));
+        assert!((at - starts[0]).abs() < 0.01, "{kind:?}: axis line at {at}, bars start at {}", starts[0]);
+    }
+}
+
+/// A blank cell in a stacked line or area series still gets a stack position (the running total,
+/// 0 with nothing under it); it isn't a plotted value, so it doesn't pull 0 onto the axis.
+#[test]
+fn blank_stacked_values_dont_pull_zero_onto_the_axis() {
+    for kind in [ChartKind::LineStacked, ChartKind::AreaStacked] {
+        let mut c = chart(kind);
+        c.data_labels = false;
+        c.x_title = None;
+        c.y_title = None;
+        let mut s = general("S", &[95.0, 0.0, 100.0], [10, 20, 30, 255], kind);
+        s.values[1] = None;
+        let d = ChartData { categories: vec!["A".into(), "B".into(), "C".into()], series: vec![s], ..ChartData::default() };
+        let (min, max, _) = drawn_value_axis(&render(&c, &d, 480.0, 288.0, &ApproxMeasure));
+        assert!(min > 0.0 && min <= 95.0 && max >= 100.0, "{kind:?}: axis {min}..{max}");
     }
 }
 
