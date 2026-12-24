@@ -2936,12 +2936,15 @@ struct Uses<'a> {
     sqref: &'a str,
     /// The text of cell A4.
     text: &'a str,
+    /// How many columns right of A the table starts.
+    shift: u8,
 }
 
 /// A one-table file whose table part names its columns `names` while row 1 holds `headers` (cell
 /// elements for A1 onwards), saved. Returns the saved file.
 fn resave_table(names: &[&str], headers: &str, uses: Uses) -> Vec<u8> {
-    let last = char::from(b'A' + names.len() as u8 - 1);
+    let first = char::from(b'A' + uses.shift);
+    let last = char::from(b'A' + uses.shift + names.len() as u8 - 1);
     let element = |tag: &str, text: &str| if text.is_empty() { String::new() } else { format!("<{tag}>{text}</{tag}>") };
     let columns: String = names
         .iter()
@@ -2952,7 +2955,7 @@ fn resave_table(names: &[&str], headers: &str, uses: Uses) -> Vec<u8> {
         })
         .collect();
     let table = format!(
-        r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:{last}2"><tableColumns count="{}">{columns}</tableColumns></table>"#,
+        r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="{first}1:{last}2"><tableColumns count="{}">{columns}</tableColumns></table>"#,
         names.len()
     );
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#;
@@ -3074,4 +3077,26 @@ fn a_placeholder_name_used_indirectly_is_kept() {
     ] {
         assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), expected, "{case}");
     }
+}
+
+/// A header can spell the placeholder of another column. Taking it would let a reference built from
+/// pieces, which the check can't see, read that column instead: it must fail rather than move.
+#[test]
+fn a_header_never_takes_the_placeholder_of_another_column() {
+    let text = |at: &str, t: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{t}</t></is></c>"#);
+    let built = r#"SUM(INDIRECT("T["&amp;"Column1]"))"#;
+    for (first, second, expected) in [("Amount", "Column1", ["Amount", "Column2"]), ("COLUMN2", "column1", ["Column1", "Column2"])] {
+        let headers = text("A1", first) + &text("B1", second);
+        let saved = resave_table(&["Column1", "Column2"], &headers, Uses { cell: built, ..Uses::default() });
+        assert_eq!(saved_column_names(&saved), expected, "{first}, {second}");
+    }
+}
+
+/// A validation is evaluated in every cell of its range, also when the range starts before a table
+/// and runs into it.
+#[test]
+fn a_range_that_crosses_into_a_table_keeps_its_placeholder_name() {
+    let headers = r#"<c r="B1" t="inlineStr"><is><t>Amount</t></is></c><c r="C1" t="inlineStr"><is><t>Note</t></is></c>"#;
+    let uses = Uses { validation: "LEN([@Column1])", sqref: "A2:B2", shift: 1, ..Uses::default() };
+    assert_eq!(saved_column_names(&resave_table(&["Column1", "Column2"], headers, uses)), ["Column1", "Note"]);
 }

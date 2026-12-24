@@ -16,8 +16,9 @@ const EVERY_TABLE: &str = "";
 
 /// Gives the columns named by position their header texts. Runs once the whole workbook is read: a
 /// column whose placeholder a formula refers to keeps it, so that no reference breaks or moves to
-/// another column. When the new names would repeat a name (compared without case), the table stays
-/// as read.
+/// another column. A column also keeps it when its header is another column's placeholder, so that no
+/// reference the check can't see comes to mean a different column. When the new names would repeat a
+/// name (compared without case), the table stays as read.
 pub(crate) fn apply(wb: &mut Workbook) {
     let placeholders = |t: &Table| t.header_row && t.columns.iter().enumerate().any(|(i, c)| is_placeholder(c, i));
     if !wb.sheets.iter().any(|s| s.tables.iter().any(placeholders)) {
@@ -53,15 +54,21 @@ fn is_placeholder(column: &TableColumn, index: usize) -> bool {
 /// The names of `t`'s columns with the header texts taken, or `None` when two would be the same.
 fn header_names(sheet: &Sheet, t: &Table, used: &Columns) -> Option<Vec<String>> {
     let table = t.name.to_lowercase();
+    let placeholders: HashSet<String> =
+        t.columns.iter().enumerate().filter(|(i, c)| is_placeholder(c, *i)).map(|(_, c)| c.name.to_lowercase()).collect();
     let mut taken = HashSet::new();
     let mut names = Vec::with_capacity(t.columns.len());
     for (i, (column, col)) in t.columns.iter().zip(t.range.start.col..=t.range.end.col).enumerate() {
         let key = column.name.to_lowercase();
-        let in_use = used.contains(&(table.clone(), key.clone())) || used.contains(&(EVERY_TABLE.to_string(), key));
+        let in_use = used.contains(&(table.clone(), key.clone())) || used.contains(&(EVERY_TABLE.to_string(), key.clone()));
         let header = (is_placeholder(column, i) && !in_use)
             .then(|| sheet.value(CellRef::new(t.range.start.row, col)).to_text().ok())
             .flatten()
-            .filter(|text| !text.trim().is_empty());
+            .filter(|text| !text.trim().is_empty())
+            .filter(|text| {
+                let new = text.to_lowercase();
+                new == key || !placeholders.contains(&new)
+            });
         let name = header.unwrap_or_else(|| column.name.clone());
         if !taken.insert(name.to_lowercase()) {
             return None;
