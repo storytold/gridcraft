@@ -72,7 +72,8 @@ fn the_columns_start_at_the_first_one() {
     let mut h = harness();
     type_text(&mut h, "=");
     type_text(&mut h, "t");
-    while h.state().editor.as_ref().is_some_and(|e| e.autocomplete[e.ac_index].name != "Table1") {
+    let above = offered(&h).iter().position(|n| *n == "Table1").expect("Table1 is offered");
+    for _ in 0..above {
         key(&mut h, Key::ArrowDown);
     }
     key(&mut h, Key::Tab);
@@ -124,4 +125,38 @@ fn every_match_can_be_reached_with_the_arrow_keys() {
     }
     key(&mut h, Key::Tab);
     assert_eq!(entry(&h), "=Table1");
+}
+
+/// Two long headings can look the same in the list, so the highlighted one is written out below it.
+#[test]
+fn a_shortened_name_is_shown_in_full_when_highlighted() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let long = |end: &str| format!("{}{end}", "A".repeat(45));
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": long("X")})).unwrap();
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": long("Y")})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "H5"})).unwrap();
+    type_text(&mut h, "=");
+    type_text(&mut h, "Table1[A");
+    let shown = |h: &Harness, name: &str| h.query_all_by_label(name).count() > 0;
+    assert_eq!((shown(&h, &long("X")), shown(&h, &long("Y"))), (true, false));
+    key(&mut h, Key::ArrowDown);
+    assert_eq!((shown(&h, &long("X")), shown(&h, &long("Y"))), (false, true));
+}
+
+#[test]
+fn a_parenthesis_after_the_caret_is_not_doubled() {
+    let mut h = harness();
+    type_text(&mut h, "=(A2)");
+    let editor = h.state_mut().editor.as_mut().unwrap();
+    (editor.caret, editor.sync_caret, editor.enter_mode) = (1, true, false);
+    h.run_steps(2);
+    type_text(&mut h, "TANH");
+    assert_eq!(offered(&h), [""; 0], "already written in full");
+    h.input_mut().events.push(Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!((entry(&h), offered(&h)), ("=TAN(A2)", vec!["TAN", "TANH"]));
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Tab);
+    assert_eq!(entry(&h), "=TANH(A2)");
 }

@@ -1419,11 +1419,7 @@ const SUGGESTION_ROWS: usize = 12;
 
 /// The suggestions up to at least the highlighted one, with its description. A click accepts one.
 fn show_suggestion_list(ui: &mut egui::Ui, ed: &mut crate::editor::EditState, language: crate::i18n::Language) {
-    let description = ed
-        .autocomplete
-        .get(ed.ac_index)
-        .filter(|s| s.kind == SuggestionKind::Function)
-        .and_then(|s| crate::formula_locale::description(&s.name, ed.locale, language));
+    let description = ed.autocomplete.get(ed.ac_index).and_then(|s| suggestion_description(s, ed.locale, language));
     let first = (ed.ac_index + 1).saturating_sub(SUGGESTION_ROWS);
     let mut pick = None;
     for (i, suggestion) in ed.autocomplete.iter().enumerate().skip(first).take(SUGGESTION_ROWS) {
@@ -1445,6 +1441,15 @@ fn show_suggestion_list(ui: &mut egui::Ui, ed: &mut crate::editor::EditState, la
         ed.ac_index = i;
         ed.accept_autocomplete();
         ed.request_focus = true;
+    }
+}
+
+/// What stands below the list for the highlighted entry: what a function does, or the whole name
+/// when the list shortens it.
+fn suggestion_description(s: &Suggestion, locale: gridcraft_engine::formula::FormulaLocale, language: crate::i18n::Language) -> Option<String> {
+    match s.kind {
+        SuggestionKind::Function => crate::formula_locale::description(&s.name, locale, language),
+        SuggestionKind::Table | SuggestionKind::TablePart => (list_name(&s.name) != s.name).then(|| s.name.clone()),
     }
 }
 

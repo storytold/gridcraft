@@ -39,6 +39,16 @@ impl Suggestion {
         let name = locale.table_reference(name, true);
         Self { kind: SuggestionKind::TablePart, insert: name.clone(), name }
     }
+
+    /// The inserted text, without the `(` that a function gets.
+    fn without_call(&self) -> &str {
+        if self.kind == SuggestionKind::Function { self.insert.trim_end_matches('(') } else { &self.insert }
+    }
+
+    /// The text after the caret once this is inserted: a `(` already there is not doubled.
+    pub(crate) fn rest_of<'a>(&self, after: &'a str) -> &'a str {
+        if self.kind == SuggestionKind::Function { after.strip_prefix('(').unwrap_or(after) } else { after }
+    }
 }
 
 /// What the suggestions are drawn from, and the cell being edited.
@@ -99,8 +109,8 @@ pub fn suggestions(before: &str, after: &str, source: Source<'_>) -> Vec<Suggest
         }
         _ => Vec::new(),
     };
-    let complete = |s: &Suggestion| unfinished(before).is_some_and(|u| same_text(u.typed(), s.insert.trim_end_matches('(')));
-    if list.len() == 1 && list.iter().all(complete) { Vec::new() } else { list }
+    let written = |s: &Suggestion| unfinished(before).is_some_and(|u| same_text(u.typed(), s.without_call()));
+    if list.len() == 1 && list.iter().all(written) { Vec::new() } else { list }
 }
 
 /// Where the text that a suggestion of `kind` replaces starts in `before`, if one fits there.
@@ -123,7 +133,8 @@ fn is_complete(typed: &str, source: Source<'_>) -> bool {
 /// Whether `after` begins with the rest of the column name the caret is in.
 fn cuts_a_column(after: &str) -> bool {
     match after.split_once(']') {
-        Some((rest, _)) if !rest.contains('[') => !rest.trim().is_empty(),
+        // A space before the bracket belongs to the name too.
+        Some((rest, _)) if !rest.contains('[') => !rest.is_empty(),
         _ => after.trim_start().starts_with(is_name_char),
     }
 }
@@ -193,7 +204,7 @@ fn unfinished(before: &str) -> Option<Unfinished<'_>> {
             None => part(Place::Alone, true, inner),
         },
         [last] => {
-            let earlier = before.get(outer + 1..*last)?;
+            let earlier = without_escaped(before.get(outer + 1..*last)?);
             let columns = earlier.split('[').skip(1).filter(|part| !part.starts_with('#')).count();
             let ends_a_range = columns == 1 && earlier.trim_end().ends_with(':');
             let items = columns == 0 && !earlier.contains('@');
@@ -238,6 +249,18 @@ fn last_name(text: &str) -> &str {
 fn unescaped(typed: &str) -> String {
     let mut chars = typed.chars();
     std::iter::from_fn(|| chars.next().and_then(|c| if c == '\'' { chars.next() } else { Some(c) })).collect()
+}
+
+/// `text` without the characters that a `'` escapes, so that only real brackets are left.
+fn without_escaped(text: &str) -> String {
+    let mut escaped = false;
+    text.chars()
+        .filter(|&c| {
+            let kept = !escaped && c != '\'';
+            escaped = !escaped && c == '\'';
+            kept
+        })
+        .collect()
 }
 
 fn starts_with(name: &str, typed: &str) -> bool {
@@ -333,12 +356,14 @@ mod tests {
         assert_eq!(offered("=Table1[#|"), ["#All", "#Data", "#Headers"]);
         assert_eq!(offered("=Tasks[|"), ["Done", "#All", "#Data", "#Headers"]);
         // Only columns: after `@`, and at the end of a range of columns.
-        for columns_only in ["=Table1[@|", "=Table1[@[|", "=Table1[[Qty]:[|", "=Table1[[#Headers],[Qty]:[|"] {
+        for columns_only in
+            ["=Table1[@|", "=Table1[@[|", "=Table1[[Qty]:[|", "=Table1[['[Net'] '#1]:[|", "=Table1[['#1]:[|", "=Table1[[#Headers],[Qty]:[|"]
+        {
             assert_eq!(offered(columns_only), all[..3], "{columns_only}");
         }
         assert_eq!(offered("=SUM(Table1[|)+Table1[Qty]"), all);
         // Not inside a finished name, nor after two columns.
-        for nothing in ["=Table1[Unit| Price]", "=Table1[| Price]", "=Table1[[Qty]:[Unit Price],[|", "=Table1[[Qty],[|"] {
+        for nothing in ["=Table1[Unit| Price]", "=Table1[| Price]", "=Table1[Qt| ]", "=Table1[[Qty]:[Unit Price],[|", "=Table1[[Qty],[|"] {
             assert_eq!(offered(nothing), [""; 0], "{nothing}");
         }
         for nothing in
@@ -346,6 +371,18 @@ mod tests {
         {
             assert_eq!(offered(nothing), [""; 0], "{nothing}");
         }
+    }
+
+    #[test]
+    fn only_a_function_counts_as_written_without_its_parenthesis() {
+        let mut s = session();
+        s.run("cell.set", json!({"cell": "L1", "input": "Qty("})).unwrap();
+        s.run("insert.table", json!({"range": "L1:L2", "name": "Odd", "header": true})).unwrap();
+        let functions = functions();
+        let source =
+            Source { functions: &functions, workbook: s.active().map(|d| &*d.wb), sheet: 0, cell: CellRef::new(9, 9), locale: FormulaLocale::En };
+        let count = |typed: &str| suggestions(typed, "", source).len();
+        assert_eq!((count("=Odd[Qty"), count("=Odd[Qty("), count("=TANH")), (1, 0, 0));
     }
 
     #[test]

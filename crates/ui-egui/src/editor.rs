@@ -407,7 +407,7 @@ impl EditState {
         let Some(kept) = suggestions::replaced_from(before, suggestion.kind).and_then(|start| before.get(..start)) else { return false };
         let up_to_caret = format!("{kept}{}", suggestion.insert);
         self.caret = up_to_caret.chars().count();
-        self.text = up_to_caret + after;
+        self.text = up_to_caret + suggestion.rest_of(after);
         self.autocomplete.clear();
         self.caret_to_end = false;
         self.sync_caret = true;
