@@ -566,11 +566,11 @@ pub(super) fn compute_from(
         .iter()
         .filter_map(|v| {
             let source = || src.col(&v.source_col).map(ValSrc::Col);
-            let calculated = || calc.index(&v.source_col).map(ValSrc::Calc);
             let binding = match v.origin {
                 PivotValueOrigin::Source => source(),
-                PivotValueOrigin::Calculated => calculated(),
-                PivotValueOrigin::Unknown => source().or_else(calculated),
+                PivotValueOrigin::Calculated => calc.index(&v.source_col).map(ValSrc::Calc),
+                // Preserve the source-first, trimmed fallback for old native files.
+                PivotValueOrigin::Unknown => source().or_else(|| calc.index(v.source_col.trim()).map(ValSrc::Calc)),
             };
             binding.map(|field| (field, v))
         })

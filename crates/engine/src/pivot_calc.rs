@@ -217,6 +217,21 @@ pub struct CalcSet {
     pub(crate) fixed_now: Option<f64>,
 }
 
+/// Match a cache name including spaces before trying the historical trimmed spelling.
+fn calculation_index(names: &[String], name: &str) -> Option<usize> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let find = |key: &str| names.iter().position(|n| n.eq_ignore_ascii_case(key));
+    if name != trimmed
+        && let Some(i) = find(name)
+    {
+        return Some(i);
+    }
+    find(trimmed)
+}
+
 impl CalcSet {
     pub fn new(pt: &PivotTable, headers: &[String]) -> CalcSet {
         let names: Vec<String> = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| c.name.clone()).collect();
@@ -228,20 +243,39 @@ impl CalcSet {
                 source_columns.entry(header.trim().to_ascii_lowercase()).or_insert(i);
             }
         }
-        let lookup = |n: &str| -> Option<String> {
-            let n = n.trim();
+        let lookup = |written: &str| -> Option<String> {
+            let n = written.trim();
             source_columns
                 .get(&n.to_ascii_lowercase())
                 .and_then(|i| headers.get(*i))
-                .or_else(|| names.iter().find(|h| h.trim().eq_ignore_ascii_case(n)))
+                // Preserve both exact spellings ("Margin" and " Margin ").
+                // Other spellings still prefer "Margin" over a unique alias.
+                .or_else(|| calculation_index(&names, written).and_then(|i| names.get(i)))
+                .or_else(|| {
+                    let mut matches = names.iter().filter(|h| h.trim().eq_ignore_ascii_case(n));
+                    let field = matches.next()?;
+                    matches.next().is_none().then_some(field)
+                })
                 .cloned()
         };
         let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
         CalcSet { names, compiled, source_columns, fixed_now: None }
     }
 
+    /// Index of a selected calculation, retaining the exact cache spelling when possible.
     pub fn index(&self, name: &str) -> Option<usize> {
-        self.names.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
+        calculation_index(&self.names, name)
+    }
+
+    /// If compilation found a column, keep the historical precedence of
+    /// unpadded calculations over that column. A newly recognized padded
+    /// calculation must not capture the column on refresh or XLSX export.
+    fn dependency_index(&self, name: &str) -> Option<usize> {
+        let trimmed = name.trim();
+        if name != trimmed && self.source_columns.contains_key(&trimmed.to_ascii_lowercase()) {
+            return self.index(trimmed);
+        }
+        self.index(name)
     }
 
     /// The compile error of a calculated field, if any.
@@ -256,7 +290,8 @@ impl CalcSet {
             result.iter().flat_map(|c| &c.written).map(move |token| {
                 // Match value_in: a later header edit can give a source column
                 // the displayed name of an existing calculated dependency.
-                let column = if self.index(token).is_some() { None } else { self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() };
+                let column =
+                    if self.dependency_index(token).is_some() { None } else { self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() };
                 (name.as_str(), column, token.as_str())
             })
         })
@@ -274,7 +309,7 @@ impl CalcSet {
                 }
                 if let Some(Ok(c)) = self.compiled.get(j) {
                     for r in &c.refs {
-                        match self.index(r) {
+                        match self.dependency_index(r) {
                             Some(k) => stack.push(k),
                             None => {
                                 if !out.iter().any(|o| o.eq_ignore_ascii_case(r)) {
@@ -293,7 +328,7 @@ impl CalcSet {
     pub fn is_cyclic(&self, i: usize) -> bool {
         let mut seen = vec![false; self.names.len()];
         let mut stack: Vec<usize> = match self.compiled.get(i) {
-            Some(Ok(c)) => c.refs.iter().filter_map(|r| self.index(r)).collect(),
+            Some(Ok(c)) => c.refs.iter().filter_map(|r| self.dependency_index(r)).collect(),
             _ => vec![],
         };
         while let Some(j) = stack.pop() {
@@ -307,7 +342,7 @@ impl CalcSet {
                 *s = true;
             }
             if let Some(Ok(c)) = self.compiled.get(j) {
-                stack.extend(c.refs.iter().filter_map(|r| self.index(r)));
+                stack.extend(c.refs.iter().filter_map(|r| self.dependency_index(r)));
             }
         }
         false
@@ -335,7 +370,7 @@ impl CalcSet {
         let args: Vec<Value> = c
             .refs
             .iter()
-            .map(|r| match self.index(r) {
+            .map(|r| match self.dependency_index(r) {
                 Some(j) => self.value_in(wb, j, sum, memo, active, depth + 1),
                 None => sum(r),
             })

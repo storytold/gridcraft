@@ -8,6 +8,7 @@ use serde_json::{Value as Json, json};
 
 mod axis_integrity;
 mod dependent_integrity;
+mod explicit_values;
 mod formula_integrity;
 mod indirect_integrity;
 mod legacy_integrity;
@@ -555,7 +556,7 @@ fn repair_rejects_calculated_field_collisions_and_invalid_dependencies_atomicall
 
 /// A source field renamed like an existing calculation cannot silently become that calculation.
 #[test]
-fn repair_rejects_ambiguous_previous_source_value_identity() {
+fn repair_distinguishes_recorded_and_ambiguous_previous_source_values() {
     for duplicate in [false, true] {
         let mut s = source();
         let old_source = if duplicate {
@@ -574,7 +575,9 @@ fn repair_rejects_ambiguous_previous_source_value_identity() {
         }
         s.execute("pivot.addField", json!({"pivot":"Repair1","field":name,"area":"values"})).unwrap();
         assert_eq!(value(&s, "I13"), Value::Number(30.0), "the retained value currently uses source records");
-        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "calculated field");
+        explicit_values::assert_column_dropped(&mut s, "source");
+        let mut s = legacy_integrity::native(&mut s, true);
+        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "cannot identify calculated field");
         assert_eq!(pivot_source(&s, "Repair1"), old_source);
         assert_eq!(value(&s, "I13"), Value::Number(30.0));
     }
@@ -582,7 +585,7 @@ fn repair_rejects_ambiguous_previous_source_value_identity() {
 
 /// A stored name can still refer to the former source column after spaces are added to its header.
 #[test]
-fn repair_rejects_calculated_identity_when_previous_source_header_has_spaces() {
+fn repair_distinguishes_value_origins_when_previous_source_header_has_spaces() {
     let mut s = source();
     add_report(&mut s, OLD_SOURCE, "Repair1", "G10");
     s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Margin","formula":"=Amount*0.5","values":false})).unwrap();
@@ -592,6 +595,8 @@ fn repair_rejects_calculated_identity_when_previous_source_header_has_spaces() {
     s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
     assert_eq!(value(&s, "I13"), Value::Number(30.0));
 
+    explicit_values::assert_column_dropped(&mut s, "range");
+    let mut s = legacy_integrity::native(&mut s, true);
     rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "cannot identify calculated field");
     assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
     assert_eq!(value(&s, "I13"), Value::Number(30.0));
@@ -692,7 +697,7 @@ fn repair_does_not_guess_calculated_identity_after_source_name_is_deleted() {
 
 /// Clearing a renamed source header must not turn a retained source value into a calculation.
 #[test]
-fn repair_rejects_cleared_previous_header_with_calculated_name_collision() {
+fn repair_distinguishes_value_origins_after_clearing_a_colliding_header() {
     for duplicate in [false, true] {
         for parameter in ["source", "range"] {
             let mut s = source();
@@ -714,6 +719,8 @@ fn repair_rejects_cleared_previous_header_with_calculated_name_collision() {
             s.execute("pivot.addField", json!({"pivot":"Repair1","field":name,"area":"values"})).unwrap();
             assert_eq!(value(&s, "I13"), Value::Number(30.0));
             s.execute("edit.clearContents", json!({"range":header})).unwrap();
+            explicit_values::assert_column_dropped(&mut s, parameter);
+            let mut s = legacy_integrity::native(&mut s, true);
             s.execute("cell.set", json!({"cell":"Z20","input":"redo branch"})).unwrap();
             s.execute("edit.undo", json!({})).unwrap();
             let saved = s.doc().unwrap().saved.clone();

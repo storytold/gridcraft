@@ -302,30 +302,31 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
     update_with_source(s, p, Some(&source), |pt, src, wb| {
         let calculated = validate_replacement_calculated_fields(pt, src)?;
         for value in &pt.values {
-            let calculation = calculated.index(&value.source_col).and_then(|i| pt.calculated_fields.get(i));
-            let ambiguous_headers = || {
-                previous_headers
-                    .as_ref()
-                    .is_none_or(|headers| headers.iter().any(String::is_empty) || contains_source_header(headers, &value.source_col))
-            };
-            let ambiguous = match value.origin {
-                PivotValueOrigin::Unknown => pt.has_calculated_name_alias(&value.source_col),
-                PivotValueOrigin::Source => calculation.is_some() && ambiguous_headers(),
+            match value.origin {
+                // A missing source value is reported in `dropped` below. It can
+                // never switch to a calculation, even if the old names overlap.
+                PivotValueOrigin::Source => {}
+                PivotValueOrigin::Unknown => {
+                    if pt.has_calculated_name_alias(&value.source_col) {
+                        return Err(bad(
+                            C,
+                            format!(
+                                "cannot identify calculated field `{}`. If necessary, restore the current source first. To confirm the origin of `{}`, remove it from Values. For a calculation with outer spaces in its name, recreate it under a distinct name without outer spaces and check dependent formulas. Otherwise add the intended field again",
+                                value.source_col, value.name
+                            ),
+                        ));
+                    }
+                }
                 PivotValueOrigin::Calculated => {
-                    calculation.is_none_or(|field| !field.name.eq_ignore_ascii_case(&value.source_col)) || ambiguous_headers()
+                    let calculation = calculated.index(&value.source_col).and_then(|i| pt.calculated_fields.get(i));
+                    if calculation.is_none_or(|field| !field.name.eq_ignore_ascii_case(&value.source_col))
+                        || previous_headers
+                            .as_ref()
+                            .is_none_or(|headers| headers.iter().any(String::is_empty) || contains_source_header(headers, &value.source_col))
+                    {
+                        return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
+                    }
                 }
-            };
-            if ambiguous {
-                if value.origin == PivotValueOrigin::Unknown {
-                    return Err(bad(
-                        C,
-                        format!(
-                            "cannot identify calculated field `{}`. If necessary, restore the current source first. To confirm the origin of `{}`, remove it from Values and add the intended field again",
-                            value.source_col, value.name
-                        ),
-                    ));
-                }
-                return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
             }
         }
         if let Some(sheet) = wb.sheet(src.sheet)

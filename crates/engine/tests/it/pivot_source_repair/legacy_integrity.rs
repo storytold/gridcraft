@@ -4,7 +4,7 @@ use gridcraft_engine::io::{base64_decode, base64_encode};
 use gridcraft_engine::model::PivotValueOrigin;
 
 /// Reopen through the native file reader, omitting value origins for the legacy format.
-fn native(s: &mut Session, legacy: bool) -> Session {
+pub(super) fn native(s: &mut Session, legacy: bool) -> Session {
     let saved = s.execute("file.saveBytes", json!({"format": "json"})).unwrap();
     let mut bytes = base64_decode(saved["base64"].as_str().unwrap()).unwrap();
     if legacy {
@@ -118,6 +118,10 @@ fn legacy_repair_does_not_drop_a_padded_calculated_value() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].values[1].source_col, " Margin ");
     rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "ambiguous binding for value");
     rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "cannot identify calculated field");
+    for hint in ["distinct name", "without outer spaces"] {
+        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), hint);
+        rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), hint);
+    }
     assert_eq!(value(&s, "H6"), Value::Number(20.0));
 
     // The owner confirms the formula under a distinct, selectable name.

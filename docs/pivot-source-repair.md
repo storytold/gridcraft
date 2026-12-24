@@ -147,6 +147,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Drop omitted source values by recorded origin and preserve spaces in imported calculation names through repair and refresh. |
 | 2026-12-24 | Explain how to keep a single-item axis filter and recover values with no recorded origin in older native workbooks. |
 | 2026-12-24 | Protect dependent filters when a report already has an export error. Explain explicit selections of every item. |
 | 2026-12-24 | Check retained calculated results and dependent reports after recalculation. |
@@ -198,9 +199,19 @@ and refresh, plus collisions and missing dependencies. Both fail before the corr
 
 Each value records whether it selected a source column or a calculated field. XLSX
 import reads this from the indexed cache field, and XLSX export uses the stored origin
-to choose the field it writes. If a selected source column was renamed and the
-replacement no longer provides it, repair reports it as dropped and keeps any
-separately defined calculated field intact.
+to choose the field it writes. If the replacement omits a selected source column,
+repair lists that value in `dropped` and keeps any separately defined calculation
+intact. This applies even when the previous column and a calculation shared a
+name, or the old header has since been cleared. Undo restores the original
+source and the selected column in one step.
+
+An imported value recorded as a calculation keeps the spaces in its field name.
+For example, ` Margin ` and `Margin` can represent different formulas. Use the
+exact spelling in a quoted reference such as `=' Margin '*2`. When the
+selected calculation is missing, check its full name before exporting to XLSX.
+GridCraft refuses an export that would silently omit the value. XLSX also
+needs distinct calculation names after converting them to lowercase. For
+example, give `Écart` and `écart` different names before exporting them.
 
 Older native GridCraft files can store a value name without its origin. When
 that name matches a calculated field, repair and XLSX export require an explicit
@@ -227,26 +238,17 @@ for ` Margin ` that remains distinct even when ignoring case and outer spaces.
 GridCraft keeps the original definition and leaves existing formulas as written.
 Check their results and verify that the new calculation appears once in Values.
 
-Repair still checks the previous source's canonical headers, including generated
-duplicate-name suffixes and the lookup that ignores outer spaces, before retaining a
-calculated value. Selected values with a source/calculation collision are rejected when
-the old headers are incomplete or still match both. Reading the old headers does not
-read its records or relax normal header/work limits.
+Before retaining a selected calculation, repair checks the previous source's
+canonical headers, including generated duplicate suffixes and names that differ
+only by outer spaces. If those headers are missing, incomplete or also match
+the calculation, restore the original headers before repairing the report.
+The check reads only the headers and keeps the existing work limits.
 
-
-An empty old header is also incomplete identity information. In particular, a source
-value added after a header was renamed to a calculated-field name must not turn into
-the calculated value when that header is cleared. Repair conservatively refuses selected
-calculated values whenever any old header is empty, even if that column appears unused.
-Restore the original headers before repairing such a report. Reports without selected
-calculated values can still repair blank unused headers and deleted source names.
-
-The two new generated tests cover the renamed-then-cleared case, duplicate-header
-suffixes, both replacement parameters, unchanged source totals, workbook identity,
-saved state and redo, plus the conservative incomplete-header boundary. They fail
-before this correction. A complete-header control retains calculated values and their
-chained dependencies across undo, save/open and refresh.
-
+Generated tests compare the same report with and without recorded origins,
+including renamed or cleared headers and both replacement parameters. They
+check the dropped values, saved report, undo and redo, and totals after XLSX
+reopening and refresh. Other tests cover calculations with outer spaces,
+references between calculations and cycles.
 
 A separate generated-XLSX regression imports direct and two-field cycles while retaining
 cached report values. With complete old headers and a valid replacement, both `source`

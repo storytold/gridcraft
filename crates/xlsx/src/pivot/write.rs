@@ -339,6 +339,7 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
 pub enum PivotConflict {
     CacheUnavailable,
     CalculatedName(usize),
+    DuplicateCalculation(usize),
     FormulaReference(String, String),
     SharedColumn(usize, usize),
     SourceBinding(usize),
@@ -397,7 +398,7 @@ pub fn pivot_source_cache_conflict<'a>(
             let exact = names.get(&key).copied();
             let fallback = trimmed.get(&reference.trim().to_lowercase());
             let preserved = match expected {
-                Some(i) => exact.or_else(|| fallback.copied().flatten()) == Some(i),
+                Some(i) => !calculations.contains(&key) && exact.or_else(|| fallback.copied().flatten()) == Some(i),
                 None => exact.is_none() && (calculations.contains(&key) || fallback.is_none()),
             };
             if !preserved && !known(PivotConflict::FormulaReference(field.into(), reference.into())) {
@@ -945,6 +946,14 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotCo
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
     let column_fields: Vec<usize> = c.axis_map.iter().skip(pt.rows.len()).filter_map(|x| *x).collect();
     let filters = filter_layout(pt, c, known)?;
+    // Cache construction keeps only the first lower-cased name. Refuse to
+    // bind a second calculation (or references to it) to that first formula.
+    let mut names = HashSet::new();
+    for (pos, field) in pt.calculated_fields.iter().enumerate() {
+        if !names.insert(field.name.to_lowercase()) && !known(PivotConflict::DuplicateCalculation(pos)) {
+            return Err(format!("two calculated fields have the same XLSX name `{}`. Give them distinct names", field.name));
+        }
+    }
     let find_calc = |name: &str| c.fields.iter().position(|f| f.formula.is_some() && same(&f.name, name));
     let mut values = Vec::new();
     for (pos, v) in pt.values.iter().enumerate() {
@@ -954,14 +963,20 @@ fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotCo
             PivotValueOrigin::Source => (source, source.is_none() && matches_calculation()),
             PivotValueOrigin::Calculated => {
                 let calculated = find_calc(&v.source_col);
-                (calculated, calculated.is_none() && source.is_some())
+                (calculated, calculated.is_none())
             }
             PivotValueOrigin::Unknown => (source, matches_calculation()),
         };
         if ambiguous && !known(PivotConflict::AmbiguousValue(pos)) {
+            if v.origin == PivotValueOrigin::Calculated {
+                return Err(format!(
+                    "cannot export value `{}` without its calculated field `{}`. Check the field name including outer spaces",
+                    v.name, v.source_col
+                ));
+            }
             if v.origin == PivotValueOrigin::Unknown {
                 return Err(format!(
-                    "ambiguous binding for value `{}`. The workbook does not say whether `{}` was a source column or a calculated field. With a valid source, remove it from Values and add the intended field again",
+                    "ambiguous binding for value `{}`. The workbook does not say whether `{}` was a source column or a calculated field. With a valid source, remove it from Values. For a calculation with outer spaces in its name, recreate it under a distinct name without outer spaces and check dependent formulas. Otherwise add the intended field again",
                     v.name, v.source_col
                 ));
             }
