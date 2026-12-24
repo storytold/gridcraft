@@ -6,6 +6,9 @@ use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, Value};
 use serde_json::{Value as Json, json};
 
+mod axis_integrity;
+mod selection_integrity;
+
 const OLD_SOURCE: &str = "Sheet1!$A$1:$D$3";
 const REPAIRED_SOURCE: &str = "Sheet1!$A$1:$C$3";
 const REPORTS: [(&str, &str, &str); 4] = [("Repair1", "F3", "G6"), ("Repair2", "M3", "N6"), ("Repair3", "F12", "G15"), ("Repair4", "M12", "N15")];
@@ -495,6 +498,12 @@ fn repair_integrity_preserves_filter_column_and_selection_in_xlsx() {
     s.execute("cell.set", json!({"cell": "J1", "input": "Status"})).unwrap();
     let repaired = s.execute("pivot.changeSource", replacement).unwrap();
     assert_eq!(repaired["dropped"], json!(["1.00"]));
+    assert!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters.is_empty());
+    let mut s = reopen(&mut s);
+    assert!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters.is_empty());
+    s.execute("pivot.refresh", json!({"pivot": "Repair1"})).unwrap();
+    let months = [value(&s, "F4"), value(&s, "F5")];
+    assert!(months.contains(&Value::text("Jan")) && months.contains(&Value::text("Feb")));
 }
 
 /// XLSX must preserve definitions even if the Values area uses only source columns.

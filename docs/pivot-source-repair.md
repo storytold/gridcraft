@@ -1,6 +1,6 @@
 # Repairing an invalid PivotTable source
 
-> **Last updated:** 2026-12-23
+> **Last updated:** 2026-12-24
 
 An existing PivotTable can outlive its source's validity in GridCraft: an unused column header
 may be deleted, or its defined source name may disappear. GridCraft's current refresh validation
@@ -73,6 +73,26 @@ source to a separate range first. The same addresses on another sheet are safe.
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
 
+## Keeping rows, columns and filters
+
+A replacement must keep each retained row and column field bound to the same source
+column after XLSX export and import. Give distinct fields distinct text headers.
+For example, two headers that differ only by outer spaces can both resolve to one
+column after replacement. A date grouping also needs a source column that the XLSX
+cache can still group. Check for mixed text and dates before retrying.
+
+An explicit filter must continue to select the same records. Check for missing
+items, formatted numbers that differ from their cache labels, and different items
+that share a label. Selecting every current item explicitly still excludes future
+items. An axis filter or a multi-item page filter needs at least one hidden item
+to preserve that restriction in the current XLSX representation. A single page
+item can be stored by index even if it is the only item.
+
+GridCraft rejects a lossy replacement before changing the report. XLSX save also
+checks existing reports, including those edited after a repair. If save reports a
+conflict, the edits remain in memory. Restore the source items or revise the filter
+before saving again. Clear the filter only if future items should also be included.
+
 ## Regression coverage
 
 ```sh
@@ -98,6 +118,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Check row and column bindings, date grouping and filter membership during repair and XLSX save. Cover later edits, recovery and refreshed totals with fictional workbooks. |
 | 2026-12-23 | Check retained filters during repair and XLSX save. Protect replacement data from cleanup when a report shrinks. |
 | 2026-12-21 | Keep the origin of each selected value through header edits and validate every imported calculation by position |
 | 2026-12-20 | Preserve the upstream spelling of headers with spaces and reject collisions with calculated-field names when repairing a source |

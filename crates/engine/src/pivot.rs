@@ -13,8 +13,7 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, PivotValueOrigin, Series, Style, StyleId,
-    Workbook,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -227,20 +226,57 @@ pub(crate) fn source_headers(wb: &Workbook, si: usize, r: RangeRef) -> Result<Ve
     Ok(headers)
 }
 
-/// Rejects a save when a value or filter still resolves in the engine but would bind differently
+/// Compare the engine's membership test with the raw keys XLSX uses for shared items.
+/// A valid field name alone cannot detect two records collapsing into one item.
+pub(crate) fn xlsx_binding_conflict(wb: &Workbook, sheet: &Sheet, range: RangeRef, pivot: &PivotTable, headers: &[String]) -> Option<String> {
+    let column = |name: &str| source_header_col(headers, name);
+    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column) {
+        return Some(reason);
+    }
+    for filter in &pivot.filters {
+        let Some(selected) = &filter.selected else { continue };
+        let Some(offset) = column(&filter.source_col) else { continue };
+        let axis = pivot.rows.iter().chain(&pivot.columns).find(|f| f.source_col.eq_ignore_ascii_case(&filter.source_col));
+        if axis.is_some_and(|f| f.date_group != PivotDateGroup::None) || range.start.row == range.end.row {
+            continue;
+        }
+        let col = range.start.col + offset as u32;
+        let first = range.start.row + 1;
+        let format = wb.styles.get(sheet.style_id(CellRef::new(first, col))).num_fmt.as_str();
+        let wanted: HashSet<_> = selected.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let keys: HashSet<_> = selected.iter().map(|s| s.to_lowercase()).collect();
+        for row in first..=range.end.row {
+            let value = sheet.value(CellRef::new(row, col)).scalar();
+            let (displayed, key) = match &value {
+                Value::Number(n) => (item_label(wb, &value, PivotDateGroup::None, format), number_to_text(*n).to_ascii_lowercase()),
+                Value::Text(text) => (text.to_string(), text.to_lowercase()),
+                _ => continue,
+            };
+            if wanted.contains(&displayed.to_ascii_lowercase()) != keys.contains(&key) {
+                return Some(format!("field `{}` cannot keep its XLSX filter selection. Use distinct, matching item labels", filter.source_col));
+            }
+        }
+    }
+    None
+}
+
+/// Rejects a save when a retained field still resolves in the engine but would bind differently
 /// in XLSX. A stale selection that no longer resolves in the engine keeps its prior behavior.
 pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String> {
     for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
         for pivot in &sheet.pivots {
-            if pivot.filters.is_empty() && pivot.values.iter().all(|value| value.origin == PivotValueOrigin::Calculated) {
+            if pivot.filters.is_empty()
+                && pivot.rows.is_empty()
+                && pivot.columns.is_empty()
+                && pivot.values.is_empty()
+                && pivot.calculated_fields.is_empty()
+            {
                 continue;
             }
             if let Ok((index, range)) = resolve_source(wb, &pivot.source, pivot_sheet)
                 && let Some(source) = wb.sheet(index)
                 && let Ok(headers) = source_headers(wb, index, range)
-                && let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(source, range, &[], &pivot.values, &pivot.filters, |name| {
-                    source_header_col(&headers, name)
-                })
+                && let Some(reason) = xlsx_binding_conflict(wb, source, range, pivot, &headers)
             {
                 return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
             }
