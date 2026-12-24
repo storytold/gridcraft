@@ -216,6 +216,18 @@ fn hidden_formulas_of_a_protected_sheet_are_compared_by_value() {
     }
 }
 
+/// The result must not tell whether the hidden formula is the one in view.
+#[test]
+fn a_hidden_formula_differs_from_a_visible_one_even_when_they_match() {
+    let mut s = book(&[("A1", "=1+1"), ("A2", "=1+1"), ("A3", "=1+1"), ("A4", "=2")]);
+    s.execute("home.formatCells", json!({"range": "A2", "style": {"protection": {"locked": true, "hidden": true}}})).unwrap();
+    assert_eq!(found(&mut s, COLUMNS, "A1:A4", "A1"), "A4");
+    s.execute("review.protectSheet", json!({})).unwrap();
+    for (active, expected) in [("A1", "A2,A4"), ("A2", "A1,A3:A4")] {
+        assert_eq!(found(&mut s, COLUMNS, "A1:A4", active), expected, "compared with {active} on a protected sheet");
+    }
+}
+
 #[test]
 fn hidden_and_merged_cells_are_compared_as_stored() {
     let mut s = book(&[("A1", "1"), ("B1", "1"), ("A2", "1"), ("B2", "2"), ("A3", "1")]);
