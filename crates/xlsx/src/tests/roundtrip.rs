@@ -3067,6 +3067,8 @@ fn a_placeholder_name_used_indirectly_is_kept() {
         ("validation outside the table", Uses { validation: "LEN([@Column1])", ..Uses::default() }, renamed),
         ("cell text", Uses { cell: "SUM(INDIRECT(A4))", text: "T[Column1]", ..Uses::default() }, one),
         ("cell text without a table name", Uses { text: "[@Column1]", ..Uses::default() }, one),
+        // A3 is outside the table; INDIRECT may read its result from a cell inside.
+        ("text in a formula", Uses { cell: r#""[@Column1]""#, ..Uses::default() }, one),
         // Text that only mentions a reference is not one.
         ("prose", Uses { text: "see T[Column1]", ..Uses::default() }, renamed),
     ] {

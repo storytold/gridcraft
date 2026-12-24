@@ -9,7 +9,7 @@ use gridcraft_formula::{Expr, StructRef};
 use gridcraft_model::{Sheet, Table, TableColumn, TotalsFn, Workbook};
 
 /// (table, column) pairs in lower case. The table is [`EVERY_TABLE`] when a reference names none
-/// and its place doesn't say which one it means.
+/// and its place doesn't say which one it means: in a defined name or in a text.
 type Columns = HashSet<(String, String)>;
 
 const EVERY_TABLE: &str = "";
@@ -87,7 +87,7 @@ fn used_columns(wb: &Workbook) -> Columns {
                 add_references(e, || around(at), &mut used);
             }
             if let Value::Text(text) = &cell.value {
-                add_reference_text(text, || vec![EVERY_TABLE], &mut used);
+                add_reference_text(text, &mut used);
             }
         }
         for t in &sheet.tables {
@@ -130,19 +130,20 @@ fn add_from_text<'a>(formula: &str, here: impl Fn() -> Vec<&'a str>, used: &mut 
 fn add_references<'a>(e: &Expr, here: impl Fn() -> Vec<&'a str>, used: &mut Columns) {
     e.walk(&mut |x| match x {
         Expr::Struct(s) => add_reference(s, &here, used),
-        Expr::Text(t) => add_reference_text(t, &here, used),
+        Expr::Text(t) => add_reference_text(t, used),
         _ => {}
     });
 }
 
-/// Adds the columns of a text that is itself a structured reference, as INDIRECT reads it.
-fn add_reference_text<'a>(text: &str, here: impl Fn() -> Vec<&'a str>, used: &mut Columns) {
+/// Adds the columns of a text that is itself a structured reference, as INDIRECT reads it. INDIRECT
+/// may stand in another place than the text, so a reference without a table name counts everywhere.
+fn add_reference_text(text: &str, used: &mut Columns) {
     // Such a reference ends in `]`; other texts are not parsed.
     if text.contains('[')
         && text.trim_end().ends_with(']')
         && let Ok(Expr::Struct(s)) = gridcraft_formula::parse(text)
     {
-        add_reference(&s, here, used);
+        add_reference(&s, || vec![EVERY_TABLE], used);
     }
 }
 
