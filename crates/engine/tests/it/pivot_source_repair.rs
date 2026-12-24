@@ -7,6 +7,8 @@ use gridcraft_engine::core::{CellRef, Value};
 use serde_json::{Value as Json, json};
 
 mod axis_integrity;
+mod formula_integrity;
+mod recalc_integrity;
 mod selection_integrity;
 
 const OLD_SOURCE: &str = "Sheet1!$A$1:$D$3";

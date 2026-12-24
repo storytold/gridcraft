@@ -406,6 +406,15 @@ impl Calc {
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
     }
 
+    /// Recalculate a candidate workbook without advancing the live calculation state.
+    /// A full recalc rebuilds the graph and spill indexes. Only the random sequence,
+    /// clock override and saved formula fallbacks need to carry over from the original.
+    pub fn recalculated_copy(&self, wb: &mut Workbook) -> Self {
+        let mut next = Self { rng: self.rng, fixed_now: self.fixed_now, saved_formulas: self.saved_formulas.clone(), ..Self::default() };
+        next.recalc_all(wb);
+        next
+    }
+
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
     pub fn recalc_all(&mut self, wb: &mut Workbook) {
         self.recalc_all_recording(wb, None);

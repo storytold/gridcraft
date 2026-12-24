@@ -7,6 +7,8 @@
 //! bare (`Sales`) or in single quotes (`'Unit Price'`); cell references and defined names are not
 //! allowed. A calculated field may use other calculated fields; a cycle evaluates to `#REF!`.
 
+use std::collections::{BTreeSet, HashMap};
+
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{PivotTable, Workbook};
@@ -30,6 +32,9 @@ pub struct Compiled {
     pub body: Expr,
     /// Canonical names of the fields used.
     pub refs: Vec<String>,
+    /// Spellings exported to XLSX. Different spellings can
+    /// resolve to one slot even when they name different cache fields.
+    written: BTreeSet<String>,
 }
 
 /// Parses a calculated-field formula. `field` maps a written name to the canonical name of a
@@ -47,11 +52,13 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
     let at = |i: usize| chars.get(i).copied();
     let mut out = String::with_capacity(text.len() + 16);
     let mut refs: Vec<String> = Vec::new();
-    let slot = |name: String, refs: &mut Vec<String>| -> String {
+    let mut written = BTreeSet::new();
+    let mut slot = |name: String, spelling: String| -> String {
         let i = refs.iter().position(|r| r.eq_ignore_ascii_case(&name)).unwrap_or_else(|| {
             refs.push(name);
             refs.len() - 1
         });
+        written.insert(spelling);
         placeholder(i)
     };
     let mut i = 0;
@@ -100,7 +107,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                     }
                 }
                 let canon = field(&name).ok_or_else(|| format!("There's no field named '{name}'."))?;
-                out.push_str(&slot(canon, &mut refs));
+                out.push_str(&slot(canon, name));
             }
             c if c.is_ascii_digit() || (c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
                 while at(i).is_some_and(|d| d.is_ascii_digit() || d == '.') {
@@ -133,7 +140,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
                 }
                 let is_call = at(j) == Some('(');
                 match field(&word) {
-                    Some(canon) if !is_call => out.push_str(&slot(canon, &mut refs)),
+                    Some(canon) if !is_call => out.push_str(&slot(canon, word)),
                     _ => out.push_str(&word),
                 }
             }
@@ -163,7 +170,7 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
     });
     match problem {
         Some(p) => Err(p),
-        None => Ok(Compiled { body, refs }),
+        None => Ok(Compiled { body, refs, written }),
     }
 }
 
@@ -201,17 +208,30 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
 pub struct CalcSet {
     names: Vec<String>,
     compiled: Vec<Result<Compiled, String>>,
+    source_columns: HashMap<String, usize>,
 }
 
 impl CalcSet {
     pub fn new(pt: &PivotTable, headers: &[String]) -> CalcSet {
         let names: Vec<String> = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| c.name.clone()).collect();
+        // Preserve the compiler's first trimmed match, including when several headers
+        // differ only by spaces. Index it once for compilation and export checks.
+        let mut source_columns = HashMap::new();
+        if !names.is_empty() {
+            for (i, header) in headers.iter().enumerate() {
+                source_columns.entry(header.trim().to_ascii_lowercase()).or_insert(i);
+            }
+        }
         let lookup = |n: &str| -> Option<String> {
             let n = n.trim();
-            headers.iter().chain(names.iter()).find(|h| h.trim().eq_ignore_ascii_case(n)).cloned()
+            source_columns
+                .get(&n.to_ascii_lowercase())
+                .and_then(|i| headers.get(*i))
+                .or_else(|| names.iter().find(|h| h.trim().eq_ignore_ascii_case(n)))
+                .cloned()
         };
         let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
-        CalcSet { names, compiled }
+        CalcSet { names, compiled, source_columns }
     }
 
     pub fn index(&self, name: &str) -> Option<usize> {
@@ -221,6 +241,19 @@ impl CalcSet {
     /// The compile error of a calculated field, if any.
     pub fn error(&self, i: usize) -> Option<&str> {
         self.compiled.get(i).and_then(|c| c.as_ref().err()).map(String::as_str)
+    }
+
+    /// Each written reference with its owning calculation and source column.
+    /// A reference to another calculation has no source column.
+    pub(crate) fn formula_bindings(&self) -> impl Iterator<Item = (&str, Option<usize>, &str)> {
+        self.names.iter().zip(&self.compiled).flat_map(move |(name, result)| {
+            result.iter().flat_map(|c| &c.written).map(move |token| {
+                // Match value_in: a later header edit can give a source column
+                // the displayed name of an existing calculated dependency.
+                let column = if self.index(token).is_some() { None } else { self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() };
+                (name.as_str(), column, token.as_str())
+            })
+        })
     }
 
     /// Source fields a calculated field needs, directly or through other calculated fields.

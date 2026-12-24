@@ -320,7 +320,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(sheet) = wb.sheet(src.sheet)
-            && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers)
+            && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, &calculated)
         {
             return Err(bad(C, reason));
         }

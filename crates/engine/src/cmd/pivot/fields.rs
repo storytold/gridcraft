@@ -276,8 +276,33 @@ pub(super) fn update_with_source(
         if let Some(slot) = cx.sheet_mut(si)?.pivots.get_mut(pi) {
             *slot = new;
         }
+        if source.is_some() {
+            // GETPIVOTDATA can build an imported report's index on first read.
+            // Keep a discarded refresh or recalculation from filling the live
+            // workbook's shared OnceLock with a layout it never had.
+            for sheet in &mut cx.wb.sheets {
+                if sheet.pivots.iter().any(|pt| pt.data_index.cells().is_none()) {
+                    for pt in &mut std::sync::Arc::make_mut(sheet).pivots {
+                        if pt.data_index.cells().is_none() {
+                            pt.data_index = Default::default();
+                        }
+                    }
+                }
+            }
+        }
         let area = pv::refresh(&mut cx.wb, si, pi, replace).map_err(other)?;
         cx.structural = true;
+        if source.is_some() {
+            cx.check_recalc = Some(Box::new(move |before, after| {
+                if !pv::replacement_is_stable(before, after, si, pi) {
+                    return Err(bad(
+                        "pivot.changeSource",
+                        "The PivotTable source changed during repair. Use a stable source independent of the report.",
+                    ));
+                }
+                Ok(())
+            }));
+        }
         if out.is_null() {
             out = json!({});
         }

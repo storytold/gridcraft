@@ -228,9 +228,16 @@ pub(crate) fn source_headers(wb: &Workbook, si: usize, r: RangeRef) -> Result<Ve
 
 /// Compare the engine's membership test with the raw keys XLSX uses for shared items.
 /// A valid field name alone cannot detect two records collapsing into one item.
-pub(crate) fn xlsx_binding_conflict(wb: &Workbook, sheet: &Sheet, range: RangeRef, pivot: &PivotTable, headers: &[String]) -> Option<String> {
+pub(crate) fn xlsx_binding_conflict(
+    wb: &Workbook,
+    sheet: &Sheet,
+    range: RangeRef,
+    pivot: &PivotTable,
+    headers: &[String],
+    calculated: &CalcSet,
+) -> Option<String> {
     let column = |name: &str| source_header_col(headers, name);
-    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column) {
+    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column, calculated.formula_bindings()) {
         return Some(reason);
     }
     for filter in &pivot.filters {
@@ -276,7 +283,7 @@ pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String>
             if let Ok((index, range)) = resolve_source(wb, &pivot.source, pivot_sheet)
                 && let Some(source) = wb.sheet(index)
                 && let Ok(headers) = source_headers(wb, index, range)
-                && let Some(reason) = xlsx_binding_conflict(wb, source, range, pivot, &headers)
+                && let Some(reason) = xlsx_binding_conflict(wb, source, range, pivot, &headers, &CalcSet::new(pivot, &headers))
             {
                 return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
             }
@@ -337,6 +344,58 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     }
     let dates = numeric.iter().zip(formats.iter()).map(|(n, f)| *n && crate::display::parsed(f).is_date()).collect();
     Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
+}
+
+/// A replacement can read cells that refreshing the report writes or clears.
+/// Compare the inputs used for rendering against the actual recalculated cells,
+/// including spill results and raw header values used by the XLSX cache.
+pub(crate) fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usize, pi: usize) -> bool {
+    let Some(pt) = after.sheet(si).and_then(|sheet| sheet.pivots.get(pi)) else { return false };
+    let Ok((index, old)) = resolve_source(before, &pt.source, si) else { return false };
+    let Ok((sheet, new)) = resolve_source(after, &pt.source, si) else { return false };
+    if index != sheet || old.start != new.start || old.end.col != new.end.col || new.count() > MAX_SOURCE_CELLS {
+        return false;
+    }
+    let (Some(a), Some(b)) = (before.sheet(index), after.sheet(sheet)) else { return false };
+    let Ok(headers) = source_headers(before, index, old) else { return false };
+    let calc = CalcSet::new(pt, &headers);
+    let mut used: HashSet<_> = pt
+        .rows
+        .iter()
+        .chain(&pt.columns)
+        .map(|f| f.source_col.as_str())
+        .chain(pt.filters.iter().map(|f| f.source_col.as_str()))
+        .chain(pt.values.iter().map(|v| v.source_col.as_str()))
+        .filter_map(|name| source_header_col(&headers, name))
+        .map(|offset| old.start.col + offset as u32)
+        .collect();
+    for i in pt.values.iter().filter_map(|value| calc.index(&value.source_col)) {
+        for name in calc.source_refs(i) {
+            if let Some(offset) = source_header_col(&headers, &name) {
+                used.insert(old.start.col + offset as u32);
+            }
+        }
+    }
+    // The used range can shrink with the report. Blank rows at the end of a
+    // whole-column source are immaterial, but a record appearing or vanishing is not.
+    for row in old.start.row..=old.end.row.max(new.end.row) {
+        let mut was_blank = true;
+        let mut is_blank = true;
+        for col in old.start.col..=old.end.col {
+            let at = CellRef::new(row, col);
+            let previous = a.value(at).scalar();
+            let current = b.value(at).scalar();
+            if previous != current && (row == old.start.row || used.contains(&col)) {
+                return false;
+            }
+            was_blank &= previous.is_empty();
+            is_blank &= current.is_empty();
+        }
+        if was_blank != is_blank {
+            return false;
+        }
+    }
+    true
 }
 
 /// Computes a PivotTable report from the workbook.

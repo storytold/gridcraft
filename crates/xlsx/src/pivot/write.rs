@@ -337,20 +337,46 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
 /// The cache uses raw cell values and disambiguates duplicate headers, which can differ from
 /// the displayed names used by the engine. `source_column` resolves a name in that displayed
 /// layout. Fields already absent from it are handled by the repair command's dropped list.
-pub fn pivot_source_cache_conflict(
+/// `formula_bindings` gives the calculated field, source column (none for another
+/// calculation) and spelling in the formula.
+pub fn pivot_source_cache_conflict<'a>(
     sh: &gridcraft_model::Sheet,
     range: RangeRef,
     pt: &PivotTable,
     source_column: impl Fn(&str) -> Option<usize>,
+    formula_bindings: impl Iterator<Item = (&'a str, Option<usize>, &'a str)>,
 ) -> Option<String> {
     let headers: Vec<_> = source_cache_headers(sh, range).collect();
     if !pt.calculated_fields.is_empty() {
-        let names: HashSet<_> = headers.iter().map(|name| name.to_lowercase()).collect();
-        if let Some(field) = pt.calculated_fields.iter().find(|field| names.contains(&field.name.to_lowercase())) {
+        let names: HashMap<_, _> = headers.iter().enumerate().map(|(i, name)| (name.to_lowercase(), i)).collect();
+        if let Some(field) = pt.calculated_fields.iter().find(|field| names.contains_key(&field.name.to_lowercase())) {
             return Some(format!(
                 "calculated field `{}` conflicts with an XLSX source field name. Rename the source header or calculated field",
                 field.name
             ));
+        }
+        // Index the same unique trimmed fallback as find_source_field once for
+        // all formulas. Never scan a wide source again for each quoted alias.
+        let mut trimmed = HashMap::new();
+        for (i, header) in headers.iter().enumerate() {
+            trimmed.entry(header.trim().to_lowercase()).and_modify(|column| *column = None).or_insert(Some(i));
+        }
+        // Formulas are exported verbatim. Check every spelling even when the
+        // engine uses one slot for both a bare and a quoted reference.
+        let calculations: HashSet<_> = pt.calculated_fields.iter().map(|field| field.name.to_lowercase()).collect();
+        for (field, expected, reference) in formula_bindings {
+            let key = reference.to_lowercase();
+            let exact = names.get(&key).copied();
+            let fallback = trimmed.get(&reference.trim().to_lowercase());
+            let preserved = match expected {
+                Some(i) => exact.or_else(|| fallback.copied().flatten()) == Some(i),
+                None => exact.is_none() && (calculations.contains(&key) || fallback.is_none()),
+            };
+            if !preserved {
+                return Some(format!(
+                    "calculated field `{field}` cannot keep its XLSX formula reference to `{reference}`. Use a matching text header"
+                ));
+            }
         }
     }
     // Distinct names such as "Status" and " Status " may both resolve through

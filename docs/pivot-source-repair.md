@@ -70,6 +70,14 @@ shrinks, refresh clears the cells it no longer uses. A replacement that overlaps
 those cells on the same sheet is rejected even with `replace: true`. Copy the
 source to a separate range first. The same addresses on another sheet are safe.
 
+The replacement may contain formulas. GridCraft recalculates the workbook after
+rendering the proposed report, before committing the change. If a header, record
+membership or an input used by the report changes, the repair is rejected. For
+example, clearing the old last row could change a status from Open to Closed
+and remove the only record selected by a filter. Use stable inputs, including
+for volatile formulas in fields used by the report. An unchanged result is safe
+even if its formula reads the old report.
+
 Open `/tmp/pivot-source-repaired.xlsx` in the native app to inspect the result. This
 reproduction uses the existing engine command through the CLI and requires no native dialog.
 
@@ -118,6 +126,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | Validate recalculated replacement data before committing a repair. Check the source names written in calculated formulas against the XLSX cache. |
 | 2026-12-24 | Check row and column bindings, date grouping and filter membership during repair and XLSX save. Cover later edits, recovery and refreshed totals with fictional workbooks. |
 | 2026-12-23 | Check retained filters during repair and XLSX save. Protect replacement data from cleanup when a report shrinks. |
 | 2026-12-21 | Keep the origin of each selected value through header edits and validate every imported calculation by position |
@@ -151,6 +160,13 @@ Retained source values and filters must resolve to the same replacement column i
 the cache and after reopening. Use a matching text header if a formatted label
 would omit a field or bind it to another column. If a later edit creates this
 mismatch for a field that still resolves in the source, XLSX save reports it.
+
+The same check applies to source references in calculated formulas, including
+calculations outside Values. A formula such as `='1.00'*2` needs a cache field
+named `1.00` in the right column. Use a text header to preserve the name. Check
+outer spaces too. GridCraft can treat `Fee` and `' Fee '` as the same input even
+when the cache contains two distinct columns with those names. A raw header
+must also leave references to other calculated fields unambiguous.
 
 Two generated regressions cover direct/chained calculated values across undo, save/open
 and refresh, plus collisions and missing dependencies. Both fail before the correction.
