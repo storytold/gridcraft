@@ -379,6 +379,15 @@ fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
     while let Some(c) = at(i) {
         let mut name = String::new();
         let start = i;
+        if c == '"' {
+            // Text holds no references. A doubled quote in it ends one text and starts the next.
+            i += 1;
+            while at(i).is_some_and(|c| c != '"') {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
         if c == '\'' {
             i += 1;
             while let Some(c) = at(i) {
@@ -395,7 +404,7 @@ fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
             }
             i += 1;
         } else {
-            while let Some(c) = at(i).filter(|c| !matches!(c, '!' | ',' | '(' | ')' | '\'' | ' ')) {
+            while let Some(c) = at(i).filter(|c| !matches!(c, '!' | ',' | '(' | ')' | '\'' | '"' | ' ')) {
                 name.push(c);
                 i += 1;
             }
@@ -428,10 +437,10 @@ fn rename_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
     Some(out)
 }
 
-/// A chart part with its references to the sheet `old` on `new`, every other byte as it was. `None`
-/// when it has none, or its XML is damaged or not UTF-8. References are in formulas (`c:f`,
-/// `c15:f`, `cx:f`), in the `c15:sqref` of filtered series and categories, and in the `cx:nf` that
-/// names a dimension.
+/// A chart part with its references to the sheet `old` on `new`. Only the text of an element with
+/// such a reference is written again; every other byte is as it was. `None` when there is none, or
+/// the XML is damaged or not UTF-8. References are in formulas (`c:f`, `c15:f`, `cx:f`), in the
+/// `c15:sqref` of filtered series and categories, and in the `cx:nf` that names a dimension.
 fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(data).ok()?;
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -445,10 +454,10 @@ fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
                 let start = usize::try_from(reader.buffer_position()).ok()?;
                 let span = reader.read_to_end(e.name()).ok()?;
                 let end = usize::try_from(span.end).ok()?;
-                let inner = body.get(start..end)?;
-                // A comment or CDATA in a reference is left alone.
-                if !inner.contains('<')
-                    && let Some(formula) = rename_in_formula(&quick_xml::escape::unescape(inner).ok()?, old, new)
+                // Parsed, so CDATA and a comment in it read as in `chart_formulas`.
+                let element = xml::parse(format!("<f>{}</f>", body.get(start..end)?).as_bytes()).ok()?;
+                if element.children.is_empty()
+                    && let Some(formula) = rename_in_formula(&element.text, old, new)
                 {
                     out.push_str(body.get(last..start)?);
                     out.push_str(&xml::esc(&formula));
