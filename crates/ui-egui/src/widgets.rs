@@ -748,7 +748,7 @@ mod tooltip_shortcut_tests {
         assert_eq!(tooltip_shortcut("Filter", false), Some("Ctrl+Shift+L"));
         assert_eq!(tooltip_shortcut("Bold", true), Some("⌘B"));
         assert_eq!(tooltip_shortcut("Filter", true), Some("⌘⇧F"));
-        // #4401: Strikethrough is Ctrl+5 in Excel for Windows and ⌘⇧X in Excel for Mac.
+        // #4401: Strikethrough is Ctrl+5 on Windows and Linux and ⌘⇧X on a Mac.
         assert_eq!(tooltip_shortcut("Strikethrough", false), Some("Ctrl+5"));
         assert_eq!(tooltip_shortcut("Strikethrough", true), Some("⌘⇧X"));
         // Search commands has no shortcut of its own (Ctrl+Shift+Space selects all).

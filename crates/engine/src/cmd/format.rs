@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s,
             &with(p, "style", json!("double"))
         )),
-        // Ctrl+5 in Excel for Windows, Cmd+Shift+X in Excel for Mac (#4401).
+        // Ctrl+5 on Windows and Linux, Cmd+Shift+X on a Mac (#4401).
         CommandSpec {
             shortcut_mac: Some("Cmd+Shift+X"),
             ..cmd!("home.strikethrough", "Strikethrough", ["Home", "Font"], Some("Ctrl+5"), "{range?, on?}", has_doc, |s, p| toggle(

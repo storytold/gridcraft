@@ -110,7 +110,7 @@ fn windows_and_mac_variants() {
     assert_eq!(lookup(Key::F2, Some(Key::F2), Modifiers::NONE, false), None);
 }
 
-/// #4401: Strikethrough is Ctrl+5 in Excel for Windows and Cmd+Shift+X in Excel for Mac, and the
+/// #4401: Strikethrough is Ctrl+5 on Windows and Linux and Cmd+Shift+X on a Mac, and the
 /// shortcut each platform shows is the one that works there.
 #[test]
 fn strikethrough_shortcut_per_platform() {
@@ -119,7 +119,7 @@ fn strikethrough_shortcut_per_platform() {
     let mac_cmd_shift = Modifiers { shift: true, mac_cmd: true, command: true, ..Modifiers::NONE };
     assert_eq!(lookup(Key::Num5, Some(Key::Num5), CTRL, false), strike);
     assert_eq!(lookup(Key::X, Some(Key::X), mac_cmd_shift, true), strike);
-    // Ctrl+Shift+X does nothing in Excel for Windows; a macro may still take it.
+    // Ctrl+Shift+X is unbound on Windows and Linux; a macro may still take it.
     assert_eq!(lookup(Key::X, Some(Key::X), CTRL_SHIFT, false), None);
     let session = Session::new();
     let spec = session.commands().into_iter().find(|c| c.id == "home.strikethrough").unwrap();
