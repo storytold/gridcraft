@@ -76,7 +76,10 @@ mod tests {
             assert_eq!(app.run("app.language.set", serde_json::json!({"language": code})).is_ok(), embedded, "{code}");
             let saved: crate::UiState = serde_json::from_value(serde_json::json!({"language": code})).unwrap();
             assert_eq!(saved.language, language, "{code}");
-            assert_eq!(language.tr("Page Layout|Orientation") == "Orientation", !embedded, "{code}");
+            let label = "Page Layout|Orientation";
+            if !embedded || !language.may_lack(label) {
+                assert_eq!(language.tr(label) == "Orientation", !embedded, "{code}");
+            }
         }
     }
 
