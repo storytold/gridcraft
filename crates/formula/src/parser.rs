@@ -6,7 +6,7 @@ use gridcraft_core::addr::{letters_to_col, parse_a1_prefix};
 use gridcraft_core::{CellError, MAX_COLS, MAX_ROWS};
 
 use crate::ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
-use crate::lexer::{Tok, Token, tokenize_locale};
+use crate::lexer::{STAND_IN, Tok, Token, scan, tokenize_locale};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{msg}")]
@@ -26,6 +26,42 @@ pub const MAX_FORMULA_LEN: usize = 8_192;
 /// for `=`.
 pub fn parse(src: &str) -> Result<Expr, ParseError> {
     parse_syntax(src, crate::FormulaLocale::En)
+}
+
+/// Parses formula text that [`parse`] refuses for the size of a number literal, so its references
+/// can still be moved. Each such literal is a stand-in number in the tree, and
+/// [`print_keeping_literals`] writes it back as it was. `None` when the text has no such literal or
+/// does not parse for another reason.
+pub fn parse_keeping_literals(src: &str) -> Option<(Expr, Vec<String>)> {
+    let body = src.strip_prefix('=').unwrap_or(src);
+    if body.len() > MAX_FORMULA_LEN && body.chars().count() > MAX_FORMULA_LEN {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let toks = scan(body, crate::FormulaLocale::En, Some(&mut kept)).ok()?;
+    if kept.is_empty() {
+        return None;
+    }
+    let mut p = Parser { toks: significant_spaces(toks), i: 0, depth: 0, locale: crate::FormulaLocale::En };
+    let e = p.expr(0, false).ok()?;
+    Some((finish(&mut p, e).ok()?, kept))
+}
+
+/// Prints a tree from [`parse_keeping_literals`] with its literals as they were written. The tree
+/// may have had its references moved, but not its operands reordered.
+pub fn print_keeping_literals(e: &Expr, kept: &[String]) -> String {
+    let printed = crate::printer::print(e);
+    let mut out = String::new();
+    let mut rest = printed.as_str();
+    for (i, literal) in kept.iter().enumerate() {
+        let stand_in = crate::printer::number(STAND_IN + i as f64);
+        let Some((head, tail)) = rest.split_once(&stand_in) else { break };
+        out.push_str(head);
+        out.push_str(literal);
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Parses a defined name's formula. Unlike a cell formula, a comma at the top level is the
