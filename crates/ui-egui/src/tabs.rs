@@ -614,7 +614,10 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
     let fmt = |v: f64| {
         let code = d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str().to_string();
         let code = if code == "General" { "#,##0.##########".to_string() } else { code };
-        gridcraft_engine::display::format(&gridcraft_engine::core::Value::Number(v), &code, &d.wb).text.trim_end_matches('.').to_string()
+        gridcraft_engine::display::format(&gridcraft_engine::core::Value::Number(v), &code, &d.wb)
+            .text
+            .trim_end_matches(d.wb.region.decimal)
+            .to_string()
     };
     // The label the right-click menu shows, then the value: clicking a statistic copies the part
     // after `": "`.
@@ -718,6 +721,21 @@ mod tests {
         assert_eq!(super::fitting_statistics(&widths, 159.0, 10.0), 2);
         assert_eq!(super::fitting_statistics(&widths, 100.0, 10.0), 1);
         assert_eq!(super::fitting_statistics(&widths, 49.0, 10.0), 0);
+    }
+
+    #[test]
+    fn whole_statistics_end_without_the_regions_decimal_mark() {
+        for (tag, average) in [("en-US", "Average: 1,234.5"), ("de-DE", "Average: 1.234,5"), ("fr-FR", "Average: 1\u{a0}234,5")] {
+            let mut session = gridcraft_engine::Session::new();
+            session.new_workbook();
+            session.execute("app.region", serde_json::json!({"region": tag})).unwrap();
+            session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [[1], [2468]]})).unwrap();
+            session.execute("selection.set", serde_json::json!({"range": "A1:A2"})).unwrap();
+            let app = crate::SheetApp::new(session, Default::default());
+            let shown = super::selection_statistics(&app);
+            assert_eq!(shown.first().map(String::as_str), Some(average), "{tag}");
+            assert!(shown.last().is_some_and(|sum| sum.ends_with("469")), "{tag}: {shown:?}");
+        }
     }
 
     #[test]
