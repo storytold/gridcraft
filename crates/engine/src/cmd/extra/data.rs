@@ -343,9 +343,10 @@ fn write_parsed(
             match from.cell(c).filter(|cell| cell.value != Value::Empty) {
                 Some(cell) => {
                     let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
-                    // Text as long as a cell holds may have been cut: what is left isn't read as a
-                    // number. A cell formatted as Text keeps the text too.
-                    let cut = |t: &str| t.encode_utf16().count() >= gridcraft_core::MAX_TEXT_CHARS;
+                    // Text as long as a cell holds may have been cut, also one unit shorter (before a
+                    // character of two): what is left isn't read as a number. A cell formatted as
+                    // Text keeps the text too.
+                    let cut = |t: &str| t.encode_utf16().count() >= gridcraft_core::MAX_TEXT_CHARS - 1;
                     let kept = cx.wb.styles.get(style).num_fmt.as_str() == "@";
                     let text = cell.value.as_text().filter(|t| !kept && !cut(t));
                     let parsed = region.zip(text).map(|(region, text)| gridcraft_core::parse::parse_input_in(text, read.date_system, region));

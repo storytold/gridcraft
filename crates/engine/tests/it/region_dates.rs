@@ -744,10 +744,11 @@ fn clipboard_text_imported_in_the_region_keeps_text_cells_and_cut_fields() {
     s.execute("data.fromTextCsv", json!({"text": "00123;03.02.2026\n00123;x\n", "delimiter": ";", "at": "A1", "regional": true})).unwrap();
     assert_eq!(values(&s, &["A1", "B1", "A2"]), [Value::text("00123"), Value::text("03.02.2026"), Value::Number(123.0)]);
     // Cut to what a cell holds, the field would read as 1.
-    let long = format!("1{}x", " ".repeat(32_766));
-    s.execute("data.fromTextCsv", json!({"text": format!("{long};2\n"), "delimiter": ";", "at": "A4", "regional": true})).unwrap();
-    assert!(matches!(value(&s, "A4"), Value::Text(_)));
-    assert_eq!(value(&s, "B4"), Value::Number(2.0));
+    for long in [format!("1{}x", " ".repeat(32_766)), format!("1{}😀x", " ".repeat(32_765))] {
+        s.execute("data.fromTextCsv", json!({"text": format!("{long};2\n"), "delimiter": ";", "at": "A4", "regional": true})).unwrap();
+        assert!(matches!(value(&s, "A4"), Value::Text(_)));
+        assert_eq!(value(&s, "B4"), Value::Number(2.0));
+    }
 }
 
 #[test]
