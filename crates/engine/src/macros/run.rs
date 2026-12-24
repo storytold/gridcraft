@@ -472,7 +472,8 @@ pub struct Machine {
     pub last_params: Option<Json>,
     /// Files the run wrote ("step 1 (file.exportCsv)"): rolling the run back doesn't take them back.
     pub wrote_files: Vec<String>,
-    /// The `warnings` of the steps' results, each text once, and whether the step wrote a file.
+    /// The `warnings` of the steps' results, each text once, and whether a step that wrote a file
+    /// gave it (see [`Machine::warnings`]).
     warnings: Vec<(String, bool)>,
     /// Repeat and If bodies by the path of their frame: a body is copied the first time its step
     /// runs, not on every pass.
@@ -680,15 +681,22 @@ impl Machine {
     /// Keeps the `warnings` of a step's result (an export that lost the workbook's password).
     fn keep_warnings(&mut self, r: &Json, wrote_file: bool) {
         for w in r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str) {
-            if !self.warnings.iter().any(|(text, _)| text == w) {
-                self.warnings.push((w.to_string(), wrote_file));
+            match self.warnings.iter_mut().find(|(text, _)| text == w) {
+                Some((_, about_file)) => *about_file |= wrote_file,
+                None => self.warnings.push((w.to_string(), wrote_file)),
             }
         }
     }
 
-    /// `e`, which rolls the run back, with the warnings about the files it wrote: those stay.
+    /// What the steps warned about. A run that is rolled back leaves only the files it wrote, so
+    /// only the warnings about those remain.
+    pub fn warnings(&self, rolled_back: bool) -> Vec<String> {
+        self.warnings.iter().filter(|(_, about_file)| *about_file || !rolled_back).map(|(text, _)| text.clone()).collect()
+    }
+
+    /// `e`, which rolls the run back, with the warnings about the files it wrote.
     fn with_file_warnings(&self, e: EngineError) -> EngineError {
-        let notes: String = self.warnings.iter().filter(|(_, wrote_file)| *wrote_file).map(|(text, _)| format!(" {text}")).collect();
+        let notes: String = self.warnings(true).iter().map(|text| format!(" {text}")).collect();
         match e {
             EngineError::Confirm(text) => EngineError::Confirm(text + &notes),
             EngineError::Other(text) => EngineError::Other(text + &notes),
@@ -1551,8 +1559,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                     if shifted {
                         out["shifted"] = json!(b.rule.name());
                     }
-                    if !machine.warnings.is_empty() {
-                        out["warnings"] = machine.warnings.iter().map(|(text, _)| text.as_str()).collect();
+                    let warnings = machine.warnings(false);
+                    if !warnings.is_empty() {
+                        out["warnings"] = json!(warnings);
                     }
                     Ok(out)
                 }

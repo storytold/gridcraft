@@ -1,6 +1,6 @@
 # Macros
 
-> **Last updated:** 2026-12-23 · **Change:** minor (`macro.run` returns the `warnings` of its steps; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
+> **Last updated:** 2026-12-23 · **Change:** minor (`macro.run`, `macro.debug` and Stop Action return the `warnings` of the steps that ran; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
 
 GridCraft macros are typed, declarative lists of commands, not VBA. Every step runs a GridCraft
 command (the same ids the ribbon, CLI and MCP use) or one of three bounded control steps. A macro
@@ -184,7 +184,9 @@ that just ran, the steps the run has executed (the dry runs not counted), and wh
 changed in its workbook: `changed` lists at most 500 entries (cell ranges, and sheets added,
 deleted or renamed) and `changedCells` counts the changed cells on the sheets it had at the start. `shifted` names the rule that made
 room at the start, and `wroteFiles` the files the run wrote, which stay when the run is rolled
-back; the answer to a rolled-back run says so in `message`. A run that ends (its last step, a
+back; the answer to a rolled-back run says so in `message`. `warnings` lists what the steps so far
+warned about, as for `macro.run`; after a rollback only the warnings about the files that stay are
+left. The window shows them once, when the run ends. A run that ends (its last step, a
 Stop step, or a failed step, which rolls it back) or is stopped answers with `state` `finished`,
 `stopped` or `failed`.
 
@@ -202,8 +204,9 @@ with it. The default zoom for new workbooks (`view.defaultZoom`) is an applicati
 part of the workbook: when the run is discarded (stopped without keeping it, failed, rolled back
 or ended by closing its workbook), the preference goes back to what it was before the run, except
 that a value the person chose while the run was paused, even the same one, stays. Stop Action
-rolls the run back and ends it, and its answer names the macro. The debugger runs on its own,
-never as a step of a script or macro, and is never recorded.
+rolls the run back and ends it, and its answer names the macro and gives the `warnings` about the
+files the run wrote. The debugger runs on its own, never as a step of a script or macro, and is
+never recorded.
 
 ## Recording
 

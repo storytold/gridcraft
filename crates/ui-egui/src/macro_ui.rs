@@ -187,6 +187,10 @@ pub fn show_warnings(app: &mut SheetApp, title: &str, r: &Json) {
 /// it did and show what its steps warned about.
 pub fn note_result(app: &mut SheetApp, id: &str, params: &Json, v: &Json) {
     if id == "macro.debug" {
+        // Every answer of a paused run repeats its warnings: they show once, when the run ends.
+        if v["state"] != "paused" {
+            show_warnings(app, "Debug Macro", v);
+        }
         app.macros.debug_result = Some(v.clone());
         return;
     }
