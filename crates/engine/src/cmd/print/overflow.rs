@@ -57,10 +57,13 @@ pub(super) fn sheet_overflow(wb: &Workbook, sh: &Sheet, out: &mut Vec<Json>) {
         }
     }
     for shp in &sh.shapes {
-        if shp.text.is_empty() || matches!(shp.kind, ShapeKind::Icon | ShapeKind::Ink | ShapeKind::Line | ShapeKind::Arrow) {
+        if shp.text.is_empty() || matches!(shp.kind, ShapeKind::Icon | ShapeKind::Ink) {
             continue;
         }
         let (x, y, w, h) = anchor_rect(sh, &shp.anchor);
+        if w <= 0.0 || h <= 0.0 {
+            continue; // not printed
+        }
         let (w, h) = (w as f32 * k, h as f32 * k);
         let fm = &shp.format;
         let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0);

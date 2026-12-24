@@ -2274,6 +2274,21 @@ fn sheet_overflow_checks_literal_text_while_formulas_are_shown() {
     assert_eq!(cells(&mut s), ["A1"]);
 }
 
+/// A line or arrow prints its text in its rectangle like any other shape.
+#[test]
+fn sheet_overflow_checks_text_on_lines_and_arrows() {
+    for kind in ["line", "arrow"] {
+        let mut s = s();
+        let text = "Die Schranke öffnet sich automatisch und schließt danach wieder";
+        s.execute("insert.shape", json!({"kind": kind, "at": "B2", "width": 60, "height": 20, "text": text})).unwrap();
+        s.execute("insert.shape", json!({"kind": kind, "at": "B8", "width": 60, "height": 20})).unwrap();
+        let items = overflow_items(&mut s);
+        assert_eq!(items.len(), 1, "{kind}: {items:?}");
+        assert_eq!(items[0]["kind"], "shape", "{kind}");
+        assert!(items[0]["needed"].as_f64() > items[0]["available"].as_f64(), "{kind}");
+    }
+}
+
 /// Saving as .xlsx, which can't hold the `excluded` mark, says so in the result; the format that
 /// keeps it, a plain copy, and a workbook without the mark save quietly.
 #[test]
