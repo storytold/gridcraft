@@ -283,7 +283,7 @@ impl<'a> Binder<'a> {
 /// table, measure or in-scope variable; `DATEDIFF`'s interval is the single slot whose unknown
 /// bare word reports an interval typo instead of falling through to name resolution.
 fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
-    if let Some(keyword) = data_type_keyword(spec_name, index, arg) {
+    if let Some(keyword) = data_type_keyword(spec_name, args, index, arg)? {
         return Ok(Some(keyword));
     }
     if let Some(keyword) = interval_keyword(spec_name, index, arg)? {
@@ -303,11 +303,37 @@ fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr) ->
 /// only the documented words bind as keywords, so a typo stays an unknown name instead of
 /// reaching the evaluator as a string. A documented word still wins over a table or measure of
 /// the same name.
-fn data_type_keyword(spec_name: &str, index: usize, arg: &Expr) -> Option<String> {
+///
+/// `DATATABLE`'s name and type positions are a schema: an unknown bare word in a type position
+/// keeps the "unknown name" wording while naming the function and the expected slot, and a
+/// column-name position must be a text literal instead of falling through to model resolution.
+/// Quoted type strings and other expressions still reach the evaluator, which validates the rest
+/// of the schema.
+fn data_type_keyword(spec_name: &str, args: &[Expr], index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
     match spec_name {
-        "DATATABLE" if index % 2 == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-        "CONVERT" if index == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-        _ => None,
+        "DATATABLE" => {
+            if index >= args.len().saturating_sub(1) {
+                return Ok(None);
+            }
+            if index.is_multiple_of(2) {
+                if !matches!(arg.kind, ExprKind::Literal(Literal::String(_))) {
+                    return Err(BindError::new("DATATABLE column names must be text literals", arg.span));
+                }
+                return Ok(None);
+            }
+            if let Some(keyword) = clause_keyword(arg, DATA_TYPE_KEYWORDS) {
+                return Ok(Some(keyword));
+            }
+            if let Some(word) = keyword_name(arg) {
+                return Err(BindError::new(
+                    format!("unknown name `{word}`: DATATABLE column type must be one of {}", DATA_TYPE_KEYWORDS.join(", ")),
+                    arg.span,
+                ));
+            }
+            Ok(None)
+        }
+        "CONVERT" if index == 1 => Ok(clause_keyword(arg, DATA_TYPE_KEYWORDS)),
+        _ => Ok(None),
     }
 }
 
