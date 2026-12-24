@@ -443,7 +443,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         entry: false,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, check_recalc, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -456,7 +456,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if wb.calc.precision_as_displayed {
         round_edited_as_displayed(&d.wb, &mut wb, &mut changed, structural);
     }
-    let checked_calc = if let Some(check) = check_recalc {
+    let checked_calc = if let Some(check) = ctx.check_recalc {
         let calc = d.calc.recalculated_copy(&mut wb);
         check(&d.wb, &wb)?;
         Some(calc)
