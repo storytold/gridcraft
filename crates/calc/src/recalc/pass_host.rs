@@ -435,14 +435,14 @@ impl PassHost<'_> {
         self.taint |= outer_taint;
         // A blank cell shows as 0 in a formula's result, inside an array as well (`=A1:A3`,
         // FILTER or SORT of a range with blanks). GROUPBY and PIVOTBY lay out blank cells
-        // of their own, which stay blank.
+        // of their own, which stay blank. A nested array shows its top-left scalar, so a blank there counts too.
         let keep_blanks = matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
         let v = match v {
             Value::Array(a) => {
-                let a = if keep_blanks || !a.data.iter().any(|x| matches!(x, Value::Empty)) {
+                let a = if keep_blanks || !a.data.iter().any(|x| matches!(x.scalar_leaf(), Value::Empty)) {
                     a
                 } else {
-                    let data = a.data.iter().map(|x| if matches!(x, Value::Empty) { Value::Number(0.0) } else { x.clone() }).collect();
+                    let data = a.data.iter().map(|x| if matches!(x.scalar_leaf(), Value::Empty) { Value::Number(0.0) } else { x.clone() }).collect();
                     Array::new(a.rows, a.cols, data).map(std::sync::Arc::new).unwrap_or(a)
                 };
                 // Precision as displayed: each element takes the format of the cell it lands in.
@@ -780,7 +780,12 @@ impl Host for PassHost<'_> {
             return false;
         }
         for (c, cell) in sh.cells.iter_range(range) {
-            let go = if cell.formula.is_some() || cell.py.is_some() { f(&self.cell_value(sheet, c)) } else { f(&cell.value) };
+            // One scalar per cell, also where a JSON cell stores an array.
+            let go = if cell.formula.is_some() || cell.py.is_some() {
+                f(self.cell_value(sheet, c).scalar_leaf())
+            } else {
+                f(cell.value.scalar_leaf())
+            };
             if !go {
                 break;
             }
@@ -839,7 +844,7 @@ impl Host for PassHost<'_> {
         let mut plain = sh.spill.range(rest.start..=rest.end).all(|(c, _)| !rest.contains(*c));
         if plain {
             for (_, cell) in sh.cells.iter_range(rest) {
-                match &cell.value {
+                match cell.value.scalar_leaf() {
                     _ if cell.formula.is_some() || cell.py.is_some() => plain = false,
                     Value::Error(_) => plain = false,
                     Value::Number(n) => {

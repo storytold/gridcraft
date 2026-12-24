@@ -391,19 +391,14 @@ impl<'h> Evaluator<'h> {
                 }
             }
             let from_ref = matches!(ev, Ev::R(_));
-            // A holiday list takes one value per referenced cell, even when a JSON cell stores an array.
-            // Preserve explicit arrays and the individual cells of ranges and unions.
-            let holiday_cell = |ar: &Area| {
-                ar.range.is_single() && matches!((i, spec.name), (2, "WORKDAY" | "NETWORKDAYS") | (3, "WORKDAY.INTL" | "NETWORKDAYS.INTL"))
-            };
             let value = match ev {
-                Ev::R(areas) if areas.len() == 1 && holiday_cell(&areas[0]) => self.area_value(&areas[0]).scalar_leaf().clone(),
                 Ev::R(areas) if areas.len() > 1 => {
                     // Multi-area references (unions): flatten into one row for aggregates.
+                    // `area_value` gives one scalar per cell, so only real blocks are arrays here.
                     let mut vals = Vec::new();
                     for ar in &areas {
                         match self.area_value(ar) {
-                            Value::Array(a) if !holiday_cell(ar) => vals.extend(a.data.iter().cloned()),
+                            Value::Array(a) => vals.extend(a.data.iter().cloned()),
                             v => vals.push(v),
                         }
                     }

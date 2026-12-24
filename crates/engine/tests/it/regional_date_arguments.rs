@@ -161,16 +161,18 @@ fn holiday_lists_distinguish_cells_from_explicit_arrays_and_ranges() {
         json!({"range":"B1","values":[
             ["=WORKDAY(DATE(2026,1,1),1,A1)", "=WORKDAY(DATE(2026,1,1),1,A1:A2)",
              "=WORKDAY(DATE(2026,1,1),1,(A1,A2))", "=WORKDAY(DATE(2026,1,1),1,@A1)",
-             "=WORKDAY(DATE(2026,1,1),1,A5)", "=WORKDAY(DATE(2026,1,1),1,@TRANSPOSE(A1:A2))"],
+             "=WORKDAY(DATE(2026,1,1),1,A5)", "=WORKDAY(DATE(2026,1,1),1,@TRANSPOSE(A1:A2))",
+             "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A1))", "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A1:A2))", "=WORKDAY(DATE(2026,1,1),1,@TRANSPOSE(A1))"],
             ["=WORKDAY(DATE(2026,1,1),1,{\"02/01/2026\",\"05/01/2026\"})", "=WORKDAY(DATE(2026,1,1),1,A1:A3)",
              "=WORKDAY(DATE(2026,1,1),1,(A1,A3))", "=WORKDAY(DATE(2026,1,1),1,(A1:A2,A3))",
-             "=WORKDAY(DATE(2026,1,1),1,A5#)", "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A1:A3))"]
+             "=WORKDAY(DATE(2026,1,1),1,A5#)", "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A1:A3))",
+             "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE(A5#))", "=WORKDAY(DATE(2026,1,1),1,TRANSPOSE({\"02/01/2026\",\"05/01/2026\"}))", "=WORKDAY(DATE(2026,1,1),1,(A5#,A3))"]
         ]}),
     )
     .unwrap();
     let check = |s: &Session| {
         for (row, day) in [(1, 5), (2, 6)] {
-            for col in ["B", "C", "D", "E", "F", "G"] {
+            for col in ["B", "C", "D", "E", "F", "G", "H", "I", "J"] {
                 let cell = format!("{col}{row}");
                 assert_eq!(value(s, &cell), Value::Number(serial_from_ymd(wb.date_system, 2026, 1, day).unwrap()), "{cell}");
             }
@@ -239,6 +241,104 @@ fn nested_holiday_references_agree_in_json_and_in_the_xlsx_cache() {
         let updated = save_bytes(&reopened.doc().unwrap().wb, "updated.xlsx").unwrap();
         let (cached, _) = gridcraft_xlsx::read_xlsx(&updated).unwrap();
         check(&cached, 2.0, 2);
+    }
+}
+
+/// Checks the open workbook, the values cached in its XLSX file, and that file once reopened.
+fn check_through_xlsx(s: &Session, check: &dyn Fn(&gridcraft_model::Workbook)) {
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+
+    check(&s.doc().unwrap().wb);
+    let bytes = save_bytes(&s.doc().unwrap().wb, "fictional.xlsx").unwrap();
+    let (cached, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    check(&cached);
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name":"fictional.xlsx", "base64":base64_encode(&bytes)})).unwrap();
+    check(&reopened.doc().unwrap().wb);
+}
+
+/// A blank nested in a JSON cell spills as 0, a holiday on day 0. Read directly it stays blank.
+#[test]
+fn nested_blanks_spill_as_zero_holidays() {
+    use gridcraft_engine::core::{Array, DateSystem};
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+    use gridcraft_model::Workbook;
+
+    // Day 0 is a Friday in the 1904 system and a Saturday in the 1900 one, where only Sunday is off.
+    for (sys, weekend, start) in [(DateSystem::D1904, 1, 3), (DateSystem::D1900, 11, 2)] {
+        let mut wb = Workbook::new();
+        wb.date_system = sys;
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.set_value(CellRef::parse("A1").unwrap(), Value::Number(7.0));
+        sheet.set_value(CellRef::parse("A2").unwrap(), Array::scalar(Value::Empty).into());
+        sheet.set_value(CellRef::parse("A3").unwrap(), Array::scalar(Value::Number(0.0)).into());
+        let input = save_bytes(&wb, "blanks.json").unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name":"blanks.json", "base64":base64_encode(&input)})).unwrap();
+        s.execute("cell.set", json!({"cell":"B1","input":"=TRANSPOSE(A1:A2)"})).unwrap();
+        s.execute(
+            "range.setValues",
+            json!({"range":"E1","values":[
+                ["=NETWORKDAYS(0,0,B1#)"],
+                [format!("=WORKDAY({start},-1,B1#)")],
+                [format!("=NETWORKDAYS.INTL(0,0,{weekend},B1#)")],
+                [format!("=WORKDAY.INTL({start},-1,{weekend},B1#)")],
+                [format!("=NETWORKDAYS.INTL(0,0,{weekend},A1:A2)")],
+                [format!("=NETWORKDAYS.INTL(0,0,{weekend},A1:A3)")]
+            ]}),
+        )
+        .unwrap();
+        check_through_xlsx(&s, &|book| {
+            let read = |cell| book.active().unwrap().value(CellRef::parse(cell).unwrap());
+            for (cell, expected) in [("B1", 7.0), ("C1", 0.0), ("E1", 0.0), ("E3", 0.0), ("E5", 1.0), ("E6", 0.0)] {
+                assert_eq!(read(cell), Value::Number(expected), "{sys:?} {cell}");
+            }
+            for cell in ["E2", "E4"] {
+                assert_eq!(read(cell), Value::Error(CellError::Num), "{sys:?} {cell}");
+            }
+        });
+    }
+}
+
+/// A number nested in a JSON cell counts once, alone or in a range, and JSON keeps its array.
+#[test]
+fn nested_numbers_aggregate_once_in_json_and_xlsx() {
+    use gridcraft_engine::core::Array;
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+    use gridcraft_model::Workbook;
+
+    let two = Value::from(Array::scalar(Array::scalar(Value::Number(7.0)).into()));
+    let three = Value::from(Array::scalar(two.clone()));
+    for nested in [two, three] {
+        let mut wb = Workbook::new();
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.set_value(CellRef::parse("A1").unwrap(), nested.clone());
+        sheet.set_value(CellRef::parse("A2").unwrap(), Value::Number(3.0));
+        sheet.set_value(CellRef::parse("A3").unwrap(), Array::scalar(Value::Error(CellError::Div0)).into());
+        let input = save_bytes(&wb, "numbers.json").unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name":"numbers.json", "base64":base64_encode(&input)})).unwrap();
+        s.execute(
+            "range.setValues",
+            json!({"range":"C1","values":[
+                ["=SUM(A1)", "=COUNT(A1)", "=AVERAGE(A1)", "=SUM(@A1)"],
+                ["=SUM(A1:A2)", "=COUNT(A1:A2)", "=AVERAGE(A1:A2)", "=SUM((A1,A2))"],
+                ["=SUM(A1:A3)", "=COUNT(A1:A3)"]
+            ]}),
+        )
+        .unwrap();
+        check_through_xlsx(&s, &|book| {
+            let read = |cell| book.active().unwrap().value(CellRef::parse(cell).unwrap());
+            for (cell, expected) in
+                [("C1", 7.0), ("D1", 1.0), ("E1", 7.0), ("F1", 7.0), ("C2", 10.0), ("D2", 2.0), ("E2", 5.0), ("F2", 10.0), ("D3", 2.0)]
+            {
+                assert_eq!(read(cell), Value::Number(expected), "{cell}");
+            }
+            assert_eq!(read("C3"), Value::Error(CellError::Div0));
+        });
+        let saved = save_bytes(&s.doc().unwrap().wb, "numbers.json").unwrap();
+        s.execute("file.open", json!({"name":"numbers.json", "base64":base64_encode(&saved)})).unwrap();
+        assert_eq!(value(&s, "A1"), nested);
     }
 }
 

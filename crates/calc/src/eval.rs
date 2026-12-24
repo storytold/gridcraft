@@ -547,9 +547,16 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    /// What a formula sees of a referenced cell. A cell in a JSON workbook can store an array: it
+    /// contributes its top-left scalar, as it does once saved to XLSX. The stored value is untouched.
+    fn cell_view(v: Value) -> Value {
+        if matches!(v, Value::Array(_)) { v.scalar_leaf().clone() } else { v }
+    }
+
+    /// The values of one area: a scalar for one cell, otherwise an array with one scalar per cell.
     pub fn area_value(&mut self, a: &Area) -> Value {
         if a.range.is_single() {
-            return self.host.cell_value(a.sheet, a.range.start);
+            return Self::cell_view(self.host.cell_value(a.sheet, a.range.start));
         }
         // A reference keeps its size, so the array has its shape and its blanks count
         // (`=A1:A10`, `SUMPRODUCT(--(A1:A10=""))`).
@@ -561,7 +568,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
+        let data = self.host.range_values(a.sheet, range).into_iter().map(Self::cell_view).collect();
         Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
     }
 
