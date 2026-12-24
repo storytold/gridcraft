@@ -1033,6 +1033,14 @@ mod fuel_tests {
         }
     }
 
+    #[test]
+    fn row_and_column_charge_their_positions_before_building_them() {
+        for src in ["ROW($1:$3000)", "COLUMN($A:$ALL)"] {
+            let (v, _) = eval_work(Workbook::new(), 999, src);
+            assert!(is_calc(&v), "{src}: {v:?}");
+        }
+    }
+
     /// A computed criterion that runs out of work counts as not met for its record, which the
     /// database function can't see: it must answer #CALC!, not a count that leaves records out.
     #[test]
