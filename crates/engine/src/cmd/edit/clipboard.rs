@@ -453,6 +453,9 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
                 let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, source, &mut cx.wb);
+                    if regional && shows(source, v) {
+                        date_from_html(cl, v, source.and_then(|hc| hc.date), region, &mut cx.wb);
+                    }
                     if may_auto_link
                         && h == 1
                         && w == 1
@@ -522,6 +525,38 @@ fn numeric_from_html(cell: &mut Cell, field: &str, html: Option<&crate::clip_htm
         && let Some(code) = crate::clip_html::format_for(field, n)
     {
         cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(&code));
+    }
+}
+
+/// A pasted date takes the day its GridCraft source recorded: its format can order day and month
+/// another way than the region does (`3/2/2026` for 2 March in Germany). Only a field that reads as
+/// a date changes, or one of figures alone that reads as text (`13/2/2026` in the US).
+fn date_from_html(
+    cell: &mut Cell,
+    field: &str,
+    date: Option<(i64, i64, i64)>,
+    region: &gridcraft_core::region::Region,
+    wb: &mut gridcraft_model::Workbook,
+) {
+    let Some(day) = date.and_then(|(y, m, d)| gridcraft_core::date::serial_from_iso_ymd(wb.date_system, y, m, d)) else { return };
+    if cell.formula.is_some() || wb.styles.get(cell.style).num_fmt.as_str() == "@" {
+        return;
+    }
+    let code = match cell.value {
+        Value::Number(n) => {
+            let read = gridcraft_core::parse::parse_input_in(field, wb.date_system, region);
+            let read = if matches!(read.value, Value::Number(_)) { read } else { gridcraft_core::parse::parse_input(field, wb.date_system) };
+            if read.format.is_some_and(gridcraft_core::parse::is_date_format) {
+                cell.value = Value::Number(day + n.rem_euclid(1.0));
+            }
+            return;
+        }
+        Value::Text(_) if field.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | '.' | '-' | ' ')) => "m/d/yyyy",
+        _ => return,
+    };
+    cell.value = Value::Number(day);
+    if wb.styles.get(cell.style).num_fmt.as_str() == "General" {
+        cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
 }
 

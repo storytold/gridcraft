@@ -166,12 +166,7 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
         }
         for (c, t) in out {
             let region = cx.wb.region;
-            let read = if regional {
-                crate::cmd::edit::regional_input_to_cell(&t, region, sheet, c, &mut cx.wb)
-            } else {
-                crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb)
-            };
-            let cell = match read {
+            let cell = match crate::cmd::edit::split_to_cell(&t, regional.then_some(region), sheet, c, &mut cx.wb) {
                 Ok(cell) => cell,
                 // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
                 // as text rather than lost.

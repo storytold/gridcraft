@@ -24,7 +24,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
 }
 
 /// [`input_to_cell`]; `bare` is false for a number that was written with a mark the canonical
-/// spelling has lost (`3 €` as `3`), so it isn't taken for a percent.
+/// spelling has lost (`3 €` as `3`), or that isn't typed ([`split_to_cell`]), so it isn't taken for a percent.
 fn entered(input: &str, bare: bool, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
@@ -150,6 +150,20 @@ pub(crate) fn regional_input_to_cell(
     };
     let bare = gridcraft_core::parse::parse_input_in(text, wb.date_system, region).format.is_none();
     entered(&canonical, bare, sheet, at, wb)
+}
+
+/// A piece of a cell split by Text to Columns, written the way of `region` (en-US without one). It is
+/// no typed entry, so a number in a cell formatted as a percentage isn't taken for a percent.
+pub(crate) fn split_to_cell(
+    text: &str,
+    region: Option<&gridcraft_core::region::Region>,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+) -> Result<Option<Cell>> {
+    let is_text = wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(at)).num_fmt.as_str() == "@");
+    let canonical = region.filter(|_| !is_text).and_then(|region| gridcraft_core::parse::canonical_typed_input(text, wb.date_system, region));
+    entered(canonical.as_deref().unwrap_or(text), false, sheet, at, wb)
 }
 
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {

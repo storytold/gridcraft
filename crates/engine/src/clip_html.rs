@@ -28,6 +28,8 @@ const MAX_TABLE_DEPTH: usize = 64;
 pub(crate) struct HtmlCell {
     pub text: String,
     pub num: Option<f64>,
+    /// The calendar day of a date GridCraft copied ([`date_attr`]): year, month, day.
+    pub date: Option<(i64, i64, i64)>,
     pub header: bool,
 }
 
@@ -43,6 +45,25 @@ fn escaped(mark: char) -> String {
     format!("&#{};", u32::from(mark))
 }
 
+/// The attribute that says which day a copied date is, `None` for a cell that shows none: its text
+/// follows the cell's format, which can order day and month another way than the region.
+pub(crate) fn date_attr(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Sheet, c: gridcraft_core::CellRef) -> Option<String> {
+    let gridcraft_core::Value::Number(n) = *sheet.value_ref(c)? else { return None };
+    let format = crate::display::parsed(wb.styles.get(sheet.style_id(c)).num_fmt.as_str());
+    if !format.date_shape(n)?.0 {
+        return None;
+    }
+    let day = gridcraft_core::date::datetime_from_serial(wb.date_system, n)?;
+    let (y, m, d) = gridcraft_core::date::iso_ymd(wb.date_system, day.year, day.month, day.day);
+    Some(format!(" data-gridcraft-date=\"{y:04}-{m:02}-{d:02}\""))
+}
+
+/// The day [`date_attr`] wrote.
+fn date_of(attrs: &str) -> Option<(i64, i64, i64)> {
+    let mut parts = attr(attrs, "data-gridcraft-date")?.trim().splitn(3, '-').map(|n| n.parse::<i64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
 /// `html`, a table GridCraft writes, saying which region its text is in.
 pub(crate) fn with_region(html: &str, region: &Region) -> String {
     html.replacen("<table", &format!("<table{}", region_attrs(region)), 1)
@@ -55,7 +76,7 @@ pub(crate) fn region(html: &str) -> Option<Region> {
     }
     let table = find_table(html)?;
     let attrs = table.get(..tag_end(table)?)?;
-    let mark = |name: &str| attr(attrs, name).and_then(|v| decode(v).chars().next());
+    let mark = |name: &str| attr(attrs, name).and_then(|v| entities(v).chars().next());
     let region = gridcraft_core::region::find(attr(attrs, "data-gridcraft-region")?.trim())?;
     Some(region.with_number_symbols(mark("data-gridcraft-decimal")?, mark("data-gridcraft-group")))
 }
@@ -173,8 +194,12 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                         attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
                     let colspan = span(attrs, "colspan", MAX_SPAN);
                     let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                    frame.cell =
-                        Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan, reserve: None });
+                    frame.cell = Some(OpenCell {
+                        cell: HtmlCell { text: String::new(), num, date: date_of(attrs), header: name == "th" },
+                        colspan,
+                        rowspan,
+                        reserve: None,
+                    });
                 }
             }
             ("td" | "th", true) => {
@@ -472,7 +497,7 @@ const ENTITY_WINDOW: usize = 12;
 
 /// HTML text to plain text: entities decoded, whitespace runs (and `<br>`) collapsed to one
 /// space, trimmed. The text only serves to match a cell with the tab-separated text.
-fn decode(raw: &str) -> String {
+fn entities(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(amp) = rest.find('&') {
@@ -510,6 +535,13 @@ fn decode(raw: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// Text as a page shows it: its entities as the characters they stand for ([`entities`]), and white
+/// space other than non-breaking spaces collapsed.
+fn decode(raw: &str) -> String {
+    let out = entities(raw);
     let mut text = String::with_capacity(out.len());
     let mut space = false;
     for c in out.chars() {

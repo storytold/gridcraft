@@ -142,6 +142,11 @@ enum FormatKind {
     Elapsed,
 }
 
+/// Whether an automatic format ([`Parsed::format`]) shows a calendar date.
+pub fn is_date_format(format: &str) -> bool {
+    matches!(format_kind(Some(format)), FormatKind::Date | FormatKind::DateTime)
+}
+
 fn format_kind(format: Option<&str>) -> FormatKind {
     match format {
         Some(f) if DATE_FORMATS.contains(&f) => FormatKind::Date,

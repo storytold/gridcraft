@@ -190,7 +190,8 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     // With no separator given (0) the reader picks comma, semicolon or tab by the text. Dates are
     // read as serials of the workbook they go into.
     // Clipboard text in the app is written the region's way: its fields are read so below. The
-    // reader reads en-US ones, and finds the date order of a column.
+    // reader reads en-US ones, also in the app: it finds the date order of a column, so one of
+    // `03/02/2026` and `13/02/2026` stays dates of one order there.
     let en_us = &gridcraft_core::region::EN_US;
     let region = Some(s.doc()?.wb.region)
         .filter(|r| super::bool_param(p, "regional") == Some(true) && (r.tag, r.decimal, r.group) != (en_us.tag, en_us.decimal, en_us.group));
@@ -341,14 +342,18 @@ fn write_parsed(
             let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
             match from.cell(c).filter(|cell| cell.value != Value::Empty) {
                 Some(cell) => {
-                    let parsed =
-                        region.zip(cell.value.as_text()).map(|(region, text)| gridcraft_core::parse::parse_input_in(text, read.date_system, region));
+                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+                    // Text as long as a cell holds may have been cut: what is left isn't read as a
+                    // number. A cell formatted as Text keeps the text too.
+                    let cut = |t: &str| t.encode_utf16().count() >= gridcraft_core::MAX_TEXT_CHARS;
+                    let kept = cx.wb.styles.get(style).num_fmt.as_str() == "@";
+                    let text = cell.value.as_text().filter(|t| !kept && !cut(t));
+                    let parsed = region.zip(text).map(|(region, text)| gridcraft_core::parse::parse_input_in(text, read.date_system, region));
                     let format = match &parsed {
                         Some(p) => gridcraft_model::NumFmt::new(p.format.unwrap_or("General")),
                         None => read.styles.get(cell.style).num_fmt.clone(),
                     };
                     let value = parsed.map_or_else(|| cell.value.clone(), |p| gridcraft_core::cap_value(p.value));
-                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
