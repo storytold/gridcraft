@@ -67,6 +67,21 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2` section showing only the weekday uses
   the real weekday for serials 0–59 and gives `#VALUE!` for the last days of 9999. Excel's
   Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
+- **Desktop number settings.** With no region override, the grid and typed numeric cells use
+  the formatting locale, independent of the interface. Windows and macOS use the system's
+  decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`),
+  using GridCraft's region table where it has the locale and CLDR data otherwise; the C locale
+  means en-US. The OS settings are read once per launch. In File › Options › General,
+  **Regional format** defaults to **System**; choosing a named region overrides the OS without
+  changing the interface language. A `--region TAG` flag overrides the choice for one launch.
+  Typed numbers, dates and times are read in the region the grid shows them in (`01/02/2024` is
+  1 February in en-GB), including what Ctrl+; and Ctrl+Shift+; insert. GridCraft reads them only
+  in the selected convention; it does not guess another one. For example, `1,234` means 1.234
+  with a decimal comma, or 1234 with a grouping comma, and `$1.234` stays text where the
+  currency isn't `$`. Pasted text is still read the en-US way.
+  Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  on their existing paths. Browser sessions without a host formatting region and headless
+  sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared
   `Workbook.region` / `parse_input_in` parser from #1524 and `region-typed-input`.
   The `--region TAG` native/CLI flag applies before the first calculation; `app.region`
@@ -74,10 +89,10 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and undo history. Native launch overrides do not overwrite saved preferences; explicit
   `app.region` choices persist. Group rollback keeps the active region, save point and history,
   including nested groups and saves performed inside them. MDY, DMY, YMD and regional month/AM-PM names are covered. The
-  default is en-US, independent of UI language; the preference is not stored in XLSX.
-  This bridge does not enable regional cell display, localized formula names/separators,
-  or regional programmatic input. Those remain separate work in the regional stack;
-  API input and generic numeric text coercion retain their canonical en-US contracts.
+  default is `auto`: the desktop follows the system's regional format, and a session without a
+  host region uses en-US. It is independent of UI language and not stored in XLSX. Formula
+  names and separators and programmatic input do not follow the region; API input and generic
+  numeric text coercion retain their canonical en-US contracts.
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
   separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
   only"). Users ask for localized function names and `;` separators (#45). German with localized
@@ -124,8 +139,8 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **Names in any script.** Defined names (Define Name, Create from Selection) are limited to
   255 characters, counted as characters rather than UTF-8 bytes, so a 255-letter Arabic name is
   accepted as in Excel. Sheet names already counted characters (31).
-- **PDF export** shapes Arabic with embedded Noto Arabic glyph outlines; CJK uses a predefined,
-  non-embedded Adobe-GB1 CID font (#1912); Devanagari and Thai cannot export yet.
+- **PDF export** shapes Arabic, Devanagari and Gujarati with embedded glyph outlines (craft-fonts or an installed face that allows embedding; without one, that text is drawn as missing glyphs and export warns); CJK uses a predefined,
+  non-embedded Adobe-GB1 CID font (#1912); Thai cannot export yet.
 
 ## Languages
 
