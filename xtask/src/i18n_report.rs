@@ -52,13 +52,17 @@ pub fn run(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Counts the shared catalogs in `checkout` as the app does. Returns notes for the report on what it
-/// could not count.
+/// Counts the shared catalogs in `checkout` as the app does. Returns a note for the report when it
+/// can't: a build drops the whole checkout when one catalog can't be read, so none is counted.
 #[cfg(feature = "engine")]
 fn count_shared(catalogs: &mut BTreeMap<String, BTreeSet<String>>, checkout: &Path, languages: &str) -> String {
-    let mut notes = String::new();
-    add_shared(catalogs, &shared_catalogs(checkout, languages, &mut notes));
-    notes
+    match shared_catalogs(checkout, languages) {
+        Ok(shared) => {
+            add_shared(catalogs, &shared);
+            String::new()
+        }
+        Err(e) => format!("i18n-report: the craft-i18n catalogs in CRAFT_I18N_DIR are not counted: {e}\n"),
+    }
 }
 
 /// A build without the engine has no craft-i18n parser, so it leaves the shared catalogs out.
@@ -71,7 +75,6 @@ fn count_shared(_: &mut BTreeMap<String, BTreeSet<String>>, _: &Path, _: &str) -
 
 /// One language's rows in craft-i18n, as `context|label` keys.
 #[cfg(feature = "engine")]
-#[derive(Default)]
 struct Shared {
     /// `common.tsv`, the rows every Craft app shares.
     common: BTreeSet<String>,
@@ -80,18 +83,22 @@ struct Shared {
 }
 
 /// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for. `pt-br` also has
-/// the rows of `pt`, the locale the app's lookup falls back to.
-/// What can't be read is named in `notes`.
+/// the rows of `pt`, the locale the app's lookup falls back to. As in `craft-i18n-build`, a catalog
+/// of any locale that can't be read is an error.
 #[cfg(feature = "engine")]
-fn shared_catalogs(checkout: &Path, languages: &str, notes: &mut String) -> BTreeMap<String, Shared> {
-    let mut out = BTreeMap::new();
+fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, Shared>, String> {
     let locales = checkout.join("locales");
-    let entries = std::fs::read_dir(&locales).and_then(Iterator::collect::<std::io::Result<Vec<_>>>).unwrap_or_else(|e| {
-        let _ = writeln!(notes, "i18n-report: can't read {}: {e}", locales.display());
-        Vec::new()
-    });
-    for entry in entries {
-        let Some(locale) = entry.file_name().to_str().map(str::to_owned) else { continue };
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(&locales).map_err(|e| unreadable(&locales, &e))? {
+        let dir = entry.map_err(|e| unreadable(&locales, &e))?.path();
+        let Some(locale) = dir.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned) else { continue };
+        if locale.starts_with('.') || locale == "en" || locale == "pseudo" || !std::fs::metadata(&dir).map_err(|e| unreadable(&dir, &e))?.is_dir() {
+            continue;
+        }
+        found.insert(locale, (shared_rows(&dir.join("common.tsv"))?, shared_rows(&dir.join("gridcraft.tsv"))?));
+    }
+    let mut out = BTreeMap::new();
+    for (locale, (common, app)) in &found {
         let code = match locale.as_str() {
             "pt-br" => "pt",
             "zh-hans" => "zh",
@@ -99,30 +106,33 @@ fn shared_catalogs(checkout: &Path, languages: &str, notes: &mut String) -> BTre
             "pt" | "zh" | "sr" => continue,
             other => other,
         };
-        if !entry.path().join("gridcraft.tsv").exists() || !languages.contains(&format!("=> \"{code}\"")) {
+        let Some(app) = app else { continue };
+        if !languages.contains(&format!("=> \"{code}\"")) {
             continue;
         }
-        let mut shared = Shared::default();
-        let parent = (locale == "pt-br").then(|| checkout.join("locales/pt"));
-        for dir in std::iter::once(entry.path()).chain(parent) {
-            let mut rows = |file: &str| {
-                let path = dir.join(file);
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => tsv_keys(&text),
-                    // A locale need not have both catalogs.
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
-                    Err(e) => {
-                        let _ = writeln!(notes, "i18n-report: can't read {}: {e}", path.display());
-                        BTreeSet::new()
-                    }
-                }
-            };
-            shared.common.extend(rows("common.tsv"));
-            shared.app.extend(rows("gridcraft.tsv"));
+        let mut shared = Shared { common: common.clone().unwrap_or_default(), app: app.clone() };
+        if let Some((common, app)) = found.get("pt").filter(|_| locale == "pt-br") {
+            shared.common.extend(common.iter().flatten().cloned());
+            shared.app.extend(app.iter().flatten().cloned());
         }
         out.insert(code.to_owned(), shared);
     }
-    out
+    Ok(out)
+}
+
+/// The labels of the catalog at `path`, or `None` when there is none: a locale need not have both.
+#[cfg(feature = "engine")]
+fn shared_rows(path: &Path) -> Result<Option<BTreeSet<String>>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(tsv_keys(&text))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(path, &e)),
+    }
+}
+
+#[cfg(feature = "engine")]
+fn unreadable(path: &Path, e: &std::io::Error) -> String {
+    format!("can't read {}: {e}", path.display())
 }
 
 /// The interface labels of a craft-i18n catalog, read with the app's own parser, so a row the app
@@ -380,18 +390,23 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let own = BTreeMap::from([("de".to_owned(), BTreeSet::from(["Paste".to_owned(), "Undo".to_owned()]))]);
+        let languages = "Self::Hi => \"hi\", Self::PtBr => \"pt\",";
         let mut catalogs = own.clone();
-        // Not UTF-8, so it can't be read.
-        std::fs::write(checkout.join("locales/hi/common.tsv"), [0xff]).unwrap();
-        let note = count_shared(&mut catalogs, &checkout, "Self::Hi => \"hi\", Self::PtBr => \"pt\",");
+        let note = count_shared(&mut catalogs, &checkout, languages);
+        // Not UTF-8, so it can't be read; and a language GridCraft doesn't have.
+        std::fs::write(checkout.join("locales/xx/common.tsv"), [0xff]).unwrap();
+        let mut rejected = own.clone();
+        let rejected_note = count_shared(&mut rejected, &checkout, languages);
         std::fs::remove_dir_all(&checkout).unwrap();
+        assert_eq!(rejected, own, "a checkout the build drops counts for nothing");
+        assert!(rejected_note.contains("not counted"), "{rejected_note}");
         if cfg!(feature = "engine") {
-            assert_eq!(note.lines().count(), 1, "{note}");
-            assert!(note.contains("can't read") && note.contains("common.tsv"), "{note}");
-            assert!(count_shared(&mut own.clone(), &checkout, "").contains("can't read"), "a missing checkout is reported");
+            assert_eq!(note, "");
             assert_eq!(catalogs.keys().collect::<Vec<_>>(), ["de", "hi", "pt"]);
             assert_eq!(catalogs["hi"], BTreeSet::from(["Paste".to_owned()]));
             assert_eq!(catalogs["pt"], own["de"], "pt-br falls back to pt");
+            assert!(rejected_note.contains("common.tsv"), "{rejected_note}");
+            assert!(count_shared(&mut rejected, &checkout, languages).contains("can't read"), "a missing checkout is reported");
         } else {
             assert!(note.contains("not counted"), "{note}");
             assert_eq!(catalogs, own, "no language is listed with an empty catalog");
