@@ -580,6 +580,27 @@ fn number_literals_outside_the_formula_text_limits_are_refused() -> Result<(), B
 }
 
 #[test]
+fn refused_literals_are_put_back_only_where_they_were() -> Result<(), Box<dyn std::error::Error>> {
+    // The text, the sheet name and the larger number hold the digits that stand in for a literal.
+    for src in [
+        r#""90000000000000"&A1/1E308"#,
+        "'90000000000000'!A1/1E308",
+        "190000000000000+900000000000000+1E308",
+        "-1E308+A1*1E-310",
+        "SUM({1E308,-1E-310})",
+    ] {
+        assert!(parse(src).is_err(), "{src}");
+        let (e, kept) = crate::parse_keeping_literals(src).ok_or(src)?;
+        assert_eq!(crate::print_keeping_literals(&e, &kept).as_deref(), Some(src));
+    }
+    // Nothing to keep, a syntax error, and a number that would be taken for a stand-in.
+    for src in ["A1+1", "1E308+", "90000000000000+1E308"] {
+        assert!(crate::parse_keeping_literals(src).is_none(), "{src}");
+    }
+    Ok(())
+}
+
+#[test]
 fn combining_marks_in_unquoted_sheet_prefixes_keep_source_spans() -> Result<(), Box<dyn std::error::Error>> {
     use crate::lexer::{Tok, tokenize};
 

@@ -48,20 +48,23 @@ pub fn parse_keeping_literals(src: &str) -> Option<(Expr, Vec<String>)> {
 }
 
 /// Prints a tree from [`parse_keeping_literals`] with its literals as they were written. The tree
-/// may have had its references moved, but not its operands reordered.
-pub fn print_keeping_literals(e: &Expr, kept: &[String]) -> String {
+/// may have had its references moved. `None` when a literal cannot be put back.
+pub fn print_keeping_literals(e: &Expr, kept: &[String]) -> Option<String> {
     let printed = crate::printer::print(e);
-    let mut out = String::new();
-    let mut rest = printed.as_str();
-    for (i, literal) in kept.iter().enumerate() {
-        let stand_in = crate::printer::number(STAND_IN + i as f64);
-        let Some((head, tail)) = rest.split_once(&stand_in) else { break };
-        out.push_str(head);
+    let mut out = String::with_capacity(printed.len());
+    let mut copied = 0;
+    let mut put_back = 0;
+    // Only number tokens are looked at: a text or a sheet name can hold the same digits.
+    for t in tokenize_locale(&printed, crate::FormulaLocale::En).ok()? {
+        let Tok::Number(n) = t.tok else { continue };
+        let Some(literal) = kept.iter().enumerate().find_map(|(i, l)| (n == STAND_IN + i as f64).then_some(l)) else { continue };
+        out.push_str(printed.get(copied..t.start)?);
         out.push_str(literal);
-        rest = tail;
+        copied = t.end;
+        put_back += 1;
     }
-    out.push_str(rest);
-    out
+    out.push_str(printed.get(copied..)?);
+    (put_back == kept.len()).then_some(out)
 }
 
 /// Parses a defined name's formula. Unlike a cell formula, a comma at the top level is the

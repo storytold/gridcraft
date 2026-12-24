@@ -1101,7 +1101,8 @@ fn read_craft_formula_text(
                         if sh.literals.is_empty() {
                             Formula::from_expr(moved)
                         } else {
-                            Formula::new(&gridcraft_formula::print_keeping_literals(&moved, &sh.literals))
+                            let text = gridcraft_formula::print_keeping_literals(&moved, &sh.literals);
+                            Formula::new(text.as_deref().unwrap_or(&sh.text))
                         }
                     }
                     None => Formula::new(&sh.text),
