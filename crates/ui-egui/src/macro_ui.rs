@@ -174,8 +174,11 @@ pub fn show_warnings(app: &mut SheetApp, title: &str, r: &Json) {
         return;
     }
     match app.message.as_mut() {
-        Some((_, open)) if open.contains(&text) => {}
-        Some((_, open)) => *open = format!("{open}\n\n{text}"),
+        // The message box translates a message as a whole, so the open one is translated first.
+        Some((_, open)) => {
+            let shown = app.ui.language.tr_error(open);
+            *open = if shown.contains(&text) { shown } else { format!("{shown}\n\n{text}") };
+        }
         None => app.message = Some((title.into(), text)),
     }
 }
