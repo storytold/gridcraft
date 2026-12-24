@@ -1589,6 +1589,61 @@ pub(crate) mod tests {
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
     }
 
+    /// A block read once in a pass is taken from the pass again: three formulas reading the same
+    /// block materialize it once.
+    #[test]
+    fn a_block_read_again_takes_the_kept_array() {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..1000u32 {
+            sh.set_cell(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r + 1))));
+        }
+        let mut exprs = HashMap::default();
+        for at in ["C1", "C2", "C3"] {
+            let at = CellRef::parse(at).unwrap();
+            let f = Formula::new("SUMPRODUCT(A1:A1000)");
+            sh.set_cell(at, Cell::formula(f.clone()));
+            exprs.insert((0, at), f.expr_arc().unwrap());
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for at in ["C1", "C2", "C3"] {
+            host.calculate((0, CellRef::parse(at).unwrap()));
+        }
+        for at in ["C1", "C2", "C3"] {
+            assert_eq!(host.results.get(&(0, CellRef::parse(at).unwrap())), Some(&Value::Number(500_500.0)), "{at}");
+        }
+        assert_eq!(host.materialized_range_cells, 1000, "one read of the block for three formulas");
+    }
+
+    /// A spill written after a block was read drops the kept array that covers it, so a later
+    /// read of the block sees the spilled values.
+    #[test]
+    fn a_spill_into_a_kept_block_reads_it_again() {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        let mut exprs = HashMap::default();
+        for at in ["F1", "F2"] {
+            let at = CellRef::parse(at).unwrap();
+            let f = Formula::new("SUMPRODUCT(A2:D5)");
+            sh.set_cell(at, Cell::formula(f.clone()));
+            exprs.insert((0, at), f.expr_arc().unwrap());
+        }
+        let anchor = CellRef::parse("A1").unwrap();
+        let seq = Formula::new("SEQUENCE(4,4)");
+        sh.set_cell(anchor, Cell::formula(seq.clone()));
+        exprs.insert((0, anchor), seq.expr_arc().unwrap());
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        host.calculate((0, CellRef::parse("F1").unwrap()));
+        assert_eq!(host.results.get(&(0, CellRef::parse("F1").unwrap())), Some(&Value::Number(0.0)));
+        assert_eq!(host.materialized_range_cells, 16);
+        host.calculate((0, anchor));
+        host.calculate((0, CellRef::parse("F2").unwrap()));
+        assert_eq!(host.results.get(&(0, CellRef::parse("F2").unwrap())), Some(&Value::Number(126.0)), "the spill into the block");
+        assert_eq!(host.materialized_range_cells, 32, "the block is read again after the spill");
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.
