@@ -288,9 +288,11 @@ fn nested_blanks_spill_as_zero_holidays() {
             ]}),
         )
         .unwrap();
+        // The XLSX reader alone exposes the spill anchor. Check the follower on the live sheet.
+        assert_eq!(value(&s, "C1"), Value::Number(0.0));
         check_through_xlsx(&s, &|book| {
             let read = |cell| book.active().unwrap().value(CellRef::parse(cell).unwrap());
-            for (cell, expected) in [("B1", 7.0), ("C1", 0.0), ("E1", 0.0), ("E3", 0.0), ("E5", 1.0), ("E6", 0.0)] {
+            for (cell, expected) in [("B1", 7.0), ("E1", 0.0), ("E3", 0.0), ("E5", 1.0), ("E6", 0.0)] {
                 assert_eq!(read(cell), Value::Number(expected), "{sys:?} {cell}");
             }
             for cell in ["E2", "E4"] {
@@ -315,6 +317,7 @@ fn nested_numbers_aggregate_once_in_json_and_xlsx() {
         sheet.set_value(CellRef::parse("A1").unwrap(), nested.clone());
         sheet.set_value(CellRef::parse("A2").unwrap(), Value::Number(3.0));
         sheet.set_value(CellRef::parse("A3").unwrap(), Array::scalar(Value::Error(CellError::Div0)).into());
+        sheet.set_value(CellRef::parse("A4").unwrap(), Array::scalar(Value::text("label")).into());
         let input = save_bytes(&wb, "numbers.json").unwrap();
         let mut s = Session::new();
         s.execute("file.open", json!({"name":"numbers.json", "base64":base64_encode(&input)})).unwrap();
@@ -323,7 +326,8 @@ fn nested_numbers_aggregate_once_in_json_and_xlsx() {
             json!({"range":"C1","values":[
                 ["=SUM(A1)", "=COUNT(A1)", "=AVERAGE(A1)", "=SUM(@A1)"],
                 ["=SUM(A1:A2)", "=COUNT(A1:A2)", "=AVERAGE(A1:A2)", "=SUM((A1,A2))"],
-                ["=SUM(A1:A3)", "=COUNT(A1:A3)"]
+                ["=SUM(A1:A3)", "=COUNT(A1:A3)", "=SUBTOTAL(9,A1)", "=AGGREGATE(9,6,A1:A3)"],
+                ["=CELL(\"contents\",A1)", "=CELL(\"type\",A4)"]
             ]}),
         )
         .unwrap();
@@ -335,6 +339,10 @@ fn nested_numbers_aggregate_once_in_json_and_xlsx() {
                 assert_eq!(read(cell), Value::Number(expected), "{cell}");
             }
             assert_eq!(read("C3"), Value::Error(CellError::Div0));
+            assert_eq!(read("E3"), Value::Number(7.0));
+            assert_eq!(read("F3"), Value::Number(10.0));
+            assert_eq!(read("C4"), Value::Number(7.0));
+            assert_eq!(read("D4"), Value::text("l"));
         });
         let saved = save_bytes(&s.doc().unwrap().wb, "numbers.json").unwrap();
         s.execute("file.open", json!({"name":"numbers.json", "base64":base64_encode(&saved)})).unwrap();

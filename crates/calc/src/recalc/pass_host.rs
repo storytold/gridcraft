@@ -781,11 +781,8 @@ impl Host for PassHost<'_> {
         }
         for (c, cell) in sh.cells.iter_range(range) {
             // One scalar per cell, also where a JSON cell stores an array.
-            let go = if cell.formula.is_some() || cell.py.is_some() {
-                f(self.cell_value(sheet, c).scalar_leaf())
-            } else {
-                f(cell.value.scalar_leaf())
-            };
+            let go =
+                if cell.formula.is_some() || cell.py.is_some() { f(self.cell_value(sheet, c).scalar_leaf()) } else { f(cell.value.scalar_leaf()) };
             if !go {
                 break;
             }
