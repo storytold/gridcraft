@@ -77,6 +77,8 @@ pub struct Editor {
     pub errors: BTreeMap<String, String>,
     /// Asking whether to keep what a stopped debug run did (and then close, if `closing`).
     pub ask_stop: bool,
+    /// The run that question is about: the answer never stops another one.
+    asked_run: Option<u64>,
     pub closing: bool,
     /// Close as the title bar's close button does (asking first) on the next frame.
     pub close_requested: bool,
@@ -119,8 +121,6 @@ pub struct PendingClose {
 pub struct AfterStop {
     /// The run the question is about: the answer never stops another one.
     run: Option<u64>,
-    /// The debugged workbook's window, where it is asked.
-    window: Option<u64>,
     /// The close that goes on after the answer; `None` for a quit.
     close: Option<PendingClose>,
 }
@@ -564,6 +564,7 @@ pub fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
         outcome: None,
         errors: BTreeMap::new(),
         ask_stop: false,
+        asked_run: None,
         closing: false,
         close_requested: false,
         quit: false,
@@ -695,7 +696,7 @@ pub fn ask_before_closing(app: &mut SheetApp, id: &str, params: &Json) -> Option
     let run = app.session.macro_debug.as_ref().and_then(|m| m.run_id());
     if !app.macros.after_stop.as_ref().is_some_and(|a| a.run == run && a.close.is_none()) {
         let close = PendingClose { window, whole, id: id.to_string(), params: params.clone() };
-        app.macros.after_stop = Some(AfterStop { run, window: Some(window), close: Some(close) });
+        app.macros.after_stop = Some(AfterStop { run, close: Some(close) });
     }
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
     Some(Ok(json!({"closed": false, "dirty": dirty, "macroDebug": true})))
@@ -751,12 +752,11 @@ pub fn ask_before_quitting(app: &mut SheetApp) -> bool {
         return true;
     }
     let Some((doc, run)) = app.session.macro_debug.as_ref().map(|m| (m.doc, m.run_id())) else { return false };
-    let window = app.session.doc_window(doc);
-    if let Some(window) = window {
+    if let Some(window) = app.session.doc_window(doc) {
         app.enter_window(window);
         app.bring_forward = true;
     }
-    app.macros.after_stop = Some(AfterStop { run, window, close: None });
+    app.macros.after_stop = Some(AfterStop { run, close: None });
     true
 }
 
@@ -1198,8 +1198,8 @@ fn stop_question(ctx: &egui::Context) -> Option<Option<bool>> {
 /// Whether the current window asks whether to stop debugging, for a close or quit with no step
 /// editor open. Of several native windows only the debugged workbook's does, unless it is hidden.
 pub fn asks_to_stop(app: &SheetApp) -> bool {
-    let Some(after) = &app.macros.after_stop else { return false };
-    let home = after.window.filter(|w| app.session.window(*w).is_some_and(|w| !w.hidden));
+    let Some(run) = app.session.macro_debug.as_ref().filter(|_| app.macros.after_stop.is_some()) else { return false };
+    let home = app.session.doc_window(run.doc).filter(|w| app.session.window(*w).is_some_and(|w| !w.hidden));
     !app.native_windows || home.is_none() || home == app.ui_window()
 }
 
@@ -1232,7 +1232,14 @@ pub fn stop_before_closing_box(app: &mut SheetApp, ctx: &egui::Context) {
 /// Keep changes? (stopping a debugged run) and Save changes? (closing with unsaved edits).
 fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut bool) {
     if ed.ask_stop {
-        match stop_question(ctx) {
+        let run = app.session.macro_debug.as_ref().and_then(|m| m.run_id());
+        ed.asked_run = ed.asked_run.or(run);
+        // The run ended elsewhere meanwhile (an agent), and another may have started: as Cancel.
+        let answer = if ed.asked_run == run { stop_question(ctx) } else { Some(None) };
+        if answer.is_some() {
+            ed.asked_run = None;
+        }
+        match answer {
             Some(Some(keep)) => {
                 ed.ask_stop = false;
                 stop(app, ed, keep);
