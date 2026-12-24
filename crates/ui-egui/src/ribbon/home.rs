@@ -7,7 +7,7 @@ use super::{
     HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, big_split_button, color_palette, icon_button, json,
     keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
-use crate::grid::eyedropper::{self, PickedColor};
+use crate::grid::eyedropper::PickedColor;
 
 /// The Borders menu: label and the preset the item applies.
 const BORDER_MENU: [(&str, &str); 14] = [
@@ -604,7 +604,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
 /// The Eyedropper at the end of a color menu: the next click on a cell picks its color.
 fn eyedropper_item(app: &mut SheetApp, ui: &mut Ui, color: PickedColor) {
     if ui.button("Eyedropper").on_hover_text("Pick the color of a cell").clicked() {
-        eyedropper::arm(app, color);
+        app.run_or_alert("ui.eyedropper", json!({"color": color.id()}));
         ui.close();
     }
 }

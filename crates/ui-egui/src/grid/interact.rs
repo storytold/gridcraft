@@ -61,6 +61,7 @@ pub(super) fn interact(
 ) {
     // Text selection and editing must not also move the object or edit worksheet cells.
     if app.text_box_editor.is_some() || app.grid.hf_edit.is_some() {
+        app.grid.eyedropper = None;
         return;
     }
     let ctx = ui.ctx().clone();

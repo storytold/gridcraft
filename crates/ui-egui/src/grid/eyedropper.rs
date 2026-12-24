@@ -1,12 +1,11 @@
 //! The eyedropper of the Fill Color and Font Color menus: the next click on a cell takes its fill
-//! or text color for the selected cells, Escape
-//! or a right-click cancels.
+//! or text color for the selected cells. Escape, typing or a right-click cancels.
 
 use egui::{CursorIcon, Pos2, Response};
 use gridcraft_engine::Selection;
 use serde_json::json;
 
-use super::cell_paint::{look, numfmt_color};
+use super::cell_paint::{display_text, look};
 use super::geo::Geo;
 use super::{CellRef, CfCache, Color, Color32, Sheet, SheetApp, Workbook};
 
@@ -17,6 +16,24 @@ pub enum PickedColor {
     Font,
 }
 
+impl PickedColor {
+    /// The color the `ui.eyedropper` command names.
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        match id {
+            "fill" => Some(Self::Fill),
+            "font" => Some(Self::Font),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Font => "font",
+        }
+    }
+}
+
 /// An armed eyedropper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Eyedropper {
@@ -24,19 +41,22 @@ pub struct Eyedropper {
     target: Target,
     /// The button went down on a cell and is still down.
     pressed: bool,
+    /// Escape or typing came while the button was down: its release must not pick or select.
+    cancelled: bool,
 }
 
 /// The cells to color: a selection on a sheet of an open workbook.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Target {
     workbook: u64,
-    sheet: usize,
+    sheet: u64,
     selection: Selection,
 }
 
 impl Target {
     fn current(app: &SheetApp) -> Option<Target> {
-        app.session.active().map(|d| Target { workbook: d.uid, sheet: d.wb.active_sheet(), selection: d.selection.clone() })
+        let d = app.session.active()?;
+        Some(Target { workbook: d.uid, sheet: d.wb.active()?.uid.get(), selection: d.selection.clone() })
     }
 }
 
@@ -48,15 +68,17 @@ pub(crate) fn arm(app: &mut SheetApp, color: PickedColor) {
     app.grid.placing = None;
     app.session.format_painter = None;
     app.session.draw_tool.clear();
-    app.grid.eyedropper = Target::current(app).map(|target| Eyedropper { color, target, pressed: false });
+    app.grid.eyedropper = Target::current(app).map(|target| Eyedropper { color, target, pressed: false, cancelled: false });
 }
 
 /// Handles the pointer and Escape for an armed eyedropper. True when it used them.
 pub(super) fn interact(app: &mut SheetApp, resp: &Response, geo: &Geo, sh: &Sheet, wb: &Workbook, pos: Option<Pos2>) -> bool {
     let Some(mut armed) = app.grid.eyedropper.take() else { return false };
-    if crate::framework::escape_pressed(&resp.ctx) {
+    let escape = crate::framework::escape_pressed(&resp.ctx);
+    if escape && !armed.pressed {
         return true;
     }
+    armed.cancelled |= escape || armed.pressed && typed(&resp.ctx);
     let pointer = resp.ctx.input(|i| i.pointer.clone());
     if other_work_started(app, &armed) || resp.contains_pointer() && pointer.secondary_pressed() {
         return false;
@@ -64,11 +86,18 @@ pub(super) fn interact(app: &mut SheetApp, resp: &Response, geo: &Geo, sh: &Shee
     let pointed = pos.filter(|p| geo.in_cells(*p));
     let pressed = armed.pressed || pointed.is_some() && resp.contains_pointer() && pointer.primary_pressed();
     armed.pressed = pressed && pointer.primary_down();
+    if pressed && !armed.pressed && armed.cancelled {
+        return true;
+    }
     match pointed.filter(|p| pressed && !armed.pressed && !under_object(app, geo, sh, *p)) {
         Some(p) => apply(app, armed.color, shown_color(wb, sh, geo.cell_at(sh, p), armed.color)),
         None => app.grid.eyedropper = Some(armed),
     }
     pressed
+}
+
+fn typed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))))
 }
 
 /// The cursor at `p` in the cells while the eyedropper is armed.
@@ -100,8 +129,9 @@ fn shown_color(wb: &Workbook, sh: &Sheet, cell: CellRef, color: PickedColor) -> 
     match color {
         PickedColor::Fill => shown.fill,
         PickedColor::Font => {
-            let format_color = gridcraft_engine::display::format(&sh.value(cell), shown.style.num_fmt.as_str(), wb).color;
-            format_color.map(numfmt_color).or_else(|| (shown.style.font.color != Color::Auto).then_some(shown.text_color))
+            // The width only matters to how many digits show.
+            let (_, format_color, ..) = display_text(wb, sh, cell, &sh.value(cell), &shown.style, 1000.0, 10.0);
+            format_color.or_else(|| (shown.style.font.color != Color::Auto).then_some(shown.text_color))
         }
     }
 }

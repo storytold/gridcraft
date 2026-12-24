@@ -243,6 +243,7 @@ fn a_right_click_cancels() {
         let at = center(&h, a1);
         let secondary = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         pointer(&mut h, vec![Event::PointerMoved(at), secondary(true), secondary(false)]);
+        assert!(h.state().grid.eyedropper.is_none(), "right-click on {a1}");
         press(&mut h, Key::Escape);
         click(&mut h, "A1");
         assert_eq!((selection(&h), runs(&h, "home.fillColor")), ("A1".into(), 2), "right-click on {a1}");
@@ -275,7 +276,73 @@ fn typing_turns_it_off() {
     arm(&mut h, FILL_MENU);
     h.input_mut().events.push(Event::Text("x".into()));
     h.run_steps(2);
+    assert!(h.state().grid.eyedropper.is_none());
     press(&mut h, Key::Escape);
     click(&mut h, "A1");
     assert_eq!((selection(&h), runs(&h, "home.fillColor")), ("A1".into(), 2));
+}
+
+/// Typing or Escape with the button still down: its release neither picks nor selects.
+#[test]
+fn a_held_click_can_be_cancelled() {
+    let escape = |pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for cancel in [vec![Event::Text("x".into())], vec![escape(true), escape(false)]] {
+        let mut h = two_formats();
+        arm(&mut h, FILL_MENU);
+        let at = center(&h, "A1");
+        pointer(&mut h, vec![Event::PointerMoved(at), button(at, true)]);
+        pointer(&mut h, cancel.clone());
+        pointer(&mut h, vec![button(at, false)]);
+        assert!(h.state().grid.eyedropper.is_none() && h.state().editor.is_none(), "{cancel:?}");
+        assert_eq!((selection(&h), runs(&h, "home.fillColor")), ("D4:E5".into(), 2), "{cancel:?}");
+    }
+}
+
+#[test]
+fn a_formula_shown_as_text_gives_its_own_color() {
+    for (shows_formulas, picked) in [(false, 0xFF0000), (true, 0x0000FF)] {
+        let mut h = sheet(&[
+            ("cell.set", json!({"cell": "A1", "input": "=-1"})),
+            ("home.numberFormat", json!({"range": "A1", "code": "0;[Red]0"})),
+            ("home.fontColor", json!({"range": "A1", "color": "#0000FF"})),
+            ("formulas.showFormulas", json!({"on": shows_formulas})),
+        ]);
+        arm(&mut h, FONT_MENU);
+        click(&mut h, "A1");
+        assert_eq!(style(&h, "D4").font.color, Color::Rgb(picked), "Show Formulas {shows_formulas}");
+    }
+}
+
+#[test]
+fn editing_the_page_header_turns_it_off() {
+    let mut h = two_formats();
+    h.state_mut().run("ui.eyedropper", json!({"color": "font"})).unwrap();
+    assert!(h.state().grid.eyedropper.is_some());
+    gridcraft_ui_egui::paper_view::start_editing(h.state_mut());
+    h.run_steps(4);
+    assert!(h.state().grid.hf_edit.is_some());
+    assert!(h.state().grid.eyedropper.is_none());
+}
+
+/// The sheet it was started on is gone, and another one with the same selection took its place.
+#[test]
+fn deleting_the_sheet_turns_it_off() {
+    let mut h = two_formats();
+    h.state_mut().run("home.insertSheet", json!({})).unwrap();
+    h.state_mut().run("sheet.activate", json!({"sheet": 0})).unwrap();
+    h.run_steps(2);
+    arm(&mut h, FILL_MENU);
+    h.state_mut().run("home.deleteSheet", json!({"sheet": 0})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "D4:E5"})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().grid.eyedropper.is_none());
+}
+
+#[test]
+fn the_command_takes_a_known_color_only() {
+    let mut h = two_formats();
+    assert_eq!(h.state_mut().run("ui.eyedropper", json!({"color": "fill"})), Ok(json!({"on": true})));
+    for wrong in [json!({}), json!({"color": "border"}), json!({"color": 1})] {
+        assert!(h.state_mut().run("ui.eyedropper", wrong).is_err());
+    }
 }
