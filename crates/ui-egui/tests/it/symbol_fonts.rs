@@ -87,21 +87,21 @@ fn the_usual_marks_have_a_glyph() {
 
 #[test]
 fn numbers_in_a_symbol_font_show_its_symbols_but_keep_the_overflow_marks() {
-    if !has_glyphs_for("Webdings") {
-        return;
+    let numbers = [("A1", "12", "General"), ("A2", "12", "_(* #,##0_)"), ("A3", "123456789012", "General"), ("A4", "123456789012", "0.00")];
+    // Symbol has the usual digits, and is narrower.
+    for (font, twelve, width) in [("Symbol", "12", 36), ("Webdings", "🗖🗗", 60)].into_iter().filter(|(font, ..)| has_glyphs_for(font)) {
+        let mut h = harness();
+        for (cell, text, code) in numbers {
+            set(&mut h, cell, text, font);
+            h.state_mut().run("home.numberFormat", json!({"range": cell, "code": code})).unwrap();
+        }
+        h.state_mut().run("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
+        // Only the cells: the row headers have a 12 too.
+        h.state_mut().run("view.headings", json!({"on": false})).unwrap();
+        let texts = painted(&mut h);
+        assert_eq!(texts.iter().filter(|t| t.trim() == twelve).count(), 2, "{font}: {texts:?}");
+        assert_eq!(texts.iter().filter(|t| !t.is_empty() && t.chars().all(|c| c == '#')).count(), 2, "{font}: {texts:?}");
     }
-    let mut h = harness();
-    for (cell, text, code) in
-        [("A1", "12", "General"), ("A2", "12", "_(* #,##0_)"), ("A3", "123456789012", "General"), ("A4", "123456789012", "0.00")]
-    {
-        set(&mut h, cell, text, "Webdings");
-        h.state_mut().run("home.numberFormat", json!({"range": cell, "code": code})).unwrap();
-    }
-    h.state_mut().run("home.columnWidth", json!({"cols": "A:A", "width": 60})).unwrap();
-    let texts = painted(&mut h);
-    let shown = |mark: &str| texts.iter().filter(|t| t.trim() == mark).count();
-    assert_eq!(shown("🗖🗗"), 2, "{texts:?}");
-    assert_eq!(texts.iter().filter(|t| !t.is_empty() && t.chars().all(|c| c == '#')).count(), 2, "{texts:?}");
 }
 
 /// The symbol is for display only: the cell keeps the letter and the font it came with.
