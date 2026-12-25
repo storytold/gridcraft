@@ -1280,3 +1280,254 @@ fn identity_roundtrip_move_between_axes_keeps_a_distinct_page_filter() {
         assert_eq!(pt.rows[0].source_col, "Month");
     }
 }
+
+#[test]
+fn xlsx_inserted_role_preserves_a_quoted_formula_on_source_change() {
+    for (area, destination) in [("rows", "new"), ("columns", "Sheet1!F3"), ("values", "Sheet1!F3"), ("filters", "Sheet1!F3")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        for row in [1, 8] {
+            s.execute(
+                "range.setValues",
+                json!({"range":format!("A{row}"),"parse":false,
+                    "values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+            )
+            .unwrap();
+        }
+        s.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+        let mut insert = json!({"name":"Repair1","source":"Sheet1!$A$8:$C$10","destination":destination,
+            "rows":["Month"],"columns":[],"values":["Amount"],"filters":[]});
+        let field = if area == "values" { json!({"field":"Fee","name":"Original fees"}) } else { json!("Fee") };
+        insert[area].as_array_mut().unwrap().push(field);
+        s.execute("insert.pivotTable", insert).unwrap();
+
+        let mut reopened = reopen(&mut s);
+        add_quoted_fee(&mut reopened);
+        repair_after_role_and_formula(&mut reopened);
+        let pivot = &reopened.doc().unwrap().wb.active().unwrap().pivots[0];
+        let has_role = match area {
+            "rows" => pivot.rows.iter().any(|f| f.source_col == "Fee"),
+            "columns" => pivot.columns.iter().any(|f| f.source_col == "Fee"),
+            "values" => pivot.values.iter().any(|f| f.source_col == "Fee" && f.name == "Original fees"),
+            _ => pivot.filters.iter().any(|f| f.source_col == "Fee"),
+        };
+        assert!(has_role, "initial {area} role lost");
+        assert_eq!(last_grand_total(&reopened), Value::Number(30.0), "initial {area} role");
+    }
+}
+
+#[test]
+fn xlsx_insert_does_not_prove_a_generated_cache_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range":"A1","parse":false,
+            "values":[["Month","Fee","Fee"],["Jan",10,100],["Feb",20,200]]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range":"C1","code":r#"0;0;0;" "@"2 ""#})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3",
+            "rows":["Month"],"values":[" Fee2 "]}),
+    )
+    .unwrap();
+    let pivot = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(pivot.values[0].source_col, " Fee2 ");
+    assert!(pivot.alias_proofs.is_empty());
+    assert_eq!(last_grand_total(&s), Value::Number(300.0));
+}
+
+#[test]
+fn xlsx_initial_roles_keep_their_displayed_header_when_another_column_takes_the_cache_name() {
+    for area in ["filters", "values"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range":"A1","parse":false,
+                "values":[["Month","Fee","Amount","Other"],["Jan",10,100,20],["Feb",20,200,10]]}),
+        )
+        .unwrap();
+        s.execute("home.numberFormat", json!({"range":"B1","code":r#"0;0;0;" "@" ""#})).unwrap();
+        let mut insert = json!({"name":"Repair1","source":"Sheet1!$A$1:$D$3","destination":"Sheet1!F3",
+            "rows":["Month"],"values":["Amount"],"filters":[]});
+        insert[area].as_array_mut().unwrap().push(json!("Fee"));
+        s.execute("insert.pivotTable", insert).unwrap();
+        if area == "filters" {
+            s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+        }
+        s.execute("home.numberFormat", json!({"range":"B1","code":"General"})).unwrap();
+        s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[[" Fee "]]})).unwrap();
+        s.execute("range.setValues", json!({"range":"D1","parse":false,"values":[["Fee"]]})).unwrap();
+        s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+
+        let reopened = reopen(&mut s);
+        let pivot = &reopened.doc().unwrap().wb.active().unwrap().pivots[0];
+        let expected = if area == "filters" { 100.0 } else { 30.0 };
+        assert_eq!(last_grand_total(&reopened), Value::Number(expected), "initial {area} role");
+        assert!(pivot.alias_proofs.is_empty(), "the cache alias now belongs to another column");
+    }
+}
+
+#[test]
+fn xlsx_initial_alias_proof_does_not_pass_to_a_role_added_on_another_column() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range":"A1","parse":false,
+            "values":[["Month","Fee","Amount","Other"],["Jan",10,100,1],["Feb",20,200,2]]}),
+    )
+    .unwrap();
+    let formatted = r#"0;0;0;" "@" ""#;
+    let headers = |s: &mut Session, b: &str, format: &str, d: &str| {
+        s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[[b]]})).unwrap();
+        s.execute("home.numberFormat", json!({"range":"B1","code":format})).unwrap();
+        s.execute("range.setValues", json!({"range":"D1","parse":false,"values":[[d]]})).unwrap();
+    };
+    headers(&mut s, "Fee", formatted, "Other");
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$D$3","destination":"Sheet1!F3",
+            "rows":["Month"],"values":["Amount",{"field":"Fee","name":"Initial"}]}),
+    )
+    .unwrap();
+    // Adding an unrelated field leaves the still-valid proof available for XLSX export.
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Other","area":"values"})).unwrap();
+    assert!(reopen(&mut s).doc().unwrap().wb.active().unwrap().pivots[0].alias_proofs.contains_key("fee"));
+
+    headers(&mut s, " Fee ", "General", "Fee");
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Amount","area":"values","name":"During rename"})).unwrap();
+    headers(&mut s, "Fee", formatted, "Other");
+    assert!(reopen(&mut s).doc().unwrap().wb.active().unwrap().pivots[0].alias_proofs.contains_key("fee"));
+
+    headers(&mut s, " Fee ", "General", "Fee");
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","name":"Later"})).unwrap();
+    headers(&mut s, "Fee", formatted, "Other");
+    add_quoted_fee(&mut s);
+    headers(&mut s, " Fee ", "General", "Fee");
+    s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
+
+#[test]
+fn xlsx_moving_a_filtered_value_to_an_axis_keeps_the_selection() {
+    for axis in ["rows", "columns"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range":"A1","parse":false,
+                "values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+        )
+        .unwrap();
+        s.execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3",
+                "rows":["Month"],"values":["Fee","Amount"]}),
+        )
+        .unwrap();
+        s.execute("home.numberFormat", json!({"range":"B1","code":r#"0;0;0;" "@" ""#})).unwrap();
+        s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+        s.execute("pivot.moveField", json!({"pivot":"Repair1","field":"Fee","from":"values","to":axis})).unwrap();
+
+        let reopened = reopen(&mut s);
+        let pivot = &reopened.doc().unwrap().wb.active().unwrap().pivots[0];
+        let fields = if axis == "rows" { &pivot.rows } else { &pivot.columns };
+        let field = fields.iter().find(|f| f.source_col.trim() == "Fee").unwrap();
+        assert_eq!(pivot.filters.len(), 1);
+        assert_eq!(pivot.filters[0].source_col, field.source_col);
+        assert_eq!(pivot.filters[0].selected, Some(vec!["10".into()]));
+        assert_eq!(last_grand_total(&reopened), Value::Number(100.0));
+    }
+}
+
+#[test]
+fn xlsx_move_refused_after_a_header_rename_keeps_the_file_exportable() {
+    for (axis, add_filter) in [("rows", false), ("columns", true)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range":"A1","parse":false,
+                "values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+        )
+        .unwrap();
+        s.execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3",
+                "rows":["Month"],"values":["Fee","Amount"]}),
+        )
+        .unwrap();
+        s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[[" Fee "]]})).unwrap();
+        if add_filter {
+            s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"filters"})).unwrap();
+        }
+        s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+        let movement = json!({"pivot":"Repair1","field":"Fee","from":"values","to":axis});
+        rejects_without_edit(&mut s, "pivot.moveField", movement.clone(), "XLSX source field");
+        assert_eq!(last_grand_total(&reopen(&mut s)), Value::Number(100.0));
+
+        // Once the stored names agree, the move succeeds and keeps the selection.
+        s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[["Fee"]]})).unwrap();
+        s.execute("pivot.removeField", json!({"pivot":"Repair1","field":" Fee ","area":"filters"})).unwrap();
+        s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+        s.execute("pivot.moveField", movement).unwrap();
+        assert_eq!(last_grand_total(&reopen(&mut s)), Value::Number(100.0));
+    }
+}
+
+#[test]
+fn xlsx_moving_a_value_cannot_join_a_distinct_filter_after_a_rename() {
+    for axis in ["rows", "columns"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "range.setValues",
+            json!({"range":"A1","parse":false,
+                "values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]}),
+        )
+        .unwrap();
+        s.execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$D$3","destination":"Sheet1!F3",
+                "rows":["Month"],"values":["Fee","Amount"],"filters":[" Fee "]}),
+        )
+        .unwrap();
+        s.execute("pivot.filter", json!({"pivot":"Repair1","field":" Fee ","selected":["10"]})).unwrap();
+        s.execute("range.setValues", json!({"range":"D1","parse":false,"values":[["Other"]]})).unwrap();
+        s.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+        rejects_without_edit(&mut s, "pivot.moveField", json!({"pivot":"Repair1","field":"Fee","from":"values","to":axis}), "XLSX source field");
+        s.execute("range.setValues", json!({"range":"D1","parse":false,"values":[[" Fee "]]})).unwrap();
+        s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+        assert_eq!(last_grand_total(&s), Value::Number(200.0));
+    }
+}
+
+#[test]
+fn xlsx_filter_stays_on_the_selected_column_when_a_header_is_restored() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range":"A1","parse":false,
+            "values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]}),
+    )
+    .unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$D$3","destination":"Sheet1!F3",
+            "rows":["Month"],"values":["Fee","Amount"]}),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[["Other"]]})).unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[["Fee"]]})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+    let reopened = reopen(&mut s);
+    let filters = &reopened.doc().unwrap().wb.active().unwrap().pivots[0].filters;
+    assert_eq!(filters[0].source_col, " Fee ");
+    assert_eq!(last_grand_total(&reopened), Value::Number(200.0));
+}

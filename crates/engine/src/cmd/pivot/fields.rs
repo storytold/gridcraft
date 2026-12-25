@@ -159,7 +159,15 @@ fn has_alias_proof(pt: &PivotTable, src: &pv::Source, column: usize, name: &str)
 pub(super) fn prepare_new_role(pt: &mut PivotTable, src: &pv::Source, wb: &Workbook, cache_names: &[String], column: usize, name: &str) {
     // The proof of a removed role must not pass to a later one.
     let active: Vec<String> = native_roles(pt).map(|n| n.to_ascii_lowercase()).collect();
-    pt.alias_proofs.retain(|key, _| active.contains(key));
+    let selected = name.to_ascii_lowercase();
+    pt.alias_proofs.retain(|key, (offset, display)| {
+        active.contains(key)
+            || (active.iter().any(|name| name.eq_ignore_ascii_case(display))
+                && (key != &selected
+                    || (*offset == column
+                        && src.headers.get(*offset) == Some(display)
+                        && cache_names.get(*offset).is_some_and(|name| name.eq_ignore_ascii_case(key)))))
+    });
     if role_uses(pt, name) || native_roles(pt).any(|n| src.col(n) == Some(column)) {
         return;
     }
@@ -233,7 +241,7 @@ fn is_proven_raw_name(headers: &[String], raw: &[Option<String>], cache_names: &
 }
 
 /// The raw header texts of the source columns, in column order.
-fn source_raw_headers(wb: &Workbook, src: &pv::Source) -> Vec<Option<String>> {
+pub(super) fn source_raw_headers(wb: &Workbook, src: &pv::Source) -> Vec<Option<String>> {
     let Some(sheet) = wb.sheet(src.sheet) else { return Vec::new() };
     (src.range.start.col..=src.range.end.col)
         .map(|col| {
@@ -331,6 +339,26 @@ pub(super) struct AreaPlacement<'a> {
 
 pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>) -> Result<()> {
     add_to_area_as(pt, src, placement, None)
+}
+
+/// Keeps the selected display name and records any proven name the role takes on reopening XLSX.
+pub(super) fn add_initial_role(
+    pt: &mut PivotTable,
+    src: &pv::Source,
+    raw: &[Option<String>],
+    cache: &[String],
+    placement: AreaPlacement<'_>,
+) -> Result<String> {
+    let display = canonical(placement.cmd, src, placement.field)?;
+    let alias = src.col(placement.field).and_then(|col| {
+        let name = cache.get(col)?;
+        is_proven_raw_name(&src.headers, raw, cache, col, name).then_some((col, name.as_str()))
+    });
+    add_to_area_as(pt, src, placement, Some(&display))?;
+    if let Some((col, name)) = alias {
+        pt.alias_proofs.insert(name.to_ascii_lowercase(), (col, display.clone()));
+    }
+    Ok(display)
 }
 
 /// Like [`add_to_area`], but a source field is matched and stored in every area as `role_source`.
@@ -748,6 +776,24 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let src_field = remove_from_area(C, pt, &field, from)?;
         // Moving an axis keeps its identity even when a header edit makes a page filter an alias.
         let target = if from == "values" && to == "filters" { destination_filter_name(pt, src, &src_field) } else { src_field.clone() };
+        if from == "values"
+            && matches!(to, "rows" | "columns")
+            && let Some(column) = src.col(&src_field)
+        {
+            let names = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).chain(pt.filters.iter().map(|f| &f.source_col));
+            // The XLSX cache shares one field between an axis and its filter. Adding another spelling
+            // of that field would make it unexportable, and lookup alone cannot prove they were the same field.
+            if !names().any(|name| name.eq_ignore_ascii_case(&target))
+                && let Some(other) = names().find(|name| src.col(name) == Some(column))
+            {
+                return Err(bad(
+                    C,
+                    format!(
+                        "fields `{other}` and `{target}` would use the same XLSX source field. Remove the axis or filter `{other}` before moving"
+                    ),
+                ));
+            }
+        }
         let role_source = src.col(&src_field).is_some().then_some(target.as_str());
         let placement = AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos };
         add_to_area_as(pt, src, placement, role_source)?;
