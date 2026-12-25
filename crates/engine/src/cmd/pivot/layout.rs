@@ -35,9 +35,12 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let field = canonical(C, src, &field)?;
         // A kept field can still have the old spelling of a header that gained or lost outer spaces.
         let column = src.col(&field);
-        let same = |name: &str| name.eq_ignore_ascii_case(&field) || (column.is_some() && src.col(name) == column);
-        let i = pt.filters.iter().position(|f| same(&f.source_col));
-        let stored = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).find(|name| same(name)).cloned().unwrap_or_else(|| field.clone());
+        // The exact name wins, because an old alias can now resolve to the same column.
+        let exact = |name: &str| name.eq_ignore_ascii_case(&field);
+        let same = |name: &str| column.is_some() && src.col(name) == column;
+        let i = pt.filters.iter().position(|f| exact(&f.source_col)).or_else(|| pt.filters.iter().position(|f| same(&f.source_col)));
+        let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+        let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| field.clone());
         match (i, selected) {
             (Some(i), None) => {
                 if in_axes(pt, &stored) {
@@ -349,32 +352,53 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let measures = || pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
-        let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
-        if let Some(name) = axes.chain(pt.filters.iter().map(|f| &f.source_col)).chain(measures()).find(|name| src.is_ambiguous(name)) {
+        let fields = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).chain(pt.filters.iter().map(|f| &f.source_col));
+        if let Some(name) = fields().chain(measures()).find(|name| src.is_ambiguous(name)) {
             return Err(bad(C, format!("field `{name}` matches several source headers that differ only by outer spaces")));
         }
         // Two measures may share a column only under the same stored name. The old headers may
         // have been edited since the last refresh, so their fallback match proves nothing.
+        // Rows, columns and filters keep their old spelling after a source change, while values
+        // take the new one, so those roles may differ if the old headers give them one column.
+        let old_column = |name: &str| previous_headers.as_ref().and_then(|headers| pv::source_header_col(headers, name));
         let mut used = std::collections::HashMap::new();
-        for name in measures() {
+        for (name, measure) in measures().map(|name| (name, true)).chain(fields().map(|name| (name, false))) {
             let Some(column) = src.col(name) else { continue };
-            let first = *used.entry(column).or_insert(name);
-            if !first.eq_ignore_ascii_case(name) {
-                return Err(bad(C, format!("values `{first}` and `{name}` would use the same source column")));
+            let (first, first_measure) = *used.entry(column).or_insert((name, measure));
+            if first.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let both_values = measure && first_measure;
+            if both_values || old_column(name).is_none_or(|old| old_column(first) != Some(old)) {
+                let kind = if both_values { "values" } else { "fields" };
+                return Err(bad(C, format!("{kind} `{first}` and `{name}` would use the same source column")));
             }
         }
-        // A column read by a formula must not merge with a different measure either.
+        // A column read by a formula must not merge with a different native field either.
         if let Some((headers, previous)) = &previous {
             for old in previous.formula_source_columns() {
                 let Some(field) = headers.get(old) else { continue };
-                let Some(name) = src.col(field).and_then(|column| used.get(&column)) else { continue };
+                let Some(&(name, measure)) = src.col(field).and_then(|column| used.get(&column)) else { continue };
+                let kind = if measure { "value" } else { "field" };
+                let tokens: Vec<&str> = previous.formula_bindings().filter(|b| b.1 == Some(old)).map(|b| b.2).collect();
+                // A reference written with outer spaces may have meant a column whose header
+                // was edited later. Only an exact header or the same stored name identifies it.
+                let unproven = tokens.iter().find(|t| t.trim() != **t && !t.eq_ignore_ascii_case(field) && !t.eq_ignore_ascii_case(name));
+                if let Some(token) = unproven {
+                    return Err(bad(
+                        C,
+                        format!(
+                            "formula reference `{token}` and {kind} `{name}` would use the same source column, but the current headers do not show that they were the same field. Restore the original header `{token}`, or edit the formula to refer to `{field}` explicitly, then change the source again"
+                        ),
+                    ));
+                }
                 // A measure found only by the spacing fallback was the same field if the
-                // formula writes that very name for this column.
+                // formula writes that very name for this column. Other roles keep their old
+                // spelling after a source change, so the fallback is enough for them.
                 let same_before = name.eq_ignore_ascii_case(field)
-                    || (pv::source_header_col(headers, name) == Some(old)
-                        && previous.formula_bindings().any(|(_, column, token)| column == Some(old) && token.eq_ignore_ascii_case(name)));
+                    || (pv::source_header_col(headers, name) == Some(old) && (!measure || tokens.iter().any(|t| t.eq_ignore_ascii_case(name))));
                 if !same_before {
-                    return Err(bad(C, format!("value `{name}` and formula reference `{field}` would use the same source column")));
+                    return Err(bad(C, format!("{kind} `{name}` and formula reference `{field}` would use the same source column")));
                 }
             }
         }
@@ -401,6 +425,12 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         pt.values.retain(|f| f.origin == PivotValueOrigin::Calculated || keep(&f.source_col, &mut dropped));
+        // Keep the identity chosen by this change, so that a later one does not see the old spelling.
+        for value in pt.values.iter_mut().filter(|v| v.origin != PivotValueOrigin::Calculated) {
+            if let Some(header) = src.col(&value.source_col).and_then(|column| src.headers.get(column)) {
+                value.source_col = header.clone();
+            }
+        }
         pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
         gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, &mut |_| false).map_err(|reason| bad(C, reason))?;
         Ok(json!({"source": source, "dropped": dropped}))
