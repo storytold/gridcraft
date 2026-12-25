@@ -631,6 +631,8 @@ fn is_dotted_date_or_time(t: &str, r: &Region) -> bool {
 /// Whether the whole text is four digit groups joined by dots that don't follow `h.m.ss.f` (one or
 /// two minute digits, exactly two second digits), in a region where the dot is both time separator
 /// and decimal mark: `10.0.0.1` is then left as text, while `10.5.15.75` is a time.
+/// Minute zero must be written `00` here: `10.0.10.1` is text, `10.00.10.1` a time. Minutes 1 to 9
+/// may still have one digit.
 /// A time marked by AM/PM, or after a date, isn't all digit groups and is not affected.
 fn is_unconventional_dotted_time(t: &str, r: &Region) -> bool {
     if r.time_sep != '.' || r.decimal != '.' {
@@ -638,7 +640,7 @@ fn is_unconventional_dotted_time(t: &str, r: &Region) -> bool {
     }
     let parts: Vec<&str> = t.trim().split('.').collect();
     let [_, m, s, _] = parts.as_slice() else { return false };
-    (m.len() > 2 || s.len() != 2) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    (m.len() > 2 || *m == "0" || s.len() != 2) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Read regional dates, times or bounded date/time tails without quadratic prefix retries.
@@ -742,7 +744,7 @@ mod tests {
     }
 
     /// Four dotted groups alone are a time only as `h.m.ss.f` when the dot is also the decimal mark:
-    /// minutes may have one or two digits, whole seconds need two.
+    /// minutes 1 to 9 may have one digit, minute zero is written `00`, whole seconds need two.
     #[test]
     fn dotted_fractional_time_needs_two_digit_seconds() {
         let region = Region { time_sep: '.', decimal: '.', date_order: DateOrder::Dmy, ..EN_US };
@@ -755,28 +757,32 @@ mod tests {
                 assert_eq!(parse_date_argument_text_in(s, sys, &region), expected, "argument, {sys:?}: {s:?}");
                 assert_eq!(parse_numeric(s, sys, &region).map(|(n, _)| n), expected, "typed, {sys:?}: {s:?}");
             };
-            for s in ["10.0.0.1", "10.5.0.75", "10.00.0.1", "10.000.00.1", "10.005.15.75", "10.60.15.75", "10.5.60.5"] {
+            for s in ["10.0.0.1", "10.0.00.1", "10.0.10.1", "10.5.0.75", "10.00.0.1", "10.000.00.1", "10.005.15.75", "10.60.15.75", "10.5.60.5"] {
                 check(s, None);
             }
             for (s, h, m, sec) in [
                 ("10.30.15.75", 10.0, 30.0, 15.75),
                 ("10.5.15.75", 10.0, 5.0, 15.75),
                 ("10.00.00.1", 10.0, 0.0, 0.1),
-                ("10.0.00.1", 10.0, 0.0, 0.1),
+                ("10.00.10.1", 10.0, 0.0, 10.1),
                 ("1.00.00.1", 1.0, 0.0, 0.1),
                 ("02.01.26.5", 2.0, 1.0, 26.5),
                 ("2026.02.30.5", 2026.0, 2.0, 30.5),
                 ("1500.30.15.5", 1500.0, 30.0, 15.5),
                 ("1500.5.15.5", 1500.0, 5.0, 15.5),
                 ("10:0:0.1", 10.0, 0.0, 0.1),
+                ("10:0:10.1", 10.0, 0.0, 10.1),
                 ("10.0.0.1 PM", 22.0, 0.0, 0.1),
+                ("10.0.10.1 PM", 22.0, 0.0, 10.1),
             ] {
                 check(s, Some(time_fraction(h, m, sec)));
             }
             for s in ["2026-01-31 10.0.0.1", "31.01.2026 10.0.0.1"] {
                 check(s, Some(day + fraction));
             }
+            check("2026-01-31 10.0.10.1", Some(day + time_fraction(10.0, 0.0, 10.1)));
             assert_eq!(parse_number_text_with_date_region("10.0.0,1", sys, &comma), Some(fraction), "{sys:?}");
+            assert_eq!(parse_number_text_with_date_region("10.0.10,1", sys, &comma), Some(time_fraction(10.0, 0.0, 10.1)), "{sys:?}");
         }
     }
 
