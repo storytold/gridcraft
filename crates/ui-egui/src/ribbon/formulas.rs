@@ -1,5 +1,6 @@
 use super::controls::{act, anchor_keytip, control_keytip, invoke, keytip, menu_items, popup_command, sep};
 use super::{Cat, Icon, SheetApp, Tokens, Ui, big_button, big_split_button, json, keytip_table, small_button, small_split_button};
+use crate::controls::EditorUi as _;
 use crate::function_library;
 use crate::icons::FnGlyph;
 use crate::widgets::small_button_accent;
@@ -131,14 +132,14 @@ pub(super) fn formulas(app: &mut SheetApp, ui: &mut Ui) {
                 }
             };
             for n in names.iter() {
-                if ui.button(n).clicked() {
+                if ui.action(n).clicked() {
                     app.run_or_alert("formulas.useInFormula", json!({"name": n}));
                 }
             }
             if !names.is_empty() {
-                ui.separator();
+                ui.rule();
             }
-            if ui.button(app.ui.language.tr("Paste Names…")).clicked() {
+            if ui.action(app.ui.language.tr("Paste Names…")).clicked() {
                 app.open_dialog("pasteName", json!({}));
             }
         });
@@ -177,12 +178,12 @@ pub(super) fn formulas(app: &mut SheetApp, ui: &mut Ui) {
         }
         egui::Popup::menu(&ec_arrow).show(|ui| {
             let lang = app.ui.language;
-            if ui.button(format!("{}…", lang.tr("Error Checking"))).clicked() {
+            if ui.action(format!("{}…", lang.tr("Error Checking"))).clicked() {
                 app.open_dialog("errorChecking", json!({}));
             }
             // A cell without an error, or one its error starts in without references, has no
             // arrows: the ones shown stay.
-            if ui.button(lang.tr("Trace Error")).clicked()
+            if ui.action(lang.tr("Trace Error")).clicked()
                 && let Ok(r) = app.run("formulas.traceError", json!({}))
                 && r["arrows"].as_array().is_some_and(|a| !a.is_empty())
             {

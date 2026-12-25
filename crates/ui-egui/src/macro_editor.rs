@@ -16,6 +16,7 @@
 //! The editor works on a draft and saves it with `macro.save`; checking, running and debugging
 //! save first, then go through `macro.check`, `macro.run` and `macro.debug`.
 
+use crate::controls::EditorUi as _;
 use std::collections::BTreeMap;
 
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -932,7 +933,7 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
         .show(ctx, |ui| {
             if !home {
                 let t = Tokens::get(ui.ctx());
-                ui.label(
+                ui.caption(
                     egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."))
                         .color(t.danger),
                 );
@@ -1106,17 +1107,17 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(Id::unique("gridcraft.macro_editor.stop")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new("Stop debugging").strong());
-            ui.label("Keep the changes the macro has made so far? They are one undo step either way.");
+            ui.caption(egui::RichText::new("Stop debugging").strong());
+            ui.caption("Keep the changes the macro has made so far? They are one undo step either way.");
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.action("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
-                if ui.button("Undo Changes").clicked() {
+                if ui.action("Undo Changes").clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Keep Changes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.action("Keep Changes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     answer = Some(Some(true));
                 }
             });
@@ -1144,16 +1145,16 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(Id::unique("gridcraft.macro_editor.close")).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
+            ui.caption(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
+                if ui.action("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.action("Don't Save").clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.action("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     answer = Some(Some(true));
                 }
             });
@@ -1189,27 +1190,27 @@ fn body(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let debugging = app.session.macro_debug.is_some();
     // Name, description, Save; they wrap in a narrow window.
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Name:");
+        let label = ui.caption("Name:");
         let name =
-            ui.add_enabled(!debugging, egui::TextEdit::singleline(&mut ed.draft.name).desired_width(180.0).id_salt("me_name")).labelled_by(label.id);
-        let label = ui.label("Description:");
+            ui.add_enabled(!debugging, crate::controls::Input::new(&mut ed.draft.name).desired_width(180.0).id_salt("me_name")).labelled_by(label.id);
+        let label = ui.caption("Description:");
         let desc = ui
             .add_enabled(
                 !debugging,
-                egui::TextEdit::singleline(&mut ed.draft.description).desired_width((ui.available_width() - 90.0).max(80.0)).id_salt("me_desc"),
+                crate::controls::Input::new(&mut ed.draft.description).desired_width((ui.available_width() - 90.0).max(80.0)).id_salt("me_desc"),
             )
             .labelled_by(label.id);
         if name.changed() || desc.changed() {
             ed.dirty = true;
         }
-        if ui.add_enabled(ed.dirty && !debugging, egui::Button::new("Save")).clicked() {
+        if ui.add_enabled(ed.dirty && !debugging, crate::controls::Action::new("Save")).clicked() {
             save(app, ed);
         }
     });
     ui.add_space(2.0);
     toolbar(app, ui, ed, debugging);
     status_line(app, ui, ed, &t);
-    ui.separator();
+    ui.rule();
     let avail = ui.available_size();
     // The step list takes about half; in a narrow window the inspector keeps room for its tabs.
     let left_w = (avail.x * 0.52).max(300.0).min((avail.x - 190.0).max(160.0));
@@ -1222,7 +1223,7 @@ fn body(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
                 step_list(app, ui, ed, debugging);
             }
         });
-        ui.separator();
+        ui.rule();
         ui.allocate_ui_with_layout(vec2(ui.available_width(), avail.y), egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::ScrollArea::both().id_salt("me_inspector").auto_shrink([false, false]).show(ui, |ui| {
                 inspector(app, ui, d, ed, debugging);
@@ -1304,26 +1305,26 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         if st["atBreakpoint"] == true {
             head.push_str(" · at a breakpoint");
         }
-        ui.label(egui::RichText::new(head).strong().color(t.text));
+        ui.caption(egui::RichText::new(head).strong().color(t.text));
         let resolved = cur.get("params").or(cur.get("over")).or(cur.get("cell")).map(|p| p.to_string());
         if let Some(p) = resolved {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Runs with:").color(t.text_dim));
-                ui.add(egui::Label::new(egui::RichText::new(p).monospace().color(t.text)).truncate());
+                ui.caption(egui::RichText::new("Runs with:").color(t.text_dim));
+                ui.add(crate::controls::Caption::new(egui::RichText::new(p).monospace().color(t.text)).truncate());
             });
         } else if let Some(e) = cur["paramsError"].as_str() {
-            ui.label(egui::RichText::new(e).color(t.danger));
+            ui.caption(egui::RichText::new(e).color(t.danger));
         }
         let changed: Vec<&str> = st["changed"].as_array().into_iter().flatten().filter_map(Json::as_str).take(6).collect();
-        ui.label(
+        ui.caption(
             egui::RichText::new(format!("Changed so far: {}", if changed.is_empty() { "nothing".into() } else { changed.join(", ") }))
                 .color(t.text_dim),
         );
     } else if let Some(text) = &ed.outcome {
         let bad = !ed.errors.is_empty() || ed.check.as_ref().is_some_and(|c| c["ok"] == false);
-        ui.add(egui::Label::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap());
+        ui.add(crate::controls::Caption::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap());
     } else {
-        ui.label(
+        ui.caption(
             egui::RichText::new("Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint.")
                 .color(t.text_dim),
         );
@@ -1338,7 +1339,7 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
             ] {
                 let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 ui.painter().rect_filled(r, 2.0, c);
-                ui.label(egui::RichText::new(label).small().color(t.text_dim));
+                ui.caption(egui::RichText::new(label).small().color(t.text_dim));
                 ui.add_space(6.0);
             }
         });
@@ -1361,7 +1362,7 @@ fn step_list(app: &mut SheetApp, ui: &mut Ui, ed: &mut Editor, debugging: bool) 
     rows(&ed.draft.steps, "", 0, &mut list);
     if list.is_empty() {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new("No steps yet. Add Step picks a command, or record one with Automate › Record Macro.").color(t.text_dim));
+        ui.caption(egui::RichText::new("No steps yet. Add Step picks a command, or record one with Automate › Record Macro.").color(t.text_dim));
         return;
     }
     let current = ed.debug.as_ref().and_then(|s| s["current"]["step"].as_str().map(str::to_string));
@@ -1581,8 +1582,8 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     let Some(pk) = ed.picker.as_mut() else { return };
     let t = Tokens::get(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(if pk.replace.is_some() { "Change the command" } else { "Add a step" }).strong());
-        if ui.small_button("Cancel").clicked() {
+        ui.caption(egui::RichText::new(if pk.replace.is_some() { "Change the command" } else { "Add a step" }).strong());
+        if ui.compact_action("Cancel").clicked() {
             pk.search = "\u{1}".into();
         }
     });
@@ -1614,14 +1615,14 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     let mut chosen = ui.input(|i| i.key_pressed(egui::Key::Enter)).then_some(pk.index);
     egui::ScrollArea::vertical().id_salt("me_pick_list").auto_shrink([false, false]).show(ui, |ui| {
         for (i, (id, label, menu)) in items.iter().enumerate() {
-            let r = ui.add(egui::Button::selectable(i == pk.index, label.as_str()).min_size(vec2(ui.available_width(), 20.0)));
+            let r = ui.add(crate::controls::Action::choice(i == pk.index, label.as_str()).min_size(vec2(ui.available_width(), 20.0)));
             if r.clicked() {
                 chosen = Some(i);
             }
             r.on_hover_text(format!("{id}  {menu}"));
         }
         if items.is_empty() {
-            ui.label(egui::RichText::new("No command matches.").color(t.text_dim));
+            ui.caption(egui::RichText::new("No command matches.").color(t.text_dim));
         }
     });
     let Some(item) = chosen.and_then(|i| items.get(i)).map(|x| x.0.clone()) else { return };
@@ -1644,12 +1645,12 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
 fn inspector(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, debugging: bool) {
     ui.horizontal_wrapped(|ui| {
         for (tab, label) in [(Tab::Step, "Details"), (Tab::Inputs, "Inputs"), (Tab::Output, "Output")] {
-            if ui.selectable_label(ed.tab == tab, label).clicked() {
+            if ui.choice(ed.tab == tab, label).clicked() {
                 ed.tab = tab;
             }
         }
     });
-    ui.separator();
+    ui.rule();
     ui.add_enabled_ui(!debugging, |ui| match ed.tab {
         Tab::Step => step_tab(app, ui, d, ed),
         Tab::Inputs => inputs_tab(app, ui, d, ed),
@@ -1732,8 +1733,7 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
         let env = Env { wb: &wb, active_sheet: wb.active_sheet(), inputs: &inputs, output: None, item: None };
         let relative = !current.trim().is_empty() && resolve::is_token(&current, &env);
         if path != "@example" {
-            if ui.selectable_label(relative, "Rel").on_hover_text("Relative: a token that follows the input the macro runs on").clicked() && !relative
-            {
+            if ui.choice(relative, "Rel").on_hover_text("Relative: a token that follows the input the macro runs on").clicked() && !relative {
                 let place = resolve::resolve_ref(&current, &env).ok();
                 if let (Some(p), Some((name, input, _))) = (place, inputs.first())
                     && p.sheet == input.sheet
@@ -1744,7 +1744,7 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
                     ed.dirty = true;
                 }
             }
-            if ui.selectable_label(!relative && !current.trim().is_empty(), "Abs").on_hover_text("Absolute: always these cells").clicked()
+            if ui.choice(!relative && !current.trim().is_empty(), "Abs").on_hover_text("Absolute: always these cells").clicked()
                 && relative
                 && let Ok(p) = resolve::resolve_ref(&current, &env)
             {
@@ -1753,14 +1753,14 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
                 d.values.insert(key.clone(), json!(a));
                 ed.dirty = true;
             }
-            let menu = ui.button("▾").on_hover_text("Tokens");
+            let menu = ui.action("▾").on_hover_text("Tokens");
             egui::Popup::menu(&menu).show(|ui| {
                 ui.set_max_height(300.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for tok in token_suggestions(&wb, ed, in_repeat) {
                         let shown =
                             resolve::resolve_ref(&tok, &env).map(|p| format!("{tok}    {}", resolve::a1(p, &env))).unwrap_or_else(|_| tok.clone());
-                        if ui.button(shown).clicked() {
+                        if ui.action(shown).clicked() {
                             set_ref(ed, path, field, &tok);
                             d.values.insert(key.clone(), json!(tok));
                             ed.dirty = true;
@@ -1779,8 +1779,8 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
         if !current.trim().is_empty() && resolve::is_token(&current, &env) && !current.starts_with("Row") && !current.starts_with("Output") {
             let t = Tokens::get(ui.ctx());
             match resolve::resolve_ref(&current, &env) {
-                Ok(p) => ui.label(egui::RichText::new(format!("= {} on the example", resolve::a1(p, &env))).small().color(t.text_dim)),
-                Err(e) => ui.label(egui::RichText::new(e.message()).small().color(t.danger)),
+                Ok(p) => ui.caption(egui::RichText::new(format!("= {} on the example", resolve::a1(p, &env))).small().color(t.text_dim)),
+                Err(e) => ui.caption(egui::RichText::new(e.message()).small().color(t.danger)),
             };
         }
     }
@@ -1789,11 +1789,11 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
 fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let t = Tokens::get(ui.ctx());
     let Some(path) = ed.selected.clone() else {
-        ui.label(egui::RichText::new("Select a step to see its settings.").color(t.text_dim));
+        ui.caption(egui::RichText::new("Select a step to see its settings.").color(t.text_dim));
         return;
     };
     let Some(st) = step_at(&ed.draft.steps, &path) else {
-        ui.label(
+        ui.caption(
             egui::RichText::new(format!(
                 "Steps here run when the If is {}. Add Step puts a step in this branch.",
                 if path.ends_with("then") { "true" } else { "false" }
@@ -1813,10 +1813,10 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
             StepKind::If { .. } => "If".into(),
             StepKind::Stop { .. } => "Stop".into(),
         };
-        ui.label(egui::RichText::new(format!("Step {path} · {title}")).strong());
+        ui.caption(egui::RichText::new(format!("Step {path} · {title}")).strong());
         if let StepKind::Command { id, .. } = &st.kind {
-            ui.label(egui::RichText::new(id).monospace().color(t.text_dim));
-            if ui.small_button("Change…").clicked() {
+            ui.caption(egui::RichText::new(id).monospace().color(t.text_dim));
+            if ui.compact_action("Change…").clicked() {
                 ed.picker = Some(Picker { replace: Some(path.clone()), ..Default::default() });
             }
         }
@@ -1824,8 +1824,8 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let mut enabled = st.enabled;
     let mut bp = st.breakpoint;
     ui.horizontal(|ui| {
-        let a = ui.checkbox(&mut enabled, "Enabled").changed();
-        let b = ui.checkbox(&mut bp, "Breakpoint").changed();
+        let a = ui.check(&mut enabled, "Enabled").changed();
+        let b = ui.check(&mut bp, "Breakpoint").changed();
         if (a || b)
             && let Some(s) = step_mut(&mut ed.draft.steps, &path)
         {
@@ -1835,25 +1835,24 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
     });
     if let Some(e) = ed.errors.get(&path).cloned().or_else(|| static_error(&ed.draft, &st)) {
-        ui.label(egui::RichText::new(e).color(t.danger));
+        ui.caption(egui::RichText::new(e).color(t.danger));
     }
     ui.add_space(4.0);
     match st.kind.clone() {
         StepKind::Command { id, params } => command_fields(app, ui, d, ed, &path, &id, &params, in_repeat),
         StepKind::Repeat { over, of, max, .. } => {
-            ui.label("For each");
+            ui.caption("For each");
             let mut of2 = of;
             ui.horizontal(|ui| {
-                ui.radio_value(&mut of2, RepeatOf::Rows, "row");
-                ui.radio_value(&mut of2, RepeatOf::Columns, "column");
-                ui.label("of:");
+                ui.options("For each", &mut of2, [(RepeatOf::Rows, "row"), (RepeatOf::Columns, "column")]);
+                ui.caption("of:");
             });
             ref_field(app, ui, d, ed, (&path, "over"), &over, in_repeat);
             let mut max2 = max;
             ui.horizontal(|ui| {
-                ui.label("At most");
-                ui.add(egui::DragValue::new(&mut max2).range(1..=100_000));
-                ui.label("times");
+                ui.caption("At most");
+                ui.add(crate::controls::number::Number::new(&mut max2).range(1..=100_000)).accessible_name("At most");
+                ui.caption("times");
             });
             if (of2 != of || max2 != max)
                 && let Some(StepKind::Repeat { of, max, .. }) = step_mut(&mut ed.draft.steps, &path).map(|s| &mut s.kind)
@@ -1862,10 +1861,10 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
                 *max = max2;
                 ed.dirty = true;
             }
-            ui.label(egui::RichText::new("Inside, Row (or Column) stands for the current one, e.g. Row.right.").small().color(t.text_dim));
+            ui.caption(egui::RichText::new("Inside, Row (or Column) stands for the current one, e.g. Row.right.").small().color(t.text_dim));
         }
         StepKind::If { cell, op, value, .. } => {
-            ui.label("If cell");
+            ui.caption("If cell");
             ref_field(app, ui, d, ed, (&path, "cell"), &cell, in_repeat);
             let mut op2 = op;
             let ops = [
@@ -1880,9 +1879,9 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
                 (CompareOp::Contains, "contains"),
             ];
             let label = ops.iter().find(|(o, _)| *o == op).map_or("", |x| x.1);
-            egui::ComboBox::from_id_salt(("me_op", &path)).selected_text(label).show_ui(ui, |ui| {
+            crate::controls::Picker::new(("me_op", &path)).selected_text(label).show_ui(ui, |ui| {
                 for (o, l) in ops {
-                    ui.selectable_value(&mut op2, o, l);
+                    ui.choose(&mut op2, o, l);
                 }
             });
             let mut text = match &value {
@@ -1893,7 +1892,7 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
             let changed_value = if matches!(op2, CompareOp::Empty | CompareOp::NotEmpty) {
                 false
             } else {
-                ui.add(egui::TextEdit::singleline(&mut text).hint_text("value").id_salt(("me_ifv", &path))).changed()
+                ui.add(crate::controls::Input::new(&mut text).hint_text("value").id_salt(("me_ifv", &path))).changed()
             };
             if (op2 != op || changed_value)
                 && let Some(StepKind::If { op, value, .. }) = step_mut(&mut ed.draft.steps, &path).map(|s| &mut s.kind)
@@ -1907,9 +1906,9 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
         StepKind::Stop { message, rollback } => {
             let (mut m, mut rb) = (message.clone(), rollback);
-            ui.label("Message:");
-            let a = ui.add(egui::TextEdit::singleline(&mut m).desired_width(f32::INFINITY).id_salt(("me_stop", &path))).changed();
-            let b = ui.checkbox(&mut rb, "Undo what the macro did before stopping").changed();
+            ui.caption("Message:");
+            let a = ui.add(crate::controls::Input::new(&mut m).desired_width(f32::INFINITY).id_salt(("me_stop", &path))).changed();
+            let b = ui.check(&mut rb, "Undo what the macro did before stopping").changed();
             if (a || b)
                 && let Some(StepKind::Stop { message, rollback }) = step_mut(&mut ed.draft.steps, &path).map(|s| &mut s.kind)
             {
@@ -1920,9 +1919,9 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
     }
     ui.add_space(6.0);
-    ui.label("Note:");
+    ui.caption("Note:");
     let mut note = st.note.clone();
-    if ui.add(egui::TextEdit::multiline(&mut note).desired_rows(2).desired_width(f32::INFINITY).id_salt(("me_note", &path))).changed()
+    if ui.add(crate::controls::Input::new(&mut note).multiline(2).desired_width(f32::INFINITY).id_salt(("me_note", &path))).changed()
         && let Some(s) = step_mut(&mut ed.draft.steps, &path)
     {
         s.note = note;
@@ -1953,26 +1952,26 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
     let mut set: Option<(String, Json)> = None;
     egui::Grid::new(("me_params", path)).num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
         for (k, v) in &fields {
-            ui.label(k.as_str());
+            ui.caption(k.as_str());
             match v {
                 Json::String(s) if resolve::is_ref_key(k) => {
                     ui.vertical(|ui| ref_field(app, ui, d, ed, (path, k), s, in_repeat));
                 }
                 Json::String(s) => {
                     let mut text = s.clone();
-                    if ui.add(egui::TextEdit::singleline(&mut text).desired_width(220.0).id_salt(("me_p", path, k))).changed() {
+                    if ui.add(crate::controls::Input::new(&mut text).desired_width(220.0).id_salt(("me_p", path, k))).changed() {
                         set = Some((k.clone(), json!(text)));
                     }
                 }
                 Json::Bool(b) => {
                     let mut on = *b;
-                    if ui.checkbox(&mut on, "").changed() {
+                    if ui.check(&mut on, "").accessible_name(k.as_str()).changed() {
                         set = Some((k.clone(), json!(on)));
                     }
                 }
                 Json::Number(n) => {
                     let mut x = n.as_f64().unwrap_or(0.0);
-                    if ui.add(egui::DragValue::new(&mut x).speed(0.1)).changed() {
+                    if ui.add(crate::controls::number::Number::new(&mut x).speed(0.1)).accessible_name(k.as_str()).changed() {
                         set = Some((k.clone(), json!(x)));
                     }
                 }
@@ -2017,10 +2016,10 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
         }
     }
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ed.new_param.0).hint_text("parameter").desired_width(90.0).id_salt("me_np_k"));
-        ui.add(egui::TextEdit::singleline(&mut ed.new_param.1).hint_text("value").desired_width(140.0).id_salt("me_np_v"));
+        ui.add(crate::controls::Input::new(&mut ed.new_param.0).hint_text("parameter").desired_width(90.0).id_salt("me_np_k"));
+        ui.add(crate::controls::Input::new(&mut ed.new_param.1).hint_text("value").desired_width(140.0).id_salt("me_np_v"));
         let key = ed.new_param.0.trim().to_string();
-        if ui.add_enabled(!key.is_empty(), egui::Button::new("Add")).clicked() {
+        if ui.add_enabled(!key.is_empty(), crate::controls::Action::new("Add")).clicked() {
             let raw = ed.new_param.1.clone();
             let v = serde_json::from_str::<Json>(&raw).unwrap_or(Json::String(raw));
             if let Some(StepKind::Command { params, .. }) = step_mut(&mut ed.draft.steps, path).map(|s| &mut s.kind)
@@ -2036,26 +2035,26 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
         && !spec.params.is_empty()
     {
         ui.add_space(4.0);
-        ui.add(egui::Label::new(egui::RichText::new(spec.params).small().color(t.text_dim)).wrap());
+        ui.add(crate::controls::Caption::new(egui::RichText::new(spec.params).small().color(t.text_dim)).wrap());
     }
 }
 
 fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new("The ranges the macro works on. Each is checked before the macro runs.").small().color(t.text_dim));
+    ui.caption(egui::RichText::new("The ranges the macro works on. Each is checked before the macro runs.").small().color(t.text_dim));
     ui.horizontal_wrapped(|ui| {
         for (k, i) in ed.draft.inputs.iter().enumerate() {
-            if ui.selectable_label(ed.input == k, i.name.as_str()).clicked() {
+            if ui.choice(ed.input == k, i.name.as_str()).clicked() {
                 ed.input = k;
             }
         }
-        if ui.small_button("Add").clicked() && ed.draft.inputs.len() < 64 {
+        if ui.compact_action("Add").clicked() && ed.draft.inputs.len() < 64 {
             let n = (2..).map(|k| format!("Input{k}")).find(|n| !ed.draft.inputs.iter().any(|i| i.name.eq_ignore_ascii_case(n))).unwrap_or_default();
             ed.draft.inputs.push(NamedInput { name: n, ..Default::default() });
             ed.input = ed.draft.inputs.len() - 1;
             ed.dirty = true;
         }
-        if ui.add_enabled(!ed.draft.inputs.is_empty(), egui::Button::new("Remove").small()).clicked() && ed.input < ed.draft.inputs.len() {
+        if ui.add_enabled(!ed.draft.inputs.is_empty(), crate::controls::Action::new("Remove").small()).clicked() && ed.input < ed.draft.inputs.len() {
             ed.draft.inputs.remove(ed.input);
             ed.input = ed.input.saturating_sub(1);
             ed.dirty = true;
@@ -2063,23 +2062,22 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
     });
     let k = ed.input;
     let Some(mut i) = ed.draft.inputs.get(k).cloned() else {
-        ui.label(egui::RichText::new("No inputs: the macro works on fixed cells only.").color(t.text_dim));
+        ui.caption(egui::RichText::new("No inputs: the macro works on fixed cells only.").color(t.text_dim));
         return;
     };
     let before = i.clone();
-    ui.separator();
+    ui.rule();
     egui::Grid::new("me_input").num_columns(2).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
-        ui.label("Name:");
-        ui.add(egui::TextEdit::singleline(&mut i.name).desired_width(140.0).id_salt("me_in_name"));
+        ui.caption("Name:");
+        ui.add(crate::controls::Input::new(&mut i.name).desired_width(140.0).id_salt("me_in_name"));
         ui.end_row();
-        ui.label("Shape:");
+        ui.caption("Shape:");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut i.kind, InputKind::Range, "range");
-            ui.radio_value(&mut i.kind, InputKind::Cell, "single cell");
+            ui.options("Shape", &mut i.kind, [(InputKind::Range, "range"), (InputKind::Cell, "single cell")]);
         });
         ui.end_row();
         if i.kind == InputKind::Range {
-            ui.label("Data rows:");
+            ui.caption("Data rows:");
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut i.rows[0]).range(0..=1_048_576).prefix("at least "));
                 ui.add(
@@ -2090,7 +2088,7 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
                 );
             });
             ui.end_row();
-            ui.label("Columns:");
+            ui.caption("Columns:");
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut i.cols[0]).range(0..=16_384).prefix("at least "));
                 ui.add(
@@ -2101,28 +2099,28 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
                 );
             });
             ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut i.header, "First row holds column names");
+            ui.caption("");
+            ui.check(&mut i.header, "First row holds column names");
             ui.end_row();
         }
-        ui.label("");
-        ui.checkbox(&mut i.non_empty, "Every cell must hold something");
+        ui.caption("");
+        ui.check(&mut i.non_empty, "Every cell must hold something");
         ui.end_row();
     });
     // Column types, one per column of the example (or of the list so far).
     let ncols = if k == 0 { parse_refs(&ed.example).first().map_or(0, |(_, r)| r.width() as usize) } else { 0 }.max(i.col_types.len()).min(16);
     if i.kind == InputKind::Range && ncols > 0 {
-        ui.label("Each column must hold:");
+        ui.caption("Each column must hold:");
         let headers = if k == 0 { example_headers(app, &ed.example, i.header) } else { vec![] };
         egui::Grid::new("me_types").num_columns(2).show(ui, |ui| {
             for c in 0..ncols {
                 let label = headers.get(c).filter(|h| !h.is_empty()).cloned().unwrap_or_else(|| format!("Column {}", c + 1));
-                ui.label(label);
+                ui.caption(label);
                 let mut ty = i.col_types.get(c).copied().unwrap_or(ColType::Any);
                 let before_ty = ty;
-                egui::ComboBox::from_id_salt(("me_ty", c)).selected_text(type_name(ty)).show_ui(ui, |ui| {
+                crate::controls::Picker::new(("me_ty", c)).selected_text(type_name(ty)).show_ui(ui, |ui| {
                     for x in [ColType::Any, ColType::Number, ColType::Text, ColType::Date, ColType::Bool] {
-                        ui.selectable_value(&mut ty, x, type_name(x));
+                        ui.choose(&mut ty, x, type_name(x));
                     }
                 });
                 if ty != before_ty {
@@ -2145,16 +2143,16 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
         ed.dirty = true;
     }
     if k == 0 {
-        ui.separator();
-        ui.label("Example (what Check, Run and Debug use here):");
+        ui.rule();
+        ui.caption("Example (what Check, Run and Debug use here):");
         let example = ed.example.clone();
         ref_field(app, ui, d, ed, ("@example", "example"), &example, false);
         ui.horizontal(|ui| {
-            if ui.button("Use current selection as example").clicked() {
+            if ui.action("Use current selection as example").clicked() {
                 use_selection_as_example(app, ed);
             }
             let mut fixed = ed.draft.inputs.first().is_some_and(|i| i.default_ref.is_some());
-            if ui.checkbox(&mut fixed, "Always run on this range").on_hover_text("Otherwise the macro runs on the selection").changed()
+            if ui.check(&mut fixed, "Always run on this range").on_hover_text("Otherwise the macro runs on the selection").changed()
                 && let Some(first) = ed.draft.inputs.first_mut()
             {
                 first.default_ref = fixed.then(|| ed.example.clone());
@@ -2268,34 +2266,36 @@ pub fn infer_input(sh: &gridcraft_engine::model::Sheet, r: RangeRef) -> (bool, V
 
 fn output_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
     let t = Tokens::get(ui.ctx());
-    ui.label("Output anchor (what the Output token stands for):");
+    ui.caption("Output anchor (what the Output token stands for):");
     let anchor = ed.draft.output.anchor.clone().unwrap_or_default();
     ref_field(app, ui, d, ed, ("@output", "anchor"), &anchor, false);
-    ui.label(
+    ui.caption(
         egui::RichText::new("Leave it empty when no step uses Output. A token such as Input.right keeps it beside the data.")
             .small()
             .color(t.text_dim),
     );
     ui.add_space(6.0);
-    ui.label("When results would land on cells that hold data:");
+    ui.caption("When results would land on cells that hold data:");
     let mut rule = ed.draft.output.on_conflict;
-    for (r, label) in [
-        (OnConflict::Ask, "Ask (overwrite, shift down or shift right)"),
-        (OnConflict::Fail, "Don't run"),
-        (OnConflict::Overwrite, "Overwrite the data"),
-        (OnConflict::ShiftDown, "Shift the data down"),
-        (OnConflict::ShiftRight, "Shift the data right"),
-    ] {
-        ui.radio_value(&mut rule, r, label);
-    }
+    ui.options(
+        "When results would land on cells that hold data",
+        &mut rule,
+        [
+            (OnConflict::Ask, "Ask (overwrite, shift down or shift right)"),
+            (OnConflict::Fail, "Don't run"),
+            (OnConflict::Overwrite, "Overwrite the data"),
+            (OnConflict::ShiftDown, "Shift the data down"),
+            (OnConflict::ShiftRight, "Shift the data right"),
+        ],
+    );
     if rule != ed.draft.output.on_conflict {
         ed.draft.output.on_conflict = rule;
         ed.dirty = true;
     }
-    ui.label(egui::RichText::new("Agents and other programs that run the macro get an error instead of the question.").small().color(t.text_dim));
+    ui.caption(egui::RichText::new("Agents and other programs that run the macro get an error instead of the question.").small().color(t.text_dim));
     if !ed.draft.permissions.is_empty() {
         ui.add_space(6.0);
-        ui.label(format!("May use files through: {}", ed.draft.permissions.join(", ")));
+        ui.caption(format!("May use files through: {}", ed.draft.permissions.join(", ")));
     }
 }
 

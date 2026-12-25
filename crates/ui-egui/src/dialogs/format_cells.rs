@@ -1,5 +1,6 @@
 use super::show::ok_cancel;
 use super::{Dialog, SheetApp, json, theme};
+use crate::controls::EditorUi as _;
 
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
@@ -16,12 +17,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ("Fill", "Format Cells|Fill"),
             ("Protection", "Protection"),
         ] {
-            if ui.selectable_label(d.tab == tab, lang.tr(key)).clicked() {
+            if ui.choice(d.tab == tab, lang.tr(key)).clicked() {
                 d.tab = tab.to_string();
             }
         }
     });
-    ui.separator();
+    ui.rule();
     let mut st: gridcraft_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
     match d.tab.as_str() {
@@ -84,83 +85,99 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         "Alignment" => {
             use gridcraft_engine::model::{HAlign, ReadingOrder, VAlign};
-            ui.label(egui::RichText::new(lang.tr("Horizontal")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Horizontal")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (h, n) in [
-                    (HAlign::General, "General"),
-                    (HAlign::Left, "Left"),
-                    (HAlign::Center, "Center"),
-                    (HAlign::Right, "Right"),
-                    (HAlign::Fill, "Fill"),
-                    (HAlign::Justify, "Justify"),
-                    (HAlign::CenterAcross, "Center Across Selection"),
-                    (HAlign::Distributed, "Distributed"),
-                ] {
-                    ui.radio_value(&mut st.align.h, h, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Horizontal"),
+                    &mut st.align.h,
+                    [
+                        (HAlign::General, "General"),
+                        (HAlign::Left, "Left"),
+                        (HAlign::Center, "Center"),
+                        (HAlign::Right, "Right"),
+                        (HAlign::Fill, "Fill"),
+                        (HAlign::Justify, "Justify"),
+                        (HAlign::CenterAcross, "Center Across Selection"),
+                        (HAlign::Distributed, "Distributed"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
-            ui.label(egui::RichText::new(lang.tr("Vertical")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Vertical")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (v, n) in [
-                    (VAlign::Top, "Top"),
-                    (VAlign::Center, "Center"),
-                    (VAlign::Bottom, "Bottom"),
-                    (VAlign::Justify, "Justify"),
-                    (VAlign::Distributed, "Distributed"),
-                ] {
-                    ui.radio_value(&mut st.align.v, v, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Vertical"),
+                    &mut st.align.v,
+                    [
+                        (VAlign::Top, "Top"),
+                        (VAlign::Center, "Center"),
+                        (VAlign::Bottom, "Bottom"),
+                        (VAlign::Justify, "Justify"),
+                        (VAlign::Distributed, "Distributed"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
-            ui.label(egui::RichText::new(lang.tr("Reading direction")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Reading direction")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (order, name) in
+                let mut direction = st.align.reading_order.unwrap_or_default();
+                if ui.options(
+                    lang.tr("Reading direction"),
+                    &mut direction,
                     [(ReadingOrder::Context, "Context"), (ReadingOrder::LeftToRight, "Left to right"), (ReadingOrder::RightToLeft, "Right to left")]
-                {
-                    let selected = st.align.reading_order.unwrap_or_default() == order;
-                    if ui.radio(selected, lang.tr(name)).clicked() {
-                        st.align.reading_order = Some(order);
-                    }
+                        .map(|(value, name)| (value, lang.tr(name))),
+                ) {
+                    st.align.reading_order = Some(direction);
                 }
             });
             let mut indent = st.align.indent as f32;
-            ui.add(egui::Slider::new(&mut indent, 0.0..=15.0).text(lang.tr("Indent")));
+            crate::controls::number::slider(ui, &mut indent, 0.0..=15.0, lang.tr("Indent"));
             st.align.indent = indent as u8;
             let mut rot = if st.align.rotation == 255 { 0.0 } else { st.align.rotation as f32 };
-            ui.add(egui::Slider::new(&mut rot, -90.0..=90.0).text(lang.tr("Orientation (degrees)")));
+            crate::controls::number::slider(ui, &mut rot, -90.0..=90.0, lang.tr("Orientation (degrees)"));
             st.align.rotation = rot as i16;
-            ui.checkbox(&mut st.align.wrap, lang.tr("Wrap text"));
-            ui.checkbox(&mut st.align.shrink, lang.tr("Shrink to fit"));
+            ui.check(&mut st.align.wrap, lang.tr("Wrap text"));
+            ui.check(&mut st.align.shrink, lang.tr("Shrink to fit"));
         }
         "Font" => {
-            egui::ComboBox::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
+            crate::controls::Picker::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
                 for f in crate::fonts::families() {
-                    ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
+                    ui.choose(&mut st.font.name, f.clone(), f.clone());
                 }
             });
-            ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0).text(lang.tr("Size")));
+            crate::controls::number::slider(ui, &mut st.font.size, 6.0..=72.0, lang.tr("Size"));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut st.font.bold, lang.tr("Bold"));
-                ui.checkbox(&mut st.font.italic, lang.tr("Italic"));
-                ui.checkbox(&mut st.font.strike, lang.tr("Strikethrough"));
+                ui.check(&mut st.font.bold, lang.tr("Bold"));
+                ui.check(&mut st.font.italic, lang.tr("Italic"));
+                ui.check(&mut st.font.strike, lang.tr("Strikethrough"));
             });
             use gridcraft_engine::model::{Underline, VertAlign};
             ui.horizontal(|ui| {
-                for (u, n) in [
-                    (Underline::None, "None"),
-                    (Underline::Single, "Single"),
-                    (Underline::Double, "Double"),
-                    (Underline::SingleAccounting, "Single Accounting"),
-                    (Underline::DoubleAccounting, "Double Accounting"),
-                ] {
-                    ui.radio_value(&mut st.font.underline, u, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Underline"),
+                    &mut st.font.underline,
+                    [
+                        (Underline::None, "None"),
+                        (Underline::Single, "Single"),
+                        (Underline::Double, "Double"),
+                        (Underline::SingleAccounting, "Single Accounting"),
+                        (Underline::DoubleAccounting, "Double Accounting"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
             ui.horizontal(|ui| {
-                ui.radio_value(&mut st.font.vert, VertAlign::Baseline, lang.tr("Normal"));
-                ui.radio_value(&mut st.font.vert, VertAlign::Superscript, lang.tr("Superscript"));
-                ui.radio_value(&mut st.font.vert, VertAlign::Subscript, lang.tr("Subscript"));
+                ui.options(
+                    lang.tr("Position"),
+                    &mut st.font.vert,
+                    [
+                        (VertAlign::Baseline, lang.tr("Normal")),
+                        (VertAlign::Superscript, lang.tr("Superscript")),
+                        (VertAlign::Subscript, lang.tr("Subscript")),
+                    ],
+                );
             });
-            ui.label(lang.tr("Color:"));
+            ui.caption(lang.tr("Color:"));
             let colors = app.session.active().map(|doc| doc.wb.theme.colors).unwrap_or_default();
             if let Some(c) = crate::widgets::color_palette(ui, &colors, lang.tr("Automatic")) {
                 st.font.color =
@@ -171,10 +188,10 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             use gridcraft_engine::model::{BorderLine, BorderStyle};
             let line = BorderLine { style: BorderStyle::Thin, color: gridcraft_engine::model::Color::Auto };
             ui.horizontal(|ui| {
-                if ui.button(lang.tr("None")).clicked() {
+                if ui.action(lang.tr("None")).clicked() {
                     st.borders = Default::default();
                 }
-                if ui.button(lang.tr("Outline")).clicked() {
+                if ui.action(lang.tr("Outline")).clicked() {
                     st.borders.top = line;
                     st.borders.bottom = line;
                     st.borders.left = line;
@@ -191,7 +208,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ] {
                 let n = lang.tr(n);
                 ui.horizontal(|ui| {
-                    ui.label(format!("{n}:"));
+                    ui.caption(format!("{n}:"));
                     for (s, label) in [
                         (BorderStyle::None, "none"),
                         (BorderStyle::Thin, "thin"),
@@ -202,7 +219,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                         (BorderStyle::Double, "double"),
                     ] {
                         let label = lang.tr(label);
-                        let response = ui.selectable_label(slot.style == s, label);
+                        let response = ui.choice(slot.style == s, label);
                         let selected = slot.style == s;
                         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
                         if response.clicked() {
@@ -216,7 +233,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         "Fill" => {
             let colors = app.session.active().map(|doc| doc.wb.theme.colors).unwrap_or_default();
-            ui.label(lang.tr("Background Color:"));
+            ui.caption(lang.tr("Background Color:"));
             if let Some(c) = crate::widgets::color_palette(ui, &colors, lang.tr("No Color")) {
                 st.fill = if c == "none" {
                     Default::default()
@@ -226,9 +243,9 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             }
         }
         "Protection" => {
-            ui.checkbox(&mut st.protection.locked, lang.tr("Locked"));
-            ui.checkbox(&mut st.protection.hidden, lang.tr("Hidden"));
-            ui.label(
+            ui.check(&mut st.protection.locked, lang.tr("Locked"));
+            ui.check(&mut st.protection.hidden, lang.tr("Hidden"));
+            ui.caption(
                 egui::RichText::new(
                     lang.tr("Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)."),
                 )

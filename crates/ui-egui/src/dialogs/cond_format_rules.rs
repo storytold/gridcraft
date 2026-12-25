@@ -3,6 +3,7 @@
 
 use super::show::{ok_cancel_enabled, track_pick};
 use super::{Dialog, Json, RefPick, SheetApp, json};
+use crate::controls::EditorUi as _;
 use egui::{Color32, Sense, Stroke, StrokeKind, vec2};
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::{CfRule, CfValueKind, Color as CellColor, Theme};
@@ -17,7 +18,7 @@ pub(super) fn manage_rules(app: &mut SheetApp, ui: &mut egui::Ui) {
     // serialised every rule and journaled a step 60 times a second.
     let count = app.session.active().and_then(|d| d.wb.active()).map_or(0, |sh| sh.cond_formats.len());
     if count == 0 {
-        ui.label("There are no conditional formatting rules on this sheet.");
+        ui.caption("There are no conditional formatting rules on this sheet.");
         return;
     }
     let mut action: Option<Json> = None;
@@ -31,7 +32,7 @@ pub(super) fn manage_rules(app: &mut SheetApp, ui: &mut egui::Ui) {
             let kind = rule.as_object().and_then(|o| o.keys().next().cloned()).unwrap_or_default();
             let ranges = cf.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",");
             ui.horizontal(|ui| {
-                ui.label(format!("{}. {kind}  applies to {ranges}", i + 1));
+                ui.caption(format!("{}. {kind}  applies to {ranges}", i + 1));
                 if kind.contains("ColorScale") && ui.small_button(lang.tr("Edit")).clicked() {
                     edit = Some((i, rule.clone()));
                 }
@@ -116,17 +117,17 @@ pub(super) fn rule_params(d: &Dialog) -> Json {
 /// type this PR does not implement yet).
 pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
-    ui.label(lang.tr("Select a Rule Type"));
+    ui.caption(lang.tr("Select a Rule Type"));
     let mut rule_type = d.values.get("ruleType").and_then(Json::as_str).unwrap_or("allCells").to_string();
     for (v, label) in RULE_TYPES {
-        ui.selectable_value(&mut rule_type, (*v).to_string(), lang.tr(label));
+        ui.choose(&mut rule_type, (*v).to_string(), lang.tr(label));
     }
     d.values.insert("ruleType".into(), json!(rule_type));
     // Only a formula rule's box takes grid references, and it keeps the sheet and "Applies to"
     // range the dialog opened on.
     sync_rule_pick(d);
-    ui.separator();
-    ui.label(lang.tr("Edit the Rule Description"));
+    ui.rule();
+    ui.caption(lang.tr("Edit the Rule Description"));
     let supported = match rule_type.as_str() {
         "allCells" => {
             colour_scale_editor(ui, d, lang);
@@ -140,7 +141,7 @@ pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             })
         }
         "formula" => {
-            ui.label(lang.tr("Format values where this formula is true:"));
+            ui.caption(lang.tr("Format values where this formula is true:"));
             let mut formula = d.values.get("formula").and_then(Json::as_str).unwrap_or("").to_string();
             let r = ui.add(egui::TextEdit::singleline(&mut formula).desired_width(360.0));
             if r.changed() {
@@ -150,14 +151,14 @@ pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
                 track_pick(pick, &r, r.changed());
             }
             ui.horizontal(|ui| {
-                ui.label(lang.tr("with"));
+                ui.caption(lang.tr("with"));
                 preset_combo(ui, d, lang);
             });
             // A formula rule with no formula never applies; OK waits for one.
             !formula.trim().is_empty()
         }
         _ => {
-            ui.label(lang.tr("This rule type isn't available yet."));
+            ui.caption(lang.tr("This rule type isn't available yet."));
             false
         }
     };
@@ -285,9 +286,9 @@ fn scale_preview(ui: &mut egui::Ui, stops: &[Json]) {
 
 fn stop_combo(ui: &mut egui::Ui, id: (&'static str, usize), current: &mut String, options: &[(&str, &str)], lang: crate::i18n::Language) {
     let shown = options.iter().find(|(v, _)| *v == current).map(|(_, l)| lang.tr(l)).unwrap_or(current.as_str());
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(120.0).show_ui(ui, |ui| {
+    crate::controls::Picker::new(id).selected_text(shown).width(120.0).show_ui(ui, |ui| {
         for (v, l) in options {
-            if ui.selectable_label(current == v, lang.tr(l)).clicked() {
+            if ui.choice(current == v, lang.tr(l)).clicked() {
                 *current = (*v).to_string();
             }
         }
@@ -295,16 +296,16 @@ fn stop_combo(ui: &mut egui::Ui, id: (&'static str, usize), current: &mut String
 }
 
 fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language) {
-    ui.label(lang.tr("Format all cells based on their values"));
+    ui.caption(lang.tr("Format all cells based on their values"));
     ui.horizontal(|ui| {
-        ui.label(lang.tr("Format Style:"));
+        ui.caption(lang.tr("Format Style:"));
         let mut style = d.values.get("style").and_then(Json::as_str).unwrap_or("3color").to_string();
-        egui::ComboBox::from_id_salt("newFormattingRule.style")
+        crate::controls::Picker::new("newFormattingRule.style")
             .selected_text(lang.tr(if style == "2color" { "2-Color Scale" } else { "3-Color Scale" }))
             .width(150.0)
             .show_ui(ui, |ui| {
                 for (v, l) in [("2color", "2-Color Scale"), ("3color", "3-Color Scale")] {
-                    if ui.selectable_label(style == v, lang.tr(l)).clicked() {
+                    if ui.choice(style == v, lang.tr(l)).clicked() {
                         style = v.to_string();
                     }
                 }
@@ -333,7 +334,7 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
             &[("num", "Number"), ("percent", "Percent"), ("percentile", "Percentile"), ("formula", "Formula")]
         };
         ui.horizontal(|ui| {
-            ui.label(lang.tr(if i == 0 {
+            ui.caption(lang.tr(if i == 0 {
                 "Minimum"
             } else if i + 1 == count {
                 "Maximum"
@@ -343,11 +344,11 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
             stop_combo(ui, ("newFormattingRule.stopType", i), &mut ty, options, lang);
             match ty.as_str() {
                 "min" | "max" => {
-                    ui.label(lang.tr(if ty == "min" { "Lowest value" } else { "Highest value" }));
+                    ui.caption(lang.tr(if ty == "min" { "Lowest value" } else { "Highest value" }));
                 }
                 "formula" => {
                     let mut f = obj.get("value").and_then(Json::as_str).unwrap_or("").to_string();
-                    ui.add(egui::TextEdit::singleline(&mut f).desired_width(120.0).hint_text(lang.tr("Formula")));
+                    ui.add(crate::controls::Input::new(&mut f).desired_width(120.0).hint_text(lang.tr("Formula")));
                     // Store what the field shows as a string even when it was not edited: a
                     // stop switched from Number still holds that number, which is no formula.
                     obj.insert("value".into(), json!(f));
@@ -355,7 +356,14 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
                 _ => {
                     let mut n = obj.get("value").and_then(Json::as_f64).unwrap_or(0.0);
                     let speed = if ty == "num" { 1.0 } else { 0.1 };
-                    if ui.add(egui::DragValue::new(&mut n).speed(speed).range(if ty == "num" { f64::MIN..=f64::MAX } else { 0.0..=100.0 })).changed()
+                    if ui
+                        .add(crate::controls::number::Number::new(&mut n).speed(speed).range(if ty == "num" {
+                            f64::MIN..=f64::MAX
+                        } else {
+                            0.0..=100.0
+                        }))
+                        .accessible_name(lang.tr("Value"))
+                        .changed()
                     {
                         obj.insert("value".into(), json!(n));
                     }
@@ -390,9 +398,9 @@ fn preset_combo(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Language) 
     ];
     let mut preset = d.values.get("preset").and_then(Json::as_str).unwrap_or("lightRedFillDarkRedText").to_string();
     let shown = PRESETS.iter().find(|(v, _)| *v == preset).map(|(_, l)| lang.tr(l)).unwrap_or(preset.as_str());
-    egui::ComboBox::from_id_salt("newFormattingRule.preset").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+    crate::controls::Picker::new("newFormattingRule.preset").selected_text(shown).width(260.0).show_ui(ui, |ui| {
         for (v, l) in PRESETS {
-            if ui.selectable_label(preset == *v, lang.tr(l)).clicked() {
+            if ui.choice(preset == *v, lang.tr(l)).clicked() {
                 preset = (*v).to_string();
             }
         }

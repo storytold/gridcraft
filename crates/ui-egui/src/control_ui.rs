@@ -4,6 +4,7 @@
 //! Action and Format Control dialogs. Everything goes through the `insert.*` and `control.*`
 //! commands.
 
+use crate::controls::EditorUi as _;
 use egui::{Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::macros::policy::{Policy, macro_policy};
@@ -190,7 +191,7 @@ pub fn open_question(params: &Json) -> Option<Dialog> {
 
 /// The prompt [`press`] opens: the question, a button per answer, and Cancel.
 pub fn question_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut bool) {
-    ui.label(val(d, "text"));
+    ui.caption(val(d, "text"));
     ui.add_space(8.0);
     let choices: Vec<(String, Json)> = d
         .values
@@ -200,11 +201,11 @@ pub fn question_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &m
         .unwrap_or_default();
     let mut answer = None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button(" Cancel ").clicked() {
+        if ui.action(" Cancel ").clicked() {
             *open = false;
         }
         for (label, extra) in choices.iter().rev() {
-            if ui.button(format!(" {label} ")).clicked() {
+            if ui.action(format!(" {label} ")).clicked() {
                 answer = Some(extra.clone());
             }
         }
@@ -321,7 +322,7 @@ fn command_choices(search: &str) -> Vec<(&'static str, &'static str)> {
 
 fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, width: f32) {
     let mut s = val(d, key);
-    ui.add(egui::TextEdit::singleline(&mut s).desired_width(width).id_salt(("control_dialog", key.to_string())));
+    ui.add(crate::controls::Input::new(&mut s).desired_width(width).id_salt(("control_dialog", key.to_string()))).accessible_name(key);
     d.values.insert(key.into(), json!(s));
 }
 
@@ -329,25 +330,25 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     let t = Tokens::get(ui.ctx());
     let mut mode = val(d, "mode");
     ui.horizontal(|ui| {
-        ui.radio_value(&mut mode, "macro".to_string(), "Run a macro");
-        ui.radio_value(&mut mode, "command".to_string(), "Run a command");
+        ui.options("Assign Action", &mut mode, [("macro".to_string(), "Run a macro"), ("command".to_string(), "Run a command")]);
     });
     d.values.insert("mode".into(), json!(mode));
     ui.add_space(4.0);
     if mode == "macro" {
         let macros = macros(app);
         let mut name = val(d, "macro");
-        ui.label("Macro name:");
-        ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).id_salt("assign_macro"));
+        ui.caption("Macro name:");
+        ui.add(crate::controls::Input::new(&mut name).desired_width(f32::INFINITY).id_salt("assign_macro")).accessible_name("Macro name:");
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 110.0));
             egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
                 if macros.is_empty() {
-                    ui.label(egui::RichText::new("This workbook has no macros yet.").italics().color(t.text_dim));
+                    ui.caption(egui::RichText::new("This workbook has no macros yet.").italics().color(t.text_dim));
                 }
                 for (n, desc) in &macros {
-                    let r =
-                        ui.add(egui::Button::selectable(n.eq_ignore_ascii_case(name.trim()), n.as_str()).min_size(vec2(ui.available_width(), 20.0)));
+                    let r = ui.add(
+                        crate::controls::Action::choice(n.eq_ignore_ascii_case(name.trim()), n.as_str()).min_size(vec2(ui.available_width(), 20.0)),
+                    );
                     let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
                     if r.clicked() {
                         name = n.clone();
@@ -358,30 +359,38 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         d.values.insert("macro".into(), json!(name));
         ui.add_space(4.0);
         let mut input = val(d, "input");
-        ui.label("Run it on:");
-        ui.radio_value(&mut input, "selection".to_string(), "The selection when the button is pressed");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut input, "fixed".to_string(), "Always this range:");
-            if input == "fixed" {
-                text_field(ui, d, "range", 160.0);
-            }
+        ui.caption("Run it on:");
+        use craft_ui::{
+            choice::{Radio, RadioGroup},
+            contract::{Bind, Props, Show, ShowContainer},
+        };
+        let mut fixed = input == "fixed";
+        RadioGroup::new("Run it on", Bind::bound(&mut fixed)).show(ui, |ui, _| {
+            Radio::new(false).label("The selection when the button is pressed").show(ui);
+            ui.horizontal(|ui| {
+                let choice = Radio::new(true).label("Always this range:").show(ui);
+                if input == "fixed" || choice.clicked() {
+                    text_field(ui, d, "range", 160.0);
+                }
+            });
         });
+        input = if fixed { "fixed" } else { "selection" }.to_owned();
         d.values.insert("input".into(), json!(input));
         ui.horizontal(|ui| {
-            ui.label("Output to (optional):");
+            ui.caption("Output to (optional):");
             text_field(ui, d, "output", 120.0);
         });
     } else {
         let mut search = val(d, "search");
         let command = val(d, "command");
-        ui.label("Command:");
-        ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search commands").desired_width(f32::INFINITY).id_salt("assign_search"));
+        ui.caption("Command:");
+        ui.add(crate::controls::Input::new(&mut search).hint_text("Search commands").desired_width(f32::INFINITY).id_salt("assign_search"));
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 130.0));
             egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                 for (cid, label) in command_choices(&search) {
                     let text = format!("{label}  ({cid})");
-                    if ui.add(egui::Button::selectable(cid == command, text).min_size(vec2(ui.available_width(), 20.0))).clicked() {
+                    if ui.add(crate::controls::Action::choice(cid == command, text).min_size(vec2(ui.available_width(), 20.0))).clicked() {
                         d.values.insert("command".into(), json!(cid));
                     }
                 }
@@ -390,16 +399,17 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         d.values.insert("search".into(), json!(search));
         let doc = gridcraft_engine::find_command(val(d, "command").trim()).map(|c| c.params).unwrap_or("");
         if !doc.is_empty() {
-            ui.label(egui::RichText::new(doc).small().color(t.text_dim));
+            ui.caption(egui::RichText::new(doc).small().color(t.text_dim));
         }
-        ui.label("Parameters (JSON):");
+        ui.caption("Parameters (JSON):");
         let mut params = val(d, "params");
-        ui.add(egui::TextEdit::multiline(&mut params).code_editor().desired_rows(3).desired_width(f32::INFINITY).id_salt("assign_params"));
+        ui.add(crate::controls::Input::new(&mut params).multiline(3).code().desired_width(f32::INFINITY).id_salt("assign_params"))
+            .accessible_name("Parameters (JSON):");
         d.values.insert("params".into(), json!(params));
     }
     let problem = assign_params(d).err();
     if let Some(p) = &problem {
-        ui.label(egui::RichText::new(p).color(t.danger));
+        ui.caption(egui::RichText::new(p).color(t.danger));
     }
     let (ok, cancel) = ok_cancel(ui, problem.is_none());
     if cancel || (ok && assign(app, d)) {
@@ -414,8 +424,8 @@ fn ok_cancel(ui: &mut Ui, enabled: bool) -> (bool, bool) {
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let t = Tokens::get(ui.ctx());
-        ok = ui.add_enabled(enabled, egui::Button::new(egui::RichText::new("   OK   ").color(t.on_accent)).fill(t.accent)).clicked();
-        cancel = ui.button(" Cancel ").clicked();
+        ok = ui.add_enabled(enabled, crate::controls::Action::new(egui::RichText::new("   OK   ").color(t.on_accent)).fill(t.accent)).clicked();
+        cancel = ui.action(" Cancel ").clicked();
     });
     (ok, cancel)
 }
@@ -512,8 +522,8 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     let text_only = d.values.get("textOnly").and_then(Json::as_bool) == Some(true);
     if c.kind == ControlKind::Button {
         let mut text = val(d, "text");
-        ui.label("Text:");
-        ui.add(egui::TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).id_salt("control_text"));
+        ui.caption("Text:");
+        ui.add(crate::controls::Input::new(&mut text).multiline(2).desired_width(f32::INFINITY).id_salt("control_text")).accessible_name("Text:");
         d.values.insert("text".into(), json!(text));
     } else {
         egui::Grid::new("format_control_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -523,7 +533,7 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
             }
             fields.push(("link", "Cell link:"));
             for (key, label) in fields {
-                ui.label(label);
+                ui.caption(label);
                 text_field(ui, d, key, if key == "link" { 160.0 } else { 90.0 });
                 ui.end_row();
             }
@@ -531,9 +541,8 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         if c.kind == ControlKind::Slider {
             let mut h = d.values.get("horizontal").and_then(Json::as_bool).unwrap_or(true);
             ui.horizontal(|ui| {
-                ui.label("Orientation:");
-                ui.radio_value(&mut h, true, "Horizontal");
-                ui.radio_value(&mut h, false, "Vertical");
+                ui.caption("Orientation:");
+                ui.options("Orientation", &mut h, [(true, "Horizontal"), (false, "Vertical")]);
             });
             d.values.insert("horizontal".into(), json!(h));
         }
@@ -541,20 +550,20 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     if !text_only {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Name:");
+            ui.caption("Name:");
             let mut name = val(d, "name");
-            ui.add(egui::TextEdit::singleline(&mut name).hint_text(c.display_name()).desired_width(200.0).id_salt("control_name"));
+            ui.add(crate::controls::Input::new(&mut name).hint_text(c.display_name()).desired_width(200.0).id_salt("control_name"));
             d.values.insert("name".into(), json!(name));
         });
         for (key, label) in [("locked", "Locked (when the sheet is protected)"), ("print", "Print object")] {
             let mut on = d.values.get(key).and_then(Json::as_bool).unwrap_or(true);
-            ui.checkbox(&mut on, label);
+            ui.check(&mut on, label);
             d.values.insert(key.into(), json!(on));
         }
     }
     let params = format_params(app, d);
     if let Err(p) = &params {
-        ui.label(egui::RichText::new(p).color(t.danger));
+        ui.caption(egui::RichText::new(p).color(t.danger));
     }
     let (ok, cancel) = ok_cancel(ui, params.is_ok());
     if cancel {

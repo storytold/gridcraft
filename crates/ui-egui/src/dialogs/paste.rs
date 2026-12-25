@@ -1,4 +1,9 @@
 use super::{Dialog, Field, Json, Key, SheetApp, Stroke, json, theme, vec2};
+use crate::controls::EditorUi as _;
+use craft_ui::{
+    choice::{Radio, RadioGroup},
+    contract::{Bind, Props, Show, ShowContainer},
+};
 
 /// Paste Special as Excel lays it out: Paste and Operation each in two columns of options, Skip
 /// blanks and Transpose side by side, and Paste Link as a button that pastes at once. The options
@@ -19,26 +24,30 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         .collect();
     for (key, label, options) in choices {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(lang.tr(label)).strong());
+        ui.caption(egui::RichText::new(lang.tr(label)).strong());
         egui::Frame::new().stroke(Stroke::new(1.0, t.separator)).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
             // Column by column, as Excel fills them.
             let rows = options.len().div_ceil(2);
-            egui::Grid::new(("paste_special", key)).num_columns(2).min_col_width(200.0).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
-                for r in 0..rows {
-                    for c in 0..2 {
-                        if let Some((value, text)) = options.get(c * rows + r) {
-                            if ui.radio(cur == *value, lang.tr(text)).clicked() {
-                                d.set_value(key, json!(value));
+            let mut selected = cur.clone();
+            RadioGroup::new(lang.tr(label), Bind::bound(&mut selected)).show(ui, |ui, _| {
+                egui::Grid::new(("paste_special", key)).num_columns(2).min_col_width(200.0).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
+                    for r in 0..rows {
+                        for c in 0..2 {
+                            if let Some((value, text)) = options.get(c * rows + r) {
+                                Radio::new((*value).to_owned()).label(lang.tr(text)).show(ui);
+                            } else {
+                                ui.caption("");
                             }
-                        } else {
-                            ui.label("");
                         }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
+                });
             });
+            if selected != cur {
+                d.set_value(key, json!(selected));
+            }
         });
     }
     ui.add_space(8.0);
@@ -47,7 +56,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         egui::Grid::new("paste_special_checks").num_columns(2).min_col_width(200.0).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
             for (key, label) in [("skipBlanks", "Skip blanks"), ("transpose", "Transpose (E)")] {
                 let mut b = d.values.get(key).and_then(Json::as_bool).unwrap_or(false);
-                if ui.checkbox(&mut b, lang.tr(label)).changed() {
+                if ui.check(&mut b, lang.tr(label)).changed() {
                     d.values.insert(key.into(), json!(b));
                 }
             }
@@ -55,21 +64,21 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         });
     });
     ui.add_space(8.0);
-    ui.separator();
+    ui.rule();
     ui.horizontal(|ui| {
         // Excel's Paste Link pastes references to the copied cells straight away.
-        if ui.button(lang.tr("Paste Link")).on_hover_text(lang.tr("Paste formulas that refer to the copied cells")).clicked() || link_now {
+        if ui.action(lang.tr("Paste Link")).on_hover_text(lang.tr("Paste formulas that refer to the copied cells")).clicked() || link_now {
             d.values.insert("what".into(), json!("all"));
             d.values.insert("operation".into(), json!("none"));
             d.values.insert("link".into(), json!(true));
             *confirm = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let ok = ui.add(egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
+            let ok = ui.add(crate::controls::Action::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
             if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                 *confirm = true;
             }
-            if ui.button(format!(" {} ", lang.tr("Cancel"))).clicked() {
+            if ui.action(format!(" {} ", lang.tr("Cancel"))).clicked() {
                 *open = false;
             }
         });

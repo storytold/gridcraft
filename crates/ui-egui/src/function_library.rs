@@ -2,6 +2,7 @@
 //! (shared with Home › Editing), and the Recently Used menu, which lists what the engine's
 //! `formulas.recentlyUsed` returns.
 
+use crate::controls::EditorUi as _;
 use std::sync::OnceLock;
 
 use egui::{Ui, vec2};
@@ -100,10 +101,10 @@ fn function_items<'a>(app: &mut SheetApp, ui: &mut Ui, names: impl Iterator<Item
         for n in names {
             let Some(entry) = find(n) else { continue };
             let name = display_name(app, &entry.name);
-            let r = ui.add(egui::Button::new(name).frame(false).min_size(vec2(180.0, 20.0)));
+            let r = ui.add(crate::controls::Action::new(name).frame(false).min_size(vec2(180.0, 20.0)));
             // The description is looked up only while the row is hovered.
             let r = r.on_hover_ui(|ui| {
-                ui.label(crate::formula_locale::description(&entry.name, locale, language).unwrap_or_default());
+                ui.caption(crate::formula_locale::description(&entry.name, locale, language).unwrap_or_default());
             });
             if r.clicked() {
                 app.run_or_alert("formulas.insertFunction", json!({"name": entry.name}));
@@ -115,9 +116,9 @@ fn function_items<'a>(app: &mut SheetApp, ui: &mut Ui, names: impl Iterator<Item
 
 /// The "Insert Function…" row that ends every category menu; it opens the dialog on `category`.
 fn insert_function_item(app: &mut SheetApp, ui: &mut Ui, category: &str) {
-    ui.separator();
+    ui.rule();
     let label = app.ui.language.tr("Insert Function…");
-    if ui.add(egui::Button::new(label).frame(false).min_size(vec2(180.0, 22.0))).clicked() {
+    if ui.add(crate::controls::Action::new(label).frame(false).min_size(vec2(180.0, 22.0))).clicked() {
         app.open_dialog("insertFunction", json!({"category": category}));
         ui.close();
     }
@@ -156,14 +157,14 @@ pub fn more_menu(app: &mut SheetApp, ui: &mut Ui) {
 pub fn auto_sum_menu(app: &mut SheetApp, ui: &mut Ui) {
     for (label, f) in [("Sum", "SUM"), ("Average", "AVERAGE"), ("Count Numbers", "COUNT"), ("Max", "MAX"), ("Min", "MIN")] {
         let label = app.ui.language.tr(label);
-        if ui.add(egui::Button::new(label).frame(false).min_size(vec2(160.0, 22.0))).clicked() {
+        if ui.add(crate::controls::Action::new(label).frame(false).min_size(vec2(160.0, 22.0))).clicked() {
             app.run_or_alert("formulas.autoSum", json!({"function": f}));
             ui.close();
         }
     }
-    ui.separator();
+    ui.rule();
     let label = app.ui.language.tr("More Functions…");
-    if ui.add(egui::Button::new(label).frame(false).min_size(vec2(160.0, 22.0))).clicked() {
+    if ui.add(crate::controls::Action::new(label).frame(false).min_size(vec2(160.0, 22.0))).clicked() {
         app.open_dialog("insertFunction", json!({"category": MOST_RECENTLY_USED}));
         ui.close();
     }

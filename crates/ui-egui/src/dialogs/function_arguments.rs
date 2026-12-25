@@ -1,5 +1,6 @@
 use super::show::{ok_cancel, take_first_focus};
 use super::{Dialog, Json, SheetApp, json, vec2};
+use crate::controls::EditorUi as _;
 use gridcraft_engine::formula::FormulaLocale;
 use gridcraft_engine::formula::lexer::{Tok, tokenize_locale};
 use gridcraft_engine::functions::params::{self, Params};
@@ -256,16 +257,16 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     let fields = p.fields(args.len());
     let shown = labels(&fields, language);
     let canonical = locale.canonical_name(&name).to_ascii_uppercase();
-    ui.label(egui::RichText::new(locale.function_name(&canonical)).strong());
+    ui.caption(egui::RichText::new(locale.function_name(&canonical)).strong());
     let mut active = d.values.get("active").and_then(Json::as_u64).map_or(0, |a| a as usize);
     if fields.is_empty() {
-        ui.label(language.tr("This function takes no arguments."));
+        ui.caption(language.tr("This function takes no arguments."));
     }
     egui::ScrollArea::vertical().max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("functionArgumentsGrid").num_columns(3).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
             for (i, (field, label)) in fields.iter().zip(&shown).enumerate() {
                 let text = egui::RichText::new(label);
-                let l = ui.label(if field.optional { text } else { text.strong() });
+                let l = ui.caption(if field.optional { text } else { text.strong() });
                 let Some(value) = args.get_mut(i) else { continue };
                 let r = ui
                     .add(egui::TextEdit::singleline(value).id(egui::Id::unique("gridcraft.functionArguments").with(i)).desired_width(220.0))
@@ -278,7 +279,7 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
                 }
                 let v = value.trim().to_string();
                 let result = if v.is_empty() { None } else { preview(app, ui.ctx(), &format!("={v}")) };
-                ui.label(result.map(|r| format!("= {r}")).unwrap_or_default());
+                ui.caption(result.map(|r| format!("= {r}")).unwrap_or_default());
                 ui.end_row();
             }
         });
@@ -291,21 +292,21 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     let result = preview(app, ui.ctx(), &format!("={call}"));
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(result.as_ref().map(|r| format!("= {r}")).unwrap_or_default());
+            ui.caption(result.as_ref().map(|r| format!("= {r}")).unwrap_or_default());
         });
     });
-    ui.separator();
-    ui.label(crate::formula_locale::description(&canonical, FormulaLocale::En, language).unwrap_or_default());
+    ui.rule();
+    ui.caption(crate::formula_locale::description(&canonical, FormulaLocale::En, language).unwrap_or_default());
     if let (Some(field), Some(label)) = (fields.get(active), shown.get(active)) {
         let help = help_text(language, &canonical, &field.name);
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("{label}:")).strong());
-            ui.label(help);
+            ui.caption(egui::RichText::new(format!("{label}:")).strong());
+            ui.caption(help);
         });
     }
     ui.add_space(4.0);
     let total = preview(app, ui.ctx(), &full);
-    ui.label(format!("{} {}", language.tr("Formula result ="), total.unwrap_or_default()));
+    ui.caption(format!("{} {}", language.tr("Formula result ="), total.unwrap_or_default()));
     ok_cancel(ui, confirm, open);
     if !*open {
         cancel(app, d);

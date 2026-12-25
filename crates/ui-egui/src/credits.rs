@@ -2,6 +2,7 @@
 //! with recorded consent) and the AI models that helped. The tables are baked into the binary by
 //! build.rs from contributors/contributors.json; nothing is read at run time.
 
+use crate::controls::EditorUi as _;
 use std::cmp::Ordering;
 
 use egui::RichText;
@@ -214,38 +215,38 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
     let id = egui::Id::unique("credits_view");
     let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        ui.label("Show");
+        ui.caption("Show");
         for m in NameMode::ALL {
-            if ui.selectable_label(v.names == m, m.label()).clicked() {
+            if ui.choice(v.names == m, m.label()).clicked() {
                 v.names = m;
             }
         }
-        ui.separator();
-        ui.label("Sort");
-        egui::ComboBox::from_id_salt("credits_sort").selected_text(v.key.label().0).show_ui(ui, |ui| {
+        ui.rule();
+        ui.caption("Sort");
+        crate::controls::Picker::new("credits_sort").selected_text(v.key.label().0).show_ui(ui, |ui| {
             for k in SortKey::ALL {
-                if ui.selectable_label(v.key == k, k.label().0).clicked() {
+                if ui.choice(v.key == k, k.label().0).clicked() {
                     v.key = k;
                     v.ascending = k.default_ascending();
                 }
             }
         });
-        if ui.button(if v.ascending { "▲" } else { "▼" }).on_hover_text("Reverse the order").clicked() {
+        if ui.action(if v.ascending { "▲" } else { "▼" }).on_hover_text("Reverse the order").clicked() {
             v.ascending = !v.ascending;
         }
-        ui.separator();
-        if ui.selectable_label(!v.table, "Grab bag").clicked() {
+        ui.rule();
+        if ui.choice(!v.table, "Grab bag").clicked() {
             v.table = false;
         }
-        if ui.selectable_label(v.table, "Table").clicked() {
+        if ui.choice(v.table, "Table").clicked() {
             v.table = true;
         }
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
-    ui.label(RichText::new(format!("{} contributors · {} commits", list.len(), group(TOTAL_COMMITS))).small().weak());
-    ui.separator();
+    ui.caption(RichText::new(format!("{} contributors · {} commits", list.len(), group(TOTAL_COMMITS))).small().weak());
+    ui.rule();
     if list.is_empty() {
-        ui.label("No contributor data was built into this copy.");
+        ui.caption("No contributor data was built into this copy.");
     } else if v.table {
         // The table scrolls vertically itself, under a fixed header; it only scrolls sideways
         // once its columns are dragged wider than the dialog.
@@ -258,9 +259,9 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
             ui.horizontal_wrapped(|ui| {
                 for (i, c) in list.iter().enumerate() {
                     if i > 0 {
-                        ui.label(RichText::new("·").weak());
+                        ui.caption(RichText::new("·").weak());
                     }
-                    ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
+                    ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
                 }
             });
         });
@@ -382,7 +383,7 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
         .header(h + 4.0, |mut header| {
             for k in SortKey::ALL {
                 header.col(|ui| {
-                    let r = aligned(ui, k != SortKey::Name, |ui| ui.selectable_label(v.key == k, header_text(k))).on_hover_text(k.label().0);
+                    let r = aligned(ui, k != SortKey::Name, |ui| ui.choice(v.key == k, header_text(k))).on_hover_text(k.label().0);
 
                     if r.clicked() {
                         if v.key == k {
@@ -399,12 +400,11 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
             for (c, cells) in list.iter().zip(rows) {
                 body.row(h, |mut row| {
                     row.col(|ui| {
-                        aligned(ui, false, |ui| ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)))
-                            .on_hover_text(c.summary());
+                        aligned(ui, false, |ui| ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login))).on_hover_text(c.summary());
                     });
                     for text in cells {
                         row.col(|ui| {
-                            aligned(ui, true, |ui| ui.label(text));
+                            aligned(ui, true, |ui| ui.caption(text));
                         });
                     }
                 });
@@ -415,7 +415,7 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
 /// About ▸ Models: AI models credited in Co-Authored-By trailers.
 pub fn models_ui(ui: &mut egui::Ui) {
     if MODELS.is_empty() {
-        ui.label("No model credits were built into this copy.");
+        ui.caption("No model credits were built into this copy.");
         return;
     }
     let assisted: u64 = MODELS.iter().map(|m| m.commits).max().unwrap_or(0).max(1);
@@ -448,7 +448,7 @@ pub fn models_ui(ui: &mut egui::Ui) {
                 .header(h + 4.0, |mut header| {
                     for (title, r) in titles.into_iter().zip(right) {
                         header.col(|ui| {
-                            aligned(ui, r, |ui| ui.label(RichText::new(title).strong()));
+                            aligned(ui, r, |ui| ui.caption(RichText::new(title).strong()));
                         });
                     }
                 })
@@ -457,7 +457,7 @@ pub fn models_ui(ui: &mut egui::Ui) {
                         body.row(h, |mut row| {
                             for (text, r) in cells.into_iter().zip(right) {
                                 row.col(|ui| {
-                                    aligned(ui, r, |ui| ui.label(text));
+                                    aligned(ui, r, |ui| ui.caption(text));
                                 });
                             }
                         });

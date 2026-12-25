@@ -1,5 +1,6 @@
 use super::show::ok_cancel;
 use super::{Dialog, Field, Json, Key, SheetApp, json};
+use crate::controls::EditorUi as _;
 use gridcraft_engine::core::{CellRef, Value};
 
 pub(super) fn open_create_from_selection(app: &SheetApp) -> Option<Dialog> {
@@ -36,10 +37,10 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     let selected = names.get(d.list_index).cloned();
     let field = |n: &Json, k: &str| n.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
-        if ui.button("New…").clicked() {
+        if ui.action("New…").clicked() {
             app.open_dialog("defineName", json!({}));
         }
-        if ui.add_enabled(selected.is_some(), egui::Button::new("Edit…")).clicked()
+        if ui.add_enabled(selected.is_some(), crate::controls::Action::new("Edit…")).clicked()
             && let Some(n) = &selected
         {
             app.open_dialog(
@@ -50,7 +51,7 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 }),
             );
         }
-        if ui.add_enabled(selected.is_some(), egui::Button::new("Delete")).clicked()
+        if ui.add_enabled(selected.is_some(), crate::controls::Action::new("Delete")).clicked()
             && let Some(n) = &selected
         {
             app.run_or_alert("formulas.deleteName", json!({"name": field(n, "name"), "scope": field(n, "scope")}));
@@ -59,29 +60,29 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     ui.add_space(4.0);
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         egui::Grid::new("names").striped(true).num_columns(4).show(ui, |ui| {
-            ui.strong("Name");
-            ui.strong("Value");
-            ui.strong("Refers To");
-            ui.strong("Scope");
+            ui.caption(egui::RichText::new("Name").strong());
+            ui.caption(egui::RichText::new("Value").strong());
+            ui.caption(egui::RichText::new("Refers To").strong());
+            ui.caption(egui::RichText::new("Scope").strong());
             ui.end_row();
             if names.is_empty() {
-                ui.label(egui::RichText::new("No names defined").italics());
+                ui.caption(egui::RichText::new("No names defined").italics());
                 ui.end_row();
             }
             for (i, n) in names.iter().enumerate() {
-                if ui.selectable_label(i == d.list_index, field(n, "name")).clicked() {
+                if ui.choice(i == d.list_index, field(n, "name")).clicked() {
                     d.list_index = i;
                 }
-                ui.label(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>());
-                ui.label(field(n, "refersTo"));
-                ui.label(field(n, "scope"));
+                ui.caption(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>());
+                ui.caption(field(n, "refersTo"));
+                ui.caption(field(n, "scope"));
                 ui.end_row();
             }
         });
     });
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button(" Close ").clicked() {
+        if ui.action(" Close ").clicked() {
             *open = false;
         }
     });
@@ -123,9 +124,9 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         d.list_index = d.list_index.saturating_sub(1);
     }
     d.list_index = d.list_index.min(last);
-    ui.label(app.ui.language.tr("Paste name"));
+    ui.caption(app.ui.language.tr("Paste name"));
     if names.is_empty() {
-        ui.label(egui::RichText::new(app.ui.language.tr("No names defined")).italics());
+        ui.caption(egui::RichText::new(app.ui.language.tr("No names defined")).italics());
     }
     // A workbook can hold thousands of names: only the rows in view are laid out.
     let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
@@ -133,7 +134,7 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, row_height, names.len(), |ui, rows| {
         let top = ui.cursor().top() - rows.start as f32 * step;
         for (i, n) in names.iter().enumerate().skip(rows.start).take(rows.len()) {
-            let r = ui.selectable_label(i == d.list_index, n);
+            let r = ui.choice(i == d.list_index, n);
             if r.clicked() {
                 d.list_index = i;
             }
@@ -151,7 +152,7 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     });
     ui.add_space(4.0);
     // Paste List is disabled while a cell is being edited.
-    if ui.add_enabled(!names.is_empty() && app.editor.is_none(), egui::Button::new(app.ui.language.tr("Paste List"))).clicked() {
+    if ui.add_enabled(!names.is_empty() && app.editor.is_none(), crate::controls::Action::new(app.ui.language.tr("Paste List"))).clicked() {
         app.run_or_alert("formulas.pasteName", json!({"list": true}));
         *open = false;
         return;

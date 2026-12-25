@@ -1,3 +1,4 @@
+use crate::controls::EditorUi as _;
 use egui::Modifiers;
 use gridcraft_engine::model::Visibility;
 
@@ -21,7 +22,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
     ui.horizontal(|ui| {
         for tab in ["Find", "Replace"] {
-            if ui.selectable_label(d.tab == tab, tab).clicked() {
+            if ui.choice(d.tab == tab, tab).clicked() {
                 d.tab = tab.into();
             }
         }
@@ -29,7 +30,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut what = d.values.get("what").and_then(Json::as_str).unwrap_or("").to_string();
     let mut with = d.values.get("with").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
-        let label = ui.label("Find what:");
+        let label = ui.caption("Find what:");
         let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(260.0)).labelled_by(label.id);
         // Like Excel, the cursor starts in "Find what" - asked for once, so clicking another field still works.
         if !d.values.contains_key("focused") {
@@ -39,17 +40,17 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     });
     if d.tab == "Replace" {
         ui.horizontal(|ui| {
-            let label = ui.label("Replace with:");
-            ui.add(egui::TextEdit::singleline(&mut with).desired_width(244.0)).labelled_by(label.id);
+            let label = ui.caption("Replace with:");
+            ui.add(crate::controls::Input::new(&mut with).desired_width(244.0)).labelled_by(label.id);
         });
     }
     let mut case = d.values.get("matchCase").and_then(Json::as_bool).unwrap_or(false);
     let mut whole = d.values.get("wholeCell").and_then(Json::as_bool).unwrap_or(false);
     let mut wb = d.values.get("within").and_then(Json::as_str) == Some("workbook");
     ui.horizontal(|ui| {
-        ui.checkbox(&mut case, "Match case");
-        ui.checkbox(&mut whole, "Match entire cell contents");
-        ui.checkbox(&mut wb, "Within workbook");
+        ui.check(&mut case, "Match case");
+        ui.check(&mut whole, "Match entire cell contents");
+        ui.check(&mut wb, "Within workbook");
     });
     d.values.insert("what".into(), json!(what));
     d.values.insert("with".into(), json!(with));
@@ -73,7 +74,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "within": within});
     ui.horizontal(|ui| {
         if d.tab == "Replace" {
-            if ui.button("Replace All").clicked() {
+            if ui.action("Replace All").clicked() {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(true);
@@ -82,7 +83,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     Err(e) => app.message = Some(("Find and Replace".into(), crate::clean_error(&e))),
                 }
             }
-            if ui.button("Replace").clicked() {
+            if ui.action("Replace").clicked() {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(false);
@@ -90,12 +91,12 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 let _ = app.run("edit.find", base.clone());
             }
         }
-        if ui.button("Find All").clicked() {
+        if ui.action("Find All").clicked() {
             let mut p = base.clone();
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
-        if ui.button("Find Next").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+        if ui.action("Find Next").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }
@@ -105,8 +106,8 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     if let Some(r) = &d.result
         && let Some(list) = r["results"].as_array()
     {
-        ui.separator();
-        ui.label(format!("{} cell(s) found", list.len()));
+        ui.rule();
+        ui.caption(format!("{} cell(s) found", list.len()));
         egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
             for item in list {
                 let label = format!(
@@ -115,7 +116,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     item["cell"].as_str().unwrap_or(""),
                     item["value"].as_str().unwrap_or("")
                 );
-                if ui.selectable_label(false, label).clicked() {
+                if ui.choice(false, label).clicked() {
                     if let Some(s) = item["sheet"].as_str() {
                         let _ = app.run("sheet.activate", json!({"sheet": s}));
                     }
@@ -145,13 +146,13 @@ pub(super) fn go_to_entries(app: &SheetApp) -> Vec<String> {
 fn go_to_sheets(app: &SheetApp, ui: &mut egui::Ui, row_height: f32) -> Option<(u64, u64)> {
     let doc = app.session.active()?;
     let sheets: Vec<_> = doc.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).collect();
-    ui.label(app.ui.language.tr("Visible sheets"));
+    ui.caption(app.ui.language.tr("Visible sheets"));
     let mut target = None;
     egui::ScrollArea::vertical().id_salt("go-to-sheets").max_height(100.0).show_rows(ui, row_height, sheets.len(), |ui, rows| {
         for sheet in sheets.get(rows).unwrap_or_default() {
             let id = (doc.uid, sheet.uid.get());
             let scope = egui::UiBuilder::new().scope_id(ui.scope_id().with(id));
-            if ui.scope_builder(scope, |ui| ui.button(&sheet.name)).inner.clicked() {
+            if ui.scope_builder(scope, |ui| ui.action(&sheet.name)).inner.clicked() {
                 target = Some(id);
             }
         }
@@ -188,7 +189,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         }
         return;
     }
-    ui.label(lang.tr("Named ranges and recent references"));
+    ui.caption(lang.tr("Named ranges and recent references"));
     let mut refocus = false;
     egui::ScrollArea::vertical().id_salt("go-to-references").max_height(160.0).auto_shrink([false, true]).show_rows(
         ui,
@@ -196,7 +197,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         entries.len(),
         |ui, rows| {
             for n in entries.get(rows).unwrap_or_default() {
-                let resp = ui.selectable_label(current == *n, n);
+                let resp = ui.choice(current == *n, n);
                 if resp.clicked() || resp.double_clicked() {
                     d.values.insert("reference".into(), json!(n));
                     refocus = true;
@@ -209,7 +210,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     );
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
-        let label = ui.label(lang.tr("Reference:"));
+        let label = ui.caption(lang.tr("Reference:"));
         let response = ui.text_edit_singleline(&mut r).labelled_by(label.id);
         if refocus || !d.focus_initialized {
             d.focus_initialized = response.has_focus();
@@ -217,7 +218,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         }
     });
     d.values.insert("reference".into(), json!(r.clone()));
-    if ui.button("Special…").clicked() {
+    if ui.action("Special…").clicked() {
         app.open_dialog("goToSpecial", json!({}));
         return;
     }

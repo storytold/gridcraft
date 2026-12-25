@@ -3,6 +3,7 @@ use super::geo::Geo;
 use super::{
     Align2, Arc, CellRef, Color32, FontId, PatternType, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, Workbook, json, pos2, theme, vec2,
 };
+use crate::controls::EditorUi as _;
 
 /// Room the in-cell editor keeps right of its text. It is sized from the text of the last frame, so
 /// the next typed character must still fit: a fixed 14 px was less than one glyph at high zoom,
@@ -124,7 +125,7 @@ fn list_row_height(ui: &egui::Ui) -> f32 {
 /// to its text, and text is laid out to the tallest face its glyphs fall back to, rounded to whole
 /// pixels, so its height is not always `list_row_height`. `show_rows` places rows by `row_h`: rows
 /// that advance by anything else drift out of the popup and under the note below it.
-fn list_row(ui: &mut egui::Ui, width: f32, row_h: f32, button: egui::Button<'_>) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, width: f32, row_h: f32, button: crate::controls::Action) -> egui::Response {
     let (slot, _) = ui.allocate_exact_size(vec2(width, row_h), egui::Sense::hover());
     // A child placed on the slot: whatever the button asks for, the popup advances by the slot.
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -199,7 +200,7 @@ pub(super) fn list_search(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: 
             let out = area.show_rows(ui, row_h, list.matches.len(), |ui, rows| {
                 for row in rows {
                     let Some(text) = list.matches.get(row).and_then(|&i| list.items.get(i)) else { continue };
-                    if list_row(ui, width, row_h, egui::Button::selectable(row == list.index, text.as_str())).clicked() {
+                    if list_row(ui, width, row_h, crate::controls::Action::choice(row == list.index, text.as_str())).clicked() {
                         pick = Some(row);
                     }
                 }
@@ -207,7 +208,7 @@ pub(super) fn list_search(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: 
             top = Some((out.state.clamped_offset().y / row_h).floor().max(0.0) as usize);
             if more {
                 ui.add_space(2.0);
-                ui.weak(lang.tr(LIST_MORE_NOTE));
+                ui.caption(egui::RichText::new(lang.tr(LIST_MORE_NOTE)).weak());
             }
         });
     });
@@ -282,14 +283,14 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             // Only the rows in view are drawn: a long list costs what eight rows cost.
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
                 for it in rows.filter_map(|i| items.get(i)) {
-                    if list_row(ui, r.width().max(100.0), row_h, egui::Button::new(it.as_str()).frame_when_inactive(false)).clicked() {
+                    if list_row(ui, r.width().max(100.0), row_h, crate::controls::Action::new(it.as_str()).frame(false)).clicked() {
                         app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
                         close = true;
                     }
                 }
             });
             if truncated {
-                ui.weak(lang.tr(LIST_MORE_NOTE));
+                ui.caption(egui::RichText::new(lang.tr(LIST_MORE_NOTE)).weak());
             }
         });
     });

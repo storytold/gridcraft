@@ -1,5 +1,6 @@
 use super::controls::{control_keytip, sep};
 use super::{Icon, SheetApp, Ui, big_button, json};
+use crate::controls::EditorUi as _;
 use crate::theme::Tokens;
 use crate::widgets::{big_split_button, small_button, small_toggle_button};
 use egui::vec2;
@@ -46,26 +47,26 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
     egui::Popup::menu(&arrow).show(|ui| {
         let t = Tokens::get(ui.ctx());
         if !recent.is_empty() {
-            ui.label(egui::RichText::new(app.ui.language.tr("Recent")).small().color(t.text_dim));
+            ui.caption(egui::RichText::new(app.ui.language.tr("Recent")).small().color(t.text_dim));
             for n in &recent {
-                if ui.add(egui::Button::new(n.as_str()).frame(false).min_size(vec2(200.0, 22.0))).clicked() {
+                if ui.add(crate::controls::Action::new(n.as_str()).frame(false).min_size(vec2(200.0, 22.0))).clicked() {
                     crate::macro_ui::run_macro(app, n);
                 }
             }
-            ui.separator();
+            ui.rule();
         }
         if macros.is_empty() {
-            ui.label(egui::RichText::new("No macros in this workbook").italics().color(t.text_dim));
+            ui.caption(egui::RichText::new("No macros in this workbook").italics().color(t.text_dim));
         }
         for (n, desc, _) in macros.iter().take(30) {
-            let r = ui.add(egui::Button::new(n.as_str()).frame(false).min_size(vec2(200.0, 22.0)));
+            let r = ui.add(crate::controls::Action::new(n.as_str()).frame(false).min_size(vec2(200.0, 22.0)));
             let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
             if r.clicked() {
                 crate::macro_ui::run_macro(app, n);
             }
         }
-        ui.separator();
-        if ui.add(egui::Button::new(app.ui.language.tr("Macros…")).frame(false).min_size(vec2(200.0, 22.0))).clicked() {
+        ui.rule();
+        if ui.add(crate::controls::Action::new(app.ui.language.tr("Macros…")).frame(false).min_size(vec2(200.0, 22.0))).clicked() {
             app.open_dialog("macros", json!({}));
         }
     });
