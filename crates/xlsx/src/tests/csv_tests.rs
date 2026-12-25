@@ -350,6 +350,65 @@ fn hostile_csv() {
     assert!(wb.sheet(0).unwrap().cells.is_empty(), "fields past column XFD are dropped");
 }
 
+#[test]
+fn merged_delimiters_make_no_empty_fields_and_leave_quoted_text_alone() {
+    let src = "a   b \"x  y\" \"\" c\n\"q \"\"  z\"  d\n";
+    let wb = read_csv(src.as_bytes(), &CsvOptions { delimiter: b' ', merge_delimiters: true, ..Default::default() }).unwrap();
+    let row = |r: u32| (0..5).map(|c| v(&wb, r, c)).collect::<Vec<_>>();
+    // A quoted empty field is a field, not part of a run.
+    assert_eq!(row(0), [Value::text("a"), Value::text("b"), Value::text("x  y"), Value::Empty, Value::text("c")]);
+    assert_eq!(row(1)[..2], [Value::text("q \"  z"), Value::text("d")]);
+}
+
+#[test]
+fn lines_left_out_dont_decide_the_delimiter_and_a_sep_line_isnt_one_of_them() {
+    let read = |src: &str, skip_lines: u32| read_csv(src.as_bytes(), &CsvOptions { delimiter: 0, skip_lines, ..Default::default() }).unwrap();
+    // With the title in the sample no delimiter is on every line.
+    let wb = read("Report, October\r\n\r\na;b\r\n1;2\r\n", 2);
+    assert_eq!((v(&wb, 0, 0), v(&wb, 1, 1)), (Value::text("a"), Value::Number(2.0)));
+    let wb = read("sep=|\rtitle\ra|b\r", 1);
+    assert_eq!((v(&wb, 0, 0), v(&wb, 0, 1)), (Value::text("a"), Value::text("b")));
+    assert!(read("a;b\r\n", 9).sheet(0).unwrap().cells.is_empty());
+}
+
+#[test]
+fn text_without_quotes_or_delimiters_keeps_both_as_text() {
+    let wb = read_csv(b"\"a,b\",c\n", &CsvOptions { no_quote: true, ..Default::default() }).unwrap();
+    assert_eq!((v(&wb, 0, 0), v(&wb, 0, 1)), (Value::text("\"a"), Value::text("b\"")));
+    // Whole lines: a quoted line keeps its quotes, and a `sep=` line is a line like any other.
+    let wb = read_csv(b"sep=;\n\"a;b\"\n", &CsvOptions { delimiter: 0, whole_lines: true, ..Default::default() }).unwrap();
+    assert_eq!((v(&wb, 0, 0), v(&wb, 1, 0)), (Value::text("sep=;"), Value::text("\"a;b\"")));
+}
+
+#[test]
+fn a_region_with_a_decimal_comma_reads_its_numbers_and_dates() {
+    let read = |region| read_csv(b"1.234,5;31.12.2026\n", &CsvOptions { delimiter: b';', region, ..Default::default() }).unwrap();
+    let wb = read(gridcraft_core::region::lookup("de-DE"));
+    assert_eq!((v(&wb, 0, 0), v(&wb, 0, 1)), (Value::Number(1234.5), date(2026, 12, 31)));
+    assert_eq!(v(&read(gridcraft_core::region::default_region()), 0, 0), Value::text("1.234,5"));
+}
+
+#[test]
+fn no_setting_panics_on_hostile_text() {
+    for src in ["", "\r", "\n\r\n", "\"", "\"\"\"", "  \"  ", "sep=", "sep=\"\n\"a\"", "a \"b\nc  ", "\u{FDD0}\u{FDD1} é\"", "\0\0"] {
+        for bits in 0..16u32 {
+            let on = |bit: u32| bits & bit != 0;
+            for (delimiter, skip_lines) in [(0, 0), (b' ', 1), (0xE9, u32::MAX)] {
+                let opts = CsvOptions {
+                    delimiter,
+                    skip_lines,
+                    merge_delimiters: on(1),
+                    no_quote: on(2),
+                    whole_lines: on(4),
+                    quote: if on(8) { b'\'' } else { 0 },
+                    ..Default::default()
+                };
+                read_csv(src.as_bytes(), &opts).unwrap();
+            }
+        }
+    }
+}
+
 /// A sheet with `a` in A1 and `b` in `corner`.
 fn two_cells(corner: (u32, u32)) -> Sheet {
     let mut s = Sheet::new("S");

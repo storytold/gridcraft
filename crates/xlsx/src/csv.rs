@@ -2,11 +2,12 @@
 //! sniffing, the record parser and field quoting are `craft-csv`'s; this module turns records into
 //! typed cells (with each column's date order) and writes a sheet.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
-use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
+use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
 use crate::{CsvOptions, IoError, ReadReport};
@@ -82,6 +83,41 @@ fn unused_chars(text: &str) -> Option<[char; 2]> {
     }
     let mut free = (0..0x11_0000u32).filter(|&u| all.get(u as usize / 64).is_some_and(|w| w & (1 << (u % 64)) == 0)).filter_map(char::from_u32);
     Some([free.next()?, free.next()?])
+}
+
+/// `text` after its first `count` lines (CR, LF or CRLF ends one).
+fn skip_lines(text: &str, count: u32) -> &str {
+    let mut rest = text;
+    for _ in 0..count {
+        let Some(line) = rest.find(['\r', '\n']).and_then(|end| rest.get(end..)) else { return "" };
+        rest = line.strip_prefix("\r\n").or_else(|| line.get(1..)).unwrap_or_default();
+    }
+    rest
+}
+
+/// `text` with each run of `delim` outside quoted fields cut to one. Quotes are followed as
+/// `craft_csv::parse_records` follows them: a quote at a field's start opens it, a doubled one is text.
+fn merge_delimiters(text: &str, delim: char, quote: char) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quoted = false;
+    let mut last = '\n';
+    // The quote just read closed a field; a second one right after it reopens it.
+    let mut closed = false;
+    for c in text.chars() {
+        if quoted {
+            quoted = c != quote;
+            closed = !quoted;
+        } else if c == quote && (closed || last == delim || matches!(last, '\r' | '\n')) {
+            quoted = true;
+        } else if c == delim && last == delim {
+            continue;
+        } else {
+            closed = false;
+        }
+        last = c;
+        out.push(c);
+    }
+    out
 }
 
 /// How many rows and bytes of a text file are read to decide each column's date order.
@@ -301,10 +337,10 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
 }
 
 /// Reads one field with the column's date rule; other values go through typed input.
-fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
+fn read_field(field: &str, sys: DateSystem, rule: DateRule, region: &Region) -> Parsed {
     match numeric_date(field, sys) {
         Some(date) if rule != DateRule::NoDates => date.read(field, rule),
-        _ => parse_input(field, sys),
+        _ => parse_input_in(field, sys, region),
     }
 }
 
@@ -316,32 +352,38 @@ pub fn read_csv(bytes: &[u8], opts: &CsvOptions) -> Result<Workbook, IoError> {
 /// or whose dates stayed text because it holds both orders.
 pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, ReadReport), IoError> {
     let text = decode_text(bytes);
-    let quote = if opts.quote == 0 { '"' } else { opts.quote as char };
+    let quote = (!opts.no_quote).then_some(if opts.quote == 0 { '"' } else { opts.quote as char });
+    let sniff = |text: &str| stand_ins(text, Some(','), quote).map(|(_, quote)| sniff_delimiter(text, quote));
     let mut wb = Workbook::new();
     wb.date_system = opts.date_system;
     // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it.
-    let sep = if opts.delimiter == 0 { sep_line(&text, quote) } else { None };
+    let sep = if opts.delimiter == 0 && !opts.whole_lines { sep_line(&text, quote.unwrap_or('"')) } else { None };
     let (body, delim, quote) = match sep {
+        _ if opts.whole_lines => (skip_lines(&text, opts.skip_lines), None, None),
         Some((d, skip)) => {
             // Saved again with it only when the text would be read with it again without the line
             // (Excel saves with its list separator and drops the line); else with the CSV default,
             // comma. `sep=;` over `a;b,c` keeps commas: detection would pick them.
             let body = text.get(skip..).unwrap_or_default();
-            wb.csv_delimiter =
-                d.filter(|d| [',', ';', '\t'].contains(d) && sniff_delimiter(body, quote) as char == *d).and_then(|d| u8::try_from(d).ok());
+            let sniffed = sniff(body)?;
+            wb.csv_delimiter = d.filter(|d| [',', ';', '\t'].contains(d) && sniffed as char == *d).and_then(|d| u8::try_from(d).ok());
             // `sep="`: Excel splits at the quotes, so nothing is quoted.
-            (body, d, Some(quote).filter(|q| d != Some(*q)))
+            (skip_lines(body, opts.skip_lines), d, quote.filter(|q| d != Some(*q)))
         }
         None => {
-            let delim = if opts.delimiter == 0 { sniff_delimiter(&text, quote) } else { opts.delimiter } as char;
-            if delim == quote {
+            let body = skip_lines(&text, opts.skip_lines);
+            let delim = if opts.delimiter == 0 { sniff(body)? } else { opts.delimiter } as char;
+            if Some(delim) == quote {
                 return Err(IoError::Format("the delimiter and quote character must differ".into()));
             }
             wb.csv_delimiter = u8::try_from(delim).ok();
-            (text.as_str(), Some(delim), Some(quote))
+            (body, Some(delim), quote)
         }
     };
+    let merge = opts.merge_delimiters && delim.is_some();
     let (delim, quote) = stand_ins(body, delim, quote)?;
+    let body = if merge { Cow::Owned(merge_delimiters(body, delim, quote)) } else { Cow::Borrowed(body) };
+    let body = body.as_ref();
     let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system) } else { vec![] };
     let mut report = ReadReport::default();
     date_warnings(&date_columns, &mut report);
@@ -375,7 +417,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
                 let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, opts.date_system, rule);
+                let p = read_field(&f, opts.date_system, rule, opts.region);
                 let style = match p.format {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,

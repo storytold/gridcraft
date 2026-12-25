@@ -8636,6 +8636,78 @@ fn csv_as_text_keeps_identifier_columns_as_written() {
     assert_eq!(crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap(), csv.replace('\n', "\r\n").as_bytes());
 }
 
+/// `file.open` or `file.previewText` params for `text` in a file `name`, with `extra` settings.
+fn text_params(name: &str, text: &str, extra: &serde_json::Value) -> serde_json::Value {
+    let mut p = json!({"name": name, "base64": crate::io::base64_encode(text.as_bytes())});
+    if let (Some(p), Some(extra)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(extra.clone());
+    }
+    p
+}
+
+/// `file.open`'s text settings (#2553).
+#[test]
+fn file_open_reads_a_text_file_with_the_settings_given() {
+    let b2 = |name: &str, text: &str, extra: serde_json::Value| {
+        let mut s = s();
+        s.execute("file.open", text_params(name, text, &extra)).unwrap();
+        ["A1", "B1"].map(|cell| s.execute("cell.get", json!({"cell": cell})).unwrap()["value"].clone())
+    };
+    let report = "Report\r\na;1.234,5\r\nb;2\r\n";
+    assert_eq!(b2("r.txt", report, json!({"delimiter": "auto", "startRow": 2, "decimal": ","})), [json!("a"), json!(1234.5)]);
+    assert_eq!(b2("r.txt", "'a|b'||c", json!({"delimiter": "|", "treatConsecutive": true, "textQualifier": "'"})), [json!("a|b"), json!("c")]);
+    assert_eq!(b2("r.txt", "\"a;b\"", json!({"delimiter": ";", "textQualifier": "none"})), [json!("\"a"), json!("b\"")]);
+    assert_eq!(b2("r.txt", "a\tb", json!({"delimiter": "none"})), [json!("a\tb"), json!(null)]);
+    // Without settings the extension decides: tabs for a .txt, whole lines for a .prn.
+    assert_eq!(b2("r.txt", "a;b\tc", json!({})), [json!("a;b"), json!("c")]);
+    assert_eq!(b2("r.prn", "a,b  1", json!({})), [json!("a,b  1"), json!(null)]);
+    // A bad setting is an error, never the default.
+    for bad in [
+        json!({"delimiter": ""}),
+        json!({"delimiter": "||"}),
+        json!({"delimiter": 5}),
+        json!({"delimiter": "\n"}),
+        json!({"delimiter": "'", "textQualifier": "'"}),
+        json!({"treatConsecutive": "yes"}),
+        json!({"textQualifier": "x"}),
+        json!({"textQualifier": false}),
+        json!({"startRow": 0}),
+        json!({"startRow": "2"}),
+        json!({"decimal": "x"}),
+        json!({"decimal": 5}),
+    ] {
+        for command in ["file.open", "file.previewText"] {
+            assert!(s().execute(command, text_params("x.csv", "a,b", &bad)).is_err(), "{command} {bad}");
+        }
+    }
+}
+
+#[test]
+fn file_preview_text_shows_the_first_rows_as_file_open_reads_them() {
+    let mut s = s();
+    let docs = s.documents().len();
+    let mut preview = |p: serde_json::Value| s.execute("file.previewText", p).unwrap();
+    let text = "a;1.234,50\r\n\r\nb;2;\r\nc;3\r\n";
+    let r = preview(text_params("r.txt", text, &json!({"delimiter": "auto", "decimal": ",", "rows": 3})));
+    // The number as its cell shows it, a blank line as an empty row, no fields past the last value.
+    assert_eq!(r["preview"], json!([["a", "1,234.50"], [], ["b", "2"]]));
+    assert_eq!((&r["delimiter"], &r["partial"]), (&json!(";"), &json!(false)));
+
+    // Only the first MiB is read, up to a line end: the cut would otherwise fall inside `é`, and
+    // the text would no longer be UTF-8.
+    let long = format!("a{}", "éé;é\r\n".repeat(crate::io::PREVIEW_BYTES / 9 + 2));
+    let dir = std::env::temp_dir().join(format!("gridcraft-preview-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long.csv");
+    std::fs::write(&path, &long).unwrap();
+    for p in [text_params("long.csv", &long, &json!({})), json!({"path": path.to_string_lossy()})] {
+        let r = preview(p);
+        assert_eq!((&r["partial"], &r["preview"][1]), (&json!(true), &json!(["éé", "é"])));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(s.documents().len(), docs, "a preview opens nothing");
+}
+
 fn validation_areas(s: &Session) -> Vec<String> {
     let sh = s.doc().unwrap().wb.active().unwrap();
     let mut out: Vec<String> = sh.validations.iter().map(|dv| dv.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")).collect();

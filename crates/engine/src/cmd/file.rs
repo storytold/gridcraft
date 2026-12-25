@@ -11,10 +11,11 @@ pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt/prn field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, prn, json). A text file also takes {delimiter?: \"auto\" (a sep= line's, else comma, semicolon or tab, whichever fits) | \";\" (any one character) | \"none\" (each line in one cell), treatConsecutive?: bool, textQualifier?: \"\\\"\" | \"'\" | \"none\", startRow?: int (the first line read, from 1), decimal?: \".\" | \",\"}; without `delimiter`, .txt and .tsv split at tabs, .prn keeps each line in one cell and .csv is \"auto\"", always, open),
+        cmd!(query "file.previewText", "Preview Text File", [], None, "{path} | {name, base64}, file.open's text settings (delimiter, treatConsecutive, textQualifier, startRow, decimal, csvAsText) and {rows?: 20 (at most 200)} → {preview: [[text, …], …], delimiter: the one the lines were split at, or null, warnings, partial: whether the file goes on past the first MiB, which is all that is read}; opens nothing", always, preview_text),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.prn/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .prn (formatted text), .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|prn|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
@@ -59,6 +60,7 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
+    let text = text_options("file.open", p)?;
     let (name, bytes, empty_placeholder) = if let Some(b) = str_param(p, "base64") {
         (
             str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
@@ -84,7 +86,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let (mut wb, warnings) = if empty_placeholder {
         (gridcraft_model::Workbook::new(), Vec::new())
     } else {
-        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+        crate::io::open_bytes_text(&name, &bytes, str_param(p, "password"), &text)?
     };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
@@ -149,6 +151,78 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(
         json!({"index": i, "title": d.display_title(), "sheets": d.wb.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "warnings": warnings}),
     )
+}
+
+/// The settings `file.open` and `file.previewText` read a text file with. A value of the wrong kind
+/// is an error, never the default.
+fn text_options(cmd: &str, p: &Json) -> Result<crate::io::TextOpen> {
+    use crate::io::TextSplit;
+    let text = |key: &str| match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is a string"))),
+    };
+    let mut open = crate::io::TextOpen::default();
+    open.options.parse_values = !bool_param(p, "csvAsText").unwrap_or(false);
+    open.split = match text("delimiter")? {
+        None => TextSplit::ByKind,
+        Some("auto") => TextSplit::Detect,
+        Some("none") => TextSplit::Lines,
+        Some(_) => super::extra::delimiter_param(p)?.map_or(TextSplit::ByKind, TextSplit::At),
+    };
+    open.options.merge_delimiters = match p.get("treatConsecutive") {
+        None | Some(Json::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`treatConsecutive` is true or false"))?,
+    };
+    match text("textQualifier")? {
+        None | Some("\"") => {}
+        Some("'") => open.options.quote = b'\'',
+        Some("none") => open.options.no_quote = true,
+        Some(other) => return Err(bad(cmd, format!("unknown `textQualifier` `{other}`: use \"\\\"\", \"'\" or \"none\""))),
+    }
+    open.options.skip_lines = match p.get("startRow") {
+        None | Some(Json::Null) => 0,
+        Some(v) => {
+            let row = v.as_u64().filter(|row| *row >= 1).ok_or_else(|| bad(cmd, "`startRow` is a line number from 1"))?;
+            u32::try_from(row - 1).unwrap_or(u32::MAX)
+        }
+    };
+    match text("decimal")? {
+        None | Some(".") => {}
+        // German (Germany) stands for the files written with a decimal comma: groups with a point,
+        // days first in `31.12.2026`, amounts in euros.
+        Some(",") => open.options.region = gridcraft_core::region::lookup("de-DE"),
+        Some(other) => return Err(bad(cmd, format!("unknown `decimal` `{other}`: use \".\" or \",\""))),
+    }
+    Ok(open)
+}
+
+/// The first rows of a text file as `file.open` would read it with the same settings. Only the
+/// start of the file is read, since a dialog asks again on every change.
+fn preview_text(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "file.previewText";
+    let limit = crate::io::PREVIEW_BYTES;
+    // One byte more than the limit says whether the file goes on.
+    let (name, mut bytes, cut) = if let Some(b) = str_param(p, "base64") {
+        // Four characters hold three bytes.
+        let head = b.get(..(limit / 3 + 1) * 4).unwrap_or(b);
+        let bytes = crate::io::base64_decode(head).ok_or_else(|| bad(CMD, "invalid base64"))?;
+        (str_param(p, "name").unwrap_or("Book.txt"), bytes, head.len() < b.len())
+    } else if let Some(path) = str_param(p, "path") {
+        (path, crate::io::read_file_head(path, limit as u64 + 1)?, false)
+    } else {
+        return Err(bad(CMD, "missing `path` or `base64`"));
+    };
+    let partial = cut || bytes.len() > limit;
+    if partial {
+        bytes.truncate(limit);
+        // Up to the last line end, so neither a row nor a character is cut in two.
+        if let Some(end) = bytes.iter().rposition(|b| matches!(b, b'\r' | b'\n')) {
+            bytes.truncate(end + 1);
+        }
+    }
+    let rows = u32_param(p, "rows").unwrap_or(20).min(200);
+    let r = crate::io::preview_text(name, &bytes, &text_options(CMD, p)?, rows, s.region())?;
+    Ok(json!({"preview": r.rows, "delimiter": r.delimiter, "warnings": r.warnings, "partial": partial}))
 }
 
 /// Whether two paths name one file, whatever their spelling (`./book.xlsx`, a symlink).

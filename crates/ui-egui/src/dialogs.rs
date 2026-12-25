@@ -30,6 +30,7 @@ mod ref_edit;
 mod show;
 mod sort_dialog;
 mod spelling;
+mod text_import;
 mod zoom;
 
 use analysis::toolpak_defaults;
@@ -42,6 +43,7 @@ pub(crate) use ref_edit::SHEET_DELETED;
 pub(crate) use show::build_params;
 pub use show::show;
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
+use text_import::text_import_form;
 use zoom::zoom_preset;
 
 /// A form field. `Ref` is a range reference that can also be picked by selecting on the grid
@@ -178,8 +180,8 @@ impl Dialog {
                 _ => {}
             }
         }
-        // Typing a separator in From Clipboard's Other box chooses Other.
-        if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
+        // Typing a separator in the Other box chooses Other.
+        if matches!(self.name.as_str(), "fromClipboard" | "textImport") && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
         }
         self.values.insert(key.into(), value);
@@ -598,6 +600,7 @@ impl Dialog {
                     values,
                 )
             }
+            "textImport" => text_import_form(&params),
             "unprotectSheet" => Dialog::form(
                 "unprotectSheet",
                 "Unprotect Sheet",
