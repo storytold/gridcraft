@@ -178,6 +178,11 @@ pub(crate) struct Shaping {
     pub missing: u8,
 }
 
+/// Script characters and shared Indic punctuation must remain on the Type3 text path.
+pub(crate) fn needed(text: &str) -> bool {
+    text.chars().any(|ch| Script::of(ch).is_some() || is_shared_indic(ch))
+}
+
 pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
     let mut shaping = Shaping { shaped: false, missing: 0 };
     if font == Font::Symbol {
@@ -846,9 +851,9 @@ impl Subset {
         Ok(index)
     }
 
-    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection) -> Result<String, Error> {
+    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection, actual_text: bool) -> Result<String, Error> {
         let layout = layout(font, text, direction)?;
-        let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
+        let mut out = if actual_text { format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true)) } else { "BT\n".to_string() };
         for item in layout.items {
             match item {
                 Item::Glyph { script, id, x, y, source } => {
@@ -885,7 +890,10 @@ impl Subset {
                 }
             }
         }
-        out.push_str("ET\nEMC");
+        out.push_str("ET\n");
+        if actual_text {
+            out.push_str("EMC");
+        }
         Ok(out)
     }
 
