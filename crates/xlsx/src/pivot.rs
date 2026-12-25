@@ -58,7 +58,7 @@ const MAX_SOURCE_CELLS: u64 = 10_000_000;
 const MAX_RECORD_CELLS: u64 = 2_000_000;
 /// Most shared items kept per field (Excel's limit is 1,048,576 unique items).
 const MAX_ITEMS: usize = 1_048_576;
-/// Most cache fields read.
+/// Most cache fields read or written, including date groups and calculated fields.
 const MAX_FIELDS: usize = 16_384;
 /// The `x14:dataField` extension (Excel 2010 show-values-as additions such as rank).
 const EXT_X14_DATA_FIELD: &str = "{E15A36E0-9728-4e99-A89B-3F7291B0FE68}";

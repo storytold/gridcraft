@@ -33,10 +33,14 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
     };
     update(s, p, |pt, src, _| {
         let field = canonical(C, src, &field)?;
-        let i = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field));
+        // A kept field can still have the old spelling of a header that gained or lost outer spaces.
+        let column = src.col(&field);
+        let same = |name: &str| name.eq_ignore_ascii_case(&field) || (column.is_some() && src.col(name) == column);
+        let i = pt.filters.iter().position(|f| same(&f.source_col));
+        let stored = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col).find(|name| same(name)).cloned().unwrap_or_else(|| field.clone());
         match (i, selected) {
             (Some(i), None) => {
-                if in_axes(pt, &field) {
+                if in_axes(pt, &stored) {
                     pt.filters.remove(i);
                 } else if let Some(f) = pt.filters.get_mut(i) {
                     f.selected = None;
@@ -47,7 +51,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
                     f.selected = Some(sel);
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel) }),
+            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: stored, selected: Some(sel) }),
             (None, None) => {}
         }
         Ok(json!({"field": field}))
@@ -333,6 +337,35 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, &calculated, &mut |_| false)
         {
             return Err(bad(C, reason));
+        }
+        // Without readable old headers there are no bindings to compare. The check above
+        // already rejects displayed calculations when old headers are missing or blank.
+        // Formulas that failed on the old source are skipped so that they can be repaired.
+        if let Some(headers) = &previous_headers {
+            let previous = crate::pivot_calc::CalcSet::new(pt, headers);
+            let same_column = |old: usize, new: usize| headers.get(old).is_some_and(|h| src.col(h) == Some(new));
+            if let Some((name, token)) = previous.changed_binding(&calculated, same_column) {
+                return Err(bad(C, format!("calculated field `{name}` would change the meaning of `{token}` with this source")));
+            }
+        }
+        let measures = || pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
+        let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+        if let Some(name) = axes.chain(pt.filters.iter().map(|f| &f.source_col)).chain(measures()).find(|name| src.is_ambiguous(name)) {
+            return Err(bad(C, format!("field `{name}` matches several source headers that differ only by outer spaces")));
+        }
+        // Two measures may share a column only if they already did. Incomplete old headers
+        // cannot prove that, so different stored spellings then count as different columns.
+        let complete = previous_headers.as_ref().filter(|headers| headers.iter().all(|h| !h.trim().is_empty()));
+        let old_column = |name: &str| complete.and_then(|headers| pv::source_header_col(headers, name));
+        let same_source = |a: &str, b: &str| match (old_column(a), old_column(b)) {
+            (Some(i), Some(j)) => i == j,
+            _ => a.eq_ignore_ascii_case(b),
+        };
+        for (n, name) in measures().enumerate() {
+            let Some(column) = src.col(name) else { continue };
+            if let Some(first) = measures().take(n).find(|first| src.col(first) == Some(column) && !same_source(first, name)) {
+                return Err(bad(C, format!("values `{first}` and `{name}` would use the same source column")));
+            }
         }
         let mut dropped: Vec<String> = vec![];
         let keep = |name: &str, dropped: &mut Vec<String>| {

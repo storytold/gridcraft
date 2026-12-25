@@ -53,7 +53,7 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 // ---------------------------------------------------------------- source
 
-fn source_header_col(headers: &[String], name: &str) -> Option<usize> {
+pub(crate) fn source_header_col(headers: &[String], name: &str) -> Option<usize> {
     headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
         let mut found = headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
         match (found.next(), found.next()) {
@@ -85,6 +85,11 @@ impl Source {
     /// `Region `).
     pub fn col(&self, name: &str) -> Option<usize> {
         source_header_col(&self.headers, name)
+    }
+    /// `name` has no exact header and several match it without outer spaces.
+    pub(crate) fn is_ambiguous(&self, name: &str) -> bool {
+        let key = name.trim().to_lowercase();
+        self.col(name).is_none() && self.headers.iter().any(|h| h.trim().to_lowercase() == key)
     }
     /// Per record: the column's cell is a number whose own format is a date (Excel caches such
     /// a number as `<d>` and sorts it after errors), and no cell of the column holds that number

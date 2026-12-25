@@ -533,6 +533,8 @@ pub fn validate_pivot_replacement(
     pivot_sheet: usize,
     known: &mut dyn FnMut(PivotConflict) -> bool,
 ) -> Result<(), String> {
+    // Without calculations or date groups the cache has one field per source column, so a sheet's
+    // column limit already keeps it within `MAX_FIELDS`.
     if pt.calculated_fields.is_empty()
         && !pt.values.iter().any(|v| v.origin == PivotValueOrigin::Calculated)
         && pt.filters.len() < 2
@@ -942,6 +944,13 @@ fn filter_layout(pt: &PivotTable, cache: &Cache, known: &mut dyn FnMut(PivotConf
 
 /// The writer and source repair must agree on which bindings can be exported.
 fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotConflict) -> bool) -> Result<PivotTableLayout<'a>, String> {
+    // The reader drops fields past this limit. Never a known conflict: the export would fail anyway.
+    if c.fields.len() > MAX_FIELDS {
+        return Err(format!(
+            "the PivotTable needs {} cache fields, including date groups and calculated fields, but XLSX export supports at most {MAX_FIELDS}. Use a source with fewer columns or remove date groups or calculated fields",
+            c.fields.len()
+        ));
+    }
     let find_db = |name: &str| find_db_field(&c.fields, name);
     let row_fields: Vec<usize> = c.axis_map.iter().take(pt.rows.len()).filter_map(|x| *x).collect();
     let column_fields: Vec<usize> = c.axis_map.iter().skip(pt.rows.len()).filter_map(|x| *x).collect();

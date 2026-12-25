@@ -185,3 +185,105 @@ fn a_non_exact_spelling_keeps_the_unpadded_dependency() {
     s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
     assert_eq!(value(&s, "H6"), Value::Number(252.0));
 }
+
+#[test]
+fn repair_cannot_replace_formula_columns_with_a_calculation_or_literal() {
+    let mut alias = renamed_header("Margin", "=Margin");
+    assert_eq!(value(&alias, "H6"), Value::Number(30.0));
+    rejects_without_edit(&mut alias, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "change the meaning");
+    assert_eq!(pivot_source(&alias, "Repair1"), OLD_SOURCE);
+    assert_eq!(value(&alias, "H6"), Value::Number(30.0));
+
+    let mut boolean = source();
+    boolean.execute("range.setValues", json!({"range":"D1","parse":false,"values":[["TRUE"],[7],[8]]})).unwrap();
+    add_report(&mut boolean, OLD_SOURCE, "Repair1", "F3");
+    boolean.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Profit","formula":"=TRUE*2"})).unwrap();
+    assert_eq!(value(&boolean, "H6"), Value::Number(30.0));
+    rejects_without_edit(&mut boolean, "pivot.changeSource", json!({"pivot":"Repair1","range":REPAIRED_SOURCE}), "change the meaning");
+    assert_eq!(value(&boolean, "H6"), Value::Number(30.0));
+}
+
+#[test]
+fn repair_does_not_combine_distinct_source_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month","Fee"," Fee "],["Jan",10,100],["Feb",20,200]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"," Fee "]}),
+    )
+    .unwrap();
+    assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(30.0), Value::Number(300.0)));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+    assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(30.0), Value::Number(300.0)));
+}
+
+fn report_filtered_by_status() -> Session {
+    let mut s = source();
+    s.execute("cell.set", json!({"cell":"B3","input":"Closed"})).unwrap();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "F3");
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":["Open"]})).unwrap();
+    s
+}
+
+#[test]
+fn replacement_filter_remains_editable_with_the_canonical_header() {
+    let mut s = report_filtered_by_status();
+    s.execute(
+        "range.setValues",
+        json!({"range":"A8","parse":false,"values":[["Month"," Status ","Amount"],["2026-01","Open",17],["2026-02","Closed",23]]}),
+    )
+    .unwrap();
+    let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    assert_eq!(changed["dropped"], json!([]));
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":null})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters.iter().all(|f| f.selected.is_none()));
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":["Closed"]})).unwrap();
+    let filters = &s.doc().unwrap().wb.active().unwrap().pivots[0].filters;
+    assert_eq!(filters.len(), 1);
+    assert_eq!(filters[0].selected, Some(vec!["Closed".into()]));
+    let mut reopened = reopen(&mut s);
+    assert_eq!(reopened.doc().unwrap().wb.active().unwrap().pivots[0].filters.len(), 1);
+    reopened.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+}
+
+#[test]
+fn ambiguous_replacement_header_does_not_drop_the_filter() {
+    let mut s = report_filtered_by_status();
+    s.execute(
+        "range.setValues",
+        json!({"range":"A8","parse":false,"values":[
+            ["Month"," Status","Status ","Amount"],["2026-01","Open","Closed",17],["2026-02","Closed","Open",23]
+        ]}),
+    )
+    .unwrap();
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$D$10"}), "matches several source headers");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().pivots[0].filters[0].selected, Some(vec!["Open".into()]));
+}
+
+#[test]
+fn xlsx_cache_accepts_the_limit_and_rejects_an_extra_calculated_field() {
+    let mut s = source();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "F3");
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Profit","formula":"=Amount*2"})).unwrap();
+    let mut headers: Vec<String> = vec!["Month".into(), "Status".into(), "Amount".into()];
+    headers.extend((4..=16_384).map(|i| format!("Field{i}")));
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[headers]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A9","parse":false,"values":[["Jan","Open",7]]})).unwrap();
+    let oversize = "Sheet1!$A$8:$XFD$9";
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":oversize}), "fields");
+    assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+
+    let limit = "Sheet1!$A$8:$XFC$9";
+    s.execute("pivot.changeSource", json!({"pivot":"Repair1","range":limit})).unwrap();
+    let mut reopened = reopen(&mut s);
+    reopened.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+    let pt = &reopened.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(pt.calculated_fields[0].name, "Profit");
+    assert_eq!(pt.values[1].source_col, "Profit");
+
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().pivots[0].source = oversize.into();
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "fields");
+}

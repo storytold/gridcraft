@@ -85,8 +85,14 @@ fn header_conflict(before: &Workbook, after: &Workbook, pt: &PivotTable, old: (u
     let next = CalcSet::new(pt, &b);
     let column = |range: RangeRef, offset: Option<usize>| offset.map(|i| range.start.col + i as u32);
     let kept: HashSet<_> = next.formula_bindings().map(|(name, i, token)| (name, column(new.1, i), token)).collect();
-    previous.formula_bindings().find_map(|(name, i, token)| {
+    let lost = previous.formula_bindings().find_map(|(name, i, token)| {
         (!kept.contains(&(name, column(old.1, i), token))).then(|| format!("calculated field `{name}` would lose its reference to `{token}`"))
+    });
+    // The written tokens above miss a literal such as TRUE that a new header captures.
+    lost.or_else(|| {
+        previous
+            .changed_binding(&next, |i, j| column(old.1, Some(i)) == column(new.1, Some(j)))
+            .map(|(name, token)| format!("calculated field `{name}` would change the meaning of `{token}`"))
     })
 }
 

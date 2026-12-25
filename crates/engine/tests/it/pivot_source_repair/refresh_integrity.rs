@@ -70,6 +70,17 @@ fn repair_allows_a_renamed_unused_header_and_an_already_invalid_report() {
     assert_eq!(value(&s, "Q2"), Value::text("Changed"));
 }
 
+#[test]
+fn repair_cannot_bind_a_dependent_literal_to_a_new_source_column() {
+    let mut s = dependent(r#"=IF(ISBLANK(G6),"TRUE","Unused")"#);
+    s.execute("pivot.calculatedField", json!({"pivot":"Dependent","name":"Bonus","formula":"=IF(TRUE,Amount,0)"})).unwrap();
+    assert_eq!(value(&s, "V7"), Value::Number(20.0));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":SMALLER}), "Dependent");
+    assert_eq!(value(&s, "Q1"), Value::text("Unused"));
+    s.execute("pivot.refresh", json!({"pivot":"Dependent"})).unwrap();
+    assert_eq!(value(&s, "V7"), Value::Number(20.0));
+}
+
 /// Model names that a user cannot create through the trimmed name input.
 fn aliases(formula: &str) -> Session {
     let mut s = source();

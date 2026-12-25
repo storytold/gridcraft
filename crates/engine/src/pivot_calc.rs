@@ -332,6 +332,33 @@ impl CalcSet {
         })
     }
 
+    /// The first formula, with its token, whose evaluator bindings differ in `next`, a set
+    /// compiled from the same calculated fields. Covers a column that becomes a calculation
+    /// or a literal, and a literal that becomes a column. `same_column` compares an old and
+    /// a new column offset. A formula that did not compile before has no binding to keep.
+    pub(crate) fn changed_binding<'a>(&'a self, next: &'a CalcSet, same_column: impl Fn(usize, usize) -> bool) -> Option<(&'a str, &'a str)> {
+        let column = |set: &CalcSet, name: &str| set.source_columns.get(&name.trim().to_ascii_lowercase()).copied();
+        let same = |a: &str, b: &str| {
+            a.trim().eq_ignore_ascii_case(b.trim())
+                && match (self.dependency_index(a), next.dependency_index(b)) {
+                    (Some(i), Some(j)) => i == j,
+                    (None, None) => column(self, a).zip(column(next, b)).is_some_and(|(i, j)| same_column(i, j)),
+                    _ => false,
+                }
+        };
+        self.names.iter().zip(self.compiled.iter().zip(&next.compiled)).find_map(|(name, (old, new))| {
+            let old: &'a [String] = old.as_ref().ok()?.refs.as_slice();
+            let new: &'a [String] = match new {
+                Ok(c) => c.refs.as_slice(),
+                Err(_) => &[],
+            };
+            old.iter()
+                .find(|a| !new.iter().any(|b| same(a, b)))
+                .or_else(|| new.iter().find(|b| !old.iter().any(|a| same(a, b))))
+                .map(|token| (name.as_str(), token.as_str()))
+        })
+    }
+
     /// Source fields a calculated field needs, directly or through other calculated fields.
     pub fn source_refs(&self, i: usize) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
