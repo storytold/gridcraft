@@ -127,9 +127,9 @@ pub(super) fn stable_source_name<'a>(src: &'a pv::Source, cache_names: &'a [Stri
     cache_names.get(column).filter(|name| src.col(name) == Some(column)).or_else(|| src.headers.get(column))
 }
 
-/// The name a new role stores for a source column: the stable name, unless the column's existing
-/// roles use exactly the displayed header and none uses the stable name.
-fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
+/// The name a new role stores: the stable name, unless existing native roles use only the displayed
+/// header. The presence of a calculated formula does not change this choice.
+pub(super) fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
     let stable = stable_source_name(src, cache_names, column)?;
     let display = src.headers.get(column).filter(|name| src.col(name) == Some(column));
     display.filter(|name| role_uses(pt, name) && !role_uses(pt, stable)).or(Some(stable))
@@ -143,17 +143,86 @@ fn role_uses(pt: &PivotTable, wanted: &str) -> bool {
     axes.chain(filters).chain(values).any(|name| name.eq_ignore_ascii_case(wanted))
 }
 
-/// Like [`new_role_source_name`], but while no role uses the stable name, a formula that quotes
-/// the displayed header for this same column makes the added role share that spelling.
-pub(super) fn added_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
-    let name = new_role_source_name(pt, src, cache_names, column)?;
-    let display = src.headers.get(column).filter(|d| *d != name && src.col(d) == Some(column));
-    let Some(display) = display.filter(|_| !role_uses(pt, name)) else {
-        return Some(name);
+/// The text of a raw header value; `None` for any other type.
+fn raw_header_text(value: &gridcraft_core::Value) -> Option<String> {
+    match value {
+        gridcraft_core::Value::Text(t) => Some(t.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `name` is proven to be the raw spelling of the displayed header of `column`: the cell
+/// holds that text, no other header cell does, XLSX uses it without a suffix, and both spellings
+/// find only this column among the displayed and the cache names.
+fn is_proven_raw_name(headers: &[String], raw: &[Option<String>], cache_names: &[String], column: usize, name: &str) -> bool {
+    let (Some(display), Some(Some(text))) = (headers.get(column), raw.get(column)) else {
+        return false;
     };
-    let calcs = crate::pivot_calc::CalcSet::new(pt, &src.headers);
-    let quoted = calcs.quoted_source_names(column).any(|q| q.eq_ignore_ascii_case(display));
-    Some(if quoted { display } else { name })
+    let key = text.to_lowercase();
+    name.eq_ignore_ascii_case(text)
+        && !display.eq_ignore_ascii_case(text)
+        && cache_names.get(column) == Some(text)
+        && raw.iter().flatten().filter(|t| t.to_lowercase() == key).count() == 1
+        && [headers, cache_names].iter().all(|names| [display, text].iter().all(|n| pv::source_header_col(names, n) == Some(column)))
+}
+
+/// The raw header texts of the source columns, in column order.
+fn source_raw_headers(wb: &Workbook, src: &pv::Source) -> Vec<Option<String>> {
+    let Some(sheet) = wb.sheet(src.sheet) else { return Vec::new() };
+    (src.range.start.col..=src.range.end.col)
+        .map(|col| {
+            let mut at = src.range.start;
+            at.col = col;
+            raw_header_text(&sheet.value(at).scalar())
+        })
+        .collect()
+}
+
+/// The text to store for the just edited formula `i` of `set`: each quoted displayed header takes
+/// the name a new role would store, if the current cells prove that it is the same column. A later
+/// header edit would destroy that proof. `None` keeps the text as written.
+fn stable_formula(pt: &PivotTable, src: &pv::Source, wb: &Workbook, set: &crate::pivot_calc::CalcSet, i: usize, formula: &str) -> Option<String> {
+    if !formula.contains('\'') {
+        return None;
+    }
+    let cache_names = source_cache_names(wb, src);
+    let raw = source_raw_headers(wb, src);
+    let text = set.rename_quoted_columns(
+        i,
+        formula,
+        &src.headers,
+        |header| {
+            let column = src.col(header)?;
+            new_role_source_name(pt, src, &cache_names, column)
+                .filter(|name| is_proven_raw_name(&src.headers, &raw, &cache_names, column, name))
+                .map(|name| name.as_str())
+        },
+        |_, _| false,
+    )?;
+    // Accept the new text only if it compiles to the same bindings.
+    let mut copy = pt.clone();
+    copy.calculated_fields.get_mut(i)?.formula = text.clone();
+    let next = crate::pivot_calc::CalcSet::new(&copy, &src.headers);
+    let valid = next.error(i).is_none() && !next.is_cyclic(i) && set.changed_binding(&next, |a, b| a == b).is_none();
+    valid.then_some(text)
+}
+
+/// The name a role moved to `area` takes: its own if a role there already has it, else the only
+/// spelling used there for the same column. Axes also count the filters with their hidden items.
+fn destination_name(pt: &PivotTable, src: &pv::Source, name: &str, area: &str) -> String {
+    let column = src.col(name);
+    if column.is_none() || area == "values" {
+        return name.to_string();
+    }
+    let axes = pt.rows.iter().chain(&pt.columns).filter(|_| area != "filters").map(|f| &f.source_col);
+    let names: Vec<&String> = pt.filters.iter().map(|f| &f.source_col).chain(axes).filter(|n| src.col(n) == column).collect();
+    if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return name.to_string();
+    }
+    match names.split_first() {
+        Some((first, rest)) if rest.iter().all(|n| n.eq_ignore_ascii_case(first)) => first.to_string(),
+        _ => name.to_string(),
+    }
 }
 
 /// The calculated field named `field`, if any.
@@ -437,7 +506,7 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     let pos = position_param(p);
     update(s, p, |pt, src, wb| {
         let cache_names = source_cache_names(wb, src);
-        let role_source = src.col(&field).and_then(|c| added_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
+        let role_source = src.col(&field).and_then(|c| new_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
         let placement = AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos };
         add_to_area_as(pt, src, placement, role_source)?;
         set_drop_values_position(C, pt, p, area)?;
@@ -469,7 +538,7 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
     if !delete && formula.is_none() {
         return Err(bad(C, "missing `formula`"));
     }
-    update(s, p, |pt, src, _| {
+    update(s, p, |pt, src, wb| {
         let existing = pt.calculated_fields.iter().position(|c| c.name.eq_ignore_ascii_case(&name));
         if delete {
             let i = existing.ok_or_else(|| bad(C, format!("no calculated field `{name}`")))?;
@@ -503,6 +572,14 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
         if set.is_cyclic(i) {
             return Err(bad(C, format!("`{canon}` refers to itself through its formula")));
         }
+        let formula = match stable_formula(pt, src, wb, &set, i, &formula) {
+            Some(text) => {
+                let c = pt.calculated_fields.get_mut(i).ok_or_else(|| other("There's no such calculated field."))?;
+                c.formula = text.clone();
+                text
+            }
+            None => formula,
+        };
         if existing.is_none()
             && to_values
             && !pt.values.iter().any(|v| v.origin != PivotValueOrigin::Source && v.source_col.eq_ignore_ascii_case(&canon))
@@ -601,18 +678,21 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let src_field = remove_from_area(C, pt, &field, from)?;
-        // The moved role keeps the name it was stored under.
-        let role_source = Some(src_field.as_str()).filter(|f| src.col(f).is_some());
+        // The moved role keeps its stored name unless the destination spells the column otherwise.
+        let target = destination_name(pt, src, &src_field, to);
+        let role_source = Some(target.as_str()).filter(|_| src.col(&src_field).is_some());
         let placement = AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos };
         add_to_area_as(pt, src, placement, role_source)?;
         if matches!(to, "rows" | "columns") {
             let list = if to == "rows" { &mut pt.rows } else { &mut pt.columns };
-            if let (Some(k), Some(slot)) = (kept, list.iter_mut().find(|f| f.source_col.eq_ignore_ascii_case(&src_field))) {
+            if let (Some(mut k), Some(slot)) = (kept, list.iter_mut().find(|f| f.source_col.eq_ignore_ascii_case(&target))) {
+                k.source_col = target.clone();
                 *slot = k;
             }
-            if let Some(h) = hidden.filter(|h| h.selected.is_some())
-                && !pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(&src_field))
+            if let Some(mut h) = hidden.filter(|h| h.selected.is_some())
+                && !pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(&target))
             {
+                h.source_col = target.clone();
                 pt.filters.push(h);
             }
         }

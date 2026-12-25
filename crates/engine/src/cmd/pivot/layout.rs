@@ -1,6 +1,6 @@
 use super::create::source_param;
 use super::fields::{
-    added_role_source_name, canonical, in_axes, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
+    canonical, in_axes, new_role_source_name, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
 };
 use super::params::{group_param, layout_name};
 use super::{
@@ -44,7 +44,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
         let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| {
             let cache_names = source_cache_names(wb, src);
-            column.and_then(|c| added_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
+            column.and_then(|c| new_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
         });
         match (i, selected) {
             (Some(i), None) => {
@@ -316,7 +316,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
     let previous_headers = {
         let wb = &s.doc()?.wb;
         let old = wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).ok_or_else(|| other("There's no such PivotTable."))?;
-        pv::resolve_source(wb, &old.source, si).and_then(|(sheet, range)| pv::source_headers(wb, sheet, range)).ok()
+        pv::resolve_source(wb, &old.source, si).ok().and_then(|(sheet, range)| pv::source_headers(wb, sheet, range).ok())
     };
     update_with_source(s, p, Some(&source), |pt, src, wb| {
         let calculated = validate_replacement_calculated_fields(pt, src)?;

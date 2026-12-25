@@ -920,3 +920,191 @@ fn formatted_filter_can_share_a_column_with_an_explicit_formula_added_after_repa
     assert_eq!(changed["dropped"], json!([]));
     assert_eq!(last_grand_total(&s), Value::Number(10.0));
 }
+
+fn report_for_role_order() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    for row in [1, 8] {
+        s.execute(
+            "range.setValues",
+            json!({
+                "range": format!("A{row}"),
+                "parse": false,
+                "values": [["Month", "Fee", "Amount"], ["Jan", 10, 100], ["Feb", 20, 200]]
+            }),
+        )
+        .unwrap();
+    }
+    s.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Amount"]
+        }),
+    )
+    .unwrap();
+    s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    s
+}
+
+fn add_quoted_fee(s: &mut Session) {
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"=' Fee '"})).unwrap();
+}
+
+fn repair_after_role_and_formula(s: &mut Session) {
+    let result = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$1:$C$3"})).unwrap();
+    assert_eq!(result["dropped"], json!([]));
+}
+
+#[test]
+fn formatted_role_order_measure_before_formula() {
+    let mut s = report_for_role_order();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    add_quoted_fee(&mut s);
+    repair_after_role_and_formula(&mut s);
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
+
+#[test]
+fn formatted_role_order_axis_before_formula() {
+    let mut s = report_for_role_order();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"rows"})).unwrap();
+    add_quoted_fee(&mut s);
+    repair_after_role_and_formula(&mut s);
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
+
+#[test]
+fn formatted_role_order_page_filter_before_formula() {
+    let mut s = report_for_role_order();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"filters"})).unwrap();
+    add_quoted_fee(&mut s);
+    repair_after_role_and_formula(&mut s);
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
+
+#[test]
+fn formatted_role_order_formula_first_then_save_and_reopen() {
+    let mut s = report_for_role_order();
+    add_quoted_fee(&mut s);
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    let mut reopened = reopen(&mut s);
+    repair_after_role_and_formula(&mut reopened);
+    assert_eq!(last_grand_total(&reopened), Value::Number(2.0));
+}
+
+#[test]
+fn formatted_role_order_moving_after_a_manual_rename_preserves_the_existing_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A1","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$B$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]
+        }),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[[" Fee "]]})).unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("pivot.moveField", json!({"pivot":"Repair1","field":"Fee","from":"values","to":"filters"})).unwrap();
+    let fields = s.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(fields["filters"].as_array().unwrap().len(), 1);
+    assert_eq!(fields["filters"][0]["selected"], json!(["10"]));
+    let mut reopened = reopen(&mut s);
+    let fields = reopened.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(fields["filters"].as_array().unwrap().len(), 1);
+    assert_eq!(fields["filters"][0]["selected"], json!(["10"]));
+}
+
+#[test]
+fn formatted_role_order_removing_a_formula_keeps_the_same_filter_after_reopen() {
+    let mut s = report_for_role_order();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A15","parse":false,"values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]
+        }),
+    )
+    .unwrap();
+    add_quoted_fee(&mut s);
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","delete":true})).unwrap();
+    let reopened = reopen(&mut s);
+    let totals = [s, reopened].map(|mut session| {
+        session.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$15:$D$17"})).unwrap();
+        last_grand_total(&session)
+    });
+    assert_eq!(totals, [Value::Number(100.0), Value::Number(100.0)]);
+}
+
+#[test]
+fn formatted_role_order_duplicate_raw_headers_do_not_prove_a_formula_binding() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A1","parse":false,"values":[["Month","Fee","Fee"],["Jan",10,100],["Feb",20,200]]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A8","parse":false,"values":[["Month","Fee"],["Jan",11],["Feb",21]]
+        }),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range":"B1","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]
+        }),
+    )
+    .unwrap();
+    add_quoted_fee(&mut s);
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
+
+#[test]
+fn formatted_role_order_renaming_a_duplicate_header_does_not_merge_distinct_columns() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A1","parse":false,"values":[["Month","Fee","Fee"],["Jan",10,100],["Feb",20,200]]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A8","parse":false,"values":[["Month","Fee"],["Jan",11],["Feb",21]]
+        }),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range":"B1","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]
+        }),
+    )
+    .unwrap();
+    add_quoted_fee(&mut s);
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+    s.execute("range.setValues", json!({"range":"C1","parse":false,"values":[["Renamed"]]})).unwrap();
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+    assert_eq!(last_grand_total(&s), Value::Number(30.0));
+}
