@@ -1,7 +1,11 @@
 //! GridCraft desktop app.
 //!
 //! Usage: `gridcraft [--control <port> [--control-token <token>] [--automation-read-root <dir>]
-//! [--automation-write-root <dir>]] [--sample <name>] [files…]`
+//! [--automation-write-root <dir>]] [--sample <name>] [--region <tag>] [files…]`
+//!
+//! `--region <tag>` (or `--region=<tag>`) overrides the saved format region for this launch
+//! before the first workbook recalculation. Native windows normally use the system region.
+//! This choice is independent of interface language and does not change canonical command input.
 //!
 //! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) serves the framework's loopback control server
 //! for the whole run (`craft_automation::server`, the one agents reach through the ArtCraft
@@ -187,6 +191,7 @@ fn log_dir() -> Option<std::path::PathBuf> {
     app_dirs::log_dir()
 }
 
+/// Load saved interface and engine preferences, canonicalizing unsupported legacy region tags.
 fn load_prefs(app: &mut SheetApp) {
     if !prefs_enabled() {
         return;
@@ -205,23 +210,35 @@ fn load_prefs(app: &mut SheetApp) {
         app.ui.language = language;
     }
     if let Ok(b) = std::fs::read(dir.join("prefs.json"))
-        && let Ok(p) = serde_json::from_slice(&b)
+        && let Ok(p) = serde_json::from_slice::<gridcraft_engine::Prefs>(&b)
     {
         app.session.prefs = p;
+        // Older files have no region and inherit `auto`. Keep it as a mode, not the current OS tag.
+        if app.session.prefs.region != "auto" && gridcraft_engine::find_region(&app.session.prefs.region).is_err() {
+            app.session.prefs.region = "auto".into();
+        }
     }
 }
 
+/// Persist interface preferences and deliberate engine choices; session-only overrides are excluded.
 fn save_prefs(app: &SheetApp) {
     if !prefs_enabled() {
         return;
     }
     let Some(dir) = config_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(b) = serde_json::to_vec_pretty(&app.ui) {
-        let _ = std::fs::write(dir.join("ui.json"), b);
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        log::warn!("could not create the settings folder {}: {error}", dir.display());
+        return;
     }
-    if let Ok(b) = serde_json::to_vec_pretty(&app.session.prefs) {
-        let _ = std::fs::write(dir.join("prefs.json"), b);
+    for (name, bytes) in [("ui.json", serde_json::to_vec_pretty(&app.ui)), ("prefs.json", serde_json::to_vec_pretty(&app.session.prefs))] {
+        match bytes {
+            Ok(bytes) => {
+                if let Err(error) = std::fs::write(dir.join(name), bytes) {
+                    log::warn!("could not save {name}: {error}");
+                }
+            }
+            Err(error) => log::warn!("could not serialize {name}: {error}"),
+        }
     }
 }
 
@@ -262,6 +279,13 @@ fn services() -> Services {
                 .add_filter("Excel 97-2003 Workbook (import)", &["xls"])
                 .add_filter("Excel Binary Workbook (data import)", &["xlsb"])
                 .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
+                .add_filter("CSV", &["csv"])
+                .pick_file()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })),
+        pick_text: Some(Box::new(|| {
+            rfd::FileDialog::new()
+                .add_filter("Text files", &["csv", "tsv", "txt", "json"])
                 .add_filter("CSV", &["csv"])
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))
@@ -412,7 +436,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 /// it is a file, even a name that reads like one — that is how the Launcher hands a nightly its
 /// documents (`launch_profile::restore_launcher_separator` preserves the separator first), so the
 /// separator itself is never opened as a file.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 struct DesktopArgs {
     control_port: Option<u16>,
     control_token: Option<String>,
@@ -424,7 +448,58 @@ struct DesktopArgs {
     /// option): the launch is refused rather than run with other folders.
     invalid: Option<String>,
     sample: Option<String>,
+    region: Option<&'static gridcraft_engine::core::Region>,
     files: Vec<String>,
+}
+
+impl std::fmt::Debug for DesktopArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Destructured without `..`, so a field added later does not compile until it is decided
+        // here whether it may appear in diagnostics.
+        let Self { control_port, control_token, read_root, write_root, invalid, sample, region, files } = self;
+        f.debug_struct("DesktopArgs")
+            .field("control_port", control_port)
+            .field("control_token", &control_token.as_ref().map(|_| "<redacted>"))
+            .field("read_root", read_root)
+            .field("write_root", write_root)
+            .field("invalid", invalid)
+            .field("sample", sample)
+            .field("region", &region.map(|r| r.tag))
+            .field("files", files)
+            .finish()
+    }
+}
+
+/// The app uses the host's numeric conventions, not the translated interface language.
+/// `os_marks`: Windows and macOS report the user's own decimal and grouping marks. Elsewhere the
+/// only such overrides come from the C locale, which states no regional preference.
+fn grid_region(settings: &craft_i18n::Region, os_marks: bool) -> gridcraft_engine::core::Region {
+    use gridcraft_engine::core::region;
+    let base = region::lookup(&settings.numbers);
+    let (os_decimal, os_grouping) = if os_marks { (settings.decimal, settings.grouping) } else { (None, None) };
+    // GridCraft's own table is authoritative for its regions (fr-CH writes 1'234.5 where CLDR has a
+    // decimal comma). CLDR, as the other Craft apps use it, covers locales the table lacks.
+    if os_decimal.is_none() && os_grouping.is_none() && region::find(&settings.numbers).is_some() {
+        return *base;
+    }
+    let defaults = craft_i18n::Region::from_tag(&settings.numbers);
+    let format = craft_i18n::Format::new(&defaults, craft_i18n::Digits::Latin);
+    let decimal_text = format.number_ungrouped(1.5, 1);
+    let group_text = format.number(1_234_567.5, 1);
+    let decimal = os_decimal.or_else(|| decimal_text.strip_prefix('1')?.strip_suffix('5')?.chars().next()).unwrap_or(base.decimal);
+    // Read marks off the formatted digits: the shared convenience `separators` omits whitespace,
+    // including the nonbreaking space that is a real grouping separator in France.
+    let group = os_grouping.unwrap_or_else(|| {
+        group_text
+            .split_once(decimal_text.chars().find(|c| !c.is_ascii_digit()).unwrap_or(base.decimal))
+            .and_then(|(whole, _)| whole.chars().find(|c| !c.is_ascii_digit()))
+    });
+    base.with_number_symbols(decimal, group)
+}
+
+fn system_grid_region() -> &'static gridcraft_engine::core::Region {
+    static REGION: std::sync::OnceLock<gridcraft_engine::core::Region> = std::sync::OnceLock::new();
+    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system(), cfg!(any(windows, target_vendor = "apple"))))
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -459,6 +534,21 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
             "--sample" => {
                 i += 1;
                 parsed.sample = Some(args.get(i).cloned().unwrap_or_else(|| "sales".into()));
+            }
+            flag if flag == "--region" || flag.starts_with("--region=") => {
+                let value = flag.strip_prefix("--region=").or_else(|| {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                });
+                let result = value
+                    .ok_or_else(|| "--region needs a tag such as en-GB or it-IT".to_owned())
+                    .and_then(|tag| gridcraft_engine::find_region(tag).map_err(|e| format!("--region: {e}")));
+                match result {
+                    Ok(region) => parsed.region = Some(region),
+                    Err(error) => {
+                        parsed.invalid.get_or_insert(error);
+                    }
+                }
             }
             a if a.starts_with("-psn_") => {}
             a => parsed.files.push(a.to_string()),
@@ -579,25 +669,30 @@ fn main() -> eframe::Result<()> {
             None => logger.no_file(),
         }
     }
-    let mut session = Session::new();
+    let mut app = SheetApp::new(Session::new(), services());
+    app.watch_desktop_theme();
+    // Load the saved region and then the explicit override before a sample, blank workbook
+    // or command-line file can perform its first recalculation.
+    load_prefs(&mut app);
+    if prefs_enabled() {
+        app.session.set_system_region(system_grid_region());
+    }
+    if let Some(region) = parsed.region {
+        app.session.set_region_override(region);
+    }
     if let Some(s) = &sample
-        && let Err(e) = session.execute("file.new", json!({"sample": s}))
+        && let Err(e) = app.session.execute("file.new", json!({"sample": s}))
     {
         log::warn!("sample {s}: {e}");
     }
-    let mut app = SheetApp::new(session, services());
-    app.watch_desktop_theme();
-    // The updater is a stable-only service: a nightly is installed, replaced and updated by the
-    // Launcher, so it never checks for one, never prompts and never writes craft-update's state.
-    if !nightly {
-        app.start_update_check();
-    }
-    load_prefs(&mut app);
-    // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
         app.session.new_workbook();
     }
     app.after_engine(); // Show warnings from the sample.
+    // Nightly installations are updated by the Launcher.
+    if !nightly {
+        app.start_update_check();
+    }
     // Nightly session health: the record is written before the window exists and finished by
     // `on_exit`. A record left by an interrupted run is reported once, then cleared on the next
     // clean quit.
@@ -733,6 +828,164 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(test)]
+mod region_tests {
+    use super::{desktop_args, grid_region};
+
+    /// Build owned startup arguments for synthetic parser tests.
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn system_region_preserves_a_custom_separator_pair_and_disabled_grouping() {
+        use gridcraft_engine::core::{Value, date::DateSystem, parse::parse_input_in, region::Grouping};
+        let mut os = craft_i18n::Region::from_tag("en-US");
+        os.decimal = Some(',');
+        os.grouping = Some(Some('\u{202f}'));
+        let region = grid_region(&os, true);
+        assert_eq!((region.tag, region.decimal, region.group), ("en-US", ',', '\u{202f}'));
+        assert_eq!(parse_input_in("1\u{202f}234,50", DateSystem::D1900, &region).value, Value::Number(1234.5));
+        os.grouping = Some(Some(','));
+        let region = grid_region(&os, true);
+        assert_eq!(region.grouping, Grouping::None);
+        assert_eq!(parse_input_in("1,234", DateSystem::D1900, &region).value, Value::Number(1.234));
+    }
+
+    #[test]
+    fn locale_only_hosts_keep_the_table_and_treat_c_as_no_preference() {
+        use gridcraft_engine::core::region::Grouping;
+        // LC_NUMERIC=C states no preference: thousands stay grouped.
+        let c = grid_region(&craft_i18n::Region::from_tag("C"), false);
+        assert_eq!((c.decimal, c.group, c.grouping), ('.', ',', Grouping::Thousands));
+        // GridCraft's table writes Swiss French 1'234.5, as glibc does.
+        let ch = grid_region(&craft_i18n::Region::from_tag("fr-CH"), false);
+        assert_eq!((ch.decimal, ch.group), ('.', '\''));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_numeric_locale_survives_into_grid_formatting() {
+        // Run the same test in a clean process: never change the parent test runner's locale.
+        const CHILD: &str = "GRIDCRAFT_TEST_NUMERIC_LOCALE";
+        if std::env::var_os(CHILD).is_some() {
+            let region = super::system_grid_region();
+            assert_eq!(region.decimal, ',');
+            assert!(region.is_group('\u{202f}'));
+        } else {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "region_tests::linux_numeric_locale_survives_into_grid_formatting"])
+                .env(CHILD, "1")
+                .env_remove("LC_ALL")
+                .env("LC_NUMERIC", "fr_FR.UTF-8")
+                .env("LANG", "en_US.UTF-8")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            // A renamed test would run nothing and still exit 0.
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        }
+    }
+
+    #[test]
+    fn region_override_preserves_other_startup_arguments() {
+        let parsed = desktop_args(
+            &args(&["--control", "7979", "--control-token", "fixture", "--region", "it-IT", "--sample", "sales", "book.xlsx"]),
+            None,
+            None,
+        );
+        assert_eq!(parsed.control_port, Some(7979));
+        assert_eq!(parsed.control_token.as_deref(), Some("fixture"));
+        assert_eq!(parsed.sample.as_deref(), Some("sales"));
+        assert_eq!(parsed.files, ["book.xlsx"]);
+        assert_eq!(parsed.region.map(|r| r.tag), Some("it-IT"));
+        assert!(parsed.invalid.is_none());
+        assert!(desktop_args(&args(&["book.xlsx"]), None, None).region.is_none());
+    }
+
+    #[test]
+    fn region_override_stops_at_file_delimiter() {
+        let files = ["--region=invalid", "--region", "--control", "book.xlsx"];
+        let argv = args(&[&["--"][..], &files].concat());
+        let parsed = desktop_args(&argv, None, None);
+        assert_eq!(parsed.files, args(&files));
+        assert!(parsed.region.is_none() && parsed.invalid.is_none());
+    }
+
+    #[test]
+    fn region_override_preserves_other_option_values() {
+        for option in ["--control", "--control-token", "--sample"] {
+            for payload in ["--region=it-IT", "--region"] {
+                let parsed = desktop_args(&args(&[option, payload, "--region", "en-GB", "book.xlsx"]), None, None);
+                assert_eq!(parsed.region.map(|r| r.tag), Some("en-GB"));
+                assert_eq!(parsed.files, ["book.xlsx"]);
+                assert!(parsed.invalid.is_none());
+            }
+        }
+        let parsed = desktop_args(&args(&["--automation-read-root", "--region", "en-GB", "book.xlsx"]), None, None);
+        assert!(parsed.invalid.is_some(), "a missing folder is not repaired by consuming the region flag");
+    }
+
+    #[test]
+    fn region_override_accepts_both_forms_and_canonicalizes_tags() {
+        for (argv, tag) in [(&["--region=en_gb"][..], "en-GB"), (&["--region", "IT_it"][..], "it-IT"), (&["--region=ja-JP"][..], "ja-JP")] {
+            let parsed = desktop_args(&args(argv), None, None);
+            assert_eq!(parsed.region.map(|r| r.tag), Some(tag));
+            assert!(parsed.invalid.is_none());
+        }
+    }
+
+    #[test]
+    fn native_region_override_does_not_persist_across_launches() {
+        for saved in ["en-US", "en-GB"] {
+            let mut s = gridcraft_engine::Session::new();
+            s.prefs = serde_json::from_value(serde_json::json!({"numberRegion": saved})).unwrap();
+            let region = desktop_args(&args(&["--region=it_IT"]), None, None).region;
+            s.set_region_override(region.unwrap());
+            s.new_workbook();
+            s.execute("cell.set", serde_json::json!({"cell":"A1", "input":"=DATEVALUE(\"13/01/2026\")"})).unwrap();
+            assert_eq!(s.region().tag, "it-IT");
+            assert_eq!(s.doc().unwrap().wb.region.tag, "it-IT");
+            assert_eq!(
+                s.doc().unwrap().wb.active().unwrap().value(gridcraft_engine::core::CellRef::new(0, 0)),
+                gridcraft_engine::core::Value::Number(46035.0)
+            );
+            let bytes = serde_json::to_vec(&s.prefs).unwrap();
+            let mut restarted = gridcraft_engine::Session::new();
+            restarted.prefs = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(restarted.region().tag, saved);
+        }
+    }
+
+    /// Explicit app.region choices replace the transient override, even when selecting its current tag.
+    #[test]
+    fn native_region_override_preserves_deliberate_preference_changes() {
+        for chosen in ["it-IT", "ja-JP", "en-US"] {
+            let mut s = gridcraft_engine::Session::new();
+            let region = desktop_args(&args(&["--region", "it-IT"]), None, None).region;
+            s.set_region_override(region.unwrap());
+            assert!(s.execute("app.region", serde_json::json!({"region":"unsupported"})).is_err());
+            assert_eq!(s.region().tag, "it-IT");
+            assert_eq!(s.prefs.region, "auto");
+            s.execute("app.region", serde_json::json!({"region": chosen})).unwrap();
+            s.new_workbook();
+            assert_eq!(s.region().tag, chosen);
+            assert_eq!(s.doc().unwrap().wb.region.tag, chosen);
+            let mut restarted = gridcraft_engine::Session::new();
+            restarted.prefs = serde_json::from_slice(&serde_json::to_vec(&s.prefs).unwrap()).unwrap();
+            assert_eq!(restarted.region().tag, chosen);
+        }
+    }
+
+    #[test]
+    /// Reject missing values and unsupported tags before any workbook is opened.
+    fn region_override_rejects_missing_and_unsupported_tags() {
+        for values in [&["--region"][..], &["--region", "--sample"], &["--region="], &["--region=unknown"], &["--region=42"]] {
+            assert!(desktop_args(&args(values), None, None).invalid.is_some(), "{values:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod packaging_tests {
     use gridcraft_engine::io::FileKind;
 
@@ -803,6 +1056,17 @@ mod launch_separator_tests {
     fn the_launchers_separator_is_never_a_file() {
         let parsed = desktop_args(&launcher_argv(&[]), None, None);
         assert_eq!(parsed, DesktopArgs::default(), "the separator must not reach the file list");
+    }
+
+    #[test]
+    fn the_control_token_stays_out_of_debug_output() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let argv = ["--control-token".to_string(), token.to_string()];
+        let shown = format!("{:?}", desktop_args(&argv, None, None));
+        assert!(!shown.contains(token), "the token must not be printed: {shown}");
+        assert!(shown.contains("<redacted>"), "a set token must show as redacted: {shown}");
+        let unset = format!("{:?}", desktop_args(&[], None, None));
+        assert!(!unset.contains("<redacted>"), "an unset token must not show as redacted: {unset}");
     }
 
     #[test]
