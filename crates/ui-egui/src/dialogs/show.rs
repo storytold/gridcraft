@@ -14,6 +14,7 @@ use super::ref_edit::{RefLabel, SHEET_DELETED, end_pick, home_sheet_deleted, pla
 use super::spelling::spelling;
 use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
+use crate::controls::EditorUi as _;
 use gridcraft_engine::model::PageOrder;
 
 const GO_TO_SPECIAL_VALUE_TYPES: [(&str, &str); 4] = [("numbers", "Numbers"), ("text", "Text"), ("logicals", "Logical"), ("errors", "Errors")];
@@ -269,17 +270,17 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),
                 "agents" => {
-                    ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
+                    ui.caption("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
                     ui.add_space(4.0);
-                    ui.monospace("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server");
+                    ui.caption(egui::RichText::new("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server").monospace());
                     ui.add_space(4.0);
-                    ui.label(format!("{} engine commands are available. See docs/mcp.md and docs/control-protocol.md.", gridcraft_engine::command_specs().len()));
+                    ui.caption(format!("{} engine commands are available. See docs/mcp.md and docs/control-protocol.md.", gridcraft_engine::command_specs().len()));
                 }
                 "about" => about(ui, &mut d),
                 "journal" => {
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for (id, p) in app.session.journal.iter().rev().take(500) {
-                            ui.monospace(format!("{id} {p}"));
+                            ui.caption(egui::RichText::new(format!("{id} {p}")).monospace());
                         }
                     });
                 }
@@ -292,7 +293,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         d.result.clone()
                     };
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        ui.monospace(serde_json::to_string_pretty(&r.unwrap_or(Json::Null)).unwrap_or_default());
+                        ui.caption(egui::RichText::new(serde_json::to_string_pretty(&r.unwrap_or(Json::Null)).unwrap_or_default()).monospace());
                     });
                 }
                 "insertPicture" => {
@@ -313,16 +314,16 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     if app.services.pick_picture_async.is_some() {
                         let name = d.values.get("alt").and_then(Json::as_str).unwrap_or("No picture selected");
-                        ui.label(name);
+                        ui.caption(name);
                     } else {
-                        ui.label("Picture file path (PNG or JPEG):");
+                        ui.caption("Picture file path (PNG or JPEG):");
                         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
-                        if ui.text_edit_singleline(&mut path).changed() {
+                        if ui.add(crate::controls::Input::new(&mut path)).accessible_name("Picture file path (PNG or JPEG):").changed() {
                             d.values.remove("base64");
                             d.values.insert("path".into(), json!(path));
                         }
                     }
-                    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
+                    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.action("Browse…").clicked() {
                         if let Some(start) = &app.services.pick_picture_async {
                             let inbox = crate::Inbox::default();
                             start(inbox.clone());
@@ -336,13 +337,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             d.values.insert("path".into(), json!(path));
                         }
                     }
-                    ui.label("Description (optional):");
+                    ui.caption("Description (optional):");
                     let mut alt = d.values.get("alt").and_then(Json::as_str).unwrap_or("").to_string();
-                    if ui.text_edit_singleline(&mut alt).changed() {
+                    if ui.add(crate::controls::Input::new(&mut alt)).accessible_name("Description (optional):").changed() {
                         d.values.insert("alt".into(), json!(alt));
                     }
                     if d.values.get("placement").and_then(Json::as_str) == Some("cell") {
-                        ui.label(egui::RichText::new("Fits inside the selected cell and moves with its content.").small());
+                        ui.caption(egui::RichText::new("Fits inside the selected cell and moves with its content.").small());
                     }
                     ok_cancel(ui, &mut confirm, &mut open);
                 }
@@ -363,7 +364,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         })
                         .unwrap_or_default();
                     for it in items {
-                        if ui.button(&it).clicked() {
+                        if ui.action(&it).clicked() {
                             app.run_or_alert("cell.set", json!({"input": it}));
                             open = false;
                         }
@@ -371,9 +372,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 "saveCopy" => {
                     let fmt = d.values.get("format").and_then(Json::as_str).unwrap_or("xlsx").to_string();
-                    ui.label(format!("Save a copy as .{fmt}"));
+                    ui.caption(format!("Save a copy as .{fmt}"));
                     let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
-                    ui.text_edit_singleline(&mut path);
+                    ui.add(crate::controls::Input::new(&mut path)).accessible_name(format!("Save a copy as .{fmt}"));
                     d.values.insert("path".into(), json!(path.clone()));
                     ok_cancel(ui, &mut confirm, &mut open);
                     if confirm {
@@ -399,13 +400,13 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 }
                 "saveChanges" => {
-                    ui.label(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
+                    ui.caption(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
                     let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
                     ui.horizontal(|ui| {
                         for (label, answer) in
                             [("Don't Save", crate::SaveAnswer::DontSave), ("Cancel", crate::SaveAnswer::Cancel), ("Save", crate::SaveAnswer::Save)]
                         {
-                            if ui.button(label).clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
+                            if ui.action(label).clicked() && app.answer_save_changes(answer, quitting, ui.ctx()) {
                                 open = false;
                             }
                         }
@@ -415,7 +416,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
-                        ui.add(egui::Label::new(loss).wrap());
+                        ui.add(crate::controls::Caption::new(loss).wrap());
                     }
                     ui.horizontal(|ui| {
                         for (label, answer) in [
@@ -426,35 +427,35 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                             if answer == crate::SaveLossAnswer::Json && pending.as_ref().is_some_and(|p| !p.losses.offers_native_alternative()) {
                                 continue;
                             }
-                            if ui.button(lang.tr(label)).clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
+                            if ui.action(lang.tr(label)).clicked() && pending.clone().is_none_or(|p| app.answer_save_loss(answer, p, ui.ctx())) {
                                 open = false;
                             }
                         }
                     });
                 }
                 "start" => {
-                    ui.heading("Start a new workbook");
+                    ui.caption(egui::RichText::new("Start a new workbook").heading());
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Blank workbook").clicked() {
+                        if ui.action("Blank workbook").clicked() {
                             app.run_or_alert("file.new", json!({}));
                             open = false;
                         }
                         for (n, t) in gridcraft_engine::sample::SAMPLES {
-                            if ui.button(*t).clicked() {
+                            if ui.action(*t).clicked() {
                                 app.run_or_alert("file.new", json!({"sample": n}));
                                 open = false;
                             }
                         }
                     });
-                    ui.separator();
-                    ui.label(egui::RichText::new("Recent").strong());
+                    ui.rule();
+                    ui.caption(egui::RichText::new("Recent").strong());
                     for path in app.ui.recent.clone() {
-                        if ui.link(&path).clicked() {
+                        if ui.link_action(&path).clicked() {
                             app.open_path(&path);
                             open = false;
                         }
                     }
-                    if ui.button("Open…").clicked() {
+                    if ui.action("Open…").clicked() {
                         app.open_dialog("open", json!({}));
                         open = false;
                     }
@@ -619,12 +620,14 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let lang = crate::i18n::current(ui.ctx());
             let t = crate::theme::Tokens::get(ui.ctx());
-            let ok =
-                ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
+            let ok = ui.add_enabled(
+                enabled,
+                crate::controls::Action::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent),
+            );
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
             let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
             let early_enter = !button_priority && consume_enter(ui);
-            let cancel = ui.button(format!(" {} ", lang.tr("Cancel"))).clicked();
+            let cancel = ui.action(format!(" {} ", lang.tr("Cancel"))).clicked();
             let enter = early_enter || (button_priority && consume_enter(ui));
             if enabled && (ok.clicked() || enter) && !(button_priority && cancel) {
                 *confirm = true;
@@ -639,12 +642,12 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
 fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     form_fields(app, ui, d);
     if d.name == "goToSpecial" && matches!(d.values.get("kind").and_then(Json::as_str), Some("constants" | "formulas")) {
-        ui.separator();
+        ui.rule();
         let lang = crate::i18n::current(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             for (value_type, label) in GO_TO_SPECIAL_VALUE_TYPES {
                 let mut checked = go_to_special_includes(d, value_type);
-                if ui.checkbox(&mut checked, lang.tr(label)).changed() {
+                if ui.check(&mut checked, lang.tr(label)).changed() {
                     d.set_value(value_type, json!(checked));
                 }
             }
@@ -659,7 +662,7 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
     let mut confirm = false;
     egui::Modal::new(egui::Id::unique("gridcraft.create_from_selection")).show(ctx, |ui| {
         ui.set_width(250.0);
-        ui.heading(app.ui.language.tr(&d.title));
+        ui.caption(egui::RichText::new(app.ui.language.tr(&d.title)).heading());
         form_fields(app, ui, &mut d);
         ok_cancel_enabled(ui, &mut confirm, &mut open, d.has_name_selection_edge());
     });
@@ -726,7 +729,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             match f {
                 Field::Text { key, label } => {
                     ui.vertical(|ui| {
-                        let label = ui.label(lang.tr(label));
+                        let label = ui.caption(lang.tr(label));
                         let mut s = d
                             .values
                             .get(key)
@@ -749,25 +752,25 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 }
                 Field::Ref { key, label } => {
                     ui.vertical(|ui| {
-                        let l = ui.label(lang.tr(label));
+                        let l = ui.caption(lang.tr(label));
                         ref_edit(app, ui, d, key, RefLabel::By(l.id), 320.0);
                     });
                 }
                 Field::Password { key, label } => {
                     // Masked as typed (Excel shows dots); "Show password" reveals it on purpose.
                     ui.vertical(|ui| {
-                        let label = ui.label(lang.tr(label));
+                        let label = ui.caption(lang.tr(label));
                         let mut s = d.values.get(key).and_then(Json::as_str).unwrap_or_default().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut s).password(!d.show_password).desired_width(320.0)).labelled_by(label.id).changed()
                         {
                             d.values.insert(key.into(), json!(s));
                         }
-                        ui.checkbox(&mut d.show_password, lang.tr("Show password"));
+                        ui.check(&mut d.show_password, lang.tr("Show password"));
                     });
                 }
                 Field::Number { key, label } => {
                     ui.horizontal(|ui| {
-                        let label = ui.label(lang.tr(label));
+                        let label = ui.caption(lang.tr(label));
                         let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
@@ -783,16 +786,16 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 }
                 Field::Choice { key, label, options } => {
                     ui.vertical(|ui| {
-                        let field_label = ui.label(egui::RichText::new(lang.tr(label)).strong());
+                        let field_label = ui.caption(egui::RichText::new(lang.tr(label)).strong());
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
                         if d.name == "dataValidation" {
                             let selected = options.iter().find(|(val, _)| *val == cur).map(|(_, text)| lang.tr(text)).unwrap_or("");
-                            egui::ComboBox::from_id_salt(("dataValidation", key))
+                            crate::controls::Picker::new(("dataValidation", key))
                                 .selected_text(selected)
                                 .width(300.0)
                                 .show_ui(ui, |ui| {
                                     for (val, text) in options {
-                                        if ui.selectable_label(cur == val, lang.tr(text)).clicked() {
+                                        if ui.choice(cur == val, lang.tr(text)).clicked() {
                                             d.set_value(key, json!(val));
                                         }
                                     }
@@ -801,6 +804,8 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                                 .labelled_by(field_label.id);
                         } else {
                             let radios = |ui: &mut egui::Ui, d: &mut Dialog| {
+                                // Form radios are individual Tab stops. Enter confirms the
+                                // dialog while Space changes only the highlighted choice.
                                 for (val, text) in &options {
                                     if ui.radio(cur == *val, lang.tr(text)).clicked() {
                                         d.set_value(key, json!(val));
@@ -822,7 +827,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 }
                 Field::Check { key, label } => {
                     let mut b = d.values.get(key).and_then(Json::as_bool).unwrap_or(false);
-                    if ui.checkbox(&mut b, lang.tr(label)).changed() {
+                    if ui.check(&mut b, lang.tr(label)).changed() {
                         d.values.insert(key.into(), json!(b));
                     }
                 }
@@ -830,7 +835,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     // A note can carry user data (a URL, a file or sheet name); `tr` reads a `|` as a
                     // context separator, so such a note is shown as it is.
                     let text = if t.contains('|') { t.as_str() } else { lang.tr(&t) };
-                    ui.label(egui::RichText::new(text).small());
+                    ui.caption(egui::RichText::new(text).small());
                 }
             }
             ui.end_row();

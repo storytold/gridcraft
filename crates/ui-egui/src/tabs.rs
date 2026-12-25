@@ -1,5 +1,6 @@
 //! Sheet tabs and the status bar.
 
+use crate::controls::EditorUi as _;
 use std::sync::Arc;
 
 use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -371,20 +372,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     }
                                     resp.context_menu(|ui| {
                                         ui.set_min_width(180.0);
-                                        if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
+                                        if ui.action(app.ui.language.tr("Insert Sheet")).clicked() {
                                             app.run_or_alert("home.insertSheet", json!({"before": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Delete")).clicked() {
+                                        if ui.action(app.ui.language.tr("Delete")).clicked() {
                                             app.run_or_alert("home.deleteSheet", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Rename")).clicked() {
+                                        if ui.action(app.ui.language.tr("Rename")).clicked() {
                                             app.grid.renaming_tab = Some(i);
                                             app.grid.rename_text = name.clone();
                                         }
-                                        if ui.button(app.ui.language.tr("Move or Copy…")).clicked() {
+                                        if ui.action(app.ui.language.tr("Move or Copy…")).clicked() {
                                             app.open_dialog("moveSheet", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Duplicate")).clicked() {
+                                        if ui.action(app.ui.language.tr("Duplicate")).clicked() {
                                             app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
                                         }
                                         ui.menu_button(app.ui.language.tr("Tab Color"), |ui| {
@@ -394,17 +395,17 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                                 ui.close();
                                             }
                                         });
-                                        ui.separator();
-                                        if ui.button(app.ui.language.tr("Hide")).clicked() {
+                                        ui.rule();
+                                        if ui.action(app.ui.language.tr("Hide")).clicked() {
                                             app.run_or_alert("sheet.hide", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Unhide…")).clicked() {
+                                        if ui.action(app.ui.language.tr("Unhide…")).clicked() {
                                             app.run_or_alert("sheet.unhide", json!({}));
                                         }
-                                        ui.separator();
+                                        ui.rule();
                                         let protected = app.active_sheet_protected();
                                         if ui
-                                            .button(if protected {
+                                            .action(if protected {
                                                 app.ui.language.tr("Unprotect Sheet…")
                                             } else {
                                                 app.ui.language.tr("Protect Sheet…")
@@ -413,7 +414,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         {
                                             app.open_dialog("protectSheet", json!({}));
                                         }
-                                        if ui.button(app.ui.language.tr("Select All Sheets")).clicked() {
+                                        if ui.action(app.ui.language.tr("Select All Sheets")).clicked() {
                                             ui.close();
                                         }
                                     });
@@ -478,7 +479,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), Sense::click());
             background.context_menu(|ui| status_bar_menu(app, ui));
             let text = |ui: &mut Ui, rich: egui::RichText| {
-                ui.add(egui::Label::new(rich).selectable(false));
+                ui.add(crate::controls::Caption::new(rich));
             };
             ui.horizontal_centered(|ui| {
                 let mode = match app.session.mode {
@@ -525,9 +526,8 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Zoom percentage and slider.
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
-                    let zl = ui.add(
-                        egui::Label::new(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).sense(Sense::click()),
-                    );
+                    let zl =
+                        ui.caption(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).interact(Sense::click());
                     if zl.clicked() {
                         app.open_dialog("zoom", json!({}));
                     }
@@ -581,11 +581,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     let span = stats.len();
                     for p in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
-                        let resp = ui.add(
-                            egui::Label::new(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim))
-                                .selectable(false)
-                                .sense(Sense::click()),
-                        );
+                        let resp = ui.caption(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim)).interact(Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(app.ui.language.tr("Click to copy"));
                         if resp.clicked() {
                             ui.ctx().copy_text(value);
@@ -656,7 +652,7 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
         ("maximum", "Maximum", st.maximum),
         ("sum", "Sum", st.sum),
     ] {
-        if ui.checkbox(&mut on, app.ui.language.tr(label)).changed() {
+        if ui.check(&mut on, app.ui.language.tr(label)).changed() {
             app.run_or_alert("view.statusBar", json!({ key: on }));
         }
     }

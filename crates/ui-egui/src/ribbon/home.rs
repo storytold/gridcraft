@@ -7,6 +7,7 @@ use super::{
     HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, big_split_button, color_palette, icon_button, json,
     keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
+use crate::controls::EditorUi as _;
 
 /// The Borders menu: label and the preset the item applies.
 const BORDER_MENU: [(&str, &str); 14] = [
@@ -213,8 +214,8 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                         act(app, "home.borders", json!({"preset": preset}));
                     }
                 }
-                ui.separator();
-                let more = ui.button("More Borders…");
+                ui.rule();
+                let more = ui.action("More Borders…");
                 if let Some(sequence) = keytip_table::item_letter(&prefix, "dialog:formatCells") {
                     keytip(app, ui, sequence, egui::pos2(more.rect.right() - 10.0, more.rect.center().y));
                 }
@@ -303,7 +304,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             if wrap.clicked() {
                 act(app, "home.wrapText", json!({}));
             }
-            ui.label(egui::RichText::new(app.ui.language.tr("Wrap Text")).font(theme::ui_font(12.5)));
+            ui.caption(egui::RichText::new(app.ui.language.tr("Wrap Text")).font(theme::ui_font(12.5)));
         });
         ui.horizontal(|ui| {
             for (icon, h, id, tip) in [
@@ -601,7 +602,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
 fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let name = st.font.name.clone();
     // The trailing grow atom left-aligns the existing label inside the button.
-    let resp = ui.add_sized([150.0, 24.0], egui::Button::new(egui::RichText::new(&name).font(theme::ui_font(12.5))).right_text(()));
+    let resp = crate::controls::ribbon_picker(ui, &name, craft_ui::primitives::HAlign::Start);
     control_keytip(app, ui, &resp, "home.fontName");
     let forced = invoke(app, "home.fontName");
     let items: Vec<(&str, String)> = FONTS.iter().map(|f| (*f, f.to_string())).collect();
@@ -707,7 +708,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let current = format!("{kind:?}");
     let lang = app.ui.language;
     let sample = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(d.selection.active))).unwrap_or_default();
-    let resp = ui.add_sized([150.0, 24.0], egui::Button::new(egui::RichText::new(lang.tr(&current)).font(theme::ui_font(12.5))));
+    let resp = crate::controls::ribbon_picker(ui, lang.tr(&current), craft_ui::primitives::HAlign::Center);
     control_keytip(app, ui, &resp, "home.numberFormat");
     let forced = invoke(app, "home.numberFormat");
     let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
@@ -736,17 +737,17 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     ui.menu_button("Highlight Cells Rules", |ui| {
         for (label, op) in [("Greater Than…", "greater"), ("Less Than…", "less"), ("Between…", "between"), ("Equal To…", "equal")] {
-            if ui.button(label).clicked() {
+            if ui.action(label).clicked() {
                 app.open_dialog("cfQuick", json!({"type": "cellIs", "operator": op, "title": label}));
             }
         }
-        if ui.button("Text that Contains…").clicked() {
+        if ui.action("Text that Contains…").clicked() {
             app.open_dialog("cfQuick", json!({"type": "containsText", "title": "Text that Contains"}));
         }
-        if ui.button("A Date Occurring…").clicked() {
+        if ui.action("A Date Occurring…").clicked() {
             app.open_dialog("cfQuick", json!({"type": "timePeriod", "title": "A Date Occurring"}));
         }
-        if ui.button("Duplicate Values…").clicked() {
+        if ui.action("Duplicate Values…").clicked() {
             act(app, "home.conditionalFormat", json!({"rule": {"type": "duplicate"}}));
         }
     });
@@ -768,7 +769,7 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
         for (label, c) in
             [("Blue", "#638EC6"), ("Green", "#63BE7B"), ("Red", "#F8696B"), ("Orange", "#FFB628"), ("Light Blue", "#008AEF"), ("Purple", "#D6007B")]
         {
-            if ui.button(label).clicked() {
+            if ui.action(label).clicked() {
                 act(app, "home.conditionalFormat", json!({"rule": {"type": "dataBar", "color": c}}));
             }
         }
@@ -782,12 +783,12 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             ("White - Green", vec!["#FCFCFF", "#63BE7B"]),
             ("White - Red", vec!["#FCFCFF", "#F8696B"]),
         ] {
-            if ui.button(label).clicked() {
+            if ui.action(label).clicked() {
                 act(app, "home.conditionalFormat", json!({"rule": {"type": "colorScale", "colors": cols}}));
             }
         }
-        ui.separator();
-        if ui.button(lang.tr("More Rules…")).clicked() {
+        ui.rule();
+        if ui.action(lang.tr("More Rules…")).clicked() {
             app.open_dialog("newFormattingRule", json!({"style": "3color"}));
         }
     });
@@ -800,13 +801,13 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             ("5 Arrows", "5Arrows"),
             ("5 Quarters", "5Quarters"),
         ] {
-            if ui.button(label).clicked() {
+            if ui.action(label).clicked() {
                 act(app, "home.conditionalFormat", json!({"rule": {"type": "iconSet", "set": set}}));
             }
         }
     });
-    ui.separator();
-    if ui.button("New Rule…").clicked() {
+    ui.rule();
+    if ui.action("New Rule…").clicked() {
         app.open_dialog("newFormattingRule", json!({}));
     }
     ui.menu_button("Clear Rules", |ui| {
@@ -819,7 +820,7 @@ fn cf_menu(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    if ui.button("Manage Rules…").clicked() {
+    if ui.action("Manage Rules…").clicked() {
         app.open_dialog("manageRules", json!({}));
     }
 }
@@ -862,13 +863,14 @@ mod cf_menu_tests {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let app = SheetApp::new(session, Default::default());
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(
-            |ui, app: &mut SheetApp| {
-                cf_menu(app, ui);
-                crate::dialogs::show(app, ui.ctx());
-            },
-            app,
-        );
+        let mut h =
+            egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(900.0, 800.0)).build_ui_state(
+                |ui, app: &mut SheetApp| {
+                    cf_menu(app, ui);
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
         h.run_steps(2);
         h.get_by_label("New Rule…").click();
         h.run_steps(2);
@@ -885,7 +887,10 @@ mod cf_menu_tests {
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
         app.run("app.language.set", serde_json::json!({"language": "es"})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 800.0)).build_ui_state(|ui, app: &mut SheetApp| cf_menu(app, ui), app);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(900.0, 800.0))
+            .build_ui_state(|ui, app: &mut SheetApp| cf_menu(app, ui), app);
         h.run_steps(2);
         h.get_by_label("Color Scales").click();
         h.run_steps(2);

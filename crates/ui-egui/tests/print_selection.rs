@@ -23,13 +23,16 @@ fn harness(jobs: Rc<RefCell<Vec<Vec<u8>>>>) -> egui_kittest::Harness<'static, Sh
     app.run("selection.set", json!({"range": "A1:B2"})).unwrap();
     app.services.print = Some(Box::new(move |bytes| jobs.borrow_mut().push(bytes.to_vec())));
     app.run("ui.backstage", json!({"page": "print"})).unwrap();
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1000.0, 800.0))
+        .build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(4);
     h
 }

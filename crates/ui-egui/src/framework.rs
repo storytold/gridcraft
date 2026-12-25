@@ -20,7 +20,7 @@ use craft_ui::fonts::FontFetcher;
 use craft_ui::fonts::{Emoji, Family, FontRef};
 use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
-use craft_ui::runtime::env::{RootEnv, Scale};
+use craft_ui::runtime::env::Scale;
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
@@ -222,8 +222,7 @@ impl SheetApp {
     /// quit, [`command_overrides`]) and lets it toggle no chrome, so the output carries nothing it acts on. The
     /// interface scale is the Interface Size preference: the runtime is the one writer of egui's zoom factor.
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
-        let mode = if self.effective_dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
-        let mut root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.zoom_factor()));
+        let mut root = crate::controls::palette::environment(self.effective_dark).scale(Scale::new(self.ui.zoom_factor()));
         // GridCraft's rule for every text field, the framework's ones included (the print page's Copies): Escape
         // leaves the field, and only the next Escape reaches the view (it closes File).
         root.escape_leaves_fields = true;
@@ -291,6 +290,38 @@ mod tests {
     fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
         let ctx = harness.ctx.clone();
         harness.state_mut().before_input(&ctx);
+    }
+
+    #[test]
+    fn credit_links_use_the_host_once_and_never_open_from_synthetic_input() {
+        use crate::controls::EditorUi as _;
+        const URL: &str = "https://github.com/storytold/gridcraft";
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let services = crate::Services { open_url: Some(Box::new(move |url| sink.borrow_mut().push(url.to_owned()))), ..Default::default() };
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), services);
+        let ctx = egui::Context::default();
+        install_headless(&ctx);
+        app.before_input(&ctx);
+        let mut harness = egui_kittest::Harness::builder().with_context(ctx).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                ui.web_link("GridCraft", URL);
+                app.run_framework_dialogs(ui);
+            },
+            app,
+        );
+        harness.run_steps(2);
+        for synthetic in [true, false] {
+            harness.state_mut().synthetic_pending = synthetic;
+            harness.get_by_label("GridCraft").click();
+            harness.run();
+            next_frame(&mut harness);
+            if synthetic {
+                assert!(opened.borrow().is_empty());
+            }
+            assert!(!harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))));
+        }
+        assert_eq!(opened.borrow().as_slice(), [URL]);
     }
 
     #[test]
