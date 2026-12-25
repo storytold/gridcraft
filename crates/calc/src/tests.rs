@@ -509,6 +509,85 @@ fn date_text_coerces_in_the_workbook_date_system() {
     }
 }
 
+/// Arithmetic keeps old English month names alongside local names, without switching numeric date order.
+#[test]
+fn regional_arithmetic_keeps_english_months_in_text_and_arrays() {
+    use gridcraft_core::{DateSystem, date::serial_from_ymd, region::lookup};
+
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let mut t = T::new();
+        t.wb.date_system = sys;
+        t.wb.region = lookup("it-IT");
+        let jan = serial_from_ymd(sys, 2026, 1, 31).unwrap();
+        t.set("A1", "'31-Jan-2026");
+        t.set("A2", "'31-gen-2026");
+        t.set("A3", "'01/31/2026");
+        t.set("B1", "=A1:A3+0");
+        assert_eq!(t.get("B1"), Value::Number(jan));
+        assert_eq!(t.get("B2"), Value::Number(jan));
+        assert_eq!(t.get("B3"), Value::Error(CellError::Value));
+        t.set("C1", "=-A1");
+        assert_eq!(t.get("C1"), Value::Number(-jan));
+        t.set("C2", "=\" January 31, 2026 12:00 \"*2");
+        assert_eq!(t.get("C2"), Value::Number((jan + 0.5) * 2.0));
+    }
+}
+
+/// Arithmetic operators use the workbook's region and date system for date text.
+#[test]
+fn regional_arithmetic_coerces_date_text_in_both_calendars() {
+    use gridcraft_core::{DateSystem, region::lookup};
+
+    for (sys, serial) in [(DateSystem::D1900, 44227.0), (DateSystem::D1904, 42765.0)] {
+        let mut t = T::new();
+        t.wb.date_system = sys;
+        t.wb.region = lookup("de-DE");
+        t.set("A1", "'31.01.2021");
+        t.set("A2", "'16.10.2023 12:00");
+        t.set("A3", "'01/31/2021");
+
+        for (cell, formula, expected) in [
+            ("B1", "=A1+0", serial),
+            ("B2", "=1+A1", serial + 1.0),
+            ("B3", "=A1-1", serial - 1.0),
+            ("B4", "=A1*2", serial * 2.0),
+            ("B5", "=A1/2", serial / 2.0),
+            ("B6", "=A1^2", serial * serial),
+            ("B7", "=-A1", -serial),
+            ("B8", "=A1%", serial / 100.0),
+            ("C1", "=A1:A2+0", serial),
+        ] {
+            t.set(cell, formula);
+            assert_eq!(t.get(cell), Value::Number(expected), "{sys:?}: {formula}");
+        }
+        assert_eq!(t.get("C2"), Value::Number(serial + 988.5));
+
+        // Root subtraction snaps near cancellation after regional conversion.
+        // Parenthesized subtraction keeps the exact floating-point difference.
+        let adjacent = f64::next_up(serial);
+        t.put("A4", adjacent);
+        t.set("B9", "=A1-A4");
+        t.set("B10", "=(A1-A4)");
+        assert_eq!(t.get("B9"), Value::Number(0.0), "{sys:?}");
+        assert_eq!(t.get("B10"), Value::Number(serial - adjacent), "{sys:?}");
+
+        for (cell, formula, expected) in [
+            ("D1", "=A3+0", Value::Error(CellError::Value)),
+            ("D2", "=VALUE(A1)", Value::Error(CellError::Value)),
+            ("D3", "=+A1", Value::text("31.01.2021")),
+            ("D4", "=A1&\"\"", Value::text("31.01.2021")),
+            ("D5", "=A1=B1", Value::Bool(false)),
+            ("D6", "=\" 45000.5 \"+0", Value::Number(45000.5)),
+            ("D7", "=\"$1,234.5\"+0", Value::Number(1234.5)),
+            ("D8", "=\"(5)%\"+0", Value::Number(-0.05)),
+            ("D9", "=\"1,5\"+0", Value::Error(CellError::Value)),
+        ] {
+            t.set(cell, formula);
+            assert_eq!(t.get(cell), expected, "{sys:?}: {formula}");
+        }
+    }
+}
+
 /// Lookups compare numbers exactly while `=` and the criteria functions compare them at 15
 /// significant digits. Every expectation was observed in Excel 365 with these fixtures
 /// (`=0.1+0.2` is 0.30000000000000004, `=100+1E-14` is 100.00000000000001).
