@@ -1,4 +1,4 @@
-use super::{AfterSave, Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
+use super::{AfterSave, AutosaveHold, Json, Notice, NoticeKind, OpenWindow, SaveRequest, SheetApp, clean_error, json};
 use crate::grid::AutosaveBatch;
 
 impl SheetApp {
@@ -140,23 +140,27 @@ impl SheetApp {
             let session = &self.session;
             self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
         }
-        let pending: Vec<(u64, u64)> = if self.ui.autosave {
-            self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx)).map(|d| (d.uid, d.revision)).collect()
+        let pending: Vec<_> = if self.ui.autosave {
+            let due = self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx));
+            due.map(|d| (d.uid, d.unsaved_actions(), d.saved.clone())).collect()
         } else {
             Vec::new()
         };
         // A batch goes once its workbook is saved or closed, or while AutoSave is off.
-        self.autosave_batches.retain(|uid, _| pending.iter().any(|(u, _)| u == uid));
-        if !self.session.active().is_some_and(|d| pending.iter().any(|(u, _)| *u == d.uid)) {
+        self.autosave_batches.retain(|uid, _| pending.iter().any(|(u, ..)| u == uid));
+        if !self.session.active().is_some_and(|d| pending.iter().any(|(u, ..)| *u == d.uid)) {
             self.end_autosave_hold();
         }
         let now = crate::monotonic_ms();
         let mut recheck: Option<f64> = None;
-        for (uid, revision) in pending {
-            // A batch starts at the first unsaved change seen: that change is already in `revision`.
-            let batch = *self.autosave_batches.entry(uid).or_insert(AutosaveBatch { base_revision: revision.saturating_sub(1), since: now });
+        for (uid, actions, saved) in pending {
+            // A batch left from before a Save covered changes that are saved now.
+            let batch = self.autosave_batches.entry(uid).or_insert_with(|| AutosaveBatch { saved: saved.clone(), since: now });
+            if !std::sync::Arc::ptr_eq(&batch.saved, &saved) {
+                *batch = AutosaveBatch { saved, since: now };
+            }
             let waited = now - batch.since;
-            let due = revision.saturating_sub(batch.base_revision) >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
+            let due = actions >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
             // A failed save turns AutoSave off: the other workbooks are not tried.
             let wait = if !due {
                 Some(AUTOSAVE_DELAY_MS - waited)
@@ -184,101 +188,136 @@ impl SheetApp {
         }
         let (Some(back), Some(window)) = (self.session.active_window(), self.session.doc_window(uid)) else { return true };
         self.show_window(window);
-        let shown = self.message.take();
-        let waiting = self.autosave_active_batch();
+        let waiting = self.try_autosave();
+        self.show_window(back);
         // A failed save turned AutoSave off: it is said in the window in front, which shows the
         // switch off, rather than out of sight in the workbook's own window.
-        let failed = std::mem::replace(&mut self.message, shown);
-        self.show_window(back);
-        if let Some((title, text)) = failed {
-            self.add_message(title, text);
-        }
-        waiting
+        self.say_autosave_failed(waiting)
     }
 
     /// Saves the active workbook's due batch. Returns whether it still waits for a cell or text
     /// box being edited, which is saved with the next batch once it is committed.
     pub(crate) fn autosave_active_batch(&mut self) -> bool {
+        let waiting = self.try_autosave();
+        self.say_autosave_failed(waiting)
+    }
+
+    fn say_autosave_failed(&mut self, waiting: Result<bool, String>) -> bool {
+        waiting.unwrap_or_else(|failed| {
+            self.add_message("AutoSave".into(), failed);
+            false
+        })
+    }
+
+    /// [`Self::autosave_active_batch`], leaving it to the caller to say why a save failed.
+    fn try_autosave(&mut self) -> Result<bool, String> {
         if self.editor.is_some() || self.text_box_editor.is_some() {
-            return true;
+            return Ok(true);
         }
         // AutoSave never drops something on its own: it waits for a Save, which asks.
-        if self.hold_autosave_for_losses() {
-            return false;
+        if self.hold_autosave() {
+            return Ok(false);
         }
-        // Nor does it try a file the folders it would save within don't hold. An agent's change
-        // waits for the person's Save; a hold by this pass's confinement ends with the pass, so
-        // it is checked again soon, also in an app left idle.
-        if self.autosave_waits_for_scope() {
-            #[cfg(not(target_arch = "wasm32"))]
-            return !self.session.active().is_some_and(|d| self.agent_changed.contains_key(&d.uid));
-            #[cfg(target_arch = "wasm32")]
-            return false;
+        // Nor does it try a file the folders it would save within don't hold.
+        if let Some(recheck) = self.autosave_waits_for_scope() {
+            return Ok(recheck);
         }
         if let Some(uid) = self.session.active().map(|d| d.uid) {
             self.autosave_batches.remove(&uid);
         }
-        if let Err(e) = self.autosave_save() {
-            self.autosave_failed(&e);
-        }
-        false
+        self.autosave_save().map_err(|e| self.autosave_failed(&e))?;
+        Ok(false)
     }
 
-    /// Whether saving the active workbook waits because the folders the save would run within are
-    /// known not to hold its file: those of the agent that changed it (see [`Self::autosave_save`]),
-    /// which wait for the person's Save, else those this pass runs confined to (an agent's queued
-    /// input, until the pass ends, also the one that empties the queue), which wait for a pass
-    /// without them. A file that can't be checked is tried, so a failure is said rather than
-    /// waited on.
-    fn autosave_waits_for_scope(&self) -> bool {
+    /// Whether saving the active workbook waits for the folders the save would run within: those of
+    /// the agent that changed it (see [`Self::autosave_save`]) and those this pass runs confined to
+    /// (an agent's request or its queued input, until the pass ends, also the one that empties the
+    /// queue). It waits when either is known not to hold the file, and when they are different
+    /// folders, since a save runs within one of them. The answer is whether to check again soon: a
+    /// wait for this pass's confinement ends with the pass, also in an app left idle, while an
+    /// agent's change outside its folders waits for the person's Save. A file that can't be
+    /// checked is tried, so a failure is said rather than waited on.
+    fn autosave_waits_for_scope(&self) -> Option<bool> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = self.session.active()
             && let Some(path) = d.path.as_deref()
-            && let Some(roots) = self.agent_changed.get(&d.uid).cloned().or_else(gridcraft_engine::file_access::current)
         {
-            return roots.outside(path, gridcraft_engine::file_access::Access::Write);
+            use gridcraft_engine::file_access::{Access, current};
+            let changed_by = self.agent_changed.get(&d.uid);
+            if changed_by.is_some_and(|roots| roots.outside(path, Access::Write)) {
+                return Some(false);
+            }
+            let differs = |roots: &gridcraft_engine::file_access::AutomationRoots| changed_by.is_some_and(|c| c.write_root() != roots.write_root());
+            if current().is_some_and(|roots| roots.outside(path, Access::Write) || differs(&roots)) {
+                return Some(true);
+            }
         }
-        false
+        None
     }
 
-    /// Whether AutoSave holds the active workbook because saving it would drop something whose loss
-    /// wasn't agreed to. The hold is said once, in a notice whose button asks about it.
-    fn hold_autosave_for_losses(&mut self) -> bool {
-        let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
-        if losses.is_empty() {
+    /// Whether AutoSave leaves the active workbook to the person's own Save, because saving it would
+    /// drop something whose loss wasn't agreed to or replace what another open workbook saved to
+    /// the same file. The hold is said once, in a notice whose button saves (and asks about losses).
+    fn hold_autosave(&mut self) -> bool {
+        let Some(hold) = self.autosave_hold() else {
             self.end_autosave_hold();
             return false;
-        }
+        };
         let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
-        if self.held_losses.get(&uid) != Some(&losses) {
-            let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+        if self.autosave_holds.get(&uid) != Some(&hold) {
+            let why = match &hold {
+                AutosaveHold::Losses(losses) => losses.messages().join(" "),
+                AutosaveHold::SharedFile => "Another open workbook is saved to the same file, and saving one replaces the other.".into(),
+            };
+            let text = format!("AutoSave is on hold for this workbook. {why}");
             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
-            self.held_losses.insert(uid, losses);
+            self.autosave_holds.insert(uid, hold);
         }
         true
+    }
+
+    fn autosave_hold(&self) -> Option<AutosaveHold> {
+        let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
+        if !losses.is_empty() {
+            return Some(AutosaveHold::Losses(losses));
+        }
+        let d = self.session.active()?;
+        let path = d.path.as_deref()?;
+        let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
+        others.any(|other| same_file(path, other)).then_some(AutosaveHold::SharedFile)
     }
 
     /// Saves the active workbook for AutoSave. Changes an agent made are saved only inside its
     /// folders (an agent's edit to a workbook the person opened elsewhere waits for the person's
     /// own Save).
-    fn autosave_save(&mut self) -> Result<Json, String> {
+    fn autosave_save(&mut self) -> Result<(), String> {
         self.store_view_state();
+        let requests = self.session.ui_requests.len();
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        let saved = {
             let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
             let session = &mut self.session;
             gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
-        }
+        };
         #[cfg(target_arch = "wasm32")]
-        self.session.run("file.save", json!({}))
+        let saved = self.session.run("file.save", json!({}));
+        // What the save says is about this workbook: it is shown in its window, not in whichever
+        // one runs the next command.
+        for request in self.session.ui_requests.split_off(requests.min(self.session.ui_requests.len())) {
+            match request {
+                gridcraft_engine::UiRequest::Message(text) => self.add_message("GridCraft".into(), text),
+                other => self.session.ui_requests.push(other),
+            }
+        }
+        saved.map(|_| ())
     }
 
-    /// AutoSave's hold on the active workbook lasts while AutoSave is on and the workbook has
-    /// changes whose loss wasn't agreed to. When it ends, so does its notice (another notice stays),
+    /// AutoSave's hold on the active workbook lasts while AutoSave is on, the workbook has unsaved
+    /// changes and the reason stands. When it ends, so does its notice (another notice stays),
     /// and a later hold is said again.
     fn end_autosave_hold(&mut self) {
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
-        if self.held_losses.remove(&uid).is_some()
+        if self.autosave_holds.remove(&uid).is_some()
             && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
         {
             self.notice = None;
@@ -297,7 +336,7 @@ impl SheetApp {
     /// off, and clicking it asks where to save that workbook instead of turning AutoSave off.
     pub fn toggle_autosave(&mut self) {
         if self.autosave_active() {
-            self.ui.autosave = false;
+            self.turn_autosave_off();
             return;
         }
         if !self.active_has_xlsx_file() {
@@ -306,7 +345,7 @@ impl SheetApp {
                 self.message = Some(("AutoSave".into(), "AutoSave needs a workbook saved to a file on this computer.".into()));
                 return;
             }
-            self.after_save = Some(AfterSave { autosave: true, ..AfterSave::default() });
+            self.after_save = Some(AfterSave { autosave: Some(self.autosave_offs), ..AfterSave::default() });
             self.open_dialog("saveAs", json!({}));
             // A save held to ask what it would lose took the request along: its answer turns
             // AutoSave on (`save_then`).
@@ -316,6 +355,11 @@ impl SheetApp {
             }
         }
         self.ui.autosave = true;
+    }
+
+    fn turn_autosave_off(&mut self) {
+        self.ui.autosave = false;
+        self.autosave_offs = self.autosave_offs.wrapping_add(1);
     }
 
     /// What the title bar shows next to the AutoSave switch while it is on: "Saving…" while
@@ -351,9 +395,11 @@ impl SheetApp {
         if !self.autosave_active() || self.settle_drafts().is_err() {
             return false;
         }
-        // Something a save would drop is asked about, as AutoSave's batches wait for it.
-        if !self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) }).is_empty() || self.autosave_waits_for_scope()
-        {
+        // A draft just committed may be an agent's: its save stays within that agent's folders.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::control::attribute_agent_changes(self);
+        // What AutoSave's batches wait for is asked about.
+        if self.autosave_hold().is_some() || self.autosave_waits_for_scope().is_some() {
             return false;
         }
         let saved = self.autosave_save();
@@ -361,30 +407,19 @@ impl SheetApp {
             self.autosave_batches.remove(&uid);
         }
         if let Err(e) = saved {
-            self.autosave_failed(&e);
+            let failed = self.autosave_failed(&e);
+            self.add_message("AutoSave".into(), failed);
             return false;
         }
         self.session.active().is_some_and(|d| !d.is_dirty())
     }
 
-    /// A batch starts at the first unsaved change, even one made before the next logic tick, so
-    /// a burst of changes counts in full (see [`Self::autosave`]). Called after each command with
-    /// the active workbook as it was before it. A change to a clean workbook always starts a new
-    /// batch: one left from before a Save (in the same burst of commands) counted changes that
-    /// are saved now.
-    pub(super) fn note_autosave_change(&mut self, before: Option<(u64, u64, bool)>) {
-        let Some((uid, revision, false)) = before else { return };
-        if self.session.active().is_some_and(|d| d.uid == uid && d.is_dirty()) {
-            self.autosave_batches.insert(uid, AutosaveBatch { base_revision: revision, since: crate::monotonic_ms() });
-        }
-    }
-
-    /// Says AutoSave could not save instead of retrying silently: the switch would look on while
-    /// nothing saves.
-    fn autosave_failed(&mut self, e: &str) {
-        self.ui.autosave = false;
+    /// Turns AutoSave off after a failed save, instead of retrying silently: the switch would look
+    /// on while nothing saves. Returns what to say about it.
+    fn autosave_failed(&mut self, e: &str) -> String {
+        self.turn_autosave_off();
         let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "the workbook".into());
-        self.add_message("AutoSave".into(), format!("AutoSave was turned off because {title} could not be saved: {}", clean_error(e)));
+        format!("AutoSave was turned off because {title} could not be saved: {}", clean_error(e))
     }
 
     /// Shows a message without dropping one still on screen: the new text goes below it.
@@ -407,6 +442,11 @@ pub(crate) const AUTOSAVE_EDITS: u64 = 10;
 pub(crate) const AUTOSAVE_DELAY_MS: f64 = 30_000.0;
 /// The shortest wait between AutoSave checks while a batch is pending.
 const AUTOSAVE_RECHECK_MS: f64 = 1_000.0;
+
+/// Whether two paths name the same file, also through links or another spelling.
+fn same_file(a: &str, b: &str) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
 
 /// Whether `path` names an .xlsx file, whatever the case of its extension (`Book.XLSX`).
 fn is_xlsx(path: &str) -> bool {

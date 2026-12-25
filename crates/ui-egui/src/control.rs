@@ -607,26 +607,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     use gridcraft_engine::file_access;
     let Some(agents) = app.agents.as_mut() else { return };
     agents.sync(&craft_ui::runtime::windows::WindowHost::of(ctx));
-    // What the agent's queued input changed in the frames since the last look is the agent's too,
-    // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
-    if let Some(roots) = app.agent_input.clone() {
-        let seen = std::mem::take(&mut app.agent_seen);
-        mark_agent_changes(app, &seen, &roots);
-        // Only a draft the input opened or changed is the agent's; a pointer move over the person's
-        // open draft leaves it theirs.
-        let draft = app.editor.as_ref().map(|e| e.text.clone());
-        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
-            app.agent_draft = Some((roots, workbooks(app)));
-        }
-        app.agent_seen_draft = draft;
-    }
-    if let Some((roots, before)) = app.agent_draft.take() {
-        if app.editor.is_some() {
-            app.agent_draft = Some((roots, before));
-        } else {
-            mark_agent_changes(app, &before, &roots);
-        }
-    }
+    attribute_agent_changes(app);
     // The agent's queued input has been applied: the frames that follow are the person's again,
     // and the workbook snapshots kept to compare against are let go.
     if app.synthetic.is_empty() && !app.synthetic_pending {
@@ -675,6 +656,33 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
     }
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
+    }
+}
+
+/// Notes as an agent's what its queued input and the cell drafts it opened changed since the last
+/// look. Runs before agent requests, and before AutoSave saves a workbook that is closing: closing
+/// commits the open draft, and saving it must stay within the agent's folders.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attribute_agent_changes(app: &mut SheetApp) {
+    // What the agent's queued input changed in the frames since the last look is the agent's too,
+    // and so is a cell draft it left open: committed later by anyone, it is still the agent's edit.
+    if let Some(roots) = app.agent_input.clone() {
+        let seen = std::mem::take(&mut app.agent_seen);
+        mark_agent_changes(app, &seen, &roots);
+        // Only a draft the input opened or changed is the agent's; a pointer move over the person's
+        // open draft leaves it theirs.
+        let draft = app.editor.as_ref().map(|e| e.text.clone());
+        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
+            app.agent_draft = Some((roots, workbooks(app)));
+        }
+        app.agent_seen_draft = draft;
+    }
+    if let Some((roots, before)) = app.agent_draft.take() {
+        if app.editor.is_some() {
+            app.agent_draft = Some((roots, before));
+        } else {
+            mark_agent_changes(app, &before, &roots);
+        }
     }
 }
 

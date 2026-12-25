@@ -376,8 +376,11 @@ pub struct SheetApp {
     cut_text: Option<String>,
     /// Save losses the user said yes to, per document uid: saving asks again only about others.
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
-    /// The losses AutoSave last held back for, per document uid, so it says so once.
-    held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// What AutoSave last held back for, per document uid, so it says so once.
+    autosave_holds: std::collections::HashMap<u64, state::AutosaveHold>,
+    /// How many times AutoSave was turned off, so a request to turn it on that waited for a
+    /// question meanwhile is dropped.
+    autosave_offs: u64,
     /// The unsaved changes AutoSave is collecting, per document uid. Kept with the workbook rather
     /// than with a window, so a second window on it, or another workbook in front, leaves the
     /// batch as it was (`autosave`).

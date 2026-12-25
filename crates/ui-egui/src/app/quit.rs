@@ -105,8 +105,13 @@ impl SheetApp {
     /// may lose, the question takes `after` along and the answer goes on with it.
     fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
         self.after_save = Some(after);
+        let mut saved = true;
         match request {
-            SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
+            SaveRequest::Command { id, params } => {
+                if !self.hold_save(SaveRequest::Command { id: id.clone(), params: params.clone() }) {
+                    saved = self.run_alerting(&id, params);
+                }
+            }
             SaveRequest::Download { save_as } => {
                 if !self.hold_save(SaveRequest::Download { save_as }) {
                     self.download_workbook("xlsx", save_as);
@@ -114,8 +119,9 @@ impl SheetApp {
             }
         }
         let Some(after) = self.after_save.take() else { return };
-        // A save as JSON, a failed one or one that asks again leaves AutoSave off.
-        if after.autosave && self.active_has_xlsx_file() {
+        // A save as JSON, a failed one or one that asks again leaves AutoSave off, and so does turning
+        // it off while the save waited for an answer.
+        if saved && after.autosave == Some(self.autosave_offs) && self.active_has_xlsx_file() {
             self.ui.autosave = true;
         }
         if after.close {

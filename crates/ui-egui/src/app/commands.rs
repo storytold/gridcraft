@@ -6,13 +6,11 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        let before = self.session.active().map(|d| (d.uid, d.revision, d.is_dirty()));
         // All UI entry points share this boundary: remember a border preset only
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         let r = self.run_command(id, params);
-        self.note_autosave_change(before);
         if r.is_ok()
             && let Some(preset) = border_preset
         {
@@ -82,7 +80,8 @@ impl SheetApp {
             }
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
-        let r = self.session.run(id, params);
+        let open_before = self.session.documents().len();
+        let mut r = self.session.run(id, params);
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
         }
@@ -93,6 +92,15 @@ impl SheetApp {
         // Requests the command made (a dialog, a draft) belong to the window it left active.
         self.follow_active_window();
         self.after_engine();
+        // The engine answered that the workbook has changes to ask about, but AutoSave saved them
+        // and closed it (`open_dialog`): there is no question left to answer.
+        if matches!(id, "file.close" | "window.close")
+            && self.session.documents().len() < open_before
+            && let Ok(r) = &mut r
+            && r.get("closed") == Some(&Json::Bool(false))
+        {
+            *r = json!({"closed": true, "document": true});
+        }
         if id == "formulas.autoSum"
             && let Some(ed) = self.editor.as_mut()
             && ed.text.starts_with('=')
@@ -202,12 +210,18 @@ impl SheetApp {
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
+        self.run_alerting(id, params);
+    }
+
+    /// Runs a command, showing its error. Returns whether it succeeded.
+    pub(super) fn run_alerting(&mut self, id: &str, params: Json) -> bool {
         match self.run(id, params) {
+            Ok(_) => return true,
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
-            Ok(_) => {}
         }
+        false
     }
 
     /// Runs AutoSum on the active cell without entering it (`enter: false`) and points the
@@ -557,7 +571,11 @@ impl SheetApp {
                 }
             }
             "saveAs" => {
-                let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+                let mut suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+                // AutoSave needs an .xlsx file: accepting the name suggested for a CSV must make one.
+                if self.after_save.is_some_and(|a| a.autosave.is_some()) && gridcraft_engine::io::FileKind::from_path(&suggested).is_some() {
+                    suggested = std::path::Path::new(&suggested).with_extension("xlsx").to_string_lossy().into_owned();
+                }
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };

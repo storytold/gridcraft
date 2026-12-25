@@ -36,8 +36,17 @@ pub(crate) struct AfterSave {
     /// Then go on quitting.
     pub quit: bool,
     /// Turn AutoSave on once the workbook has an .xlsx file (the AutoSave switch asked where to
-    /// save it).
-    pub autosave: bool,
+    /// save it), unless it was turned off since: `SheetApp::autosave_offs` when it was asked.
+    pub autosave: Option<u64>,
+}
+
+/// Why AutoSave waits for the person's own Save of a workbook.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AutosaveHold {
+    /// Saving drops something whose loss wasn't agreed to.
+    Losses(gridcraft_engine::cmd::file::SaveLosses),
+    /// Another open workbook has the same file: the later save would replace the earlier one.
+    SharedFile,
 }
 
 /// A save that waits for the answer to what it would lose: all the question is about, so

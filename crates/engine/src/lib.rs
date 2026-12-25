@@ -198,6 +198,8 @@ pub struct DocState {
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
     pub revision: u64,
+    /// The actions done since a snapshot was the saved one ([`DocState::unsaved_actions`]).
+    actions_since: (std::sync::Weak<Workbook>, u64),
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
     pub uid: u64,
@@ -394,6 +396,7 @@ impl DocState {
             redo: vec![],
             path,
             revision: 1,
+            actions_since: Default::default(),
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title,
             sheet_selections: vec![],
@@ -411,6 +414,18 @@ impl DocState {
     /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
+    }
+    /// How many actions were done since the last save. One command counts once whatever it runs, and
+    /// so does an undo group; `revision` also moves with each step inside them.
+    pub fn unsaved_actions(&self) -> u64 {
+        let (saved, count) = &self.actions_since;
+        if self.is_dirty() && std::ptr::eq(saved.as_ptr(), Arc::as_ptr(&self.saved)) { *count } else { 0 }
+    }
+    fn note_action(&mut self) {
+        if !std::ptr::eq(self.actions_since.0.as_ptr(), Arc::as_ptr(&self.saved)) {
+            self.actions_since = (Arc::downgrade(&self.saved), 0);
+        }
+        self.actions_since.1 = self.actions_since.1.saturating_add(1);
     }
     /// Reinterprets formula date text in the session's region, preserving the saved state.
     /// Undo/redo uses this too: a history snapshot must not restore an old application option.
@@ -1031,6 +1046,7 @@ impl Session {
             None => (0, 0, String::new(), Selection::default()),
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
+        let revision_before = self.active().map(|d| d.revision);
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
@@ -1191,6 +1207,15 @@ impl Session {
             // group becomes a step, and `group_rollback` puts it back as it was.
             d.revision += 1;
         }
+        // A command inside an undo group is part of the group's action (`group_end`).
+        if self.depth == 0
+            && !in_group_now
+            && let Some(uid) = doc_uid
+            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && Some(d.revision) != revision_before
+        {
+            d.note_action();
+        }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
         if self.depth == 0 {
@@ -1275,6 +1300,10 @@ impl Session {
             push_entry(&mut d.undo, g.label, g.wb, &d.wb, g.selection);
             d.redo.clear();
             d.revision += 1;
+            // Inside a command, the outermost command is the action.
+            if self.depth == 0 {
+                d.note_action();
+            }
         }
         if !outer {
             self.group_step =

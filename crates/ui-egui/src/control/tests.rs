@@ -1264,8 +1264,8 @@ mod agents_support {
     /// AutoSave's batch waits for more changes or its delay: let the delay pass, so the next
     /// `logic` saves (or holds) the active workbook's changes.
     pub(super) fn make_autosave_batch_due(app: &mut SheetApp) {
-        let doc = app.session.active().unwrap().uid;
-        app.autosave_batches.insert(doc, crate::grid::AutosaveBatch { base_revision: 0, since: f64::MIN });
+        let d = app.session.active().unwrap();
+        app.autosave_batches.insert(d.uid, crate::grid::AutosaveBatch { saved: d.saved.clone(), since: f64::MIN });
     }
 
     pub(super) fn temp(label: &str) -> std::path::PathBuf {
@@ -1416,6 +1416,52 @@ mod agent_autosave {
         assert_ne!(std::fs::read(&outside).unwrap(), saved);
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
+    }
+
+    /// Closing commits the open draft and saves at once: a draft an agent opened stays within the
+    /// agent's folders then too, so the person is asked instead.
+    #[test]
+    fn closing_does_not_autosave_an_agents_draft_outside_its_folders() {
+        let dir = temp("close-draft");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.begin", json!({"text": "by the agent"}))]);
+        assert!(replies[0].is_ok(), "{replies:?}");
+        app.run("file.close", json!({})).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "closing wrote the agent's draft outside its folders");
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    }
+
+    /// An agent's request to close saves only within that agent's own folders, also a workbook
+    /// that another agent, whose folders hold the file, changed.
+    #[test]
+    fn an_agents_close_does_not_save_within_another_agents_folders() {
+        use gridcraft_engine::file_access::{AutomationRoots, confine};
+        let dir = temp("close-scope");
+        let (one, other) = (dir.join("one"), dir.join("other"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = |folder: &std::path::Path| AutomationRoots::new(Some(folder), Some(folder)).unwrap().unwrap();
+        for (asking, saves) in [(&other, false), (&one, true)] {
+            let mut app = test_app();
+            let path = one.join("book.xlsx");
+            app.run("file.saveAs", json!({"path": path})).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            app.ui.autosave = true;
+            app.run("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
+            app.agent_changed.insert(app.session.active().unwrap().uid, roots(&one));
+            confine(Some(&roots(asking)), || app.run("file.close", json!({}))).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asking from {}", asking.display());
+            assert_eq!(app.session.documents().is_empty(), saves);
+        }
     }
 
     /// The person's own change falls due while an agent's queued input confines the pass to the
