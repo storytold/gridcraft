@@ -273,7 +273,15 @@ impl Ctx<'_> {
             labels.push((col, v.clone(), indent, fmt.clone()));
             let pushed = !leaf && outline && field.is_some_and(|f| f.repeat_labels);
             if leaf && !values_below {
-                out.push(Line { kind: LineKind::Item(depth + 1 < n), leaf: true, path: prefix.clone(), values: true, labels, vi, value_caption: None });
+                out.push(Line {
+                    kind: LineKind::Item(depth + 1 < n),
+                    leaf: true,
+                    path: prefix.clone(),
+                    values: true,
+                    labels,
+                    vi,
+                    value_caption: None,
+                });
             } else if leaf {
                 out.push(Line { kind: LineKind::Item(true), leaf: false, path: prefix.clone(), values: false, labels, vi, value_caption: None });
                 // Outline gives each level its own column, so the captions go in the Values
