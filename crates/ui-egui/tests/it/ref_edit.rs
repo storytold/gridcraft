@@ -1884,3 +1884,160 @@ fn a_click_on_the_selected_cell_picks_into_a_collapsed_box_on_another_sheet() {
     single_click(&mut h, "A1");
     assert_eq!(field(&h, "changing"), "Rates!$A$1", "a click on that sheet's selected cell is");
 }
+
+/// `two_sheets()` with a list in A2:A5 of `Rates` and one in A1:A2 of `Sheet1`, F3:F4 selected on
+/// `Sheet1`, and Data Validation open on it (a List rule, as it opens on cells without a rule).
+fn open_validation() -> H {
+    let mut s = two_sheets();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["here"], ["too"]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["North"], ["South"], ["East"], ["West"]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("selection.set", json!({"range": "F3:F4"})).unwrap();
+    let mut h = harness(s);
+    reopen_validation(&mut h);
+    h
+}
+
+fn reopen_validation(h: &mut H) {
+    h.state_mut().open_dialog("dataValidation", json!({}));
+    h.run_steps(4);
+}
+
+fn press_ok(h: &mut H) {
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+}
+
+/// The rules of every sheet: the sheet's index, the rule's ranges and the entries its list offers.
+fn list_rules(h: &H) -> Vec<(usize, String, Vec<String>)> {
+    let wb = &h.state().session.active().unwrap().wb;
+    let rules = wb.sheets.iter().enumerate().flat_map(|(i, sh)| sh.validations.iter().map(move |dv| (i, dv)));
+    rules
+        .map(|(i, dv)| {
+            let ranges: Vec<String> = dv.ranges.iter().map(|r| r.a1()).collect();
+            (i, ranges.join(","), gridcraft_engine::cmd::data::list_items(wb, i, dv.ranges[0].start, dv))
+        })
+        .collect()
+}
+
+fn items(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+#[test]
+fn a_validation_list_dragged_on_another_sheet_makes_the_rule_on_the_opening_cells() {
+    let mut h = open_validation();
+    // The Source box has the keyboard from the start: a sheet tab and a drag are all it takes.
+    next_sheet(&mut h);
+    assert_eq!((selection(&h).0, field(&h, "formula1")), (1, String::new()), "showing a sheet is not a pick");
+    drag(&mut h, "A2", "A5");
+    assert_eq!(field(&h, "formula1"), "=Rates!$A$2:$A$5", "a formula, with the name of the other sheet");
+    press_ok(&mut h);
+    assert!(h.state().dialog.is_none(), "{:?}", h.state().message);
+    assert_eq!(list_rules(&h), [(0, "F3:F4".into(), items(&["North", "South", "East", "West"]))]);
+    assert_eq!(selection(&h), (0, "F3:F4".into()), "back on the cells the rule is for");
+}
+
+#[test]
+fn a_validation_rule_stays_on_its_cells_whatever_is_selected_before_the_source_picks() {
+    // OK without a source fails and leaves the dialog open. Cells selected after that, with no
+    // box picking, are not the rule's cells.
+    let mut h = open_validation();
+    press_ok(&mut h);
+    assert!(h.state().message.is_some() && h.state().dialog.is_some(), "a list needs a source");
+    h.state_mut().message = None;
+    h.run_steps(2);
+    let note = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Input message:").rect();
+    click_at(&mut h, note.center());
+    drag(&mut h, "C5", "D6");
+    assert_eq!((selection(&h).1, field(&h, "formula1")), ("C5:D6".into(), String::new()), "no box was picking");
+    click_button(&mut h, "Collapse dialog", 0);
+    drag(&mut h, "A1", "A2");
+    assert_eq!(field(&h, "formula1"), "=$A$1:$A$2", "no sheet name on the dialog's own sheet");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!(collapsed(&h), None, "Escape expands the dialog");
+    press_ok(&mut h);
+    assert_eq!(list_rules(&h), [(0, "F3:F4".into(), items(&["here", "too"]))]);
+}
+
+#[test]
+fn closing_validation_without_a_pick_keeps_the_cell_shift_extends_from() {
+    let mut h = open_validation();
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    single_click(&mut h, "F4");
+    key(&mut h, Key::ArrowUp, Modifiers::SHIFT);
+    reopen_validation(&mut h);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!((h.state().dialog.is_none(), selection(&h).1), (true, "F3:F4".into()));
+    key(&mut h, Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(selection(&h).1, "F2:F4", "selected upwards from F4 as before");
+}
+
+#[test]
+fn a_validation_rule_is_not_made_on_other_cells_when_its_own_cannot_be_selected_again() {
+    let mut h = open_validation();
+    type_text(&mut h, "Yes,No");
+    // Meanwhile a script protects the sheet, where only H1 can be selected then.
+    for (command, params) in [
+        ("home.formatCells", json!({"range": "H1", "style": {"protection": {"locked": false}}})),
+        ("review.protectSheet", json!({"selectLockedCells": false})),
+        ("selection.set", json!({"range": "H1"})),
+    ] {
+        h.state_mut().run(command, params).unwrap();
+    }
+    press_ok(&mut h);
+    assert_eq!(list_rules(&h), []);
+    assert!(h.state().message.is_some() && h.state().dialog.is_some(), "OK says why and leaves the dialog open");
+}
+
+#[test]
+fn a_typed_validation_list_offers_its_entries_and_opening_it_again_changes_nothing() {
+    let mut h = open_validation();
+    type_text(&mut h, "Yes,No");
+    assert_eq!(field(&h, "formula1"), "Yes,No", "typing goes to the Source box as the dialog opens");
+    key(&mut h, Key::F4, Modifiers::NONE);
+    assert_eq!(field(&h, "formula1"), "Yes,No", "entries that look like columns are no reference to F4");
+    press_ok(&mut h);
+    let rules = [(0, "F3:F4".to_string(), items(&["Yes", "No"]))];
+    assert_eq!(list_rules(&h), rules);
+
+    // Opened again and closed with OK: the box shows the list as the rule holds it, and the rule
+    // stays the same.
+    let source = |h: &H| h.state().session.active().unwrap().wb.sheets[0].validations[0].f1.clone();
+    reopen_validation(&mut h);
+    assert_eq!((field(&h, "formula1"), source(&h)), ("\"Yes,No\"".into(), "\"Yes,No\"".into()));
+    press_ok(&mut h);
+    assert_eq!((source(&h), list_rules(&h)), ("\"Yes,No\"".into(), rules.to_vec()));
+
+    // Cancel after a pick changes nothing and goes back to the cells the dialog opened on.
+    reopen_validation(&mut h);
+    drag(&mut h, "A1", "A2");
+    assert_eq!(field(&h, "formula1"), "=$A$1:$A$2");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert_eq!((selection(&h), list_rules(&h)), ((0, "F3:F4".into()), rules.to_vec()));
+}
+
+#[test]
+fn f4_and_the_collapse_button_work_in_the_validation_source_from_the_keyboard() {
+    let mut h = open_validation();
+    h.get_by_label("Collapse dialog").focus();
+    h.run_steps(2);
+    key(&mut h, Key::Space, Modifiers::NONE);
+    assert_eq!(collapsed(&h).as_deref(), Some("formula1"));
+    drag(&mut h, "A1", "A2");
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(field(&h, "formula1"), "=$A$1:$A$3", "Shift+arrow extends the picked range");
+    key(&mut h, Key::F4, Modifiers::NONE);
+    assert_eq!(field(&h, "formula1"), "=A$1:A$3", "F4 cycles the anchors and keeps the `=`");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(collapsed(&h), None);
+    assert!(h.state().dialog.is_some(), "Enter only expands the dialog");
+    // The saved rule holds the reference without its `=`.
+    press_ok(&mut h);
+    reopen_validation(&mut h);
+    assert_eq!(field(&h, "formula1"), "A$1:A$3");
+    key(&mut h, Key::F4, Modifiers::NONE);
+    assert_eq!(field(&h, "formula1"), "$A1:$A3");
+}

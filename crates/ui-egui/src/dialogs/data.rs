@@ -118,7 +118,7 @@ pub(super) fn data_validation_fields(kind: &str, operator: &str) -> Vec<Field> {
     let two_bounds = matches!(operator, "between" | "notBetween");
     match kind {
         "list" => {
-            fields.push(Text { key: "formula1", label: "Source:" });
+            fields.push(Ref { key: "formula1", label: "Source:" });
             fields.push(Check { key: "ignoreBlank", label: "Ignore blank" });
             fields.push(Check { key: "dropdown", label: "In-cell dropdown" });
         }
@@ -232,7 +232,7 @@ mod data_validation_tests {
     #[test]
     fn list_uses_one_source_and_does_not_submit_a_second_list() {
         let fields = data_validation_fields("list", "between");
-        assert!(fields.iter().any(|f| matches!(f, Field::Text { key: "formula1", label: "Source:" })));
+        assert!(fields.iter().any(|f| matches!(f, Field::Ref { key: "formula1", label: "Source:" })));
         assert!(!fields.iter().any(|f| matches!(f, Field::Text { key: "formula2", .. } | Field::Choice { key: "operator", .. })));
 
         let dialog = Dialog::form(
