@@ -84,7 +84,7 @@ struct Shared {
 
 /// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for. `pt-br` also has
 /// the rows of `pt`, the locale the app's lookup falls back to. As in `craft-i18n-build`, a catalog
-/// of any locale that can't be read is an error.
+/// of any locale that can't be read is an error, and so are two folders for one locale.
 #[cfg(feature = "engine")]
 fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, Shared>, String> {
     let locales = checkout.join("locales");
@@ -95,7 +95,10 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, 
         if locale.starts_with('.') || locale == "en" || locale == "pseudo" || !std::fs::metadata(&dir).map_err(|e| unreadable(&dir, &e))?.is_dir() {
             continue;
         }
-        found.insert(locale, (shared_rows(&dir.join("common.tsv"))?, shared_rows(&dir.join("gridcraft.tsv"))?));
+        let rows = (shared_rows(&dir.join("common.tsv"))?, shared_rows(&dir.join("gridcraft.tsv"))?);
+        if found.insert(locale, rows).is_some() {
+            return Err(format!("{} differs from another locale folder only in case", dir.display()));
+        }
     }
     let mut out = BTreeMap::new();
     for (locale, (common, app)) in &found {
