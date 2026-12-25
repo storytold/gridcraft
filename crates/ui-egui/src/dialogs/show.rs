@@ -13,7 +13,7 @@ use super::paste::{paste_special, paste_special_shortcuts};
 use super::ref_edit::{RefLabel, SHEET_DELETED, end_pick, home_sheet_deleted, place_window, ref_edit, window_shown};
 use super::spelling::spelling;
 use super::zoom::zoom;
-use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
+use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, typed_number, vec2};
 use gridcraft_engine::model::PageOrder;
 
 const GO_TO_SPECIAL_VALUE_TYPES: [(&str, &str); 4] = [("numbers", "Numbers"), ("text", "Text"), ("logicals", "Logical"), ("errors", "Errors")];
@@ -124,7 +124,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         }
         "newFormattingRule" => v = super::cond_format_rules::rule_params(d),
         "series" => {
-            if let Some(s) = d.values.get("stop").and_then(Json::as_str).and_then(|s| s.parse::<f64>().ok()) {
+            if let Some(s) = d.values.get("stop").and_then(Json::as_str).and_then(|s| typed_number(s, d.region)) {
                 v["stop"] = json!(s);
             } else if let Some(m) = v.as_object_mut() {
                 m.remove("stop");
@@ -150,7 +150,18 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         }
         _ => {}
     }
+    numbers_in_canonical_form(d, &mut v);
     v
+}
+
+/// Rewrites what was typed in the number boxes of `d` as commands read it.
+fn numbers_in_canonical_form(d: &Dialog, params: &mut Json) {
+    let params = if d.name == "cfQuick" { &mut params["rule"] } else { params };
+    for key in super::analysis::number_fields(d) {
+        if let Some(n) = d.values.get(key).and_then(Json::as_str).and_then(|t| super::canonical_number(t, d.region)) {
+            params[key] = json!(n);
+        }
+    }
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
@@ -772,7 +783,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         let mut n = d.values.get(key).and_then(Json::as_f64).unwrap_or(0.0);
                         // Typed values count straight away: otherwise Enter or OK in the same frame
                         // confirms the old value, because a number field only commits when it loses focus.
-                        let r = ui.add(egui::DragValue::new(&mut n).speed(0.5).update_while_editing(true)).labelled_by(label.id);
+                        let r = ui.add(super::region_drag_value(&mut n, d.region).speed(0.5).update_while_editing(true)).labelled_by(label.id);
                         // Later Page Setup margins must not replace the first margin's initial focus request.
                         if d.name != "pageSetup" || key == "left" {
                             take_first_focus(d, &r);

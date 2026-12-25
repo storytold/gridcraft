@@ -7,7 +7,7 @@
 use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
-use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::core::{CellRef, RangeRef, Region, parse};
 use gridcraft_engine::model::Orientation;
 use serde_json::{Map, Value as Json, json};
 
@@ -97,6 +97,41 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// The workbook's region when the dialog opened, whose marks its typed numbers use.
+    region: &'static Region,
+}
+
+/// The active workbook's region.
+pub(crate) fn workbook_region(app: &SheetApp) -> &'static Region {
+    app.session.active().map_or_else(|| app.session.region(), |d| d.wb.region)
+}
+
+/// A number typed outside the grid, read with `region`'s marks as a cell reads it: `25,5` is 25.5
+/// in pt-BR. Text the region can't read as a number is still read with a decimal point.
+pub(crate) fn typed_number(text: &str, region: &Region) -> Option<f64> {
+    parse::canonical_number_input(text, region)
+        .and_then(|number| parse::parse_number_text(&number))
+        .or_else(|| text.trim().parse().ok())
+        .filter(|n| n.is_finite())
+}
+
+/// A number typed in `region`, spelled as command parameters are ("1.5"). `None` is text that isn't
+/// a plain number in `region`, left as typed for the command to read or refuse.
+pub(crate) fn canonical_number(text: &str, region: &Region) -> Option<String> {
+    // Only thousands separators are left as commas.
+    parse::canonical_number_input(text, region).map(|n| n.replace(',', ""))
+}
+
+/// A canonical number ("0.05") as `region` writes it ("0,05" in pt-BR).
+pub(crate) fn number_in_region(number: &str, region: &Region) -> String {
+    number.replace('.', &region.decimal.to_string())
+}
+
+/// A number field that shows and reads `region`'s decimal separator.
+pub(crate) fn region_drag_value<'a>(value: &'a mut f64, region: &'static Region) -> egui::DragValue<'a> {
+    egui::DragValue::new(value)
+        .custom_formatter(move |n, decimals| number_in_region(&egui::emath::format_with_decimals_in_range(n, decimals), region))
+        .custom_parser(move |text| typed_number(text, region))
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -296,6 +331,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            region: gridcraft_engine::core::region::default_region(),
         }
     }
 
@@ -325,6 +361,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            region: gridcraft_engine::core::region::default_region(),
         }
     }
 
@@ -846,7 +883,7 @@ impl Dialog {
                 let tool = params.get("tool").and_then(Json::as_str).unwrap_or("");
                 let mut d = Dialog::custom("analysisToolPak", "Data Analysis", json!({"tool": "", "pick": tool}));
                 if gridcraft_engine::cmd::analysis::TOOLS.iter().any(|(id, _)| *id == tool) {
-                    d.values = toolpak_defaults(&sel, tool);
+                    d.values = toolpak_defaults(&sel, tool, workbook_region(app));
                 }
                 d.command = Some("data.analysisToolPak");
                 d
@@ -858,12 +895,7 @@ impl Dialog {
                 let mut values = json!({"objective": active, "goal": "max", "value": "0", "variables": "", "constraints": [], "nonNegative": true, "method": "grg"});
                 for m in [saved.as_ref(), Some(&params)].into_iter().flatten().filter_map(Json::as_object) {
                     if let Some(v) = values.as_object_mut() {
-                        for (k, x) in m {
-                            v.insert(
-                                k.clone(),
-                                if k == "value" { json!(x.as_str().map_or_else(|| x.to_string(), str::to_string)) } else { x.clone() },
-                            );
-                        }
+                        v.extend(m.clone());
                     }
                 }
                 if let Some(v) = values.as_object_mut() {
@@ -871,6 +903,15 @@ impl Dialog {
                 }
                 let options = values.get("optionsView").and_then(Json::as_bool) == Some(true);
                 let mut d = Dialog::custom("solver", "Solver Parameters", values);
+                d.region = workbook_region(app);
+                // Whoever opens it gives canonical numbers ("2.468"), as to the command; the boxes
+                // hold what a person types, so they get the region's spelling.
+                for key in analysis::number_fields(&d).into_iter().chain(["newRhs"]) {
+                    let given = d.values.get(key).and_then(Json::as_str);
+                    if let Some(n) = given.and_then(|t| canonical_number(t, gridcraft_engine::core::region::default_region())) {
+                        d.values.insert(key.into(), json!(number_in_region(&n, d.region)));
+                    }
+                }
                 d.command = Some("data.solver");
                 // Straight into the Solver Options: the same setup as the Options button, so the
                 // fields show their defaults and Cancel restores what was there.
@@ -1249,6 +1290,7 @@ impl Dialog {
             _ => return None,
         };
         ref_edit::record_home(app, &mut d);
+        d.region = workbook_region(app);
         Some(d)
     }
 }

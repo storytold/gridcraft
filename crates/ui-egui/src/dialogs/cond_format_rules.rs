@@ -355,8 +355,8 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
                 _ => {
                     let mut n = obj.get("value").and_then(Json::as_f64).unwrap_or(0.0);
                     let speed = if ty == "num" { 1.0 } else { 0.1 };
-                    if ui.add(egui::DragValue::new(&mut n).speed(speed).range(if ty == "num" { f64::MIN..=f64::MAX } else { 0.0..=100.0 })).changed()
-                    {
+                    let range = if ty == "num" { f64::MIN..=f64::MAX } else { 0.0..=100.0 };
+                    if ui.add(super::region_drag_value(&mut n, d.region).speed(speed).range(range)).changed() {
                         obj.insert("value".into(), json!(n));
                     }
                     // A numeric stop must carry a number: a stop switched from Lowest or
