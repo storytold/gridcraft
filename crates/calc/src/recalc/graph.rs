@@ -229,6 +229,17 @@ pub(super) struct Taken {
     wide: HashMap<usize, Vec<bool>>,
 }
 
+impl Taken {
+    /// Forgets what earlier calls listed, keeping the flag buffers sized for
+    /// reuse. As for the calls themselves, the graph must be the one the
+    /// flags were taken against.
+    pub(super) fn reset(&mut self) {
+        for flags in self.cols.values_mut().chain(self.wide.values_mut()) {
+            flags.iter_mut().for_each(|f| *f = false);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
     pub(super) nodes: HashMap<Key, Node>,

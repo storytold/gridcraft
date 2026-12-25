@@ -259,6 +259,55 @@ fn components(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
     (comp, size)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// (walks started, nodes visited) by the reachability walks since the last
+    /// reset, for the scaling probe in the tests: the freeze's head search is
+    /// the one place a walk count could grow faster than the sheet.
+    static REACH_PROBE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Resets the reachability-walk probe (test builds only).
+#[cfg(test)]
+pub(crate) fn reach_probe_reset() {
+    REACH_PROBE.with(|p| p.set((0, 0)));
+}
+
+/// The reachability-walk probe: (walks started, nodes visited) since the reset.
+#[cfg(test)]
+pub(crate) fn reach_probe() -> (usize, usize) {
+    REACH_PROBE.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn reach_probe_note_walk() {
+    REACH_PROBE.with(|p| p.set((p.get().0 + 1, p.get().1)));
+}
+
+#[cfg(test)]
+fn reach_probe_note_node() {
+    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1 + 1)));
+}
+
+/// Scratch for one reachability walk (see `Calc::walk_dependents`): the
+/// visited set, the frontier, the graph-walk state and the dependents
+/// buffer, cleared and reused between walks instead of allocated per walk.
+#[derive(Default)]
+struct Reach {
+    seen: HashSet<Key>,
+    queue: VecDeque<Key>,
+    taken: Taken,
+    deps: Vec<Key>,
+}
+
+impl Reach {
+    fn clear(&mut self) {
+        self.seen.clear();
+        self.queue.clear();
+        self.taken.reset();
+        self.deps.clear();
+    }
+}
 impl Calc {
     pub fn new() -> Self {
         Self::default()
@@ -742,21 +791,33 @@ impl Calc {
     /// A dynamic formula the walk reaches through a real edge is still
     /// traversed, like any other formula.
     fn reachable_from(&self, seeds: &[Key], target: Key) -> bool {
-        let mut seen: HashSet<Key> = HashSet::default();
-        let mut queue: VecDeque<Key> = VecDeque::new();
-        let mut taken = Taken::default();
-        let mut deps = Vec::new();
+        let mut reach = Reach::default();
+        self.walk_dependents(seeds, Some(target), &mut reach)
+    }
+
+    /// Walks the dependents closure of `seeds` (the seeds included) into
+    /// `reach`, cleared first and left holding every key the walk visited.
+    /// With a target the walk stops as soon as the target is visited and
+    /// answers whether it was reached; without one it walks the whole
+    /// closure. The scratch is the caller's to reuse across walks.
+    fn walk_dependents(&self, seeds: &[Key], target: Option<Key>, reach: &mut Reach) -> bool {
+        #[cfg(test)]
+        reach_probe_note_walk();
+        reach.clear();
+        let Reach { seen, queue, taken, deps } = reach;
         for k in seeds {
             if seen.insert(*k) {
                 queue.push_back(*k);
             }
         }
         while let Some(k) = queue.pop_front() {
-            if k == target {
+            #[cfg(test)]
+            reach_probe_note_node();
+            if Some(k) == target {
                 return true;
             }
             deps.clear();
-            self.graph.dependents_untaken(k.0, k.1, &mut taken, &mut deps);
+            self.graph.dependents_untaken(k.0, k.1, taken, deps);
             for d in deps.drain(..) {
                 if seen.insert(d) {
                     queue.push_back(d);
@@ -779,10 +840,17 @@ impl Calc {
     /// changing set with no head would be a cycle, each of whose members
     /// reaches back to itself through the dependency graph.
     fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
+        // One walk per anchor, its fed set read off the visited keys: a walk
+        // per anchor pair grew with the square of the changing anchors —
+        // some hundred million walks, each with fresh buffers, on a sheet
+        // with ten thousand of them.
+        let anchors: HashSet<Key> = anchor_dependents.iter().map(|(anchor, _)| *anchor).collect();
         let mut fed: HashSet<Key> = HashSet::default();
+        let mut reach = Reach::default();
         for (anchor, dependents) in anchor_dependents {
-            for (other, _) in anchor_dependents {
-                if other != anchor && self.reachable_from(dependents, *other) {
+            self.walk_dependents(dependents, None, &mut reach);
+            for other in &reach.seen {
+                if other != anchor && anchors.contains(other) {
                     fed.insert(*other);
                 }
             }

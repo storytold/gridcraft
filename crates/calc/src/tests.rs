@@ -4459,3 +4459,48 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
 }
+
+#[test]
+fn spill_head_search_scales_with_the_changing_anchors() {
+    // Toaster on #3417: the head search behind the FREEZE_ALL_ROUND freeze
+    // walked the graph once per ordered pair of changing anchors, so a
+    // sheet with ten thousand volatile spill anchors queued up some hundred
+    // million walks — each with fresh buffers — inside one freeze. The
+    // search now walks once per anchor and reuses its scratch. This test
+    // counts the reachability walks a full recalculation of 500 independent
+    // volatile chains (2,000 changing anchors) performs, through the probe
+    // the walks report to, and holds the count to a linear bound: the pair
+    // search measured 2,064 walks per anchor on this sheet, the per-anchor
+    // search 66 (the freeze's per-round self-reachability checks are
+    // counted either way). Counts, not wall time, so the bound is exact
+    // in CI.
+    let chains = 500usize;
+    let mut t = T::new();
+    for i in 0..chains {
+        let base = (4 * i) as u32;
+        let put = |t: &mut T, at: CellRef, f: String| {
+            t.wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&f)));
+        };
+        put(&mut t, CellRef::new(0, base), "=RANDARRAY(2,1)".to_string());
+        put(&mut t, CellRef::new(0, base + 1), format!("=SEQUENCE(2)+{}", CellRef::new(1, base).a1()));
+        put(&mut t, CellRef::new(0, base + 2), format!("=SEQUENCE(2)+{}", CellRef::new(1, base + 1).a1()));
+        put(&mut t, CellRef::new(0, base + 3), format!("=SEQUENCE(2)+{}", CellRef::new(1, base + 2).a1()));
+        put(&mut t, CellRef::new(2, base), format!("={}+1000", CellRef::new(1, base + 3).a1()));
+    }
+    crate::recalc::reach_probe_reset();
+    t.calc.recalc_all(&mut t.wb);
+    let anchors = 4 * chains;
+    let (walks, nodes) = crate::recalc::reach_probe();
+    assert!(walks <= 100 * anchors, "{walks} reachability walks for {anchors} changing anchors");
+    assert!(nodes <= 100 * anchors, "{nodes} walked nodes for {anchors} changing anchors");
+    // And the freeze still settled every chain against its anchor's spill.
+    for i in [0, chains - 1] {
+        let base = (4 * i) as u32;
+        let num = |row: u32, col: u32| t.wb.sheet(0).unwrap().value(CellRef::new(row, col)).as_f64().unwrap();
+        let h2 = num(1, base);
+        assert_eq!((num(0, base + 1), num(1, base + 1)), (1.0 + h2, 2.0 + h2), "chain {i}: F spills against the published H2");
+        let f2 = num(1, base + 1);
+        assert_eq!((num(0, base + 2), num(1, base + 2)), (1.0 + f2, 2.0 + f2), "chain {i}: D spills against the published F2");
+        assert_eq!(num(2, base), num(1, base + 3) + 1000.0, "chain {i}: the scalar reads the published tail");
+    }
+}
