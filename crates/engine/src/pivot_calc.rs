@@ -35,6 +35,9 @@ pub struct Compiled {
     /// Spellings exported to XLSX. Different spellings can
     /// resolve to one slot even when they name different cache fields.
     written: BTreeSet<String>,
+    /// Quoted field names, unescaped, with their character spans in the original formula.
+    /// The spans include the quotes and are in ascending order.
+    quoted: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// Parses a calculated-field formula. `field` maps a written name to the canonical name of a
@@ -62,6 +65,9 @@ fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, nam
         return Err("The formula is too long.".into());
     }
     let chars: Vec<char> = text.chars().collect();
+    // Characters before `text` in the original formula: only its end is aligned with `text`.
+    let lead = formula.trim_end().chars().count() - chars.len();
+    let mut quoted = Vec::new();
     let at = |i: usize| chars.get(i).copied();
     let mut out = String::with_capacity(text.len() + 16);
     let mut refs: Vec<String> = Vec::new();
@@ -100,6 +106,7 @@ fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, nam
                 }
             }
             '\'' => {
+                let start = i;
                 let mut name = String::new();
                 i += 1;
                 loop {
@@ -120,6 +127,7 @@ fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, nam
                     }
                 }
                 let canon = field(&name).ok_or_else(|| unresolved(&name))?;
+                quoted.push((lead + start..lead + i, name.clone()));
                 out.push_str(&slot(canon, name));
             }
             c if c.is_ascii_digit() || (c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
@@ -199,7 +207,7 @@ fn compile_with_names(formula: &str, field: &dyn Fn(&str) -> Option<String>, nam
     });
     match problem {
         Some(p) => Err(p),
-        None => Ok(Compiled { body, refs, written }),
+        None => Ok(Compiled { body, refs, written, quoted }),
     }
 }
 
@@ -330,6 +338,48 @@ impl CalcSet {
                 (name.as_str(), column, token.as_str())
             })
         })
+    }
+
+    /// Rewrites the quoted names in formula `i` that are bound to a source column and match
+    /// its header in `headers`, the headers this set was compiled from. `renamed` maps an old
+    /// header to its new spelling. All other text is kept. `formula` must be the text compiled
+    /// here. Returns `None` if nothing changes or the result would be too long.
+    pub(crate) fn rename_quoted_columns<'h>(
+        &self,
+        i: usize,
+        formula: &str,
+        headers: &[String],
+        renamed: impl Fn(&str) -> Option<&'h str>,
+    ) -> Option<String> {
+        let compiled = self.compiled.get(i)?.as_ref().ok()?;
+        let chars: Vec<char> = formula.chars().collect();
+        let mut out = String::with_capacity(formula.len());
+        let mut copied = 0;
+        for (span, token) in &compiled.quoted {
+            if self.dependency_index(token).is_some() {
+                continue;
+            }
+            let column = self.source_columns.get(&token.trim().to_ascii_lowercase());
+            let Some(header) = column.and_then(|c| headers.get(*c)) else { continue };
+            // A match by the spacing fallback does not prove which column was meant.
+            if !header.eq_ignore_ascii_case(token) {
+                continue;
+            }
+            let Some(new) = renamed(header) else { continue };
+            if new.eq_ignore_ascii_case(token) {
+                continue;
+            }
+            out.extend(chars.get(copied..span.start)?);
+            out.push('\'');
+            out.push_str(&new.replace('\'', "''"));
+            out.push('\'');
+            copied = span.end;
+        }
+        if copied == 0 {
+            return None;
+        }
+        out.extend(chars.get(copied..)?);
+        (out.trim().len() <= MAX_FORMULA_LEN).then_some(out)
     }
 
     /// Distinct source columns read by the formulas that compiled. Visiting every formula

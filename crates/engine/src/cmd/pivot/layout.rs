@@ -43,7 +43,9 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| field.clone());
         match (i, selected) {
             (Some(i), None) => {
-                if in_axes(pt, &stored) {
+                // Classify by the filter's own name: an old axis alias can now resolve to its column.
+                let on_axis = pt.filters.get(i).is_some_and(|f| in_axes(pt, &f.source_col));
+                if on_axis {
                     pt.filters.remove(i);
                 } else if let Some(f) = pt.filters.get_mut(i) {
                     f.selected = None;
@@ -356,11 +358,9 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(name) = fields().chain(measures()).find(|name| src.is_ambiguous(name)) {
             return Err(bad(C, format!("field `{name}` matches several source headers that differ only by outer spaces")));
         }
-        // Two measures may share a column only under the same stored name. The old headers may
-        // have been edited since the last refresh, so their fallback match proves nothing.
-        // Rows, columns and filters keep their old spelling after a source change, while values
-        // take the new one, so those roles may differ if the old headers give them one column.
-        let old_column = |name: &str| previous_headers.as_ref().and_then(|headers| pv::source_header_col(headers, name));
+        // Roles and measures may share a column only under the same stored name. The old headers
+        // may have been edited since the last refresh, so their fallback match proves nothing.
+        // Every retained field takes the new spelling below, so approved changes stay consistent.
         let mut used = std::collections::HashMap::new();
         for (name, measure) in measures().map(|name| (name, true)).chain(fields().map(|name| (name, false))) {
             let Some(column) = src.col(name) else { continue };
@@ -368,11 +368,8 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             if first.eq_ignore_ascii_case(name) {
                 continue;
             }
-            let both_values = measure && first_measure;
-            if both_values || old_column(name).is_none_or(|old| old_column(first) != Some(old)) {
-                let kind = if both_values { "values" } else { "fields" };
-                return Err(bad(C, format!("{kind} `{first}` and `{name}` would use the same source column")));
-            }
+            let kind = if measure && first_measure { "values" } else { "fields" };
+            return Err(bad(C, format!("{kind} `{first}` and `{name}` would use the same source column")));
         }
         // A column read by a formula must not merge with a different native field either.
         if let Some((headers, previous)) = &previous {
@@ -393,8 +390,8 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                     ));
                 }
                 // A measure found only by the spacing fallback was the same field if the
-                // formula writes that very name for this column. Other roles keep their old
-                // spelling after a source change, so the fallback is enough for them.
+                // formula writes that very name for this column. Other roles can have an older
+                // spelling from a saved report, so the fallback is enough for them.
                 let same_before = name.eq_ignore_ascii_case(field)
                     || (pv::source_header_col(headers, name) == Some(old) && (!measure || tokens.iter().any(|t| t.eq_ignore_ascii_case(name))));
                 if !same_before {
@@ -402,6 +399,39 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
+        // Keep the approved column in quoted formula references too. Only a token that matches
+        // its old header exactly is rewritten; the result must pass the same checks again.
+        let rewritten: Vec<(usize, String)> = match &previous {
+            Some((headers, previous)) => pt
+                .calculated_fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, field)| {
+                    let text = previous.rename_quoted_columns(i, &field.formula, headers, |old| {
+                        src.col(old).and_then(|column| src.headers.get(column)).map(String::as_str)
+                    })?;
+                    Some((i, text))
+                })
+                .collect(),
+            None => vec![],
+        };
+        let recompiled = if rewritten.is_empty() {
+            None
+        } else {
+            for (i, formula) in rewritten {
+                if let Some(field) = pt.calculated_fields.get_mut(i) {
+                    field.formula = formula;
+                }
+            }
+            let set = validate_replacement_calculated_fields(pt, src)?;
+            if let Some((headers, previous)) = &previous {
+                let same_column = |old: usize, new: usize| headers.get(old).is_some_and(|h| src.col(h) == Some(new));
+                if let Some((name, token)) = previous.changed_binding(&set, same_column) {
+                    return Err(bad(C, format!("calculated field `{name}` would change the meaning of `{token}` with this source")));
+                }
+            }
+            Some(set)
+        };
         let mut dropped: Vec<String> = vec![];
         let keep = |name: &str, dropped: &mut Vec<String>| {
             let ok = src.col(name).is_some();
@@ -425,13 +455,35 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         pt.values.retain(|f| f.origin == PivotValueOrigin::Calculated || keep(&f.source_col, &mut dropped));
+        pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
         // Keep the identity chosen by this change, so that a later one does not see the old spelling.
+        let approve = |name: &mut String| {
+            if let Some(header) = src.col(name.as_str()).and_then(|column| src.headers.get(column)) {
+                name.clone_from(header);
+            }
+        };
         for value in pt.values.iter_mut().filter(|v| v.origin != PivotValueOrigin::Calculated) {
-            if let Some(header) = src.col(&value.source_col).and_then(|column| src.headers.get(column)) {
-                value.source_col = header.clone();
+            approve(&mut value.source_col);
+        }
+        for filter in &mut pt.filters {
+            approve(&mut filter.source_col);
+        }
+        // A sort scope names items of other axis fields, so it follows the renamed dimension.
+        let axes: Vec<String> = pt.rows.iter().chain(&pt.columns).map(|f| f.source_col.clone()).collect();
+        for field in pt.rows.iter_mut().chain(pt.columns.iter_mut()) {
+            approve(&mut field.source_col);
+            for item in field.sort_scope.iter_mut() {
+                if axes.iter().any(|name| name.eq_ignore_ascii_case(&item.source_col)) {
+                    approve(&mut item.source_col);
+                }
             }
         }
-        pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
+        if let Some(set) = &recompiled
+            && let Some(sheet) = wb.sheet(src.sheet)
+            && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, set, &mut |_| false)
+        {
+            return Err(bad(C, reason));
+        }
         gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, &mut |_| false).map_err(|reason| bad(C, reason))?;
         Ok(json!({"source": source, "dropped": dropped}))
     })

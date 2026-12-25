@@ -333,6 +333,112 @@ fn clearing_a_filter_prefers_its_exact_stored_header_over_an_alias() {
     assert_eq!(filters[1].selected, None);
 }
 
+fn last_grand_total(s: &Session) -> Value {
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    sheet.value(sheet.pivots[0].last_range.unwrap().end)
+}
+
+#[test]
+fn repaired_filter_keeps_the_same_column_with_or_without_xlsx_reopen() {
+    let mut native = Session::new();
+    native.new_workbook();
+    native.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month"," Fee "],["Jan",10],["Feb",20]]})).unwrap();
+    native.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    native.execute("range.setValues", json!({"range":"A15","parse":false,"values":[["Month","Fee"," Fee "],["Jan",10,20],["Feb",20,10]]})).unwrap();
+    native
+        .execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$B$3","destination":"Sheet1!F3","rows":["Month"],"values":[" Fee "],"filters":[" Fee "]}),
+        )
+        .unwrap();
+    native.execute("pivot.filter", json!({"pivot":"Repair1","field":" Fee ","selected":["10"]})).unwrap();
+    native.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"})).unwrap();
+    assert_eq!(last_grand_total(&native), Value::Number(10.0));
+
+    let reopened = reopen(&mut native);
+    for mut session in [native, reopened] {
+        let changed = session.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$15:$C$17"})).unwrap();
+        assert_eq!(changed["dropped"], json!([]));
+        assert_eq!(last_grand_total(&session), Value::Number(10.0));
+        let report = &session.doc().unwrap().wb.active().unwrap().pivots[0];
+        assert_eq!(report.filters[0].source_col, "Fee");
+        assert_eq!(report.values[0].source_col, "Fee");
+        session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(pivot_source(&session, "Repair1"), "Sheet1!$A$8:$B$10");
+        session.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(last_grand_total(&session), Value::Number(10.0));
+    }
+}
+
+#[test]
+fn accepted_quoted_formula_binding_survives_a_second_repair() {
+    for (old_header, header) in [(" Fee ", "Fee"), (" F'ee ", "F'ee")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (row, label, first, second) in [(1, old_header, 10, 20), (8, header, 11, 21), (15, header, 12, 22)] {
+            s.execute("range.setValues", json!({"range":format!("A{row}"),"parse":false,"values":[["Month",label],["Jan",first],["Feb",second]]}))
+                .unwrap();
+        }
+        s.execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$B$3","destination":"Sheet1!F3","rows":["Month"],"values":[old_header]}),
+        )
+        .unwrap();
+        let quoted = format!("'{}'", old_header.replace('\'', "''"));
+        let formula = format!(r#"=IF("{quoted}"="{quoted}",{quoted},0)"#);
+        s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":formula})).unwrap();
+        assert_eq!(last_grand_total(&s), Value::Number(30.0));
+
+        s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"})).unwrap();
+        assert_eq!(last_grand_total(&s), Value::Number(32.0));
+        let reopened = reopen(&mut s);
+        for mut session in [s, reopened] {
+            session.execute("pivot.changeSource", json!({"pivot":"Repair1","range":"Sheet1!$A$15:$B$17"})).unwrap();
+            assert_eq!(last_grand_total(&session), Value::Number(34.0));
+            let report = &session.doc().unwrap().wb.active().unwrap().pivots[0];
+            assert_eq!(report.values[0].source_col, header);
+            assert!(report.calculated_fields[0].formula.contains(&format!(r#""{quoted}"="{quoted}""#)));
+        }
+    }
+}
+
+#[test]
+fn renamed_measure_cannot_join_a_distinct_filter_through_a_fallback() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month","Fee"," Fee "],["Jan",10,100],["Feb",20,200]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":[" Fee "],"filters":["Fee"]}),
+    )
+    .unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("cell.set", json!({"cell":"C1","input":"Renamed"})).unwrap();
+    assert_eq!(last_grand_total(&s), Value::Number(100.0));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+    assert_eq!(last_grand_total(&s), Value::Number(100.0));
+}
+
+#[test]
+fn clearing_exact_page_filter_next_to_an_axis_alias_keeps_it_in_place() {
+    let mut s = source();
+    s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[[" Status "],["Open"],["Closed"]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"D1","parse":false,"values":[["Status"],["Closed"],["Open"]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":OLD_SOURCE,"destination":"Sheet1!F3","rows":[" Status "],"filters":["Status"],"values":["Amount"]}),
+    )
+    .unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":["Open"]})).unwrap();
+    s.execute("cell.set", json!({"cell":"B1","input":"Other"})).unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Status","selected":null})).unwrap();
+    let report = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(report.filters.len(), 1);
+    assert_eq!(report.filters[0].source_col, "Status");
+    assert_eq!(report.filters[0].selected, None);
+}
+
 fn report_filtered_by_status() -> Session {
     let mut s = source();
     s.execute("cell.set", json!({"cell":"B3","input":"Closed"})).unwrap();
