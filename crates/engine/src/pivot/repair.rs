@@ -131,6 +131,10 @@ impl PriorConflicts {
                 self.membership.get(&(filter, row / 64, in_report)).is_some_and(|bits| bits & (1 << (row % 64)) != 0)
             }
             PivotConflict::DuplicateFilter(a, b) => self.filter_groups.get(&a).is_some_and(|group| self.filter_groups.get(&b) == Some(group)),
+            // An oversized cache may stay or shrink, but never grow.
+            PivotConflict::TooManyFields(count) => {
+                self.issues.iter().any(|issue| matches!(issue, PivotConflict::TooManyFields(previous) if *previous >= count))
+            }
             other => self.issues.contains(&other),
         }
     }

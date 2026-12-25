@@ -338,12 +338,18 @@ fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterat
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub enum PivotConflict {
     CacheUnavailable,
+    /// The cache exceeds the field limit, with its actual number of fields.
+    TooManyFields(usize),
     CalculatedName(usize),
     DuplicateCalculation(usize),
     FormulaReference(String, String),
     SharedColumn(usize, usize),
     SourceBinding(usize),
-    FilterMembership { filter: usize, row: u32, in_report: bool },
+    FilterMembership {
+        filter: usize,
+        row: u32,
+        in_report: bool,
+    },
     DateGroup(usize),
     DuplicateFilter(usize, usize),
     EmptySelection(usize),
@@ -944,8 +950,9 @@ fn filter_layout(pt: &PivotTable, cache: &Cache, known: &mut dyn FnMut(PivotConf
 
 /// The writer and source repair must agree on which bindings can be exported.
 fn table_layout<'a>(pt: &'a PivotTable, c: &Cache, known: &mut dyn FnMut(PivotConflict) -> bool) -> Result<PivotTableLayout<'a>, String> {
-    // The reader drops fields past this limit. Never a known conflict: the export would fail anyway.
-    if c.fields.len() > MAX_FIELDS {
+    // The reader drops fields past this limit. Only the repair of another report may
+    // tolerate a cache that was already too large. Saving always rejects it.
+    if c.fields.len() > MAX_FIELDS && !known(PivotConflict::TooManyFields(c.fields.len())) {
         return Err(format!(
             "the PivotTable needs {} cache fields, including date groups and calculated fields, but XLSX export supports at most {MAX_FIELDS}. Use a source with fewer columns or remove date groups or calculated fields",
             c.fields.len()

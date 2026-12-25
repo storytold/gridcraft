@@ -332,6 +332,18 @@ impl CalcSet {
         })
     }
 
+    /// Distinct source columns read by the formulas that compiled. Visiting every formula
+    /// once also covers indirect dependencies, so references to calculations are skipped.
+    pub(crate) fn formula_source_columns(&self) -> std::collections::BTreeSet<usize> {
+        self.compiled
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.refs)
+            .filter(|r| self.dependency_index(r).is_none())
+            .filter_map(|r| self.source_columns.get(&r.trim().to_ascii_lowercase()).copied())
+            .collect()
+    }
+
     /// The first formula, with its token, whose evaluator bindings differ in `next`, a set
     /// compiled from the same calculated fields. Covers a column that becomes a calculation
     /// or a literal, and a literal that becomes a column. `same_column` compares an old and

@@ -341,8 +341,8 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         // Without readable old headers there are no bindings to compare. The check above
         // already rejects displayed calculations when old headers are missing or blank.
         // Formulas that failed on the old source are skipped so that they can be repaired.
-        if let Some(headers) = &previous_headers {
-            let previous = crate::pivot_calc::CalcSet::new(pt, headers);
+        let previous = previous_headers.as_ref().map(|headers| (headers, crate::pivot_calc::CalcSet::new(pt, headers)));
+        if let Some((headers, previous)) = &previous {
             let same_column = |old: usize, new: usize| headers.get(old).is_some_and(|h| src.col(h) == Some(new));
             if let Some((name, token)) = previous.changed_binding(&calculated, same_column) {
                 return Err(bad(C, format!("calculated field `{name}` would change the meaning of `{token}` with this source")));
@@ -353,18 +353,29 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some(name) = axes.chain(pt.filters.iter().map(|f| &f.source_col)).chain(measures()).find(|name| src.is_ambiguous(name)) {
             return Err(bad(C, format!("field `{name}` matches several source headers that differ only by outer spaces")));
         }
-        // Two measures may share a column only if they already did. Incomplete old headers
-        // cannot prove that, so different stored spellings then count as different columns.
-        let complete = previous_headers.as_ref().filter(|headers| headers.iter().all(|h| !h.trim().is_empty()));
-        let old_column = |name: &str| complete.and_then(|headers| pv::source_header_col(headers, name));
-        let same_source = |a: &str, b: &str| match (old_column(a), old_column(b)) {
-            (Some(i), Some(j)) => i == j,
-            _ => a.eq_ignore_ascii_case(b),
-        };
-        for (n, name) in measures().enumerate() {
+        // Two measures may share a column only under the same stored name. The old headers may
+        // have been edited since the last refresh, so their fallback match proves nothing.
+        let mut used = std::collections::HashMap::new();
+        for name in measures() {
             let Some(column) = src.col(name) else { continue };
-            if let Some(first) = measures().take(n).find(|first| src.col(first) == Some(column) && !same_source(first, name)) {
+            let first = *used.entry(column).or_insert(name);
+            if !first.eq_ignore_ascii_case(name) {
                 return Err(bad(C, format!("values `{first}` and `{name}` would use the same source column")));
+            }
+        }
+        // A column read by a formula must not merge with a different measure either.
+        if let Some((headers, previous)) = &previous {
+            for old in previous.formula_source_columns() {
+                let Some(field) = headers.get(old) else { continue };
+                let Some(name) = src.col(field).and_then(|column| used.get(&column)) else { continue };
+                // A measure found only by the spacing fallback was the same field if the
+                // formula writes that very name for this column.
+                let same_before = name.eq_ignore_ascii_case(field)
+                    || (pv::source_header_col(headers, name) == Some(old)
+                        && previous.formula_bindings().any(|(_, column, token)| column == Some(old) && token.eq_ignore_ascii_case(name)));
+                if !same_before {
+                    return Err(bad(C, format!("value `{name}` and formula reference `{field}` would use the same source column")));
+                }
             }
         }
         let mut dropped: Vec<String> = vec![];

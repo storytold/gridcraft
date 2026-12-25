@@ -219,6 +219,49 @@ fn repair_does_not_combine_distinct_source_values() {
     assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(30.0), Value::Number(300.0)));
 }
 
+#[test]
+fn repair_does_not_combine_distinct_source_values_after_a_header_rename() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month","Fee"," Fee "],["Jan",10,100],["Feb",20,200]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"," Fee "]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell":"C1","input":"Renamed"})).unwrap();
+    assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(30.0), Value::Number(300.0)));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+}
+
+#[test]
+fn repair_does_not_combine_a_value_and_a_distinct_calculated_input() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month"," Fee ","Fee"],["Jan",100,10],["Feb",200,20]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]}))
+        .unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"=' Fee '"})).unwrap();
+    assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(30.0), Value::Number(300.0)));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+}
+
+#[test]
+fn repair_refuses_to_combine_row_and_column_labels() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month"," Month ","Fee"],["Jan","X",10],["Jan","Y",20]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month","Fee"],["Jan",10],["Feb",20]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"columns":[" Month "],"values":["Fee"]}),
+    )
+    .unwrap();
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same XLSX source field");
+}
+
 fn report_filtered_by_status() -> Session {
     let mut s = source();
     s.execute("cell.set", json!({"cell":"B3","input":"Closed"})).unwrap();

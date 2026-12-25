@@ -81,6 +81,28 @@ fn repair_cannot_bind_a_dependent_literal_to_a_new_source_column() {
     assert_eq!(value(&s, "V7"), Value::Number(20.0));
 }
 
+#[test]
+fn repair_allows_a_dependent_cache_that_was_already_too_wide() {
+    let mut s = dependent("Unused");
+    s.execute("pivot.calculatedField", json!({"pivot":"Dependent","name":"Bonus","formula":"=Amount*2"})).unwrap();
+    let mut headers: Vec<String> = vec!["Month".into(), "Amount".into(), "Notes".into()];
+    headers.extend((4..=16_384).map(|i| format!("Field{i}")));
+    s.execute("range.setValues", json!({"range":"A20","parse":false,"values":[headers]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A21","parse":false,"values":[["Jan",7]]})).unwrap();
+    s.execute("cell.set", json!({"cell":"C21","input":"=IF(ISBLANK(G6),1,2)"})).unwrap();
+    let oversize = "Sheet1!$A$20:$XFD$21";
+    let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().pivots.iter_mut().find(|pt| pt.name == "Dependent").unwrap().source = oversize.into();
+    assert_eq!(value(&s, "C21"), Value::Number(2.0));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "cache fields");
+
+    s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":SMALLER})).unwrap();
+    assert_eq!(pivot_source(&s, "Repair1"), SMALLER);
+    assert_eq!(pivot_source(&s, "Dependent"), oversize);
+    assert_eq!(value(&s, "C21"), Value::Number(1.0));
+    rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "cache fields");
+}
+
 /// Model names that a user cannot create through the trimmed name input.
 fn aliases(formula: &str) -> Session {
     let mut s = source();
