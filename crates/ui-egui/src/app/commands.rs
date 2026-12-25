@@ -231,14 +231,16 @@ impl SheetApp {
     }
 
     /// `params` with the active sheet and selection named, when they name no range: the command
-    /// they run again later then acts where it was asked about.
+    /// they run again later then acts where it was asked about. A caller-supplied `sheet` is kept.
     fn bound_to_selection(&self, params: &Json) -> Json {
         let mut bound = params.clone();
         if let (Some(m), Some(d)) = (bound.as_object_mut(), self.session.active())
             && !m.contains_key("range")
             && let Some(sh) = d.wb.active()
         {
-            m.insert("sheet".into(), json!(sh.name));
+            if m.get("sheet").is_none_or(Json::is_null) {
+                m.insert("sheet".into(), json!(sh.name));
+            }
             // The area a command takes from the selection (`target_range`): its first.
             let area = d.selection.ranges.first().copied().unwrap_or_else(|| d.selection.current());
             m.insert("range".into(), json!(area.a1()));
