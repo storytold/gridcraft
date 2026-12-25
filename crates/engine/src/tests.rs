@@ -7568,6 +7568,8 @@ fn a_read_only_open_never_saves_over_its_reserved_file() {
     let mut upload = Session::new();
     upload.execute("file.open", json!({"base64": crate::io::base64_encode(&bytes), "path": path, "readOnly": true})).unwrap();
     assert!(upload.doc().unwrap().opened_from.is_none());
+    assert_eq!(upload.doc().unwrap().wb.source_dir.as_deref(), Some(dir.as_path()));
+    assert_eq!(upload.doc().unwrap().wb.source_path.as_deref(), Some(std::path::Path::new(&path)));
     for command in ["file.save", "file.print", "file.exportPdf"] {
         let err = upload.execute(command, json!({"path": path})).unwrap_err().to_string();
         let expected = if command == "file.save" { "read-only" } else { "source workbook" };

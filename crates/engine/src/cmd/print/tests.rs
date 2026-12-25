@@ -2525,3 +2525,28 @@ fn text_no_font_can_draw_still_exports_and_warns_the_caller() {
     s.execute("cell.set", json!({"cell": "A1", "input": "Total"})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).unwrap().get("warning").is_none(), "no warning when everything draws");
 }
+
+#[cfg(unix)]
+#[test]
+fn pdf_output_keeps_the_open_file_when_the_resolved_folder_is_not_utf8() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join(std::ffi::OsStr::from_bytes(b"books-\xff"));
+    std::fs::create_dir(&folder).unwrap();
+    let alias = root.path().join("books");
+    symlink(&folder, &alias).unwrap();
+    let source = alias.join("book.xlsx");
+    s().execute("file.save", json!({"path": source})).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let link = root.path().join("open.xlsx");
+    symlink(&source, &link).unwrap();
+    let mut session = Session::new();
+    session.execute("file.open", json!({"path": link})).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    symlink("other.xlsx", &link).unwrap();
+    for command in ["file.print", "file.exportPdf"] {
+        let err = session.execute(command, json!({"path": source})).unwrap_err();
+        assert!(err.to_string().contains("source workbook"), "{err}");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+}

@@ -102,11 +102,12 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
     wb.region = s.region();
-    wb.source_dir = opened_from.and_then(crate::io::source_dir);
+    // An explicit folder still anchors relative links for supplied bytes without opening the named file.
+    wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but
     // never a folder, so it reports `[name]Sheet` with none; an import reports the file it came
     // from, as Excel does, even though Save must still ask where to put the .xlsx.
-    wb.source_path = match opened_from {
+    wb.source_path = match str_param(p, "path") {
         Some(path) => crate::io::source_path(path),
         None => Some(std::path::PathBuf::from(&name)),
     };
