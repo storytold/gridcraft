@@ -42,6 +42,7 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            print_pages: Default::default(),
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
@@ -124,6 +125,13 @@ impl SheetApp {
 
     /// Sets up fonts and visuals for a specific persisted interface language.
     pub fn setup_context_for_language(ctx: &egui::Context, dark: bool, language: i18n::Language) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::thai_layout::install_frame_budget_finalizer(ctx);
+            crate::framework::install_web_fonts(ctx, language);
+            crate::thai_layout::bump_font_generation(ctx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         theme::install_fonts(ctx, theme::font_definitions_for_language(language));
         theme::apply(ctx, dark);
     }

@@ -256,6 +256,23 @@ pub(crate) fn install_frame_budget_finalizer(ctx: &egui::Context) {
     }
 }
 
+/// Served fonts can arrive asynchronously on the web, outside the application's explicit font
+/// installation paths. A provider reload creates a new atlas; conservatively discard the cached
+/// measurements when its generation changes, including mixed Thai/Indic cell text.
+#[cfg(any(target_arch = "wasm32", test))]
+fn refresh_web_font_generation(ctx: &egui::Context) {
+    let generation = ctx.fonts(|fonts| fonts.atlas_generation());
+    let changed = ctx.data_mut(|data| {
+        let id = egui::Id::unique("gridcraft.thai_layout.font_atlas_generation");
+        let previous = data.get_temp::<u64>(id);
+        data.insert_temp(id, generation);
+        previous.is_some_and(|previous| previous != generation)
+    });
+    if changed {
+        bump_font_generation(ctx);
+    }
+}
+
 /// Shares one budget across paint scopes for the active viewport, resetting usage on the first access of a new pass.
 fn with_frame_budget<R>(ctx: &egui::Context, update: impl FnOnce(&mut FrameBudgetState) -> R) -> R {
     let (id, pass_nr) = frame_budget_key(ctx);
@@ -271,6 +288,8 @@ fn with_frame_budget<R>(ctx: &egui::Context, update: impl FnOnce(&mut FrameBudge
 /// Ensure the current Context/viewport/pass budget exists. Repeated calls within one egui pass are idempotent.
 pub fn begin_frame_budget(ctx: &egui::Context) {
     install_frame_budget_finalizer(ctx);
+    #[cfg(target_arch = "wasm32")]
+    refresh_web_font_generation(ctx);
     with_frame_budget(ctx, |_| ());
 }
 
@@ -2288,6 +2307,27 @@ mod tests {
         assert_eq!(cached_ranges(&ctx, text, width), proportional_ranges);
         install_cache_test_fonts(&ctx, true);
         assert_eq!(cached_ranges(&ctx, text, width), monospaced_ranges, "a font rebuild must invalidate the prior plan under the same key fields");
+    }
+
+    /// Web-font provider reloads must invalidate an already measured plan even without a call
+    /// through the application font-install helper.
+    #[test]
+    fn web_font_provider_reload_advances_cache_generation() {
+        let ctx = egui::Context::default();
+        let read_generation = |ctx: &egui::Context| {
+            let mut generation = 0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                refresh_web_font_generation(ui.ctx());
+                let id = context_cache_identity_id();
+                generation = ui.ctx().data_mut(|data| data.get_temp_mut_or_insert_with(id, new_context_cache_identity).font_generation);
+            });
+            output.textures_delta.clear();
+            generation
+        };
+        let before = read_generation(&ctx);
+        assert_eq!(before, read_generation(&ctx));
+        ctx.set_font_providers(Vec::new());
+        assert!(read_generation(&ctx) > before);
     }
 
     /// Checks that each pixel scale gets a separate cache entry and returning to a prior scale reuses its entry.

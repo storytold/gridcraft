@@ -1,6 +1,6 @@
 # Gaps
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-10 · **Change:** minor (§2: defined names are static precedents; earlier: §14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-20 · **Change:** minor (§14: page ranges in File › Print and Export › Create PDF; earlier: §2: defined names are static precedents; earlier: §14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
 
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
@@ -87,15 +87,17 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 25–35 h for beta (40–60 h full). [chart-parity.md](chart-parity.md)
 
 ### 5. Text in non-Latin scripts doesn't render or export (L)
-- **Missing:** cross-platform script coverage, Thai cell AutoFit row height, Devanagari and Thai
-  shaping verification, non-Latin PDF coverage beyond Arabic, and Arabic UI layout.
+- **Missing:** cross-platform script coverage, Thai cell AutoFit row height and shaping
+  verification, non-Latin PDF outside Arabic, Devanagari and Gujarati, and Arabic UI layout.
 - **Evidence:** system-font fallback for CJK, Thai and Hebrew landed in #38 (closed #32). Thai
   committed-cell wrapping uses craft-text with ICU4X LSTM, greedy measurement, exact UTF-8 byte
   ranges and an LRU cache; AutoFit row-height measurement remains separate. Arabic shared
-  shaping/bidi, editing and cell Context/LTR/RTL have focused regressions and full gates; Arabic
-  font fallback uses system, fontconfig or craft-fonts faces. PDF shapes Arabic with licensed glyph
-  outlines, preserves cell reading direction and mirrors RTL sheets. #142 (Chinese text) awaits
-  confirmation and #54 tracks symbols as boxes on Fedora.
+  shaping/bidi, editing and cell Context/LTR/RTL have focused regressions and full gates. Arabic
+  font fallback uses system, fontconfig or craft-fonts faces; a UI font with Arabic of its own
+  (DejaVu Sans in the Flatpak) still draws interface Arabic ahead of fontconfig's choice (#229).
+  The UI shapes Arabic and Indian scripts (#4908); PDF shapes Arabic, Devanagari and Gujarati with
+  licensed glyph outlines, preserves cell reading direction and mirrors RTL sheets. #142 (Chinese
+  text) awaits confirmation and #54 tracks symbols as boxes on Fedora.
 - **Performance:** the 2026-10-27 snapshot's 500-visible-cell Windows release benchmark at 100% / 1x measured warm p50/p95 4.0449/5.1826 ms for the Thai candidate versus 2.4476/2.8611 ms on pinned upstream `63038650`. Candidate was slower in all six tested configurations; fixed run order and host noise limit the comparison. Instrumented cold candidate required four renderer passes versus one baseline pass. These results predate the later grid integration; no newer performance measurement is claimed.
 - **Impact:** blocks most of the world's users even with an English UI.
 - **Estimate:** 12–20 h. [localization-parity.md](localization-parity.md)
@@ -170,7 +172,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 ### 14. Page Layout view and print polish (U, F)
 - Page Layout view landed (#329): paper view with rulers and in-place header/footer editing.
-  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Driver tray/options UI remains. **Estimate:** 5–10 h.
+  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Page ranges (Pages … to …) are in File › Print and Export › Create PDF (#3016). Driver tray/options UI remains. **Estimate:** 5–10 h.
 
 ### 15. Remaining functions and an oracle suite (F)
 - 9 missing, 9 stubs; no Excel-computed oracle corpus; #137, #138. **Estimate:** 15–25 h.
@@ -227,6 +229,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-11-02 | minor | §4: charts, like every floating object, move and resize from eight handles (#190), so resizing is no longer listed as missing; the evidence is one paragraph again, without the stale "PRs #158, #161 open" |
 | 2026-11-01 | minor | §13: the Analysis ToolPak has all 19 of Excel's tools (two-factor Anova with and without replication, z-Test, Fourier Analysis, Random Number Generation, Sampling); its chart output remains. The stale "`data.solver`, `data.analysisToolPak` missing" and "no Forecast Start" sentences removed |
 | 2026-11-01 | minor | §4: chart data tables implemented for column, bar, line, area and compatible combo charts, with legend keys and border settings, live source values, XLSX round-trip and print/PDF; other chart gaps remain. |
+| 2026-10-31 | minor | §14: page ranges (Pages … to …) in File › Print and Export › Create PDF, and `from`/`to` on `file.print`, `file.exportPdf` and `file.printPreview` (#3016) |
 | 2026-10-31 | minor | §13: Solver Options (Max Evaluations, Integer Optimality and the Evolutionary options), saved with the model |
 | 2026-10-31 | minor | §13: Solver Load/Save Model (`data.solverSaveModel`, `data.solverLoadModel`) and Reset All (`data.solverReset`), with buttons in the Solver Parameters dialog |
 | 2026-10-30 | minor | Distinguish the Thai benchmark snapshot from the later upstream grid integration; no parity score change |
