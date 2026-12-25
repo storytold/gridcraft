@@ -259,6 +259,12 @@ impl ParentScratchState {
         self.entries.iter().filter(|(_, outcome)| outcome_weight(outcome) > 0).count()
     }
 
+    /// The weight this state would have after `restore_classifications` with the same input.
+    pub(crate) fn weight_with_restored(&self, classified: &BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>) -> usize {
+        let added: usize = classified.iter().filter(|(key, _)| self.cycles_dropped.contains(key)).map(|(_, cycles)| cycles.len()).sum();
+        self.weight().saturating_add(added)
+    }
+
     /// Restores the dropped classifications that a later cell holds again, so the render-wide
     /// allowance is not spent twice on the same one. Returns whether any was restored.
     pub(crate) fn restore_classifications(&mut self, classified: &BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>) -> bool {
@@ -1012,6 +1018,19 @@ mod tests {
         assert!(state.cycles.contains_key(&key));
         assert!(!state.cycles.contains_key(&other));
         assert!(!state.cycles_dropped.contains(&key), "a restored classification is not charged again");
+    }
+
+    #[test]
+    fn the_weight_with_restored_counts_only_the_classifications_that_would_be_adopted() {
+        let key = (0, 0, 1);
+        let other = (0, 1, 2);
+        let state = dropped_state_for(key);
+        let set = Arc::new(BTreeSet::from([ScalarKey::Integer(1), ScalarKey::Integer(2)]));
+        let classified = BTreeMap::from([(key, Arc::clone(&set)), (other, set)]);
+        assert_eq!(state.weight_with_restored(&classified), state.weight() + 2);
+        let mut restored = state.clone();
+        assert!(restored.restore_classifications(&classified));
+        assert_eq!(restored.weight(), state.weight_with_restored(&classified));
     }
 
     #[test]

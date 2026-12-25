@@ -954,12 +954,16 @@ impl<'a> Evaluator<'a> {
             if retain_new_state {
                 self.park_intrinsic_state(&states, name, current, parking_touches);
             } else if let Some(mut original) = original_saved {
-                if original.state.restore_classifications(&classified) {
-                    // Parked again, so a restored classification stays within the parking limit.
-                    self.park_intrinsic_state(&states, name, original.state, original.touches);
-                } else {
-                    states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
+                let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
+                // A restored classification is kept only when the state still fits the parking
+                // limit next to the other parked states; otherwise the original state is
+                // reinserted unchanged and no other measure's maps are released for it.
+                let others: usize = map.values().map(|parked| parked.state.weight()).sum();
+                let fits = |weight: usize| weight <= MAX_PARKED_SCRATCH_ENTRIES && others.saturating_add(weight) <= MAX_PARKED_SCRATCH_ENTRIES;
+                if fits(original.state.weight_with_restored(&classified)) {
+                    original.state.restore_classifications(&classified);
                 }
+                map.insert(name.to_string(), original);
             }
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.put_state(previous_active.unwrap_or_default());
