@@ -629,10 +629,15 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&
     // A valid numeric date with a year wins over the same text as a time, so `02.01.26` reads
     // like `02.01.2026`. An invalid date (`10.30.15` day first) stays a time, and the time after
     // a date never gets here: the tail goes straight to `parse_time`.
-    if is_dotted_date_or_time(t, r)
-        && let Some((d, f)) = parse_date(t, sys, r, month_fallback)
-    {
-        return Some((d, Some(f)));
+    // Four digits in the first group mark a year, so an invalid year-first date (`2026.02.30`)
+    // is rejected instead of becoming a duration of 2026 hours.
+    if is_dotted_date_or_time(t, r) {
+        if let Some((d, f)) = parse_date(t, sys, r, month_fallback) {
+            return Some((d, Some(f)));
+        }
+        if t.split('.').next().is_some_and(|year| year.trim().len() == 4) {
+            return None;
+        }
     }
     if let Some((tf, secs, ampm)) = parse_time(t, r) {
         let f = match (secs, ampm) {
@@ -766,6 +771,41 @@ mod tests {
             assert_eq!(parse_numeric("02.01.26", sys, &region), Some((day, Some("m/d/yyyy"))));
             let time = time_fraction(10.0, 30.0, 15.0);
             assert_eq!(parse_numeric("10.30.15", sys, &region), Some((time, Some("h:mm:ss"))));
+        }
+    }
+
+    /// Four digits in the first dotted group mark a year: an invalid date is not a duration.
+    #[test]
+    fn invalid_dotted_year_first_date_is_not_a_duration() {
+        for (decimal, fractional) in [('.', "2026.02.30.5"), (',', "2026.02.30,5")] {
+            let region = Region { time_sep: '.', decimal, date_order: DateOrder::Dmy, ..EN_US };
+            for sys in [DateSystem::D1900, DateSystem::D1904] {
+                let day = serial_from_ymd(sys, 2024, 2, 29).unwrap();
+                let check = |s: &str, expected: Option<f64>| {
+                    assert_eq!(parse_number_text_with_date_region(s, sys, &region), expected, "{sys:?} {decimal:?}: {s:?}");
+                    assert_eq!(parse_date_argument_text_in(s, sys, &region), expected, "argument, {sys:?} {decimal:?}: {s:?}");
+                };
+                for s in ["2026.02.30", "2026.13.01", "2023.02.29", "2026.02.30 10.11.12", "2026.02.30 12:00"] {
+                    check(s, None);
+                }
+                check("2024.02.29", Some(day));
+                check("2024.02.29 10.11.12", Some(day + time_fraction(10.0, 11.0, 12.0)));
+                for (s, h, m, sec) in [
+                    ("2026:02:30", 2026.0, 2.0, 30.0),
+                    (fractional, 2026.0, 2.0, 30.5),
+                    ("10.30.15", 10.0, 30.0, 15.0),
+                    ("31.02.26", 31.0, 2.0, 26.0),
+                ] {
+                    check(s, Some(time_fraction(h, m, sec)));
+                }
+            }
+        }
+        // Typed input shares the rule, and the standard region is unchanged.
+        let region = Region { time_sep: '.', date_order: DateOrder::Dmy, ..EN_US };
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            assert_eq!(parse_numeric("2026.02.30", sys, &region), None);
+            assert_eq!(parse_number_text_in("2026.02.30", sys), None);
+            assert_eq!(parse_number_text_in("2024.02.29", sys), serial_from_ymd(sys, 2024, 2, 29));
         }
     }
 
