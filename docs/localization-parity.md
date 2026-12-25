@@ -148,8 +148,8 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **Names in any script.** Defined names (Define Name, Create from Selection) are limited to
   255 characters, counted as characters rather than UTF-8 bytes, so a 255-letter Arabic name is
   accepted as in Excel. Sheet names already counted characters (31).
-- **PDF export** shapes Arabic with embedded Noto Arabic glyph outlines; CJK uses a predefined,
-  non-embedded Adobe-GB1 CID font (#1912); Devanagari and Thai cannot export yet.
+- **PDF export** shapes Arabic, Devanagari and Gujarati with embedded glyph outlines (craft-fonts or an installed face that allows embedding; without one, that text is drawn as missing glyphs and export warns); CJK uses a predefined,
+  non-embedded Adobe-GB1 CID font (#1912); Thai cannot export yet.
 
 ## Languages
 
