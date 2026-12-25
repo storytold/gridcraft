@@ -232,12 +232,10 @@ impl ParentScratchState {
             }
         });
         self.dropped.extend(dropped);
-        // A dropped map is rebuilt under one reconstruction charge and its cycle classification is
-        // recomputed as part of that rebuild, so only classifications whose map is not dropped
-        // (and therefore not rebuilt) keep their own marker.
-        let dropped_maps = &self.dropped;
-        self.cycles_dropped.extend(self.cycles.keys().filter(|key| !dropped_maps.contains(key)).copied());
-        self.cycles_dropped.retain(|key| !dropped_maps.contains(key));
+        // Every dropped classification keeps its marker. A cold map rebuild charges the hierarchy
+        // once and clears the marker in `parent_map_for`; a map restored from the retained cache
+        // skips that charge, so its classification must still pay through this marker.
+        self.cycles_dropped.extend(self.cycles.keys().copied());
         self.cycles.clear();
     }
 
@@ -908,21 +906,58 @@ mod tests {
         assert_eq!(scratch.lock().expect("scratch lock").entries.len(), 3, "the evaluation scratch keeps the whole working set");
     }
 
+    fn dropped_state_for(key: ParentKey) -> ParentScratchState {
+        let mut state = ParentScratchState::default();
+        state.entries.push_back((key, map_of(3)));
+        state.cycles.insert(key, Arc::new(BTreeSet::new()));
+        state.drop_maps();
+        state
+    }
+
+    #[test]
+    fn dropping_maps_keeps_the_classification_marker() {
+        let key = (0, 0, 1);
+        let state = dropped_state_for(key);
+        assert!(state.dropped.contains(&key));
+        assert!(state.cycles_dropped.contains(&key));
+        assert!(state.cycles.is_empty());
+    }
+
     #[test]
     fn dropping_maps_charges_a_hierarchy_once_for_its_map_and_cycle_set() {
-        let dropped_key = (0, 0, 1);
-        let orphan_key = (0, 1, 2);
-        let mut state = ParentScratchState::default();
-        state.entries.push_back((dropped_key, map_of(3)));
-        state.cycles.insert(dropped_key, Arc::new(BTreeSet::new()));
-        state.cycles.insert(orphan_key, Arc::new(BTreeSet::new()));
-        // A marker left by an earlier clear for the same hierarchy is superseded by the map drop.
-        state.cycles_dropped.insert(dropped_key);
-        state.drop_maps();
-        assert!(state.dropped.contains(&dropped_key));
-        assert!(!state.cycles_dropped.contains(&dropped_key), "the map rebuild already pays for the classification");
-        assert!(state.cycles_dropped.contains(&orphan_key), "a classification whose map is not rebuilt keeps its own charge");
-        assert!(state.cycles.is_empty());
+        let key = (0, 0, 1);
+        let scratch = Mutex::new(ParentScratchCache::default());
+        let retained = Mutex::new(VecDeque::new());
+        {
+            let mut guard = scratch.lock().expect("scratch lock");
+            guard.put_state(dropped_state_for(key));
+            guard.arm_reconstruction(2);
+        }
+        parent_map_for(&scratch, &retained, MAX_PARENT_SCRATCH_ENTRIES, 2, key, |_limit| map_of(3).map_err(ParentBuildError::Other))
+            .expect("rebuilt");
+        let guard = scratch.lock().expect("scratch lock");
+        assert_eq!(guard.reconstructions, 1);
+        assert_eq!(guard.reconstruction_budget, 1);
+        assert!(!guard.cycles_dropped.contains(&key), "the map rebuild already pays for the classification");
+    }
+
+    #[test]
+    fn a_dropped_map_restored_from_the_retained_cache_still_owes_its_classification() {
+        let key = (0, 0, 1);
+        let scratch = Mutex::new(ParentScratchCache::default());
+        let retained = Mutex::new(VecDeque::from([(key, map_of(3))]));
+        {
+            let mut guard = scratch.lock().expect("scratch lock");
+            guard.put_state(dropped_state_for(key));
+            guard.arm_reconstruction(2);
+        }
+        parent_map_for(&scratch, &retained, MAX_PARENT_SCRATCH_ENTRIES, MAX_PARENT_ENTRIES, key, |_limit| {
+            Err(ParentBuildError::Other(EvalError::new("a retained hit never builds")))
+        })
+        .expect("restored");
+        let guard = scratch.lock().expect("scratch lock");
+        assert_eq!(guard.reconstructions, 0);
+        assert!(guard.cycles_dropped.contains(&key), "the classification is charged when the path recomputes it");
     }
 
     #[test]
