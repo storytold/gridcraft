@@ -2582,7 +2582,14 @@ fn clearing_all_over_a_report_removes_a_merge_inside_it() {
     let mut s = sales();
     let r = RangeRef::parse(&region_report(&mut s)).unwrap();
     let header = RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col));
-    s.execute("home.mergeCells", json!({"range": header.a1()})).unwrap();
+    // Merging populated report headers is refused by report protection, so place the merge
+    // directly (as a loaded workbook can carry) to verify Clear All removes it with the report.
+    assert!(s.execute("home.mergeCells", json!({"range": header.a1()})).is_err());
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().merges.push(header);
+    }
     assert_eq!(s.doc().unwrap().wb.active().unwrap().merges.len(), 1);
     s.execute("edit.clearAll", json!({"range": r.a1()})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
