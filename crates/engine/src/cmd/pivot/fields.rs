@@ -116,6 +116,31 @@ pub(super) fn canonical(cmd: &str, src: &pv::Source, field: &str) -> Result<Stri
     src.col(field).and_then(|c| src.headers.get(c).cloned()).ok_or_else(|| bad(cmd, format!("no field `{field}` in the source data")))
 }
 
+/// The names by which XLSX reopens the source columns.
+pub(super) fn source_cache_names(wb: &Workbook, src: &pv::Source) -> Vec<String> {
+    wb.sheet(src.sheet).map(|sheet| gridcraft_xlsx::source_cache_headers(sheet, src.range).collect()).unwrap_or_default()
+}
+
+/// The name to store for a source column: its cache name if that finds the same column here,
+/// otherwise the displayed header.
+pub(super) fn stable_source_name<'a>(src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
+    cache_names.get(column).filter(|name| src.col(name) == Some(column)).or_else(|| src.headers.get(column))
+}
+
+/// The name a new role stores for a source column: the stable name, unless the column's existing
+/// roles use exactly the displayed header and none uses the stable name.
+pub(super) fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
+    let stable = stable_source_name(src, cache_names, column)?;
+    let used = |wanted: &String| {
+        let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+        let filters = pt.filters.iter().map(|f| &f.source_col);
+        let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
+        axes.chain(filters).chain(values).any(|name| name.eq_ignore_ascii_case(wanted))
+    };
+    let display = src.headers.get(column).filter(|name| src.col(name) == Some(column));
+    display.filter(|name| used(name) && !used(stable)).or(Some(stable))
+}
+
 /// The calculated field named `field`, if any.
 fn calc_field<'a>(pt: &'a PivotTable, field: &str) -> Option<&'a PivotCalcField> {
     pt.calculated_fields.iter().find(|c| c.name.eq_ignore_ascii_case(field.trim()))
@@ -156,6 +181,11 @@ pub(super) struct AreaPlacement<'a> {
 }
 
 pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>) -> Result<()> {
+    add_to_area_as(pt, src, placement, None)
+}
+
+/// Like [`add_to_area`], but a new source value field stores `value_source` as its source name.
+fn add_to_area_as(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>, value_source: Option<&str>) -> Result<()> {
     let AreaPlacement { cmd, field, area, func, name, position } = placement;
     let is_calc = src.col(field).is_none() && calc_field(pt, field).is_some();
     if is_calc && area != "values" {
@@ -193,7 +223,8 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
             };
             let nm = unique_value_name(pt, &base, None);
             let origin = if is_calc { PivotValueOrigin::Calculated } else { PivotValueOrigin::Source };
-            let v = PivotValue { source_col: field, origin, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
+            let source_col = value_source.filter(|_| !is_calc).map_or(field, str::to_string);
+            let v = PivotValue { source_col, origin, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
             let at = position.unwrap_or(pt.values.len()).min(pt.values.len());
             pt.values.insert(at, v);
         }
@@ -313,25 +344,22 @@ pub(super) fn fields(s: &mut Session, p: &Json) -> Result<Json> {
     let pt = d.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).ok_or_else(|| other("There's no such PivotTable."))?;
     let mut out = pivot_json(&d.wb, si, pt);
     let src = pv::read_source(&d.wb, &pt.source, si);
+    // A stored name can differ from the displayed header, so compare columns, not names.
+    let column = |name: &str| src.as_ref().ok().and_then(|src| src.col(name));
+    let area_columns: [(&str, std::collections::HashSet<usize>); 4] = [
+        ("rows", pt.rows.iter().filter_map(|f| column(&f.source_col)).collect()),
+        ("columns", pt.columns.iter().filter_map(|f| column(&f.source_col)).collect()),
+        ("values", pt.values.iter().filter(|v| !matches!(v.origin, PivotValueOrigin::Calculated)).filter_map(|v| column(&v.source_col)).collect()),
+        // As in `layout::filter`, the filter's own name tells an axis filter from a page filter.
+        ("filters", pt.filters.iter().filter(|f| !in_axes(pt, &f.source_col)).filter_map(|f| column(&f.source_col)).collect()),
+    ];
     let list: Vec<Json> = match &src {
         Ok(src) => src
             .headers
             .iter()
             .enumerate()
             .map(|(c, h)| {
-                let mut areas = vec![];
-                if pt.rows.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) {
-                    areas.push("rows");
-                }
-                if pt.columns.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) {
-                    areas.push("columns");
-                }
-                if pt.values.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) {
-                    areas.push("values");
-                }
-                if pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) && !in_axes(pt, h) {
-                    areas.push("filters");
-                }
+                let areas: Vec<&str> = area_columns.iter().filter(|(_, columns)| columns.contains(&c)).map(|(area, _)| *area).collect();
                 json!({
                     "name": h,
                     "numeric": src.numeric.get(c).copied().unwrap_or(false),
@@ -392,8 +420,11 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let name = str_param(p, "name").map(str::to_string);
     let pos = position_param(p);
-    update(s, p, |pt, src, _| {
-        add_to_area(pt, src, AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos })?;
+    update(s, p, |pt, src, wb| {
+        let cache_names = source_cache_names(wb, src);
+        let value_source = src.col(&field).and_then(|c| new_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
+        let placement = AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos };
+        add_to_area_as(pt, src, placement, value_source)?;
         set_drop_values_position(C, pt, p, area)?;
         Ok(json!({"field": canonical_any(C, pt, src, &field)?, "area": area}))
     })

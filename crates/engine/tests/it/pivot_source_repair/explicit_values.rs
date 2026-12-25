@@ -691,3 +691,131 @@ fn xlsx_cache_accepts_the_limit_and_rejects_an_extra_calculated_field() {
     wb.sheet_mut(0).unwrap().pivots[0].source = oversize.into();
     rejects_without_edit(&mut s, "file.saveBytes", json!({"format":"xlsx"}), "fields");
 }
+
+#[test]
+fn filter_added_after_repair_keeps_the_same_column_after_xlsx_reopen() {
+    let mut native = Session::new();
+    native.new_workbook();
+    for row in [1, 8] {
+        native
+            .execute(
+                "range.setValues",
+                json!({"range":format!("A{row}"),"parse":false,"values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+            )
+            .unwrap();
+    }
+    native
+        .execute(
+            "range.setValues",
+            json!({"range":"A15","parse":false,"values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]}),
+        )
+        .unwrap();
+    native.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    native
+        .execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]}),
+        )
+        .unwrap();
+    native.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    native.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    let reopened = reopen(&mut native);
+    let selections = [native, reopened].map(|mut session| {
+        let changed = session.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$15:$D$17"})).unwrap();
+        assert_eq!(changed["dropped"], json!([]));
+        let sheet = session.doc().unwrap().wb.active().unwrap();
+        let end = sheet.pivots[0].last_range.unwrap().end;
+        (sheet.value(CellRef::new(end.row - 1, end.col - 1)), last_grand_total(&session))
+    });
+    let expected = (Value::text("Jan"), Value::Number(10.0));
+    assert_eq!(selections, [expected.clone(), expected]);
+}
+
+#[test]
+fn field_list_keeps_the_displayed_name_and_the_active_filter_area() {
+    let mut native = Session::new();
+    native.new_workbook();
+    for row in [1, 8] {
+        native
+            .execute(
+                "range.setValues",
+                json!({"range":format!("A{row}"),"parse":false,"values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+            )
+            .unwrap();
+    }
+    native
+        .execute(
+            "range.setValues",
+            json!({"range":"A15","parse":false,"values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]}),
+        )
+        .unwrap();
+    native.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    native
+        .execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Amount"],"filters":["Fee"]}),
+        )
+        .unwrap();
+    native.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    native.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    let reopened = reopen(&mut native);
+    for mut session in [native, reopened] {
+        let fields = session.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+        assert_eq!(fields["fields"][1]["name"], " Fee ");
+        assert_eq!(fields["fields"][1]["areas"], json!(["filters"]));
+    }
+}
+
+#[test]
+fn measure_added_after_repair_keeps_the_formatted_column() {
+    for round_trip in [false, true] {
+        assert_added_measure_keeps_its_column(round_trip);
+    }
+}
+
+fn assert_added_measure_keeps_its_column(round_trip: bool) {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month"," Fee "],["Jan",10],["Feb",20]]})).unwrap();
+    for (row, a, b) in [(8, 11, 21), (15, 12, 22)] {
+        s.execute("range.setValues", json!({"range":format!("A{row}"),"parse":false,"values":[["Month","Fee"],["Jan",a],["Feb",b]]})).unwrap();
+    }
+    s.execute("range.setValues", json!({"range":"A22","parse":false,"values":[["Month","Fee"," Fee "],["Jan",13,130],["Feb",23,230]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$B$3","destination":"Sheet1!F3","rows":["Month"],"values":[" Fee "]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"=Fee"})).unwrap();
+    for (source, total) in [("Sheet1!$A$8:$B$10", 32.0), ("Sheet1!$A$15:$B$17", 34.0), ("Sheet1!$A$22:$C$24", 36.0)] {
+        let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":source})).unwrap();
+        assert_eq!(changed["dropped"], json!([]));
+        assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(total), Value::Number(total)));
+        if total == 32.0 {
+            s.execute("pivot.addField", json!({"pivot":"Repair1","area":"values","field":"Fee","func":"count"})).unwrap();
+            if round_trip {
+                s = reopen(&mut s);
+            }
+        } else {
+            assert_eq!(value(&s, "I6"), Value::Number(2.0));
+        }
+    }
+}
+
+#[test]
+fn formatted_source_can_add_a_second_measure_before_its_first_repair() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (row, first, second) in [(1, 10, 20), (8, 11, 21)] {
+        s.execute("range.setValues", json!({"range":format!("A{row}"),"parse":false,"values":[["Month","Fee"],["Jan",first],["Feb",second]]}))
+            .unwrap();
+    }
+    s.execute("home.numberFormat", json!({"range":"B1","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute("insert.pivotTable", json!({"name":"Repair1","source":"Sheet1!$A$1:$B$3","destination":"Sheet1!F3","rows":["Month"],"values":["Fee"]}))
+        .unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","area":"values","field":"Fee","func":"count"})).unwrap();
+    let change = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"})).unwrap();
+    assert_eq!(change["dropped"], json!([]));
+    assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(32.0), Value::Number(2.0)));
+}

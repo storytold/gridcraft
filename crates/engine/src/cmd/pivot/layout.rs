@@ -1,5 +1,7 @@
 use super::create::source_param;
-use super::fields::{canonical, in_axes, shift_values, stored_name, update, update_with_source};
+use super::fields::{
+    canonical, in_axes, new_role_source_name, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
+};
 use super::params::{group_param, layout_name};
 use super::{
     Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, PivotValueOrigin, Result, Session, bad, bool_param,
@@ -31,7 +33,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::String(s)) => Some(vec![s.clone()]),
         Some(_) => return Err(bad(C, "`selected` is a list of item labels or null")),
     };
-    update(s, p, |pt, src, _| {
+    update(s, p, |pt, src, wb| {
         let field = canonical(C, src, &field)?;
         // A kept field can still have the old spelling of a header that gained or lost outer spaces.
         let column = src.col(&field);
@@ -40,7 +42,10 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let same = |name: &str| column.is_some() && src.col(name) == column;
         let i = pt.filters.iter().position(|f| exact(&f.source_col)).or_else(|| pt.filters.iter().position(|f| same(&f.source_col)));
         let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
-        let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| field.clone());
+        let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| {
+            let cache_names = source_cache_names(wb, src);
+            column.and_then(|c| new_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
+        });
         match (i, selected) {
             (Some(i), None) => {
                 // Classify by the filter's own name: an old axis alias can now resolve to its column.
@@ -401,9 +406,8 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         // Store the name by which XLSX reopens each column, so that saving does not change a
         // later source change. If that name does not find the same column here, use the displayed
         // header; the XLSX checks below still reject a real conflict.
-        let cache_headers: Vec<String> =
-            wb.sheet(src.sheet).map(|sheet| gridcraft_xlsx::source_cache_headers(sheet, src.range).collect()).unwrap_or_default();
-        let stable_name = |column: usize| cache_headers.get(column).filter(|name| src.col(name) == Some(column)).or_else(|| src.headers.get(column));
+        let cache_headers = source_cache_names(wb, src);
+        let stable_name = |column: usize| stable_source_name(src, &cache_headers, column);
         // Keep the approved column in quoted formula references too. Only a token that matches
         // its old header or the stored name of a native field on the same column exactly is
         // rewritten; the result must pass the same checks again.
