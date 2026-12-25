@@ -204,7 +204,7 @@ fn unfinished(before: &str) -> Option<Unfinished<'_>> {
             None => part(Place::Alone, true, inner),
         },
         [last] => {
-            let earlier = without_escaped(before.get(outer + 1..*last)?);
+            let earlier = with_escapes_masked(before.get(outer + 1..*last)?);
             let columns = earlier.split('[').skip(1).filter(|part| !part.starts_with('#')).count();
             let ends_a_range = columns == 1 && earlier.trim_end().ends_with(':');
             let items = columns == 0 && !earlier.contains('@');
@@ -251,14 +251,16 @@ fn unescaped(typed: &str) -> String {
     std::iter::from_fn(|| chars.next().and_then(|c| if c == '\'' { chars.next() } else { Some(c) })).collect()
 }
 
-/// `text` without the characters that a `'` escapes, so that only real brackets are left.
-fn without_escaped(text: &str) -> String {
+/// `text` with a `_` for each character that a `'` escapes, so that only real brackets and items are left.
+fn with_escapes_masked(text: &str) -> String {
     let mut escaped = false;
     text.chars()
-        .filter(|&c| {
-            let kept = !escaped && c != '\'';
-            escaped = !escaped && c == '\'';
-            kept
+        .filter_map(|c| {
+            if std::mem::take(&mut escaped) {
+                return Some('_');
+            }
+            escaped = c == '\'';
+            (!escaped).then_some(c)
         })
         .collect()
 }
@@ -356,9 +358,15 @@ mod tests {
         assert_eq!(offered("=Table1[#|"), ["#All", "#Data", "#Headers"]);
         assert_eq!(offered("=Tasks[|"), ["Done", "#All", "#Data", "#Headers"]);
         // Only columns: after `@`, and at the end of a range of columns.
-        for columns_only in
-            ["=Table1[@|", "=Table1[@[|", "=Table1[[Qty]:[|", "=Table1[['[Net'] '#1]:[|", "=Table1[['#1]:[|", "=Table1[[#Headers],[Qty]:[|"]
-        {
+        for columns_only in [
+            "=Table1[@|",
+            "=Table1[@[|",
+            "=Table1[[Qty]:[|",
+            "=Table1[['[Net'] '#1]:[|",
+            "=Table1[['#1]:[|",
+            "=Table1[['[#1]:[|",
+            "=Table1[[#Headers],[Qty]:[|",
+        ] {
             assert_eq!(offered(columns_only), all[..3], "{columns_only}");
         }
         assert_eq!(offered("=SUM(Table1[|)+Table1[Qty]"), all);
