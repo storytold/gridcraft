@@ -378,9 +378,9 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                 let Some(&(name, measure)) = src.col(field).and_then(|column| used.get(&column)) else { continue };
                 let kind = if measure { "value" } else { "field" };
                 let tokens: Vec<&str> = previous.formula_bindings().filter(|b| b.1 == Some(old)).map(|b| b.2).collect();
-                // A reference written with outer spaces may have meant a column whose header
+                // A quoted reference is an explicit spelling and may have meant a column whose header
                 // was edited later. Only an exact header or the same stored name identifies it.
-                let unproven = tokens.iter().find(|t| t.trim() != **t && !t.eq_ignore_ascii_case(field) && !t.eq_ignore_ascii_case(name));
+                let unproven = previous.quoted_source_names(old).find(|t| !t.eq_ignore_ascii_case(field) && !t.eq_ignore_ascii_case(name));
                 if let Some(token) = unproven {
                     return Err(bad(
                         C,
@@ -398,6 +398,12 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
+        // Store the name by which XLSX reopens each column, so that saving does not change a
+        // later source change. If that name does not find the same column here, use the displayed
+        // header; the XLSX checks below still reject a real conflict.
+        let cache_headers: Vec<String> =
+            wb.sheet(src.sheet).map(|sheet| gridcraft_xlsx::source_cache_headers(sheet, src.range).collect()).unwrap_or_default();
+        let stable_name = |column: usize| cache_headers.get(column).filter(|name| src.col(name) == Some(column)).or_else(|| src.headers.get(column));
         // Keep the approved column in quoted formula references too. Only a token that matches
         // its old header or the stored name of a native field on the same column exactly is
         // rewritten; the result must pass the same checks again.
@@ -411,7 +417,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                         i,
                         &field.formula,
                         headers,
-                        |old| src.col(old).and_then(|column| src.headers.get(column)).map(String::as_str),
+                        |old| src.col(old).and_then(stable_name).map(String::as_str),
                         |old, token| {
                             headers
                                 .get(old)
@@ -493,7 +499,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         // Keep the identity chosen by this change, so that a later one does not see the old spelling.
         let mut names_changed = recompiled.is_some();
         let mut approve = |name: &mut String| {
-            if let Some(header) = src.col(name.as_str()).and_then(|column| src.headers.get(column))
+            if let Some(header) = src.col(name.as_str()).and_then(stable_name)
                 && *name != *header
             {
                 name.clone_from(header);

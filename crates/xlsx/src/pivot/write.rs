@@ -311,7 +311,9 @@ fn header_text(v: &Value) -> String {
     }
 }
 
-fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterator<Item = String> + '_ {
+/// The cache field names written to XLSX for the source range `r`, one per column in order.
+/// They come from raw header values, so they can differ from the displayed headers.
+pub fn source_cache_headers(sh: &gridcraft_model::Sheet, r: RangeRef) -> impl Iterator<Item = String> + '_ {
     // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
     let mut taken = std::collections::HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();

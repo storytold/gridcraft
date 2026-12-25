@@ -385,6 +385,13 @@ impl CalcSet {
         Some(out)
     }
 
+    /// Quoted names, as written, that the compiled formulas resolve to source column `column`.
+    pub(crate) fn quoted_source_names(&self, column: usize) -> impl Iterator<Item = &str> {
+        self.compiled.iter().flatten().flat_map(|c| &c.quoted).map(|(_, token)| token.as_str()).filter(move |token| {
+            self.dependency_index(token).is_none() && self.source_columns.get(&token.trim().to_ascii_lowercase()).copied() == Some(column)
+        })
+    }
+
     /// Distinct source columns read by the formulas that compiled. Visiting every formula
     /// once also covers indirect dependencies, so references to calculations are skipped.
     pub(crate) fn formula_source_columns(&self) -> std::collections::BTreeSet<usize> {

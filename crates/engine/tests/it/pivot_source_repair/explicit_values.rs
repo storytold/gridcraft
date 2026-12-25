@@ -371,6 +371,42 @@ fn repaired_filter_keeps_the_same_column_with_or_without_xlsx_reopen() {
 }
 
 #[test]
+fn repaired_formatted_header_keeps_the_same_filter_after_xlsx_reopen() {
+    let mut native = Session::new();
+    native.new_workbook();
+    for row in [1, 8] {
+        native
+            .execute(
+                "range.setValues",
+                json!({"range":format!("A{row}"),"parse":false,"values":[["Month","Fee","Amount"],["Jan",10,100],["Feb",20,200]]}),
+            )
+            .unwrap();
+    }
+    native
+        .execute(
+            "range.setValues",
+            json!({"range":"A15","parse":false,"values":[["Month","Fee","Amount"," Fee "],["Jan",10,100,20],["Feb",20,200,10]]}),
+        )
+        .unwrap();
+    native.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    native
+        .execute(
+            "insert.pivotTable",
+            json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Amount"],"filters":["Fee"]}),
+        )
+        .unwrap();
+    native.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    native.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    let reopened = reopen(&mut native);
+    let totals = [native, reopened].map(|mut session| {
+        let changed = session.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$15:$D$17"})).unwrap();
+        assert_eq!(changed["dropped"], json!([]));
+        last_grand_total(&session)
+    });
+    assert_eq!(totals, [Value::Number(100.0), Value::Number(100.0)]);
+}
+
+#[test]
 fn accepted_quoted_formula_binding_survives_a_second_repair() {
     for (old_header, header, renamed) in [(" Fee ", "Fee", false), (" F'ee ", "F'ee", false), (" Fee ", "Fee", true)] {
         let mut s = Session::new();
@@ -462,6 +498,25 @@ fn renamed_filter_cannot_join_a_distinct_calculated_input_through_a_fallback() {
 }
 
 #[test]
+fn renamed_quoted_formula_header_cannot_join_a_distinct_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","parse":false,"values":[["Month","Fee"," Fee "],["Jan",10,20],["Feb",20,10]]})).unwrap();
+    s.execute("range.setValues", json!({"range":"A8","parse":false,"values":[["Month"," Fee "],["Jan",20],["Feb",10]]})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Month"],"filters":[" Fee "]}),
+    )
+    .unwrap();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"='Fee'"})).unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":" Fee ","selected":["10"]})).unwrap();
+    s.execute("cell.set", json!({"cell":"B1","input":"Renamed"})).unwrap();
+    assert_eq!(last_grand_total(&s), Value::Number(20.0));
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"}), "same");
+    assert_eq!(last_grand_total(&s), Value::Number(20.0));
+}
+
+#[test]
 fn quoted_binding_survives_repair_at_the_formula_length_limit() {
     let mut s = report_with_a_long_quoted_binding(8181);
     s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$B$10"})).unwrap();
@@ -511,8 +566,16 @@ fn canonicalizing_an_axis_cannot_redirect_its_xlsx_cache_field() {
     .unwrap();
     s.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
     s.execute("home.numberFormat", json!({"range":"D8","code":r#"0;0;0;"Prefix "@"#})).unwrap();
-    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$D$10"}), "XLSX source field binding");
-    assert_eq!(pivot_source(&s, "Repair1"), "Sheet1!$A$1:$C$3");
+    let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$D$10"})).unwrap();
+    assert_eq!(changed["dropped"], json!([]));
+    let mut reopened = reopen(&mut s);
+    reopened.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+    for session in [s, reopened] {
+        let report = &session.doc().unwrap().wb.active().unwrap().pivots[0];
+        assert_eq!(report.rows[0].source_col, "Fee");
+        assert_eq!([value(&session, "F4"), value(&session, "F5")], [Value::text("A"), Value::text("B")]);
+        assert_eq!(last_grand_total(&session), Value::Number(30.0));
+    }
 }
 
 #[test]
