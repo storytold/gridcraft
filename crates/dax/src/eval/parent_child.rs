@@ -86,8 +86,8 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
             Some(Arc::clone(cycles))
         } else if guard.cycles_dropped.contains(&columns) && guard.reconstruction_budget == 0 {
             // The map is still cached and the classification allowance is spent: let the per-row
-            // chain walk below detect a cycle without reclassifying the whole hierarchy or
-            // allocating its cycle set.
+            // chain walk below detect a cycle without reclassifying the whole hierarchy, and
+            // record only the nodes it proves to reach one.
             None
         } else {
             if guard.cycles_dropped.contains(&columns) {
@@ -100,28 +100,38 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
             Some(computed)
         }
     };
-    let mut current = hierarchy_key(&id);
-    if let Some(cycles) = &cycles
-        && cycles.contains(&current)
-    {
-        let spelling = parents.get(&current).map(|(spelling, _)| spelling.clone()).unwrap_or_else(|| id.clone());
-        return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
-    }
+    let start = hierarchy_key(&id);
+    let mut current = start.clone();
     let mut seen: BTreeSet<ScalarKey> = BTreeSet::new();
     let mut chain: Vec<Scalar> = Vec::new();
-    loop {
+    let reaches_cycle = loop {
+        if cycles.as_ref().is_some_and(|cycles| cycles.contains(&current)) {
+            break true;
+        }
         let Some((spelling, parent)) = parents.get(&current) else {
             let shown = if chain.is_empty() { id.to_text() } else { current.to_scalar().to_text() };
             return Err(EvalError::new(format!("{name} ID `{shown}` is not part of the hierarchy")));
         };
         if !seen.insert(current.clone()) {
-            return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
+            break true;
         }
         chain.push(spelling.clone());
         if matches!(parent, ScalarKey::Blank) {
-            break;
+            break false;
         }
         current = parent.clone();
+    };
+    if reaches_cycle {
+        // Release this handle first, so extending the cached set does not copy it on every call.
+        drop(cycles);
+        // Only a walk without a full classification has nodes to add: remembering them stops the
+        // next row from following the same cycle again.
+        if !seen.is_empty() {
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::make_mut(guard.cycles.entry(columns).or_default()).extend(seen);
+        }
+        let spelling = parents.get(&start).map(|(spelling, _)| spelling.clone()).unwrap_or_else(|| id.clone());
+        return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
     }
     chain.reverse();
     Ok(Scalar::String(chain.iter().map(Scalar::to_dax_text).collect::<Vec<_>>().join(&SEPARATOR.to_string())))
@@ -165,7 +175,8 @@ type ParentScratchEntries = VecDeque<(ParentKey, ParentOutcome)>;
 #[derive(Default)]
 pub(crate) struct ParentScratchCache {
     entries: ParentScratchEntries,
-    /// Nodes whose parent chain reaches a cycle, classified once per hierarchy.
+    /// Nodes whose parent chain reaches a cycle: classified once per hierarchy, or, when a
+    /// dropped classification can no longer be recomputed, collected from the per-row walks.
     cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
     /// Retained parent maps whose cycle classification was dropped by parking; the next lookup
     /// must charge a reconstruction before recomputing the classification.
@@ -248,6 +259,19 @@ impl ParentScratchState {
         self.entries.iter().filter(|(_, outcome)| outcome_weight(outcome) > 0).count()
     }
 
+    /// Restores the dropped classifications that a later cell holds again, so the render-wide
+    /// allowance is not spent twice on the same one. Returns whether any was restored.
+    pub(crate) fn restore_classifications(&mut self, classified: &BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>) -> bool {
+        let mut restored = false;
+        for (key, cycles) in classified {
+            if self.cycles_dropped.remove(key) {
+                self.cycles.insert(*key, Arc::clone(cycles));
+                restored = true;
+            }
+        }
+        restored
+    }
+
     /// Drops cycle classifications while keeping the hierarchy maps and refusal memory they index.
     /// Empty classifications weigh nothing, so they are kept instead of forcing a charged rebuild.
     pub(crate) fn clear_cycles(&mut self) {
@@ -272,6 +296,7 @@ pub(crate) struct ParentScratchSnapshot {
     pub(crate) touches: Vec<ParentKey>,
     pub(crate) builds: u64,
     pub(crate) reconstructions: u64,
+    pub(crate) cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
 }
 
 impl ParentScratchCache {
@@ -349,6 +374,7 @@ impl ParentScratchCache {
             touches: self.touch_order.clone(),
             builds: self.builds,
             reconstructions: self.reconstructions,
+            cycles: self.cycles.clone(),
         }
     }
 }
@@ -972,5 +998,125 @@ mod tests {
         assert!(!state.cycles.contains_key(&cycle_key));
         assert!(state.cycles_dropped.contains(&cycle_key));
         assert!(state.has_dropped_work());
+    }
+
+    #[test]
+    fn restoring_classifications_fills_only_the_dropped_ones() {
+        let key = (0, 0, 1);
+        let other = (0, 1, 2);
+        let mut state = dropped_state_for(key);
+        let set = Arc::new(BTreeSet::from([ScalarKey::Integer(1)]));
+        assert!(!state.restore_classifications(&BTreeMap::from([(other, Arc::clone(&set))])), "a hierarchy the state never dropped is not adopted");
+        assert!(state.cycles.is_empty());
+        assert!(state.restore_classifications(&BTreeMap::from([(key, Arc::clone(&set)), (other, set)])));
+        assert!(state.cycles.contains_key(&key));
+        assert!(!state.cycles.contains_key(&other));
+        assert!(!state.cycles_dropped.contains(&key), "a restored classification is not charged again");
+    }
+
+    #[test]
+    fn a_spent_allowance_follows_each_cycle_only_once() {
+        // 1 and 2 form a ring, 3 and 4 hang below it, and 5 is a root.
+        let row = |id: i64, parent: Scalar| vec![Scalar::Integer(id), parent];
+        let model = crate::model::DataModel {
+            tables: vec![crate::model::ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                    crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+                ],
+                rows: vec![
+                    row(1, Scalar::Integer(2)),
+                    row(2, Scalar::Integer(1)),
+                    row(3, Scalar::Integer(1)),
+                    row(4, Scalar::Integer(3)),
+                    row(5, Scalar::Blank),
+                ],
+            }],
+            ..crate::model::DataModel::default()
+        };
+        let ev = Evaluator::new(&model).expect("evaluator");
+        let key = (0, 0, 1);
+        let scratch = ev.parent_scratch_for_thread();
+        {
+            let mut state = ParentScratchState::default();
+            state.cycles_dropped.insert(key);
+            scratch.lock().expect("scratch lock").put_state(state);
+        }
+        let args = [BoundExpr::Column { table: 0, column: 0 }, BoundExpr::Column { table: 0, column: 1 }];
+        let run = |id: i64| {
+            let frame = RowFrame {
+                lineage: Some(0),
+                names: vec!["Id".into(), "Parent".into()],
+                values: model.tables[0].rows[id as usize - 1].clone(),
+                model_columns: vec![Some((0, 0)), Some((0, 1))],
+                position: None,
+                table_rows: None,
+                table_fingerprint: None,
+                source_axis: None,
+            };
+            let mut ctx = Context {
+                filters: FilterContext::default(),
+                rows: vec![frame],
+                vars: Vec::new(),
+                grouping_scope: None,
+                window_filters: None,
+                depth: 0,
+            };
+            path(&ev, "PATH", &args, &mut ctx)
+        };
+        let recorded = || scratch.lock().expect("scratch lock").cycles.get(&key).map(|cycles| cycles.len());
+
+        assert_eq!(run(5), Ok(Scalar::String("5".into())));
+        assert_eq!(recorded(), None, "an acyclic walk records nothing");
+        for (id, known) in [(4, 4), (3, 4), (1, 4), (2, 4)] {
+            let error = run(id).expect_err("the ring is reported");
+            assert_eq!(error.message, format!("PATH hierarchy has a cycle at `{id}`"));
+            assert_eq!(recorded(), Some(known), "row {id} reuses the recorded nodes");
+        }
+        assert_eq!(run(5), Ok(Scalar::String("5".into())));
+        assert_eq!(scratch.lock().expect("scratch lock").reconstructions, 0, "the walks are not charged");
+    }
+
+    #[test]
+    fn a_restored_map_keeps_the_classification_its_cell_paid_for() {
+        let mut model = crate::model::DataModel {
+            tables: vec![crate::model::ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                    crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            }],
+            measures: vec![crate::model::Measure {
+                name: "Deepest".into(),
+                formula: "MAXX(Node, LEN(PATH(Node[Id], Node[Parent])))".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            }],
+            ..crate::model::DataModel::default()
+        };
+        model.parse_formulas().expect("model parses");
+        let ev = Evaluator::new(&model).expect("evaluator");
+        let key = (0, 0, 1);
+        let mut retries = 0;
+        let mut cell = || {
+            ev.evaluate_measure_with_scratch_retry("Deepest", FilterContext::default(), None, &mut retries, 4).expect("cell");
+            retries
+        };
+        // The first cell builds the map the retained cache serves from then on.
+        assert_eq!(cell(), 0);
+        ev.reset_parent_scratch();
+        let states = ev.intrinsic_scratch_states().expect("states");
+        states
+            .lock()
+            .expect("states lock")
+            .insert("Deepest".into(), crate::eval::ParkedScratchState { state: dropped_state_for(key), touches: Vec::new() });
+
+        assert_eq!(cell(), 1, "the dropped classification is charged once");
+        assert_eq!(cell(), 1, "a later cell reuses it");
+        assert!(states.lock().expect("states lock")["Deepest"].state.cycles.contains_key(&key));
     }
 }

@@ -900,12 +900,15 @@ impl<'a> Evaluator<'a> {
             guard.put_state(saved.state);
             guard.arm_reconstruction(limit.saturating_sub(*retries));
         }
+        // Classifications held after any attempt, kept past a scratch reset or a restore.
+        let mut classified = BTreeMap::new();
         let (result, established_intrinsic, recovered_fresh, parking_touches) = 'eval: {
             for attempt in 0..2 {
                 self.begin_parent_scratch_attempt();
                 let before = self.parent_scratch_attempt_snapshot();
                 let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
                 let after = self.parent_scratch_attempt_snapshot();
+                classified.extend(after.cycles);
                 let rebuilt_maps = after.builds.saturating_sub(before.builds) as usize;
                 let reconstructions = after.reconstructions.saturating_sub(before.reconstructions) as usize;
                 if had_saved && saved_degraded && reconstructions > 0 {
@@ -950,8 +953,13 @@ impl<'a> Evaluator<'a> {
             };
             if retain_new_state {
                 self.park_intrinsic_state(&states, name, current, parking_touches);
-            } else if let Some(original) = original_saved {
-                states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
+            } else if let Some(mut original) = original_saved {
+                if original.state.restore_classifications(&classified) {
+                    // Parked again, so a restored classification stays within the parking limit.
+                    self.park_intrinsic_state(&states, name, original.state, original.touches);
+                } else {
+                    states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
+                }
             }
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.put_state(previous_active.unwrap_or_default());
@@ -1025,6 +1033,7 @@ impl<'a> Evaluator<'a> {
             touches: Vec::new(),
             builds: 0,
             reconstructions: 0,
+            cycles: BTreeMap::new(),
         };
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return empty() };
