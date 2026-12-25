@@ -75,16 +75,14 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    // Follow the browser's language, except a CJK or Indian one. CJK coverage comes
-                    // from optional craft-fonts input, not a guaranteed web font set, and the web
-                    // build has no Indian-script faces yet, so such a browser cannot be assumed to
-                    // render localized labels without tofu. Users can still choose a language
-                    // explicitly.
-                    let browser = gridcraft_ui_egui::i18n::Language::system();
-                    if !matches!(
-                        browser,
-                        gridcraft_ui_egui::i18n::Language::Zh | gridcraft_ui_egui::i18n::Language::Ja | gridcraft_ui_egui::i18n::Language::Ko
-                    ) && !gridcraft_ui_egui::i18n::Language::INDIAN.contains(&browser)
+                    // Follow the browser's language, except a CJK one, or an Indian one this build has no
+                    // face for. CJK coverage comes from optional craft-fonts input, not a guaranteed web
+                    // font set, so a CJK browser cannot be assumed to render localized labels without
+                    // tofu. Users can still choose a language explicitly.
+                    use gridcraft_ui_egui::i18n::Language;
+                    let browser = Language::system();
+                    if !matches!(browser, Language::Zh | Language::Ja | Language::Ko)
+                        && (!Language::INDIAN.contains(&browser) || gridcraft_ui_egui::framework::web_covers(browser))
                     {
                         app.ui.language = browser;
                     }
