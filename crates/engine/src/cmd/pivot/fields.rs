@@ -273,12 +273,11 @@ fn stable_formula(pt: &PivotTable, src: &pv::Source, wb: &Workbook, set: &crate:
     keeps_bindings(&copy, src, set, &[i]).then_some(text)
 }
 
-/// The name a role moved to `area` takes: its own, unless the filters use only one other spelling
-/// for the same column. The name of another axis, or of its hidden items, is never taken: an old
-/// alias does not prove that the two axes are the same.
-fn destination_name(pt: &PivotTable, src: &pv::Source, name: &str, area: &str) -> String {
+/// The filter name when moving a value: its stored name, or the only matching page filter's
+/// spelling. An existing axis with the stored name keeps it.
+fn destination_filter_name(pt: &PivotTable, src: &pv::Source, name: &str) -> String {
     let column = src.col(name);
-    if column.is_none() || area == "values" {
+    if column.is_none() || in_axes(pt, name) {
         return name.to_string();
     }
     let names: Vec<&String> = pt.filters.iter().map(|f| &f.source_col).filter(|n| src.col(n) == column && !in_axes(pt, n)).collect();
@@ -747,8 +746,8 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let src_field = remove_from_area(C, pt, &field, from)?;
-        // The moved role keeps its stored name unless the destination spells the column otherwise.
-        let target = destination_name(pt, src, &src_field, to);
+        // Moving an axis keeps its identity even when a header edit makes a page filter an alias.
+        let target = if from == "values" && to == "filters" { destination_filter_name(pt, src, &src_field) } else { src_field.clone() };
         let role_source = src.col(&src_field).is_some().then_some(target.as_str());
         let placement = AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos };
         add_to_area_as(pt, src, placement, role_source)?;

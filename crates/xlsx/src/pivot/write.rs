@@ -1122,8 +1122,10 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
-    if !pt.show_values_row || overridden {
+    let proofs = alias_proofs_ext(pt, c);
+    if !pt.show_values_row || overridden || !proofs.is_empty() {
         s.push_str("<extLst>");
+        s.push_str(&proofs);
         if !pt.show_values_row {
             let _ = write!(s, "<ext uri=\"{EXT_X14_TABLE}\" xmlns:x14=\"{NS_X14}\"><x14:pivotTableDefinition hideValuesRow=\"1\"/></ext>");
         }
@@ -1138,6 +1140,36 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     }
     s.push_str("</pivotTableDefinition>");
     Ok(s)
+}
+
+/// The `<ext>` holding the table's alias proofs, or an empty string. Only proofs of roles still in
+/// use, whose name is that of the database field at the proven source offset, are written.
+fn alias_proofs_ext(pt: &PivotTable, c: &Cache) -> String {
+    if pt.alias_proofs.is_empty() {
+        return String::new();
+    }
+    let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+    let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
+    let others = pt.filters.iter().map(|f| &f.source_col).chain(values);
+    let active: std::collections::HashSet<String> = axes.chain(others).map(|n| n.to_ascii_lowercase()).collect();
+    let by_col: HashMap<u32, &CField> = c.fields.iter().filter(|f| f.formula.is_none()).filter_map(|f| Some((f.col?, f))).collect();
+    let mut items = String::new();
+    let mut written = 0;
+    for (name, (col, display)) in &pt.alias_proofs {
+        let field = u32::try_from(*col).ok().and_then(|i| by_col.get(&i));
+        if !active.contains(name) || !field.is_some_and(|f| f.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        if written == super::MAX_FIELDS {
+            break;
+        }
+        written += 1;
+        let _ = write!(items, "<gc:aliasProof name=\"{}\" col=\"{col}\" display=\"{}\"/>", esc_attr(name), esc_attr(display));
+    }
+    if items.is_empty() {
+        return items;
+    }
+    format!("<ext uri=\"{}\" xmlns:gc=\"{}\"><gc:aliasProofs>{items}</gc:aliasProofs></ext>", super::EXT_GC_TABLE, super::NS_GC)
 }
 
 fn axis_field<'a>(pt: &'a PivotTable, c: &Cache, i: usize) -> Option<&'a PivotField> {

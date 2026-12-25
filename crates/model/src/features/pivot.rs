@@ -224,8 +224,8 @@ pub struct PivotTable {
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
     /// Raw header names proven when their role was selected: lowercase (ASCII) stored name to the
-    /// source column index and the header displayed at that time. Not part of XLSX; a file
-    /// without it has no proof.
+    /// source column index and the header displayed at that time. Stored in the native format
+    /// and in GridCraft's XLSX pivot table extension when the cache still matches the proof.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub alias_proofs: std::collections::BTreeMap<String, (usize, String)>,
 }

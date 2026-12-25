@@ -298,6 +298,34 @@ fn has_custom_subtotals(e: &El) -> bool {
     CUSTOM_SUBTOTALS.iter().any(|a| e.flag(a, false))
 }
 
+/// Restores the alias proofs GridCraft saved with the table. A proof is kept only for a role in
+/// use whose name is unique in the cache and names the database field at the proven source offset;
+/// nothing is deduced when the extension is missing.
+fn read_alias_proofs(table: &El, fields: &[FieldIn], pt: &mut PivotTable) {
+    let Some(list) = x14_ext(table, super::EXT_GC_TABLE) else { return };
+    let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+    let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
+    let others = pt.filters.iter().map(|f| &f.source_col).chain(values);
+    let active: std::collections::HashSet<String> = axes.chain(others).map(|n| n.to_ascii_lowercase()).collect();
+    // Source offset by name (database fields follow the source's columns); `None` = ambiguous or
+    // not a source column.
+    let mut offsets: HashMap<String, Option<usize>> = HashMap::new();
+    let mut next = 0;
+    for f in fields {
+        let offset = (f.database && f.formula.is_none()).then_some(next);
+        next += usize::from(f.database);
+        offsets.entry(f.name.to_ascii_lowercase()).and_modify(|o| *o = None).or_insert(offset);
+    }
+    for e in list.kids("aliasProof").take(MAX_FIELDS) {
+        let (Some(name), Some(col), Some(display)) = (e.attr("name"), e.attr("col"), e.attr("display")) else { continue };
+        let Ok(col) = col.parse::<usize>() else { continue };
+        let name = name.to_ascii_lowercase();
+        if active.contains(&name) && offsets.get(&name).copied().flatten() == Some(col) {
+            pt.alias_proofs.entry(name).or_insert_with(|| (col, display.to_string()));
+        }
+    }
+}
+
 /// The x14 element of an `<extLst><ext uri>` (e.g. `x14:pivotField`), if present.
 fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
     let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(uri)))?;
@@ -638,6 +666,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     if truncated {
         cx.warn(format!("PivotTable \"{}\": field lists past {MAX_FIELDS} entries were dropped; the table is incomplete", pt.name));
     }
+    read_alias_proofs(x, &cache.fields, &mut pt);
     pt.anchor = loc.start;
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
     pt.last_range = Some(RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end));

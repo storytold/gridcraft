@@ -1239,3 +1239,44 @@ fn identity_review_native_reopen_preserves_the_explicit_source_binding() {
     repair_after_role_and_formula(&mut reopened);
     assert_eq!(last_grand_total(&reopened), Value::Number(30.0));
 }
+
+#[test]
+fn identity_roundtrip_xlsx_role_before_entering_a_quoted_formula() {
+    let mut s = report_for_role_order();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    let mut reopened = reopen(&mut s);
+    add_quoted_fee(&mut reopened);
+    repair_after_role_and_formula(&mut reopened);
+    assert_eq!(last_grand_total(&reopened), Value::Number(30.0));
+}
+
+#[test]
+fn identity_roundtrip_move_between_axes_keeps_a_distinct_page_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({
+            "range":"A1","parse":false,"values":[["Month"," Month ","Fee"],["Jan","X",10],["Jan","Y",20]]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"filters":[" Month "],"values":["Fee"]
+        }),
+    )
+    .unwrap();
+    s.execute("range.setValues", json!({"range":"B1","parse":false,"values":[["Other"]]})).unwrap();
+    let moved = s.execute("pivot.moveField", json!({"pivot":"Repair1","field":"Month","from":"rows","to":"columns"}));
+    let pt = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    let filter_names: Vec<_> = pt.filters.iter().map(|f| f.source_col.as_str()).collect();
+    assert_eq!(filter_names, [" Month "]);
+    if moved.is_ok() {
+        assert!(pt.rows.is_empty());
+        assert_eq!(pt.columns[0].source_col, "Month");
+    } else {
+        assert_eq!(pt.rows[0].source_col, "Month");
+    }
+}
