@@ -11,6 +11,42 @@ fn at(a: &str) -> CellRef {
 }
 
 #[test]
+fn worksheet_view_zooms_survive_xlsx_round_trip() {
+    // Handwritten SheetView fixtures following ISO/IEC 29500-1, sheetView.
+    let recorded = r#"zoomScaleNormal="130" zoomScaleSheetLayoutView="67" zoomScalePageLayoutView="85""#;
+    for (view, attrs, zoom, expected) in [
+        ("pageLayout", format!(r#"zoomScale="85" {recorded}"#), 85, [Some(130), Some(85), Some(67)]),
+        ("pageBreakPreview", format!(r#"zoomScale="67" {recorded}"#), 67, [Some(130), Some(85), Some(67)]),
+        ("pageLayout", r#"zoomScale="100" zoomScaleNormal="130""#.into(), 100, [Some(130), Some(100), None]),
+        ("normal", r#"zoomScale="130" zoomScaleNormal="130""#.into(), 130, [Some(130), None, None]),
+        ("pageLayout", r#"zoomScale="85""#.into(), 85, [None, None, None]),
+        ("normal", String::new(), 100, [None, None, None]),
+        ("pageLayout", r#"zoomScalePageLayoutView="85" zoomScaleNormal="0""#.into(), 85, [None, Some(85), None]),
+    ] {
+        let body = format!(
+            r#"<sheetViews><sheetView view="{view}" {attrs} showGridLines="0" topLeftCell="B2" workbookViewId="0"/></sheetViews><sheetData/>"#
+        );
+        let (opened, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        let saved = crate::write_xlsx(&opened).unwrap();
+        let mut package = crate::package::Package::open(&saved).unwrap();
+        let xml = String::from_utf8(package.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+        for (attr, percent) in ["zoomScaleNormal", "zoomScalePageLayoutView", "zoomScaleSheetLayoutView"].into_iter().zip(expected) {
+            if let Some(percent) = percent {
+                assert!(xml.contains(&format!(r#" {attr}="{percent}""#)), "{view} {attrs}: {xml}");
+            } else {
+                assert!(!xml.contains(&format!(" {attr}=")), "{view} {attrs}: {xml}");
+            }
+        }
+        let (reopened, _) = read_xlsx(&saved).unwrap();
+        let s = reopened.sheet(0).unwrap();
+        assert_eq!((s.view.as_str(), s.zoom), (view, zoom));
+        assert_eq!(s.view_zooms, opened.sheet(0).unwrap().view_zooms);
+        assert_eq!(s.view_top_left, at("B2"));
+        assert!(!s.show_gridlines);
+    }
+}
+
+#[test]
 fn shared_formulas_and_value_types() {
     let body = r#"<sheetData>
         <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2+$A$1</f><v>3</v></c></row>
@@ -268,6 +304,64 @@ fn dxf_outline_font_survives_save() {
     let st = String::from_utf8(st).unwrap();
     let written = st.split_once("<dxfs").and_then(|(_, r)| r.split_once("</dxfs>")).map(|(d, _)| d);
     assert_eq!(written, Some(format!(r#" count="3">{dxfs}"#).as_str()));
+}
+
+/// Our hand-written SpreadsheetML keeps each font flag on, explicitly off in a differential
+/// format, or absent; saving must preserve those three meanings without adding flags to Normal.
+#[test]
+fn shadow_condense_and_extend_survive_save() {
+    fn flags(style: &gridcraft_model::Style) -> ([bool; 3], [bool; 3]) {
+        let font = &style.font;
+        let stated = &style.dxf_stated;
+        ([font.shadow, font.condense, font.extend], [stated.shadow, stated.condense, stated.extend])
+    }
+
+    for (index, name) in ["shadow", "condense", "extend"].into_iter().enumerate() {
+        let styles = format!(
+            r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><{name}/><sz val="11"/><name val="Calibri"/></font></fonts>
+              <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+              <borders count="1"><border/></borders>
+              <cellXfs count="2"><xf fontId="0"/><xf fontId="1"/></cellXfs>
+              <dxfs count="3"><dxf><font><{name}/></font></dxf><dxf><font><{name} val="0"/></font></dxf><dxf><font><i/></font></dxf></dxfs>
+            </styleSheet>"#
+        );
+        let rels =
+            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+        let body = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row></sheetData>
+          <conditionalFormatting sqref="A3"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>
+          <conditionalFormatting sqref="A4"><cfRule type="cellIs" dxfId="1" priority="2" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>
+          <conditionalFormatting sqref="A5"><cfRule type="cellIs" dxfId="2" priority="3" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>"#;
+        let bytes = minimal(body, &[("xl/styles.xml", &styles)], rels, "");
+        let (wb, _) = read_xlsx(&bytes).unwrap();
+        let saved = crate::write_xlsx(&wb).unwrap();
+        let (back, _) = read_xlsx(&saved).unwrap();
+        let mut on = [false; 3];
+        on[index] = true;
+        for book in [&wb, &back] {
+            let sheet = book.sheet(0).unwrap();
+            assert_eq!(flags(book.styles.get(sheet.style_id(at("A1")))), ([false; 3], [false; 3]), "Normal: {name}");
+            assert_eq!(flags(book.styles.get(sheet.style_id(at("B1")))), (on, [false; 3]), "cell font: {name}");
+            for (cell, expected) in [("A3", (on, [false; 3])), ("A4", ([false; 3], on)), ("A5", ([false; 3], [false; 3]))] {
+                let rule = sheet.cond_formats.iter().find(|cf| cf.ranges.iter().any(|range| range.contains(at(cell)))).unwrap();
+                assert_eq!(flags(rule.rule.style().unwrap()), expected, "{name} at {cell}");
+            }
+        }
+
+        let mut package = crate::package::Package::open(&saved).unwrap();
+        let written = package.read_xml("xl/styles.xml").unwrap().unwrap();
+        let fonts = written.child("fonts").unwrap();
+        assert!(fonts.kids("font").next().unwrap().child(name).is_none(), "Normal gained {name}");
+        assert_eq!(fonts.kids("font").filter(|font| font.child(name).is_some_and(|flag| flag.flag("val", true))).count(), 1, "{name}");
+        let mut stated: Vec<Option<bool>> = written
+            .child("dxfs")
+            .unwrap()
+            .kids("dxf")
+            .map(|dxf| dxf.child("font").and_then(|font| font.child(name)).map(|flag| flag.flag("val", true)))
+            .collect();
+        stated.sort_unstable();
+        assert_eq!(stated, [None, Some(false), Some(true)], "DXF on/off/absent: {name}");
+    }
 }
 
 /// A dxf writes its parts in schema order: the border comes before the protection.
@@ -835,6 +929,19 @@ fn pareto_multi_series_keeps_one_hidden_column_per_extra_series() {
     assert_eq!(chart.series[0].name.as_deref(), Some("_xlchart.v1.4"));
     assert_eq!(chart.series[1].name.as_deref(), Some("_xlchart.v1.5"));
     assert_eq!(chart.series[1].values, "_xlchart.v1.3");
+}
+
+#[test]
+fn inline_dxf_number_formats_are_shared() {
+    let code = format!("0.00{}", " \"x\"".repeat(50));
+    let dxfs: String = (0..3).map(|_| format!(r#"<dxf><numFmt numFmtId="170" formatCode="{}"/></dxf>"#, code.replace('"', "&quot;"))).collect();
+    let styles =
+        format!(r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs count="3">{dxfs}</dxfs></styleSheet>"#);
+    let root = crate::xml::parse(styles.as_bytes()).unwrap();
+    let read = crate::styles::read_styles(&root, &[], "Calibri");
+    assert_eq!(read.dxfs.len(), 3);
+    assert_eq!(read.dxfs[0].num_fmt.as_str(), code);
+    assert!(read.dxfs.iter().all(|d| std::sync::Arc::ptr_eq(d.num_fmt.shared_code(), read.dxfs[0].num_fmt.shared_code())));
 }
 
 /// `customWidth="1"` pins a column even when its width rounds to the default: Standard Width does not
