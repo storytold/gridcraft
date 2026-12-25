@@ -365,6 +365,8 @@ pub(crate) fn cell_param_on(s: &Session, p: &Json, key: &str, sheet: usize) -> R
     Ok(Some(c))
 }
 
+type RecalcCheck = Box<dyn FnOnce(&Workbook, &Workbook) -> Result<()>>;
+
 /// Applies an edit to a copy of the active workbook, then recalculates and commits it.
 /// `changed` collects cells whose content changed; set `structural` for row/column/sheet edits
 /// (full recalc).
@@ -374,6 +376,9 @@ pub struct Ctx<'a> {
     pub wb: Workbook,
     pub changed: Vec<Key>,
     pub structural: bool,
+    /// Require a full recalculation and validate the result against the original
+    /// workbook before publishing the edit, its calculation state or its logs.
+    check_recalc: Option<RecalcCheck>,
     /// Recalculate every formula without the other effects of `structural` (table headers are not
     /// resynchronized, array formulas are still checked): for edits that change only what a
     /// function reads, like sheet protection.
@@ -430,6 +435,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         wb: (*d.wb).clone(),
         changed: Vec::new(),
         structural: false,
+        check_recalc: None,
         recalc_all: false,
         sel: &mut sel,
         fit_rows: Vec::new(),
@@ -454,6 +460,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if wb.calc.precision_as_displayed {
         round_edited_as_displayed(&d.wb, &mut wb, &mut changed, structural);
     }
+    let checked_calc = if let Some(check) = ctx.check_recalc {
+        let calc = d.calc.recalculated_copy(&mut wb);
+        check(&d.wb, &wb)?;
+        Some(calc)
+    } else {
+        None
+    };
     if let Some(log) = d.touched.as_mut() {
         for (si, c) in changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())) {
             if let Some(sh) = wb.sheet(*si) {
@@ -470,7 +483,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
-    if structural || recalc_all {
+    if let Some(calc) = checked_calc {
+        d.calc = calc;
+    } else if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
     } else {
         let mut seeds = changed;

@@ -1,4 +1,4 @@
-use super::fields::{AreaPlacement, add_to_area, in_axes};
+use super::fields::{AreaPlacement, add_initial_role, in_axes, source_cache_names, source_raw_headers};
 use super::params::{func_name, func_param, group_name, group_param, layout_name, show_as_name, sort_name};
 use super::{
     Arc, Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotField, PivotTable, RangeRef, Result, Session, Sheet, StyleId, Workbook,
@@ -135,6 +135,35 @@ pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
     let columns = field_list(p.get("columns"));
     let values = field_list(p.get("values"));
     let filters = field_list(p.get("filters"));
+    // Resolve the original source before inserting a sheet can shift its index.
+    let wb = &s.doc()?.wb;
+    let raw = source_raw_headers(wb, &src);
+    let cache = source_cache_names(wb, &src);
+    let mut pt = PivotTable { name: name.clone(), source: source.clone(), ..Default::default() };
+    for (area, fields) in [("rows", rows), ("columns", columns), ("values", values), ("filters", filters)] {
+        for field in &fields {
+            let (field, func, caption, group) = match field {
+                Json::String(name) => (name.as_str(), None, None, None),
+                Json::Object(_) => {
+                    let name = str_param(field, "field").ok_or_else(|| bad("insert.pivotTable", "a field object needs `field`"))?;
+                    let func = str_param(field, "func")
+                        .map(|f| func_param(Some(f)).ok_or_else(|| bad("insert.pivotTable", format!("unknown function `{f}`"))))
+                        .transpose()?;
+                    (name, func, str_param(field, "name"), group_param(str_param(field, "group")))
+                }
+                _ => return Err(bad("insert.pivotTable", "fields are names or {field, func?, name?}")),
+            };
+            let placement = AreaPlacement { cmd: "insert.pivotTable", field, area, func, name: caption, position: None };
+            let stored = add_initial_role(&mut pt, &src, &raw, &cache, placement)?;
+            if let Some(by) = group.filter(|by| *by != PivotDateGroup::None)
+                && matches!(area, "rows" | "columns")
+                && src.col(field).and_then(|c| src.numeric.get(c).copied()).unwrap_or(false)
+                && let Some(axis) = pt.rows.iter_mut().chain(&mut pt.columns).find(|f| f.source_col.eq_ignore_ascii_case(&stored))
+            {
+                axis.date_group = by;
+            }
+        }
+    }
     let mut new_sheet_at: Option<usize> = None;
     let res = edit(s, |cx| {
         let id = next_pivot_id(&cx.wb);
@@ -146,44 +175,8 @@ pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
                 (at, CellRef::new(2, 0))
             }
         };
-        let mut pt = PivotTable { id, name: name.clone(), source: source.clone(), anchor, ..Default::default() };
-        let add = |pt: &mut PivotTable, list: &[Json], area: &str| -> Result<()> {
-            for f in list {
-                match f {
-                    Json::String(n) => {
-                        add_to_area(pt, &src, AreaPlacement { cmd: "insert.pivotTable", field: n, area, func: None, name: None, position: None })?
-                    }
-                    Json::Object(_) => {
-                        let n = str_param(f, "field").ok_or_else(|| bad("insert.pivotTable", "a field object needs `field`"))?;
-                        let func = match str_param(f, "func") {
-                            Some(fname) => {
-                                Some(func_param(Some(fname)).ok_or_else(|| bad("insert.pivotTable", format!("unknown function `{fname}`")))?)
-                            }
-                            None => None,
-                        };
-                        add_to_area(
-                            pt,
-                            &src,
-                            AreaPlacement { cmd: "insert.pivotTable", field: n, area, func, name: str_param(f, "name"), position: None },
-                        )?;
-                        let by = group_param(str_param(f, "group"));
-                        if let Some(by) = by.filter(|b| *b != PivotDateGroup::None)
-                            && matches!(area, "rows" | "columns")
-                            && src.col(n).and_then(|c| src.numeric.get(c).copied()).unwrap_or(false)
-                            && let Some(af) = pt.rows.iter_mut().chain(pt.columns.iter_mut()).find(|x| x.source_col.eq_ignore_ascii_case(n))
-                        {
-                            af.date_group = by;
-                        }
-                    }
-                    _ => return Err(bad("insert.pivotTable", "fields are names or {field, func?, name?}")),
-                }
-            }
-            Ok(())
-        };
-        add(&mut pt, &rows, "rows")?;
-        add(&mut pt, &columns, "columns")?;
-        add(&mut pt, &values, "values")?;
-        add(&mut pt, &filters, "filters")?;
+        pt.id = id;
+        pt.anchor = anchor;
         let sh = cx.sheet_mut(si)?;
         sh.pivots.push(pt);
         let pi = sh.pivots.len() - 1;

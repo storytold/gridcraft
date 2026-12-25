@@ -13,8 +13,10 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
+
+use gridcraft_xlsx::PivotConflict;
 
 use crate::pivot_calc::CalcSet;
 
@@ -22,6 +24,9 @@ mod charts;
 mod compute;
 mod items;
 mod output;
+mod repair;
+
+pub(crate) use repair::validate_repair;
 
 use charts::rebind_charts;
 pub use charts::{chart_link, chart_series, clear_output, links_to, parse_chart_link};
@@ -48,6 +53,16 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 // ---------------------------------------------------------------- source
 
+pub(crate) fn source_header_col(headers: &[String], name: &str) -> Option<usize> {
+    headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
+        let mut found = headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Some(i),
+            _ => None,
+        }
+    })
+}
+
 /// The source list: header names, per-column number formats and the records.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -69,13 +84,12 @@ impl Source {
     /// header matches it without its leading and trailing spaces, that one (so `Region` finds
     /// `Region `).
     pub fn col(&self, name: &str) -> Option<usize> {
-        self.headers.iter().position(|h| h.eq_ignore_ascii_case(name)).or_else(|| {
-            let mut found = self.headers.iter().enumerate().filter(|(_, h)| h.trim().to_lowercase() == name.trim().to_lowercase());
-            match (found.next(), found.next()) {
-                (Some((i, _)), None) => Some(i),
-                _ => None,
-            }
-        })
+        source_header_col(&self.headers, name)
+    }
+    /// `name` has no exact header and several match it without outer spaces.
+    pub(crate) fn is_ambiguous(&self, name: &str) -> bool {
+        let key = name.trim().to_lowercase();
+        self.col(name).is_none() && self.headers.iter().any(|h| h.trim().to_lowercase() == key)
     }
     /// Per record: the column's cell is a number whose own format is a date (Excel caches such
     /// a number as `<d>` and sorts it after errors), and no cell of the column holds that number
@@ -186,24 +200,27 @@ fn resolve_inner(
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
 
-/// Reads the source list.
-pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
-    let (si, r) = resolve_source(wb, text, default_sheet)?;
-    let sh = wb.sheet(si).ok_or("The reference isn't valid.")?;
+/// Reads canonical header identities without reading source records.
+///
+/// Empty headers remain empty so source-repair identity checks can inspect an otherwise
+/// invalid old source. Ordinary source reads still reject them. Duplicate suffixes use
+/// the same bounded algorithm for both validation paths.
+pub(crate) fn source_headers(wb: &Workbook, si: usize, r: RangeRef) -> Result<Vec<String>, String> {
     if r.count() > MAX_SOURCE_CELLS {
         return Err("The source range is too large for a PivotTable.".into());
     }
+    let sh = wb.sheet(si).ok_or("The reference isn't valid.")?;
     let mut headers: Vec<String> = Vec::new();
     // Names taken so far (lower-case), and the next suffix to try for each repeated header, so
     // that thousands of equal headers don't take cubic time.
     let mut taken: HashSet<String> = HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    let mut formats = Vec::new();
     for c in r.start.col..=r.end.col {
         // Excel names the field by the header as it is, spaces included.
         let h = crate::display::cell_text(wb, sh, CellRef::new(r.start.row, c));
         if h.trim().is_empty() {
-            return Err(FIELD_NAME_ERR.into());
+            headers.push(String::new());
+            continue;
         }
         let key = h.to_ascii_lowercase();
         let mut n = h.clone();
@@ -215,6 +232,95 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
         next_suffix.insert(key, k);
         taken.insert(n.to_ascii_lowercase());
         headers.push(n);
+    }
+    Ok(headers)
+}
+
+/// Compare the engine's membership test with the raw keys XLSX uses for shared items.
+/// A valid field name alone cannot detect two records collapsing into one item.
+pub(crate) fn xlsx_binding_conflict(
+    wb: &Workbook,
+    sheet: &Sheet,
+    range: RangeRef,
+    pivot: &PivotTable,
+    headers: &[String],
+    calculated: &CalcSet,
+    known: &mut dyn FnMut(PivotConflict) -> bool,
+) -> Option<String> {
+    let column = |name: &str| source_header_col(headers, name);
+    if let Some(reason) = gridcraft_xlsx::pivot_source_cache_conflict(sheet, range, pivot, column, calculated.formula_bindings(), known) {
+        return Some(reason);
+    }
+    for (pos, filter) in pivot.filters.iter().enumerate() {
+        let Some(selected) = &filter.selected else { continue };
+        let Some(offset) = column(&filter.source_col) else { continue };
+        let axis = pivot.rows.iter().chain(&pivot.columns).find(|f| f.source_col.eq_ignore_ascii_case(&filter.source_col));
+        if axis.is_some_and(|f| f.date_group != PivotDateGroup::None) || range.start.row == range.end.row {
+            continue;
+        }
+        let col = range.start.col + offset as u32;
+        let first = range.start.row + 1;
+        let format = wb.styles.get(sheet.style_id(CellRef::new(first, col))).num_fmt.as_str();
+        let wanted: HashSet<_> = selected.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let keys: HashSet<_> = selected.iter().map(|s| s.to_lowercase()).collect();
+        for row in first..=range.end.row {
+            let value = sheet.value(CellRef::new(row, col)).scalar();
+            let (displayed, key) = match &value {
+                Value::Number(n) => (item_label(wb, &value, PivotDateGroup::None, format), number_to_text(*n).to_ascii_lowercase()),
+                Value::Text(text) => (text.to_string(), text.to_lowercase()),
+                _ => continue,
+            };
+            let in_report = wanted.contains(&displayed.to_ascii_lowercase());
+            if in_report != keys.contains(&key) && !known(PivotConflict::FilterMembership { filter: pos, row, in_report }) {
+                return Some(format!("field `{}` cannot keep its XLSX filter selection. Use distinct, matching item labels", filter.source_col));
+            }
+        }
+    }
+    None
+}
+
+/// The engine check used both by save and by the post-recalculation repair check.
+fn report_binding_conflict(wb: &Workbook, si: usize, pivot: &PivotTable, known: &mut dyn FnMut(PivotConflict) -> bool) -> Option<String> {
+    if pivot.filters.is_empty() && pivot.rows.is_empty() && pivot.columns.is_empty() && pivot.values.is_empty() && pivot.calculated_fields.is_empty()
+    {
+        return None;
+    }
+    let (index, range) = resolve_source(wb, &pivot.source, si).ok()?;
+    let headers = source_headers(wb, index, range).ok()?;
+    xlsx_binding_conflict(wb, wb.sheet(index)?, range, pivot, &headers, &CalcSet::new(pivot, &headers), known)
+}
+
+/// Rejects a save when a retained field still resolves in the engine but would bind differently
+/// in XLSX. A stale selection that no longer resolves in the engine keeps its prior behavior.
+pub(crate) fn validate_xlsx_source_bindings(wb: &Workbook) -> Result<(), String> {
+    for (pivot_sheet, sheet) in wb.sheets.iter().enumerate() {
+        for pivot in &sheet.pivots {
+            if let Some(reason) = report_binding_conflict(wb, pivot_sheet, pivot, &mut |_| false) {
+                return Err(format!("cannot save PivotTable `{}`: {reason}", pivot.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Native refresh requires a label even on columns outside the layout.
+fn complete_headers(headers: &[String]) -> bool {
+    headers.iter().all(|header| !header.is_empty())
+}
+
+/// Reads the source list.
+pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
+    let (si, r) = resolve_source(wb, text, default_sheet)?;
+    let sh = wb.sheet(si).ok_or("The reference isn't valid.")?;
+    if r.count() > MAX_SOURCE_CELLS {
+        return Err("The source range is too large for a PivotTable.".into());
+    }
+    let headers = source_headers(wb, si, r)?;
+    if !complete_headers(&headers) {
+        return Err(FIELD_NAME_ERR.into());
+    }
+    let mut formats = Vec::new();
+    for c in r.start.col..=r.end.col {
         let fmt = if r.end.row > r.start.row {
             wb.styles.get(sh.style_id(CellRef::new(r.start.row + 1, c))).num_fmt.as_str().to_string()
         } else {
@@ -256,17 +362,84 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
 }
 
+/// The field names used directly by the report, apart from calculated formulas.
+fn source_fields(pt: &PivotTable) -> impl Iterator<Item = &str> {
+    pt.rows
+        .iter()
+        .chain(&pt.columns)
+        .map(|f| f.source_col.as_str())
+        .chain(pt.filters.iter().map(|f| f.source_col.as_str()))
+        .chain(pt.values.iter().filter(|v| v.origin != gridcraft_model::PivotValueOrigin::Calculated).map(|v| v.source_col.as_str()))
+}
+
+/// A replacement can read cells that refreshing the report writes or clears.
+/// Compare the inputs used for rendering against the actual recalculated cells,
+/// including spill results and raw header values used by the XLSX cache.
+fn replacement_is_stable(before: &Workbook, after: &Workbook, si: usize, pi: usize) -> bool {
+    let Some(pt) = after.sheet(si).and_then(|sheet| sheet.pivots.get(pi)) else { return false };
+    let Ok((index, old)) = resolve_source(before, &pt.source, si) else { return false };
+    let Ok((sheet, new)) = resolve_source(after, &pt.source, si) else { return false };
+    if index != sheet || old.start != new.start || old.end.col != new.end.col || new.count() > MAX_SOURCE_CELLS {
+        return false;
+    }
+    let (Some(a), Some(b)) = (before.sheet(index), after.sheet(sheet)) else { return false };
+    let Ok(headers) = source_headers(before, index, old) else { return false };
+    let calc = CalcSet::new(pt, &headers);
+    let mut used: HashSet<_> =
+        source_fields(pt).filter_map(|name| source_header_col(&headers, name)).map(|offset| old.start.col + offset as u32).collect();
+    for i in pt.values.iter().filter_map(|value| calc.index(&value.source_col)) {
+        for name in calc.source_refs(i) {
+            if let Some(offset) = source_header_col(&headers, &name) {
+                used.insert(old.start.col + offset as u32);
+            }
+        }
+    }
+    // The used range can shrink with the report. Blank rows at the end of a
+    // whole-column source are immaterial, but a record appearing or vanishing is not.
+    for row in old.start.row..=old.end.row.max(new.end.row) {
+        let mut was_blank = true;
+        let mut is_blank = true;
+        for col in old.start.col..=old.end.col {
+            let at = CellRef::new(row, col);
+            let previous = a.value(at).scalar();
+            let current = b.value(at).scalar();
+            if previous != current && (row == old.start.row || used.contains(&col)) {
+                return false;
+            }
+            was_blank &= previous.is_empty();
+            is_blank &= current.is_empty();
+        }
+        if was_blank != is_blank {
+            return false;
+        }
+    }
+    true
+}
+
 /// Computes a PivotTable report from the workbook.
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
+    compute_at(wb, pt, pivot_sheet, None)
+}
+
+fn compute_at(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, fixed_now: Option<f64>) -> Result<Output, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
-    compute_from(wb, pt, &src, None)
+    compute_from(wb, pt, &src, None, fixed_now)
 }
 
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
+    refresh_at(wb, sheet, idx, replace, None)
+}
+
+/// Use a fixed clock when checking the same report again after recalculation.
+pub(crate) fn refresh_at(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool, fixed_now: Option<f64>) -> Result<RangeRef, String> {
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
-    let out = compute(wb, &pt, sheet)?;
+    let mut probe = compute::Probe::for_refresh();
+    let out = {
+        let src = read_source(wb, &pt.source, sheet)?;
+        compute_from(wb, &pt, &src, Some(&mut probe), fixed_now)?
+    };
     let h = out.height().max(1);
     let w = out.width.max(1);
     let k = out.body_offset;
@@ -287,9 +460,10 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     if sh.is_protected() {
         return Err("The cell or chart you're trying to change is on a protected sheet.".into());
     }
+    // A shrinking report also clears the part of its previous range outside the new output.
     if let Ok((ssi, sr)) = resolve_source(wb, &pt.source, sheet)
         && ssi == sheet
-        && sr.intersects(&area)
+        && (sr.intersects(&area) || pt.last_range.is_some_and(|old| sr.intersects(&old)))
     {
         return Err("The PivotTable report can't overlap its source data. Choose a different location.".into());
     }
@@ -373,6 +547,9 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
     shm.take_cells(area);
     for (c, cell) in cells {
         shm.set_cell(c, cell);
+    }
+    for (offset, reason) in probe.errors.unwrap_or_default() {
+        shm.cells.set_error_detail(CellRef::new(origin.row + offset.row, origin.col + offset.col), reason);
     }
     for (col, wpt) in widths {
         if wpt > shm.col_width(col) && !shm.is_col_hidden(col) {

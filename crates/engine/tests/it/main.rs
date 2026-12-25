@@ -30,6 +30,7 @@ mod merged_selection_keys;
 mod offset_overflow;
 mod percent_entry;
 mod pivot_header_spaces;
+mod pivot_source_repair;
 mod pivot_unknown_func;
 mod pivotchart_link;
 mod range_fill_formats;
