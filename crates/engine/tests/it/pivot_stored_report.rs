@@ -548,3 +548,61 @@ fn a_moved_report_finds_formatted_numbers_by_value_and_by_label_after_saving() {
         }
     }
 }
+
+const EDITABLE: &str = r#"=GETPIVOTDATA("Menge",Bericht!$A$3,"Jahr",2025,"Monat",1)"#;
+
+/// Cuts `range` of the Bericht sheet and pastes it at `at` of `sheet`.
+fn cut_to(s: &mut Session, range: &str, sheet: &str, at: &str) -> Result<(), String> {
+    shift(s, range, "edit.cut", json!({})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": at, "sheet": sheet})).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_report_goes_with_its_cut_or_dragged_cells() {
+    for (range, at, formula, moved, want) in [
+        ("H3:I7", "M3", r#"=GETPIVOTDATA("Wert",Bericht!$H$3,"Region","DE")"#, ("$H$3", "$M$3"), 5.0),
+        ("A3:E6", "A20", EDITABLE, ("$A$3", "$A$20"), 10.0),
+        // One place overlaps the other, and the block has cells around the report.
+        ("G2:J8", "H4", r#"=GETPIVOTDATA("Wert",Bericht!$H$3,"Region","DE")"#, ("$H$3", "$I$5"), 5.0),
+    ] {
+        for drag in [false, true] {
+            let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+            if drag {
+                s.execute("range.move", json!({"range": format!("Bericht!{range}"), "to": at, "sheet": "Bericht", "overwrite": true})).unwrap();
+            } else {
+                cut_to(&mut s, range, "Bericht", at).unwrap();
+            }
+            // The place it left is used for something else.
+            let left = if range == "A3:E6" { "Bericht!B6" } else { "Bericht!H3" };
+            s.execute("cell.set", json!({"cell": left, "input": "999"})).unwrap();
+            for when in ["moved", "saved", "saved twice"] {
+                let there = eval(&mut s, &formula.replace(moved.0, moved.1));
+                assert_eq!(there, Value::Number(want), "{range}, dragged: {drag}, {when}");
+                assert_eq!(eval(&mut s, formula), Value::Error(CellError::Ref), "{range}, dragged: {drag}, {when}");
+                s = open(&save(&s));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_formula_follows_the_report_it_reads_when_that_is_cut_and_undo_brings_it_back() {
+    let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+    s.execute("cell.set", json!({"cell": "Daten!H1", "input": EDITABLE})).unwrap();
+    let shown = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("H1").unwrap());
+    cut_to(&mut s, "A3:E6", "Bericht", "A20").unwrap();
+    assert_eq!(shown(&s), Value::Number(10.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((shown(&s), eval(&mut s, EDITABLE)), (Value::Number(10.0), Value::Number(10.0)));
+}
+
+#[test]
+fn cut_cells_do_not_take_part_of_a_report_or_put_it_where_it_cannot_be() {
+    for (range, sheet, at) in [("H4:I4", "Bericht", "M4"), ("H3:I7", "Daten", "M3"), ("H3:I7", "Bericht", "D5"), ("A3:E6", "Daten", "A20")] {
+        let mut s = open(&workbook(LINKS[0].0, LINKS[0].1));
+        let said = cut_to(&mut s, range, sheet, at).unwrap_err();
+        assert!(said.contains("PivotTable"), "{range} to {sheet}!{at}: {said}");
+        assert_eq!(region(&mut s, "$H$3", "DE"), Value::Number(5.0));
+        assert_eq!(eval(&mut s, EDITABLE), Value::Number(10.0));
+    }
+}

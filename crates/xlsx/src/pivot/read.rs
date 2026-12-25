@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{
     CUSTOM_SUBTOTALS, CellError, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
     KeptPivot, MAX_FIELDS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
@@ -86,7 +88,7 @@ pub struct SheetPivots {
 #[derive(Default)]
 pub struct CachesIn {
     by_id: HashMap<u32, String>,
-    parsed: HashMap<String, Option<CacheIn>>,
+    parsed: HashMap<String, Option<Arc<CacheIn>>>,
     next_id: u32,
     /// The workbook's data connections (`connectionId` → whether it is the Data Model's).
     connections: HashMap<u32, bool>,
@@ -290,7 +292,7 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
         let cache = match caches.parsed.get(&cache_part) {
             Some(c) => c.clone(),
             None => {
-                let c = read_cache(cx, &cache_part, sheet_name, &caches.connections);
+                let c = read_cache(cx, &cache_part, sheet_name, &caches.connections).map(Arc::new);
                 caches.parsed.insert(cache_part.clone(), c.clone());
                 c
             }
@@ -303,6 +305,10 @@ pub fn read_pivots(cx: &mut Ctx<'_>, caches: &mut CachesIn, sheet_part: &str, sh
                 "PivotTable \"{name}\" on sheet \"{sheet_name}\" gets its data from {from}: it is kept for saving as it is, but can't be edited or refreshed here"
             ));
             out.external.push(ExternalPivot { rel_id: rel.id.clone(), cache_part, source });
+            // With no memory left for its cells, there's no use reading it.
+            if cx.pivot_bytes == 0 {
+                continue;
+            }
             // Its warnings are about editing and refreshing, which the one above rules out.
             let said = cx.report.warnings.len();
             let readable = read_table(cx, &x, &cache, 0, sheet).filter(|pt| pt.data_index.cells().is_some());

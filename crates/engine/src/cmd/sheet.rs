@@ -1079,12 +1079,56 @@ fn report_ranges(sh: &Sheet) -> impl Iterator<Item = RangeRef> + '_ {
     sh.pivots.iter().chain(sh.kept_pivots.iter().map(|k| &k.report)).filter_map(|pt| pt.last_range)
 }
 
-/// Moving `columns` takes a PivotTable's report whole or not at all, as [`check_table_shift`] has it.
+/// Moving the cells of `columns` takes a PivotTable's report whole or not at all, as [`check_table_shift`] has it.
 fn check_moved_reports(sh: &Sheet, columns: RangeRef) -> Result<()> {
     if report_ranges(sh).any(|r| r.intersects(&columns) && !columns.contains_range(&r)) {
         return Err(EngineError::Other("This operation isn't allowed: it would move part of a PivotTable on your worksheet.".into()));
     }
     Ok(())
+}
+
+/// Cut cells take a PivotTable's report whole and within its sheet, or not at all: `src` on `from`
+/// goes to `at` on `to`. A report doesn't land on another one either.
+pub(crate) fn check_cut_reports(from: &Sheet, same_sheet: bool, src: RangeRef, at: CellRef) -> Result<()> {
+    check_moved_reports(from, src)?;
+    let refused = |what: &str| Err(EngineError::Other(format!("This operation isn't allowed: {what}.")));
+    let (moved, left): (Vec<RangeRef>, Vec<RangeRef>) = report_ranges(from).partition(|r| src.contains_range(r));
+    if moved.is_empty() {
+        return Ok(());
+    }
+    if !same_sheet {
+        return refused("a PivotTable can't be moved to another sheet");
+    }
+    let lands = |r: &RangeRef| moved_range(*r, src, at).is_some_and(|to| left.iter().any(|other| other.intersects(&to)));
+    if moved.iter().any(lands) {
+        return refused("a PivotTable can't be moved onto another one");
+    }
+    Ok(())
+}
+
+/// Where a cell of the block `src` is once the block is at `at`; any other stays.
+fn moved_cell(c: CellRef, src: RangeRef, at: CellRef) -> Option<CellRef> {
+    if !src.contains(c) {
+        return Some(c);
+    }
+    at.offset(i64::from(c.row - src.start.row), i64::from(c.col - src.start.col))
+}
+
+fn moved_range(r: RangeRef, src: RangeRef, at: CellRef) -> Option<RangeRef> {
+    Some(RangeRef::new(moved_cell(r.start, src, at)?, moved_cell(r.end, src, at)?))
+}
+
+/// The PivotTables whose reports are in the cut block `src` go with it to `at`, on the same sheet
+/// (see [`check_cut_reports`]).
+pub(crate) fn move_cut_reports(sh: &mut Sheet, src: RangeRef, at: CellRef) {
+    let inside = |pt: &PivotTable| pt.last_range.is_some_and(|r| src.contains_range(&r));
+    let go = |pt: &mut PivotTable| move_report(pt, |c| moved_cell(c, src, at), |r| moved_range(r, src, at), |c| c);
+    for pt in sh.pivots.iter_mut().filter(|pt| inside(pt)) {
+        go(pt);
+    }
+    for k in sh.kept_pivots.iter_mut().filter(|k| inside(&k.report)) {
+        k.moved |= go(&mut k.report);
+    }
 }
 
 /// Like Excel, Insert/Delete Cells never shifts part of a table: cells shifted up or down must
