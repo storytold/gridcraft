@@ -24,6 +24,7 @@ mod pt;
 mod pt_functions;
 mod ro;
 mod ru;
+mod shared;
 mod sr;
 mod tr;
 mod uk;
@@ -186,6 +187,28 @@ impl Language {
         }
     }
 
+    /// Decimal separator for numeric UI fields, independent of formula syntax.
+    pub const fn ui_decimal_separator(self) -> char {
+        match self {
+            Self::En | Self::Zh | Self::Ja | Self::Ko => '.',
+            Self::Es
+            | Self::El
+            | Self::Ru
+            | Self::PtBr
+            | Self::De
+            | Self::Cs
+            | Self::Fr
+            | Self::Sr
+            | Self::Tr
+            | Self::Pl
+            | Self::It
+            | Self::Uk
+            | Self::Vi
+            | Self::Nl
+            | Self::Ro => ',',
+        }
+    }
+
     /// The formula language this interface language enters and shows. Japanese, Chinese and
     /// Korean Excel use English function names; the others have no formula table yet. A language
     /// added to the interface enters English formulas until it gets a table.
@@ -198,22 +221,26 @@ impl Language {
         }
     }
 
-    /// Translates an interface label; untranslated labels fall back to English.
+    /// Translates an interface label: GridCraft's own catalog, then the shared craft-i18n one, then
+    /// English.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
     pub fn tr(self, text: &str) -> &str {
-        self.translated(text).unwrap_or_else(|| text.rsplit_once('|').map_or(text, |(_, label)| label))
+        self.translated(text).unwrap_or_else(|| {
+            let (context, label) = text.rsplit_once('|').unwrap_or(("", text));
+            shared::translate(self, context, label).unwrap_or(label)
+        })
     }
 
     /// A ribbon tab's name. Where a language names the tab differently from a command with the
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
-        self.translated(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
+        self.translated(&format!("Tab|{tab}")).or_else(|| self.translated(tab)).or_else(|| shared::translate(self, "Tab", tab)).unwrap_or(tab)
     }
 
-    /// The catalog entry for `text`, if this language has one.
+    /// The entry for `text` in GridCraft's own catalog, if this language has one.
     fn translated(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]
         if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
@@ -430,6 +457,36 @@ fn name_sort_key(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decimal separator for numeric UI fields matches each supported language's locale.
+    #[test]
+    fn ui_decimal_separator_matches_supported_languages() {
+        for language in [Language::En, Language::Zh, Language::Ja, Language::Ko] {
+            assert_eq!(language.ui_decimal_separator(), '.');
+        }
+
+        let comma_languages = [
+            Language::Es,
+            Language::El,
+            Language::Ru,
+            Language::PtBr,
+            Language::De,
+            Language::Cs,
+            Language::Fr,
+            Language::Sr,
+            Language::Tr,
+            Language::Pl,
+            Language::It,
+            Language::Uk,
+            Language::Vi,
+            Language::Nl,
+            Language::Ro,
+        ];
+
+        for language in comma_languages {
+            assert_eq!(language.ui_decimal_separator(), ',');
+        }
+    }
 
     #[test]
     fn file_exit_is_translated_in_every_catalog() {

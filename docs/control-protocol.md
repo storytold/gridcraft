@@ -164,7 +164,9 @@ see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 
 Start with `gridcraft --region it-IT --control 7979 book.xlsx` to select the region
 before the first recalculation for this launch, without overwriting the saved preference.
-`app.region` queries the effective region or deliberately replaces it and updates the saved choice:
+`app.region` queries the effective region or deliberately replaces it and updates the saved choice.
+Use `{"region":"auto"}` to restore the host default. The `group` response is empty when no grouping
+mark is configured. The command does not change the canonical grammar used by automation:
 
 ```json
 {"id": 2, "method": "engine.execute", "params": {"command": "app.region", "params": {"region": "it-IT"}}}
@@ -182,8 +184,10 @@ a workbook save inside the group established a different save point. It does not
 `data.refreshAll` separately to rebuild reports from the recalculated source formulas.
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
-not enable regional display or change programmatic `cell.set`/`range.setValues` input,
-which remains canonical en-US. The default region is en-US, independent of UI language.
+not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+The default is `auto`: the desktop follows the system's regional format, and a session
+without a host region (headless, or the browser without one) uses en-US. The region is
+independent of UI language.
 
 ### Native printing
 
@@ -194,8 +198,19 @@ lists `ui.printSettings` and `ui.printSubmit` with their parameter and result fi
 printer, copies, duplex, grayscale, discovery/submission status and backend receipt/error.
 `{"refresh":true}` starts background discovery; poll the same command until `discovering` is
 false. Set `printer` to a discovered name, integer `copies` from 1 to 999, `duplex` to
-`printerDefault`, `off`, `longEdge` or `shortEdge`, and boolean `grayscale`. Invalid updates are
-rejected without changing earlier settings. `ui.printSubmit` explicitly submits the current
-print-ready PDF without opening a dialog; inspect `ui.printSettings` until `busy` becomes false
-and check `status`/`detail`. The browser keeps its own print hook. PDF export remains separate.
-GridCraft accepts the existing `file.print` sheet/pagination params on `ui.printSubmit`; the engine `file.print` command returns the PDF without spooling.
+`printerDefault`, `off`, `longEdge` or `shortEdge`, and boolean `grayscale`. `from` and `to`
+are the Print view's page range (Pages … to …) of the active window, or of the window named by
+`window` or `doc`, as each window keeps its own: whole page numbers from 1, counted over the
+whole print job in sheet order, or `null` to clear a bound; the result reports both. Invalid updates are rejected without changing earlier
+settings. `ui.printSubmit` explicitly submits the current print-ready PDF without opening a
+dialog; inspect `ui.printSettings` until `busy` becomes false and check `status`/`detail`. The
+browser keeps its own print hook. PDF export remains
+separate. GridCraft accepts the existing `file.print` sheet/pagination params on
+`ui.printSubmit`, and the page range of `ui.printSettings` when the call names neither `from` nor
+`to`; the engine `file.print` command returns the PDF without spooling.
+
+`file.print`, `file.exportPdf` and `file.printPreview` take the same `from` and `to`. Only those
+pages print, and their headers and footers keep the whole job's `&P` and `&N`. A range that
+starts after the last page is an error, `to` past the last page stops there, and `from` greater
+than `to` prints the pages between them. `file.printPreview` then lists only the pages that
+print, each under its number in the job, with the job's page count as `total`.

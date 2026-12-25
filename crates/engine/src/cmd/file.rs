@@ -28,6 +28,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             options
         ),
+        cmd!(
+            query "options.newWorkbookColumnWidth",
+            "Default Column Width for New Workbooks",
+            [],
+            None,
+            "{width?: 0..1800 (96-dpi pixels)} → {width}: set or read the width used for newly created workbooks",
+            always,
+            new_workbook_column_width
+        ),
         cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
         cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
         cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
@@ -50,21 +59,33 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes) = if let Some(b) = str_param(p, "base64") {
-        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
+    let (name, bytes, empty_placeholder) = if let Some(b) = str_param(p, "base64") {
+        (
+            str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
+            crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
+            false,
+        )
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        (path.to_string(), crate::io::read_file(path)?)
+        let bytes = crate::io::read_file(path)?;
+        // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
+        let empty_placeholder = bytes.is_empty()
+            && std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+        (path.to_string(), bytes, empty_placeholder)
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+    let (mut wb, warnings) = if empty_placeholder {
+        (gridcraft_model::Workbook::new(), Vec::new())
+    } else {
+        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+    };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
     if let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
@@ -309,6 +330,19 @@ fn options(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"calculation": calculation}))
 }
 
+/// Application preference, not a workbook edit. An empty request reads it.
+fn new_workbook_column_width(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(value) = p.get("width").filter(|v| !v.is_null()) {
+        let width = value
+            .as_f64()
+            .filter(|w| w.is_finite() && (0.0..=1800.0).contains(w))
+            .ok_or_else(|| bad("options.newWorkbookColumnWidth", "`width` must be a number from 0 to 1800 pixels"))?;
+        s.prefs.default_column_width = width as f32;
+    }
+    // Reply with the shortest decimal the stored f32 prints as (112.3, not 112.30000305175781).
+    let width = s.prefs.new_workbook_column_width();
+    Ok(json!({"width": width.to_string().parse::<f64>().unwrap_or(f64::from(width))}))
+}
 fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
     let id = match u32_param(p, "index").filter(|_| p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null)) {
         Some(i) => {

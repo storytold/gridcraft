@@ -41,6 +41,8 @@
 /// How digits are grouped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grouping {
+    /// A desktop setting with no grouping mark.
+    None,
     /// Groups of three (`1,234,567`).
     Thousands,
     /// The Indian system: three digits, then groups of two (`12,34,567`).
@@ -723,7 +725,24 @@ impl Region {
     /// space), as people type and paste any of them; one that groups with an apostrophe accepts
     /// both `'` and `’`.
     pub fn is_group(&self, c: char) -> bool {
-        c == self.group || (is_space_like(self.group) && is_space_like(c)) || (is_apostrophe_like(self.group) && is_apostrophe_like(c))
+        self.grouping != Grouping::None
+            && c != self.decimal
+            && (c == self.group || (is_space_like(self.group) && is_space_like(c)) || (is_apostrophe_like(self.group) && is_apostrophe_like(c)))
+    }
+
+    /// Overlay the system's numeric symbols, without changing dates, formula language or currency.
+    /// An absent or colliding grouping mark disables grouping for both output and input.
+    pub fn with_number_symbols(mut self, decimal: char, group: Option<char>) -> Self {
+        let usable = |c: char| !c.is_alphanumeric() && !c.is_control() && !matches!(c, '+' | '-' | '%' | '/' | ':' | '(' | ')' | '=' | '$' | '"');
+        if usable(decimal) && !decimal.is_whitespace() && decimal != '\'' {
+            self.decimal = decimal;
+        }
+        if let Some(group) = group.filter(|&c| usable(c) && c != self.decimal) {
+            self.group = group;
+        } else {
+            self.grouping = Grouping::None;
+        }
+        self
     }
 
     /// True when the currency symbol comes before the number.
