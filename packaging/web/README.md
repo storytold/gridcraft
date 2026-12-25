@@ -89,7 +89,8 @@ downloading them. The two sides talk `postMessage` with plain window messages th
 |---|---|---|
 | `gridcraft:ready` | app → page | `version`, `appVersion`: the app is listening; send a file now |
 | `gridcraft:open` | page → app | `name`, `bytes` (an `ArrayBuffer` or `Uint8Array`): open like File › Open |
-| `gridcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`): every file the app would otherwise download (Save, Save As, Export as PDF). The page stores it and reports failures itself. |
+| `gridcraft:save` | app → page | `name`, `bytes` (a transferred `ArrayBuffer`), `saveAs`, `export`, and `id` when `saveAs` is `true`: every file the app would otherwise download (Save, Save As, Export as PDF). The page stores it and reports failures itself; see [Storing what the app saves](#storing-what-the-app-saves). |
+| `gridcraft:saved` | page → app | `id`: the save with that `id` is stored |
 | `gridcraft:dirty` | app → page | `dirty`: unsaved changes appeared or went away |
 | `gridcraft:failed` | app → page | `error`: the app couldn't start |
 
@@ -97,6 +98,19 @@ In host mode the app starts with an empty workbook instead of a sample, so the f
 should guard leaving the page while changes are unsaved. `&author=` names the user for the
 notes and comments the app creates. Opening `?host=parent` outside an iframe gives the normal
 app with downloads.
+
+#### Storing what the app saves
+
+- `export: true` is a separate file, such as a PDF. Store it beside the workbook, never over it.
+- `saveAs: true` asks for a new file: let the user choose where it goes, and don't write it over the
+  file the page opened. Besides Save As, every Save of a workbook opened with its password arrives
+  this way, because the copy is **not encrypted**: written over the original, it would remove the
+  protection.
+- `saveAs: false` with `export: false` is an ordinary Save of the workbook the page opened.
+- When a save with an `id` is stored, answer `gridcraft:saved` with that `id`. If the user cancels or
+  storing fails, don't answer. A workbook opened with its password keeps its unsaved changes
+  (`gridcraft:dirty`) until that answer, so a page that never answers keeps warning about them. Any
+  other workbook counts as saved once it is handed over.
 
 ### Embedding without an iframe (page host mode)
 
@@ -107,7 +121,7 @@ parent bridge, except the transport is DOM `CustomEvent`s on the canvas instead 
 `postMessage`: the app dispatches `gridcraft:ready`, `gridcraft:save`, `gridcraft:dirty` and
 `gridcraft:failed` on the canvas with the message fields above as the event's `detail`, and the
 page dispatches `gridcraft:open` on the canvas with `detail: { name, bytes }` to open a
-workbook. Events don't bubble, so two editors on one page can't hear each other; listen on the
+workbook, and `gridcraft:saved` with `detail: { id }` once a save is stored. Events don't bubble, so two editors on one page can't hear each other; listen on the
 canvas itself.
 
 ```html
@@ -129,9 +143,19 @@ canvas.addEventListener("gridcraft:ready", async () => {
 });
 
 // Every file GridCraft would otherwise download (Save, Save As, Export as PDF) arrives here.
-canvas.addEventListener("gridcraft:save", (event) => {
-  const { name, bytes } = event.detail; // bytes is an ArrayBuffer
-  storeFile(name, bytes);
+canvas.addEventListener("gridcraft:save", async (event) => {
+  const { name, bytes, saveAs, export: exported, id } = event.detail; // bytes is an ArrayBuffer
+  if (exported) {
+    await storeExport(name, bytes); // a separate file; the workbook stays as it is
+  } else if (saveAs) {
+    // Ask where it goes: the copy of a password-protected workbook is not encrypted.
+    const stored = await askWhereAndStore(name, bytes); // false when the user cancels
+    if (stored) {
+      canvas.dispatchEvent(new CustomEvent("gridcraft:saved", { detail: { id } }));
+    }
+  } else {
+    await storeWorkbook(name, bytes);
+  }
 });
 
 canvas.addEventListener("gridcraft:dirty", (event) => {
@@ -155,7 +179,7 @@ The messages and both transports are the shared contract of [`craft-web-host`](h
 
 - **Who is trusted.** In page host mode the page and GridCraft share one document, so any script on the page can drive the app: open files in it and receive what it saves. Use this mode only for a page you control. The iframe mode (`?host=parent`) answers only the parent window, on the page's own origin.
 - **Files from the host are untrusted input.** An opened file goes through the same reading as one picked with File ▸ Open or dropped on the window, with the same format limits; before it is copied into the app's memory, its size is checked against the host open limit (512 MiB) and a larger file is refused, and a name is cut to 255 characters.
-- **The event and message names are the interface.** `gridcraft:ready`, `gridcraft:open`, `gridcraft:save`, `gridcraft:dirty` and `gridcraft:failed`, and the fields they carry (the same as the `?host=parent` messages), stay stable; changing one is a breaking change.
+- **The event and message names are the interface.** `gridcraft:ready`, `gridcraft:open`, `gridcraft:save`, `gridcraft:saved`, `gridcraft:dirty` and `gridcraft:failed`, and the fields they carry (the same as the `?host=parent` messages), stay stable; changing one is a breaking change.
 
 ### Driving it from the page (`window.gridcraft`)
 
