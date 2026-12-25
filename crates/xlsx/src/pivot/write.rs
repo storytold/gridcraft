@@ -1,3 +1,4 @@
+use super::names::cache_names;
 use super::*;
 
 #[derive(Default)]
@@ -239,46 +240,12 @@ fn range_source_xml(sheet: &str, r: RangeRef) -> String {
     format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
 }
 
-/// Unique field names for column headers: a repeated header gets a number, as a refresh gives it,
-/// and a blank one a name by position.
-fn unique_headers(headers: impl Iterator<Item = String>) -> Vec<String> {
-    let mut names = Vec::new();
-    // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
-    let mut taken = HashSet::new();
-    let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    for (k, text) in headers.enumerate() {
-        let h = if text.is_empty() { format!("Column{}", k + 1) } else { text };
-        let mut n = h.clone();
-        let mut i = next_suffix.get(&h.to_lowercase()).copied().unwrap_or(2);
-        while taken.contains(&n.to_lowercase()) {
-            n = format!("{h}{i}");
-            i += 1;
-        }
-        next_suffix.insert(h.to_lowercase(), i);
-        taken.insert(n.to_lowercase());
-        names.push(n);
-    }
-    names
-}
-
-/// Cache field names for the source columns, whose headers are `current` (unique). `cached` holds
-/// the names from the last refresh or load: a column whose header is renamed since keeps its cached
-/// name, so saving before a refresh doesn't drop the fields bound to it. Headers are matched by
-/// name first, so a column that only moved keeps its own name; the name by position is used only
-/// for a header that is new and only when that cached name isn't still a header elsewhere in the
-/// source. The names stay unique, so saving again gives the same ones.
-fn cache_fields(current: Vec<String>, cached: &[String]) -> Vec<CField> {
-    let positional = cached.len() == current.len();
-    let known: HashSet<String> = cached.iter().map(|n| n.trim().to_lowercase()).collect();
-    let mut taken: HashSet<String> = current.iter().map(|n| n.to_lowercase()).collect();
-    let mut fields: Vec<CField> = Vec::new();
-    for (k, cur) in current.into_iter().enumerate() {
-        let old = cached.get(k).map(|o| o.trim()).filter(|o| positional && !o.is_empty() && !known.contains(&cur.to_lowercase()));
-        let name = match old {
-            Some(o) if taken.insert(o.to_lowercase()) => o.to_string(),
-            _ => cur,
-        };
-        fields.push(CField {
+/// One cache field per source column, named by [`cache_names`].
+fn cache_fields(headers: &[String], cached: &[String]) -> Vec<CField> {
+    cache_names(headers, cached)
+        .into_iter()
+        .enumerate()
+        .map(|(k, name)| CField {
             name,
             col: Some(k as u32),
             stats: Stats::default(),
@@ -287,9 +254,8 @@ fn cache_fields(current: Vec<String>, cached: &[String]) -> Vec<CField> {
             itemized: false,
             group: None,
             formula: None,
-        });
-    }
-    fields
+        })
+        .collect()
 }
 
 fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
@@ -371,8 +337,8 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: Ce
         return None;
     }
     let sh = wb.sheet(si)?;
-    let headers = (r.start.col..=r.end.col).map(|c| cell_text(wb, sh, CellRef::new(r.start.row, c)).trim().to_string());
-    let mut fields = cache_fields(unique_headers(headers), &pt.cache_fields);
+    let headers: Vec<String> = (r.start.col..=r.end.col).map(|c| cell_text(wb, sh, CellRef::new(r.start.row, c))).collect();
+    let mut fields = cache_fields(&headers, &pt.cache_fields);
     let find = |fields: &[CField], name: &str| fields.iter().position(|f| f.col.is_some() && same(&f.name, name));
 
     // Records (rows that aren't entirely blank), read once.

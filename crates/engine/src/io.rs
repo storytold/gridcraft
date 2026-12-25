@@ -10,11 +10,11 @@ use crate::{EngineError, Result};
 mod sylk;
 
 /// The function library's answers to what the XLSX and XLS readers and the XLSX writer need to know about functions
-/// (which names are built in, which parameters take a single value), and the text cells show.
+/// (which names are built in, which parameters take a single value), and the text of PivotTable source headers.
 pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::FunctionInfo {
     is_builtin: |name| gridcraft_functions::lookup(name).is_some(),
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
-    cell_text: crate::display::value_text,
+    cell_text: crate::pivot::header_text,
 };
 
 /// File formats GridCraft reads or writes.

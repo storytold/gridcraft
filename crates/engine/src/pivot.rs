@@ -13,7 +13,7 @@ pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, split_sheet};
 use gridcraft_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, Fill, HAlign, NumFmt, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs,
-    PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    PivotSort, PivotTable, PivotValue, Series, Sheet, Style, StyleId, Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -119,6 +119,13 @@ fn resolve_inner(wb: &Workbook, text: &str, default_sheet: usize, depth: u32) ->
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
 
+/// The text of a source header. A refresh names the fields by it and the XLSX writer matches the
+/// cached names by it, so both must read the same: the value with its number format, also while the
+/// sheet shows formulas.
+pub fn header_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    crate::display::value_text(wb, sheet, c).trim().to_string()
+}
+
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;
@@ -133,7 +140,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
     let mut formats = Vec::new();
     for c in r.start.col..=r.end.col {
-        let h = crate::display::cell_text(wb, sh, CellRef::new(r.start.row, c)).trim().to_string();
+        let h = header_text(wb, sh, CellRef::new(r.start.row, c));
         if h.is_empty() {
             return Err(FIELD_NAME_ERR.into());
         }

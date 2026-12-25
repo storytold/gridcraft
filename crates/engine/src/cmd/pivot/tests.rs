@@ -1162,3 +1162,33 @@ fn saving_before_refresh_follows_swapped_formatted_number_headers() {
     assert_eq!(pt.values.len(), 1);
     assert_eq!(pt.values[0].source_col, "1.50");
 }
+
+/// Show Formulas changes how the sheet looks, not what its headers are: a refresh and a save read
+/// the same header text, so a value field stays on its column when the columns are swapped.
+#[test]
+fn a_refresh_under_show_formulas_names_fields_by_the_header_values() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["=\"Am\"&\"ount\"", "Region"], [10, "East"], [20, "West"]]})).unwrap();
+    s.execute("formulas.showFormulas", json!({"on": true})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "source": "Sheet1!A1:B3",
+            "destination": "Sheet1!F1",
+            "name": "P",
+            "rows": ["Region"],
+            "values": [{"field": "Amount", "func": "sum"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().pivots[0].cache_fields, ["Amount", "Region"]);
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "=\"Am\"&\"ount\""], ["East", 10], ["West", 20]]})).unwrap();
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "swapped.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let pt = &wb.sheet(0).unwrap().pivots[0];
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "Amount");
+}

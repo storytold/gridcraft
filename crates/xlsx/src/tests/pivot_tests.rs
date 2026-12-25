@@ -851,7 +851,7 @@ fn cached_names_are_stable_over_repeated_saves_with_equal_headers() {
         assert_eq!(pt.values.len(), 1, "save {save}: {:?}", pt.cache_fields);
         assert_eq!(pt.values[0].source_col, "Amount", "save {save}");
     }
-    assert_eq!(wb.sheet(1).unwrap().pivots[0].cache_fields, ["Amount", "Net2", "Region"]);
+    assert_eq!(wb.sheet(1).unwrap().pivots[0].cache_fields, ["Amount", "Region", "Region2"]);
     // Equal headers next to one that looks like a numbered copy keep the names a refresh gives.
     let names = ["Region", "Region2", "Region22", "Amount"];
     let columns = [("Region", region_values()), ("Region", note_values()), ("Region2", note_values()), ("Amount", amount_values())];
@@ -860,4 +860,62 @@ fn cached_names_are_stable_over_repeated_saves_with_equal_headers() {
     // A file may repeat a cache name: only one column takes it.
     let pt = reopen_with_cached_names(&[("Net", amount_values()), ("Note", note_values())], &["Amount", "Amount"]);
     assert_eq!(pt.cache_fields, ["Amount", "Note"]);
+}
+
+/// The cache field names a save writes for source columns headed `headers`.
+fn saved_names(headers: &[&str], cached: &[&str]) -> Vec<String> {
+    let columns: Vec<_> = headers.iter().map(|h| (*h, amount_values())).collect();
+    reopen_with_cached_names(&columns, cached).cache_fields
+}
+
+/// A header is matched itself, never by a number added to tell equal headers apart: two headers
+/// renamed to `Net` beside a real `Net2` leave every value field on its own column.
+#[test]
+fn a_numbered_copy_does_not_take_another_columns_cached_name() {
+    let columns = [("Net", amount_values()), ("Net", amount_values()), ("Net2", amount_values()), ("Region", region_values())];
+    let names = ["Amount", "Note", "Net2", "Region"];
+    let mut wb = workbook_with_cached_names(&columns, &names);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("Note"), value("Net2")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        assert_eq!(pt.cache_fields, names, "save {save}");
+        assert_eq!(pt.values.iter().map(|v| v.source_col.as_str()).collect::<Vec<_>>(), ["Note", "Net2"], "save {save}");
+    }
+}
+
+#[test]
+fn cached_names_stay_with_their_columns_among_equal_headers() {
+    // (headers now, cached names, names saved)
+    let cases: [(&[&str], &[&str], &[&str]); 11] = [
+        // Renamed: the first of three equal headers, one to its neighbour's header, one to a copy's.
+        (&["Gross", "Net", "Net"], &["Net", "Net2", "Net3"], &["Net", "Net2", "Net3"]),
+        (&["Net", "Net", "Region"], &["Amount", "Net", "Region"], &["Amount", "Net", "Region"]),
+        (&["Net", "Net", "Region"], &["Net2", "Net", "Region"], &["Net2", "Net", "Region"]),
+        // Moved, with equal headers and with a real header that looks like a copy.
+        (&["Region", "Net", "Net"], &["Net", "Net2", "Region"], &["Region", "Net", "Net2"]),
+        (&["Net2", "Net"], &["Net", "Net2"], &["Net2", "Net"]),
+        (&["Region", "Net", "Net", "Net2"], &["Net", "Net2", "Net22", "Region"], &["Region", "Net", "Net2", "Net22"]),
+        // A column added: a new name is never a cached one, which a field may still use.
+        (&["New", "Net", "Net", "Region"], &["Net", "Net2", "Region"], &["New", "Net", "Net2", "Region"]),
+        (&["Net", "Net", "Region", "New"], &["Amount", "Note", "Net2"], &["Net", "Net3", "Region", "New"]),
+        // Spaces around a header, on either side, and two headers that differ only in them.
+        (&["Amount", "Region "], &["Region", "Amount"], &["Amount", "Region"]),
+        (&["Amount", "Region"], &["Region ", "Amount"], &["Amount", "Region "]),
+        (&["Net", "Net "], &["Net ", "Net"], &["Net", "Net "]),
+    ];
+    for (headers, cached, saved) in cases {
+        assert_eq!(saved_names(headers, cached), saved, "{headers:?} over {cached:?}");
+        assert_eq!(saved_names(headers, saved), saved, "saved again: {headers:?} over {cached:?}");
+    }
+}
+
+/// A blank header has no name of its own: the column keeps the cached name at its position, and
+/// doesn't take one that belongs to a column elsewhere.
+#[test]
+fn a_blank_header_keeps_the_cached_name_at_its_position() {
+    assert_eq!(saved_names(&["Region", ""], &["Region", "Amount"]), ["Region", "Amount"]);
+    assert_eq!(saved_names(&["Net", ""], &["Column2", "Region"]), ["Column2", "Region"]);
+    assert_eq!(saved_names(&["Region", "", "New"], &["Region", "Column2"]), ["Region", "Column2", "New"]);
 }
