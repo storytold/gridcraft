@@ -43,7 +43,7 @@ pub(super) fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Resp
         return;
     }
     let Some(p) = pos else { return };
-    hover_cursor(app, ctx, resp, &pointer, geo, sh, p, picking);
+    hover_cursor(app, ctx, resp, &pointer, geo, sh, p);
 }
 
 /// The cursor a held drag shows, or `None` when the drag leaves it to hover. `rtl` swaps the
@@ -64,17 +64,8 @@ fn drag_cursor(drag: &Drag, rtl: bool) -> Option<CursorIcon> {
 }
 
 /// The cursor over the grid when no drag owns it: freeze bars, header edges, the fill handle, cells.
-#[allow(clippy::too_many_arguments)]
-fn hover_cursor(
-    app: &SheetApp,
-    ctx: &egui::Context,
-    resp: &egui::Response,
-    pointer: &egui::PointerState,
-    geo: &Geo,
-    sh: &Sheet,
-    p: Pos2,
-    picking: bool,
-) {
+fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, pointer: &egui::PointerState, geo: &Geo, sh: &Sheet, p: Pos2) {
+    let picking = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
     let (freeze_cols, freeze_rows) = freeze_handles(geo);
     if !picking && (freeze_cols.contains(p) || freeze_rows.contains(p)) {
         freeze_cursor(app, ctx, resp, pointer, freeze_cols.contains(p));

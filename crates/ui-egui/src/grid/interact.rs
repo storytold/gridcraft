@@ -543,7 +543,6 @@ fn handle_column_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, 
         }
         let range = if mods.shift { RangeRef::cols(sel.anchor.col.min(c), sel.anchor.col.max(c)) } else { RangeRef::cols(c, c) };
         app.grid.header_drag_base = add_mode_base(app);
-        note_selecting_press(app);
         select_ranges(app, range, mods.command, CellRef::new(geo.row_at(sh, geo.cells.top() + 1.0), c));
         app.grid.drag = Drag::Cols(if mods.shift { sel.anchor.col } else { c });
     }
@@ -566,7 +565,6 @@ fn handle_row_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, p: 
         }
         let range = if mods.shift { RangeRef::rows(sel.anchor.row.min(r), sel.anchor.row.max(r)) } else { RangeRef::rows(r, r) };
         app.grid.header_drag_base = add_mode_base(app);
-        note_selecting_press(app);
         select_ranges(app, range, mods.command, CellRef::new(r, geo.col_at(sh, geo.cells.left() + 1.0)));
         app.grid.drag = Drag::Rows(if mods.shift { sel.anchor.row } else { r });
     }
@@ -607,7 +605,6 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         return;
     }
     if in_corner {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"range": RangeRef::all().a1()}));
         return;
     }
@@ -693,16 +690,11 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         return;
     }
     let now = crate::now_ms();
-    // While a reference box picks, a click only picks: a second click on a cell does not edit it,
-    // and a link is not followed nor a checkbox toggled.
-    let ref_box_picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
-    let acts = primary_clicked && !ref_box_picks;
-    if !ref_box_picks && handle_cell_double_click(app, input, c, now) {
+    if handle_cell_double_click(app, input, c, now) {
         return;
     }
     app.grid.last_click = Some((c, now));
     if sel_mods.shift {
-        note_selecting_press(app);
         app.grid.header_drag_base = add_mode_base(app);
         let mut ranges = app.grid.header_drag_base.clone();
         if let Some(pending) = app.grid.add_pending.take()
@@ -716,7 +708,6 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             d.selection.anchor = sel.anchor;
         }
     } else if mods.shift {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"range": RangeRef::new(sel.anchor, c).a1(), "active": sel.active.a1()}));
         if let Some(d) = app.session.active_mut() {
             d.selection.anchor = sel.anchor;
@@ -724,24 +715,22 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     } else if mods.command || sel_mods.command {
         // Ctrl+click (without Alt) on a hyperlink's text follows it instead of adding the cell to the selection.
         if let Some(h) = current_cell_link(app, c)
-            && acts
+            && primary_clicked
             && !mods.alt
             && p.x < geo.cell_rect(sh, c).left() + geo.cell_rect(sh, c).width() * 0.8
         {
             follow_link(app, &h.target);
         } else {
-            note_selecting_press(app);
             select_ranges(app, RangeRef::cell(c), true, c);
         }
     } else {
-        note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"cell": c.a1()}));
-        if acts && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
+        if primary_clicked && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
             let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
         if let Some(h) = current_cell_link(app, c)
-            && acts
+            && primary_clicked
             && !mods.any()
         {
             let r = geo.cell_rect(sh, c);

@@ -373,7 +373,8 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             RefLabel::By(label) => r.labelled_by(label),
             RefLabel::Named(name) => r.accessible_name(lang.tr(name)),
         };
-        // Give initial focus to a RefEdit field when it is the form's first focusable input.
+        // Give initial focus to a RefEdit field when it is the form's first text, number or
+        // reference field (`first_focus_key`).
         if !collapsed && super::show::first_focus_key(d) == Some(key) {
             super::show::take_first_focus(d, &r);
         }
