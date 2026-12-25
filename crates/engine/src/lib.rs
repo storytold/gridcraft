@@ -92,11 +92,6 @@ pub struct GroupToken {
 }
 
 impl GroupToken {
-    /// The group's number: unique in its session, never reused.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
     /// The uid of the document the group belongs to.
     pub fn doc(&self) -> u64 {
         self.doc
@@ -118,9 +113,20 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
-    /// The number of the last journal entry when the group began: a rollback takes back the
-    /// entries journaled since on its document, so Record Actions doesn't save discarded edits.
+    /// The number of the last journal entry when the group began: a rollback marks the entries
+    /// journaled since on its document, so Record Actions doesn't save discarded edits.
     journaled: u64,
+}
+
+/// Where a journal entry was made.
+#[derive(Clone, Copy, Debug, Default)]
+struct JournalPlace {
+    /// The entry's number: from 1, never reused. Entries added from outside get 0.
+    seq: u64,
+    /// The uid of the workbook the entry's effects stay in, if they stay in one.
+    doc: Option<u64>,
+    /// Whether an undo group rolled the entry's edits back.
+    discarded: bool,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -622,10 +628,8 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
-    /// The number and the workbook (its uid, when one was active) of each journal entry, so a
-    /// rolled-back undo group can take back its own entries. Numbers start at 1 and are never
-    /// reused; entries added from outside get 0 and stay.
-    journal_places: Vec<(u64, Option<u64>)>,
+    /// Where each journal entry was made, so a rolled-back undo group can mark its own entries.
+    journal_places: Vec<JournalPlace>,
     journal_seq: u64,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
@@ -657,8 +661,12 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
-    /// Undo groups opened by `history.beginGroup` and not yet ended, innermost last.
-    pub(crate) history_groups: Vec<GroupToken>,
+    /// Undo groups opened by `history.beginGroup` and not yet ended, innermost last, each with
+    /// the id its caller got.
+    pub(crate) history_groups: Vec<(u64, GroupToken)>,
+    /// The last id `history.beginGroup` gave out. These groups are counted apart from the ones
+    /// commands open for themselves, so replaying the journal gives them the same ids.
+    pub(crate) last_history_group: u64,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
     /// macro run or dry run that is rolled back puts it back, so a debugger can tell whether a
     /// kept top-level command chose the zoom, at any depth, even to the value it already had.
@@ -903,10 +911,10 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         if self.journal_places.len() != self.journal.len() {
-            self.journal_places = vec![(0, None); self.journal.len()];
+            self.journal_places = vec![JournalPlace::default(); self.journal.len()];
         }
         self.journal_seq = self.journal_seq.saturating_add(1);
-        self.journal_places.push((self.journal_seq, doc));
+        self.journal_places.push(JournalPlace { seq: self.journal_seq, doc, discarded: false });
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry);
@@ -942,27 +950,20 @@ impl Session {
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
     }
 
-    /// Drops the journal entries made on `doc` after entry number `after`, keeping a recording in
-    /// progress (Record Actions) pointed at the same place.
-    fn cut_back_journal(&mut self, after: u64, doc: u64) {
-        let len = self.journal.len();
-        if self.journal_places.len() != len {
-            return;
+    /// Marks the journal entries made on `doc` after entry number `after` as rolled back. They
+    /// stay in the journal: with the group's begin and end around them, replaying it discards
+    /// them again. Record Actions leaves them out.
+    fn discard_journaled(&mut self, after: u64, doc: u64) {
+        for p in self.journal_places.iter_mut().filter(|p| p.seq > after && p.doc == Some(doc)) {
+            p.discarded = true;
         }
-        let gone: Vec<bool> = self.journal_places.iter().map(|&(n, d)| n > after && d == Some(doc)).collect();
-        if !gone.contains(&true) {
-            return;
-        }
-        self.recording = self.recording.map(|r| r - gone.iter().take(r).filter(|&&g| g).count());
-        let mut keep = gone.iter().map(|g| !g);
-        self.journal.retain(|_| keep.next().unwrap_or(true));
-        let mut keep = gone.iter().map(|g| !g);
-        self.journal_places.retain(|_| keep.next().unwrap_or(true));
-        if self.journal_sizes.len() == len {
-            let mut keep = gone.iter().map(|g| !g);
-            self.journal_sizes.retain(|_| keep.next().unwrap_or(true));
-            self.journal_bytes = self.journal_sizes.iter().sum();
-        }
+    }
+
+    /// The journal entries from `start` on whose edits weren't rolled back.
+    pub(crate) fn kept_journal(&self, start: usize) -> impl Iterator<Item = &(String, Json)> {
+        // Places that don't line up (the journal was changed from outside) say nothing.
+        let places = if self.journal_places.len() == self.journal.len() { self.journal_places.as_slice() } else { &[] };
+        self.journal.iter().enumerate().skip(start).filter(|(i, _)| !places.get(*i).is_some_and(|p| p.discarded)).map(|(_, e)| e)
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -1032,7 +1033,10 @@ impl Session {
             }
         }
         if journals && self.journal_paused == 0 {
-            self.push_journal(id, cmd::journal_params(params), before.map(|(uid, ..)| *uid));
+            // A command that opened, closed or switched workbooks reaches past the one it ran on,
+            // and rolling back a group there doesn't undo that: it belongs to no workbook.
+            let doc = before.map(|(uid, ..)| *uid).filter(|uid| self.active().is_some_and(|d| d.uid == *uid));
+            self.push_journal(id, cmd::journal_params(params), doc);
         }
     }
 
@@ -1419,7 +1423,7 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
-        self.cut_back_journal(g.journaled, g.doc);
+        self.discard_journaled(g.journaled, g.doc);
         Ok(())
     }
 

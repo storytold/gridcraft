@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Begin Undo Group",
             [],
             None,
-            "{label?: undo step name (default \"Grouped Changes\")} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group)",
+            "{label?: undo step name (default \"Grouped Changes\")} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group). The id is a handle, not a permission: any caller of this session that has it can end the group. Commands aren't tied to a group: one that arrives after Stop Action ended the group runs on its own, so a caller that may be stopped checks `grouping` in history.list, or waits for each reply, before sending more",
             has_doc,
             begin_group
         ),
@@ -45,18 +45,23 @@ fn on_its_own(s: &Session, id: &str) -> Result<()> {
 /// workbook, or ending an outer group they were opened in.
 fn prune(s: &mut Session) {
     let tokens = std::mem::take(&mut s.history_groups);
-    s.history_groups = tokens.into_iter().filter(|t| s.group_is_open(t)).collect();
+    s.history_groups = tokens.into_iter().filter(|(_, t)| s.group_is_open(t)).collect();
+}
+
+/// Whether a group these commands opened is still open on any workbook.
+pub(crate) fn any_open(s: &Session) -> bool {
+    s.history_groups.iter().any(|(_, t)| s.group_is_open(t))
 }
 
 /// Whether a group these commands opened is still open on the document with this uid.
 pub(crate) fn open_on(s: &Session, doc: u64) -> bool {
-    s.history_groups.iter().any(|t| t.doc() == doc && s.group_is_open(t))
+    s.history_groups.iter().any(|(_, t)| t.doc() == doc && s.group_is_open(t))
 }
 
 /// How many groups are open on the active workbook.
 fn open_here(s: &Session) -> usize {
     let active = s.active().map(|d| d.uid);
-    s.history_groups.iter().filter(|t| Some(t.doc()) == active).count()
+    s.history_groups.iter().filter(|(_, t)| Some(t.doc()) == active).count()
 }
 
 fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
@@ -64,8 +69,9 @@ fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     prune(s);
     let label = str_param(p, "label").map(str::trim).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LABEL);
     let token = s.group_begin(label)?;
-    let group = token.id();
-    s.history_groups.push(token);
+    s.last_history_group = s.last_history_group.saturating_add(1);
+    let group = s.last_history_group;
+    s.history_groups.push((group, token));
     Ok(json!({"group": group, "open": open_here(s)}))
 }
 
@@ -73,8 +79,8 @@ fn end_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.endGroup")?;
     prune(s);
     let active = s.active().map(|d| d.uid);
-    // Only the caller that opened a group ends it: without its id, a delayed end could end a
-    // group another caller opened later.
+    // Without the id, a delayed end could end a group another caller opened later. A session
+    // doesn't know its callers apart, so whoever has the id can end the group.
     let g = p
         .get("group")
         .filter(|g| !g.is_null())
@@ -85,17 +91,17 @@ fn end_group(s: &mut Session, p: &Json) -> Result<Json> {
     let at = s
         .history_groups
         .iter()
-        .position(|t| t.id() == id)
+        .position(|(n, _)| *n == id)
         .ok_or_else(|| EngineError::Other("That undo group has already ended (history.endGroup, Stop Action or closing its workbook).".into()))?;
-    if Some(s.history_groups[at].doc()) != active {
+    if Some(s.history_groups[at].1.doc()) != active {
         return Err(EngineError::Other("That undo group is on another workbook: activate it to end the group.".into()));
     }
     // Ending it would end the groups opened inside it too, and take their callers' decision to
     // keep or discard their changes.
-    if s.group_has_inner(&s.history_groups[at]) {
+    if s.group_has_inner(&s.history_groups[at].1) {
         return Err(EngineError::Other("A group opened inside that undo group is still open: end it first.".into()));
     }
-    let token = s.history_groups.remove(at);
+    let (_, token) = s.history_groups.remove(at);
     let changed = if bool_param(p, "rollback").unwrap_or(false) {
         s.group_rollback(token)?;
         false

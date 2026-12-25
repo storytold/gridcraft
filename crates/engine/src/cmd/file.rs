@@ -211,12 +211,12 @@ fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
     crate::io::FileKind::from_path(path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path)))
 }
 
-/// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
-/// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
 /// Why saving waits while an undo group is open on the workbook.
 pub(crate) const GROUP_OPEN: &str =
     "an undo group is open on this workbook (history.beginGroup): end it, or stop it with automate.stopAction, before saving";
 
+/// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
+/// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
 const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.";
 
 /// Every Distinct Count value field of the workbook, as (sheet, pivot, value) positions.
@@ -235,6 +235,8 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
 }
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
+    // Before the dialog: a caller shouldn't pick a file for a save that is then refused.
+    group_closed(s, "file.saveAs")?;
     if str_param(p, "path").is_none() {
         s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
@@ -251,9 +253,12 @@ fn group_closed(s: &Session, id: &str) -> Result<()> {
 }
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
-    // The browser saves by downloading these bytes.
-    group_closed(s, "file.saveBytes")?;
     let fmt = str_param(p, "format").unwrap_or("xlsx");
+    // The browser saves by downloading these bytes. A sheet as text or a page is an export, which
+    // a group doesn't hold up (as `file.exportCsv` and `file.exportHtml`).
+    if !matches!(fmt, "csv" | "tsv" | "html") {
+        group_closed(s, "file.saveBytes")?;
+    }
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.

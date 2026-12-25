@@ -206,8 +206,13 @@ fn saving_waits_for_an_open_group() {
     }
     assert!(!pdf.exists());
     assert!(s.execute("file.saveBytes", json!({"format": "xlsx"})).is_err(), "and so does the browser's download");
+    for format in ["csv", "html"] {
+        assert!(s.execute("file.saveBytes", json!({"format": format})).is_ok(), "the browser's {format} export doesn't");
+    }
     let dialogs = s.ui_requests.len();
-    assert!(s.execute("file.save", json!({})).is_err(), "a book with no file yet");
+    for cmd in ["file.save", "file.saveAs"] {
+        assert!(s.execute(cmd, json!({})).is_err(), "{cmd} of a book with no file yet");
+    }
     assert_eq!(s.ui_requests.len(), dialogs, "gets no Save As dialog to download through");
     assert!(s.execute("macro.record", json!({"stop": true})).is_err(), "nor the saved macro");
 
@@ -216,4 +221,57 @@ fn saving_waits_for_an_open_group() {
     s.execute("file.save", json!({"path": path})).unwrap();
     assert!(path.exists());
     s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+}
+
+#[test]
+fn a_recording_is_not_saved_elsewhere_while_a_group_is_open() {
+    let mut s = workbook();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let g = begin(&mut s, "");
+    s.execute("cell.set", json!({"cell": "A1", "input": "pending"})).unwrap();
+    s.execute("file.new", json!({})).unwrap();
+    let stop = json!({"stop": true, "name": "Pending"});
+    assert!(s.execute("automate.recordActions", stop.clone()).is_err(), "the group on the other workbook may still be rolled back");
+    s.execute("window.activate", json!({"index": 0})).unwrap();
+    roll_back(&mut s, &g);
+    let saved = s.execute("automate.recordActions", stop).unwrap();
+    assert_eq!(saved["steps"], json!(2), "the recording waited: only the new workbook and the switch back are left: {saved}");
+}
+
+/// The journal is what the control protocol returns, to run again in another session.
+#[test]
+fn the_journal_replays_groups_and_the_workbooks_opened_inside_them() {
+    let mut s = workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    let dropped = begin(&mut s, "");
+    s.execute("cell.set", json!({"cell": "A1", "input": "dropped"})).unwrap();
+    // Opened from the grouped workbook, but not undone with it.
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "second"})).unwrap();
+    s.execute("window.activate", json!({"index": 0})).unwrap();
+    roll_back(&mut s, &dropped);
+    // Sorting out its own steps, a command may use undo groups too: they don't shift the ids.
+    s.grouped("Internal", |s| s.execute("cell.set", json!({"cell": "B1", "input": "x"}))).unwrap();
+    let stopped = begin(&mut s, "");
+    s.execute("cell.set", json!({"cell": "A1", "input": "stopped"})).unwrap();
+    s.execute("automate.stopAction", json!({})).unwrap();
+    assert!(s.execute("history.endGroup", json!({"group": stopped})).is_err());
+    let kept = begin(&mut s, "Kept");
+    s.execute("cell.set", json!({"cell": "A2", "input": "kept"})).unwrap();
+    end(&mut s, &kept);
+
+    let mut again = workbook();
+    for (id, params) in s.journal.clone() {
+        again.execute(&id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+    }
+    assert_eq!(undo_labels(&mut again)[0], "Kept");
+    for index in [0, 1] {
+        for session in [&mut s, &mut again] {
+            session.execute("window.activate", json!({"index": index})).unwrap();
+        }
+        for cell in ["A1", "A2", "B1"] {
+            assert_eq!(value(&mut again, cell), value(&mut s, cell), "{cell} of workbook {index}");
+        }
+    }
+    assert_eq!(value(&mut s, "A1"), "second");
 }
