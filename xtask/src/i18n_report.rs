@@ -91,10 +91,12 @@ struct Shared {
 /// is too large or can't be read) is an error here.
 #[cfg(feature = "engine")]
 fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, Shared>, String> {
-    // The helper also writes the table a build includes, which the report has no use for.
-    let table = std::env::temp_dir().join(format!("gridcraft-i18n-report-{}-{:?}.rs", std::process::id(), std::thread::current().id()));
-    let locales = craft_i18n_build::Catalogs::new("gridcraft").dir(checkout).required(true).write(&table);
-    let _ = std::fs::remove_file(&table);
+    // The helper also writes the table a build includes, which the report has no use for. The folder
+    // must be new, so nothing planted in a shared temporary folder is written through.
+    let scratch = std::env::temp_dir().join(format!("gridcraft-i18n-report-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir(&scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
+    let locales = craft_i18n_build::Catalogs::new("gridcraft").dir(checkout).required(true).write(scratch.join("craft_i18n.rs"));
+    let _ = std::fs::remove_dir_all(&scratch);
     let mut found = BTreeMap::new();
     for locale in locales.map_err(|e| e.to_string())? {
         let rows = (shared_rows(locale.shared.as_deref())?, shared_rows(locale.app.as_deref())?);
