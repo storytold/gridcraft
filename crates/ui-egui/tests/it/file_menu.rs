@@ -412,10 +412,13 @@ fn hosted_save_and_save_as_keep_the_same_name_and_send_distinct_edits() {
 
     let files = Arc::new(Mutex::new(Vec::new()));
     let saves = files.clone();
-    let copies = files.clone();
+    let exports = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |name, bytes| saves.lock().unwrap().push((false, name.to_owned(), bytes.to_vec())))),
-        host_save_as: Some(Box::new(move |name, bytes| copies.lock().unwrap().push((true, name.to_owned(), bytes.to_vec())))),
+        download: Some(Box::new(move |name, bytes| exports.lock().unwrap().push((false, name.to_owned(), bytes.to_vec())))),
+        host_save: Some(Box::new(move |name, bytes, save_as| {
+            saves.lock().unwrap().push((save_as, name.to_owned(), bytes.to_vec()));
+            None
+        })),
         ..Default::default()
     });
     h.state_mut().run("cell.set", json!({"cell": "A1", "input": "11"})).unwrap();
@@ -468,10 +471,12 @@ fn hosted_save_of_a_decrypted_workbook_asks_the_host_where_it_goes() {
 
     let files = Arc::new(Mutex::new(Vec::new()));
     let saves = files.clone();
-    let copies = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |_, _| saves.lock().unwrap().push(false))),
-        host_save_as: Some(Box::new(move |_, _| copies.lock().unwrap().push(true))),
+        download: Some(Box::new(|_, _| {})),
+        host_save: Some(Box::new(move |_, _, save_as| {
+            saves.lock().unwrap().push(save_as);
+            None
+        })),
         ..Default::default()
     });
     let open = json!({"name": "Secret.xlsx", "base64": gridcraft_engine::io::base64_encode(&encrypted), "password": PW});
@@ -503,10 +508,12 @@ fn hosted_save_as_keeps_its_intent_after_loss_confirmation() {
 
     let files = Arc::new(Mutex::new(Vec::new()));
     let saves = files.clone();
-    let copies = files.clone();
     let mut h = harness(Services {
-        download: Some(Box::new(move |_, _| saves.lock().unwrap().push(false))),
-        host_save_as: Some(Box::new(move |_, _| copies.lock().unwrap().push(true))),
+        download: Some(Box::new(|_, _| {})),
+        host_save: Some(Box::new(move |_, _, save_as| {
+            saves.lock().unwrap().push(save_as);
+            None
+        })),
         ..Default::default()
     });
     h.state_mut().run("pageLayout.pageSetup", json!({"excluded": true})).unwrap();

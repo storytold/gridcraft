@@ -33,10 +33,10 @@ use std::rc::Rc;
 
 use craft_web_host::web::{FileData, Host, Message};
 use craft_web_host::{Mode, Outgoing, file_name, message_type};
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{HandedOver, Inbox, Services, SheetApp};
 use wasm_bindgen::JsValue;
 
-use crate::host_save::{Handed, Receipts, SaveMessage};
+use crate::host_save::{SaveMessage, settle};
 use crate::hostmode::open_name;
 
 /// The app id in the host messages (`gridcraft:ready`).
@@ -52,11 +52,8 @@ const MAX_AUTHOR_CHARS: usize = 200;
 pub struct Bridge {
     host: Rc<Host>,
     save_target: Rc<SaveTarget>,
-    /// The files handed to the host since the last frame.
-    handed: Rc<RefCell<Vec<Handed>>>,
     /// The save ids the host answered `saved` for since the last frame.
     stored: Rc<RefCell<Vec<String>>>,
-    receipts: Rc<RefCell<Receipts>>,
     /// How many save ids were given out.
     save_ids: Rc<Cell<u64>>,
 }
@@ -78,14 +75,7 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self {
-            host: Rc::new(host),
-            save_target: Rc::new(save_target),
-            handed: Rc::default(),
-            stored: Rc::default(),
-            receipts: Rc::default(),
-            save_ids: Rc::default(),
-        })
+        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), stored: Rc::default(), save_ids: Rc::default() })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
@@ -93,9 +83,11 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
-        services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
+        services.download = Some(Box::new(move |name, bytes| {
+            bridge.post_save(name, bytes, false);
+        }));
         let bridge = self.clone();
-        services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
+        services.host_save = Some(Box::new(move |name, bytes, save_as| bridge.post_save(name, bytes, save_as)));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -119,21 +111,22 @@ impl Bridge {
     /// when unsaved changes appear or go away (the crate does not repeat a state it already
     /// reported).
     pub fn sync(&self, app: &mut SheetApp) {
-        let handed = std::mem::take(&mut *self.handed.borrow_mut());
         let stored = std::mem::take(&mut *self.stored.borrow_mut());
-        self.receipts.borrow_mut().sync(handed, &stored, app);
+        settle(app, &stored);
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {
+    /// `None` when the page couldn't be given the file.
+    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) -> Option<HandedOver> {
         let name = file_name(Some(path), "document");
         let message = SaveMessage::new(&name, bytes, save_as);
         let id = message.save_as.then(|| self.next_save_id());
         match self.save_target.post(message, id.as_deref()) {
-            Ok(()) => self.handed.borrow_mut().push(Handed { name, id }),
+            Ok(()) => Some(HandedOver { id }),
             Err(e) => {
                 let error = e.as_string().unwrap_or_else(|| format!("{e:?}"));
                 log::error!("couldn't hand {path} to the page: {error}");
+                None
             }
         }
     }

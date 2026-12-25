@@ -209,6 +209,9 @@ pub struct DocState {
     pub redo: Vec<HistoryEntry>,
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
+    /// Copies handed to a host that don't count as saved yet, all of the same snapshot
+    /// ([`DocState::hand_over`]).
+    pub handed: Vec<HandedCopy>,
     pub revision: u64,
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
@@ -250,6 +253,23 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+}
+
+/// A copy of the workbook handed to a host that stores it.
+#[derive(Clone, Debug)]
+pub struct HandedCopy {
+    wb: Arc<Workbook>,
+    name: String,
+    /// What the host answers with once the copy is stored; without one there is no answer to wait
+    /// for.
+    id: Option<String>,
+}
+
+/// Which kept snapshots are the workbook as it is now ([`DocState::current_marks`]).
+#[must_use]
+pub(crate) struct CurrentMarks {
+    saved: bool,
+    handed: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -403,6 +423,7 @@ impl DocState {
         }
         DocState {
             saved: wb.clone(),
+            handed: vec![],
             wb,
             calc,
             selection: sel,
@@ -429,21 +450,55 @@ impl DocState {
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
     }
+    /// Notes which snapshots are the workbook as it is now, before a change that is not an edit (a
+    /// view, a region): [`DocState::keep_marks`] then moves them along with it.
+    pub(crate) fn current_marks(&self) -> CurrentMarks {
+        CurrentMarks { saved: !self.is_dirty(), handed: self.handed.iter().any(|h| Arc::ptr_eq(&h.wb, &self.wb)) }
+    }
+    pub(crate) fn keep_marks(&mut self, marks: CurrentMarks) {
+        if marks.saved {
+            self.saved = self.wb.clone();
+        }
+        if marks.handed {
+            for copy in &mut self.handed {
+                copy.wb = self.wb.clone();
+            }
+        }
+    }
+    /// Notes that a copy of the workbook as it is now went to a host under `name`. It counts as
+    /// saved at the next [`DocState::settle_handed`], except when the workbook was opened with its
+    /// password: its host asks where the copy goes, and if the user cancels there, nothing is
+    /// stored and the protected original doesn't have the edits. That one waits until the host
+    /// answers with `id`.
+    pub fn hand_over(&mut self, name: String, id: Option<String>) {
+        // An answer about an older snapshot changes nothing: newer edits are still waiting.
+        self.handed.retain(|h| Arc::ptr_eq(&h.wb, &self.wb));
+        self.handed.push(HandedCopy { wb: self.wb.clone(), name, id: id.filter(|_| self.decrypted) });
+    }
+    /// Marks the handed copy that is stored as saved: one the host answered for (`stored`), or one
+    /// that needs no answer.
+    pub fn settle_handed(&mut self, stored: &[String]) {
+        let Some(at) = self.handed.iter().rposition(|h| h.id.as_ref().is_none_or(|id| stored.contains(id))) else { return };
+        if let Some(copy) = self.handed.drain(..=at).next_back() {
+            self.saved = copy.wb;
+            if self.path.is_none() {
+                self.title = copy.name;
+            }
+        }
+    }
     /// Reinterprets formula date text in the session's region, preserving the saved state.
     /// Undo/redo uses this too: a history snapshot must not restore an old application option.
     pub(crate) fn apply_region(&mut self, region: &'static gridcraft_core::Region) {
         if *self.wb.region == *region {
             return;
         }
-        let dirty = self.is_dirty();
+        let marks = self.current_marks();
         let before = self.wb.clone();
         let mut wb = (*self.wb).clone();
         wb.region = region;
         self.calc.recalc_all(&mut wb);
         self.wb = Arc::new(wb);
-        if !dirty {
-            self.saved = self.wb.clone();
-        }
+        self.keep_marks(marks);
         for entry in self.undo.iter_mut().chain(&mut self.redo) {
             if Arc::ptr_eq(&entry.wb, &before) {
                 entry.wb = self.wb.clone();
@@ -465,7 +520,7 @@ impl DocState {
         if !changed {
             return;
         }
-        let dirty = self.is_dirty();
+        let marks = self.current_marks();
         let wb = Arc::make_mut(&mut self.wb);
         for (i, c) in tops {
             if let Some(sh) = wb.sheets.get_mut(*i)
@@ -479,9 +534,7 @@ impl DocState {
         {
             Arc::make_mut(sh).view_active = active;
         }
-        if !dirty {
-            self.saved = self.wb.clone();
-        }
+        self.keep_marks(marks);
     }
     pub fn display_title(&self) -> String {
         self.path
@@ -818,9 +871,8 @@ impl Session {
     pub fn document_index(&self, uid: u64) -> Option<usize> {
         self.docs.iter().position(|d| d.uid == uid)
     }
-    /// The open workbook with this uid.
-    pub fn document_mut(&mut self, uid: u64) -> Option<&mut DocState> {
-        self.docs.iter_mut().find(|d| d.uid == uid)
+    pub fn documents_mut(&mut self) -> &mut [DocState] {
+        &mut self.docs
     }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.docs.get_mut(self.active)

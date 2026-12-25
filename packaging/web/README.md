@@ -106,7 +106,10 @@ app with downloads.
   file the page opened. Besides Save As, every Save of a workbook opened with its password arrives
   this way, because the copy is **not encrypted**: written over the original, it would remove the
   protection.
-- `saveAs: false` with `export: false` is an ordinary Save of the workbook the page opened.
+- `saveAs: false` with `export: false` is an ordinary Save. Usually that is the workbook the page
+  opened, but the user can also open or create another workbook in the app and save that one, and
+  the message doesn't say which it is. `name` is only a suggested file name, so make sure where the
+  file belongs before replacing the one the page opened.
 - When a save with an `id` is stored, answer `gridcraft:saved` with that `id`. If the user cancels or
   storing fails, don't answer. A workbook opened with its password keeps its unsaved changes
   (`gridcraft:dirty`) until that answer, so a page that never answers keeps warning about them. Any
@@ -145,16 +148,21 @@ canvas.addEventListener("gridcraft:ready", async () => {
 // Every file GridCraft would otherwise download (Save, Save As, Export as PDF) arrives here.
 canvas.addEventListener("gridcraft:save", async (event) => {
   const { name, bytes, saveAs, export: exported, id } = event.detail; // bytes is an ArrayBuffer
-  if (exported) {
-    await storeExport(name, bytes); // a separate file; the workbook stays as it is
-  } else if (saveAs) {
-    // Ask where it goes: the copy of a password-protected workbook is not encrypted.
-    const stored = await askWhereAndStore(name, bytes); // false when the user cancels
-    if (stored) {
-      canvas.dispatchEvent(new CustomEvent("gridcraft:saved", { detail: { id } }));
+  try {
+    if (exported) {
+      await storeExport(name, bytes); // a separate file; the workbook stays as it is
+    } else if (saveAs) {
+      // Ask where it goes: the copy of a password-protected workbook is not encrypted.
+      const stored = await askWhereAndStore(name, bytes); // false when the user cancels
+      if (stored) {
+        canvas.dispatchEvent(new CustomEvent("gridcraft:saved", { detail: { id } }));
+      }
+    } else {
+      await storeWorkbook(name, bytes); // not always the opened workbook: see above
     }
-  } else {
-    await storeWorkbook(name, bytes);
+  } catch (error) {
+    // GridCraft may already count the workbook as saved: keep `bytes` so the user can retry.
+    showError(error);
   }
 });
 
