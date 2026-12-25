@@ -628,6 +628,18 @@ fn is_dotted_date_or_time(t: &str, r: &Region) -> bool {
     r.time_sep == '.' && t.matches('.').count() == 2 && t.split('.').all(|p| digits(p.trim()))
 }
 
+/// Whether the whole text is four digit groups joined by dots that don't follow `h.mm.ss.f`, in a
+/// region where the dot is both time separator and decimal mark: `10.0.0.1` is then left as text.
+/// A time marked by AM/PM, or after a date, isn't all digit groups and is not affected.
+fn is_unconventional_dotted_time(t: &str, r: &Region) -> bool {
+    if r.time_sep != '.' || r.decimal != '.' {
+        return false;
+    }
+    let parts: Vec<&str> = t.trim().split('.').collect();
+    let [_, m, s, _] = parts.as_slice() else { return false };
+    (m.len() != 2 || s.len() != 2) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Read regional dates, times or bounded date/time tails without quadratic prefix retries.
 fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&Region>) -> Option<(f64, Option<&'static str>)> {
     // A valid numeric date with a year wins over the same text as a time, so `02.01.26` reads
@@ -644,6 +656,9 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&
         if t.split('.').next().is_some_and(|first| is_year(first.trim())) {
             return None;
         }
+    }
+    if is_unconventional_dotted_time(t, r) {
+        return None;
     }
     if let Some((tf, secs, ampm)) = parse_time(t, r) {
         let f = match (secs, ampm) {
@@ -722,6 +737,41 @@ mod tests {
                     check(s, None);
                 }
             }
+        }
+    }
+
+    /// Four dotted groups alone are a time only as `h.mm.ss.f` when the dot is also the decimal mark.
+    #[test]
+    fn dotted_fractional_time_needs_two_digit_groups() {
+        let region = Region { time_sep: '.', decimal: '.', date_order: DateOrder::Dmy, ..EN_US };
+        let comma = Region { time_sep: '.', decimal: ',', date_order: DateOrder::Dmy, ..EN_US };
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            let day = serial_from_ymd(sys, 2026, 1, 31).unwrap();
+            let fraction = time_fraction(10.0, 0.0, 0.1);
+            let check = |s: &str, expected: Option<f64>| {
+                assert_eq!(parse_number_text_with_date_region(s, sys, &region), expected, "{sys:?}: {s:?}");
+                assert_eq!(parse_date_argument_text_in(s, sys, &region), expected, "argument, {sys:?}: {s:?}");
+                assert_eq!(parse_numeric(s, sys, &region).map(|(n, _)| n), expected, "typed, {sys:?}: {s:?}");
+            };
+            for s in ["10.0.0.1", "10.0.00.1", "10.00.0.1", "10.000.00.1", "1500.5.15.5"] {
+                check(s, None);
+            }
+            for (s, h, m, sec) in [
+                ("10.30.15.75", 10.0, 30.0, 15.75),
+                ("10.00.00.1", 10.0, 0.0, 0.1),
+                ("1.00.00.1", 1.0, 0.0, 0.1),
+                ("02.01.26.5", 2.0, 1.0, 26.5),
+                ("2026.02.30.5", 2026.0, 2.0, 30.5),
+                ("1500.30.15.5", 1500.0, 30.0, 15.5),
+                ("10:0:0.1", 10.0, 0.0, 0.1),
+                ("10.0.0.1 PM", 22.0, 0.0, 0.1),
+            ] {
+                check(s, Some(time_fraction(h, m, sec)));
+            }
+            for s in ["2026-01-31 10.0.0.1", "31.01.2026 10.0.0.1"] {
+                check(s, Some(day + fraction));
+            }
+            assert_eq!(parse_number_text_with_date_region("10.0.0,1", sys, &comma), Some(fraction), "{sys:?}");
         }
     }
 
