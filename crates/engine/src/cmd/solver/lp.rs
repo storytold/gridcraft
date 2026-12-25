@@ -7,8 +7,9 @@ use super::{CellRef, EPS, LP_WORK};
 const FEAS_TOL: f64 = 1e-7;
 
 /// Extra allowance relative to the row's terms `Σ|a_j y_j|`: only floating-point error of the dot
-/// product and the pivots, so large variables forced by other rows cannot hide a violation.
-const TERM_TOL: f64 = 1e-12;
+/// product and the pivots (a few units in the last place), so large variables forced by other rows
+/// cannot hide a violation. At 1e-12, terms of 1e12 already hid a miss of 1.
+const TERM_TOL: f64 = 16.0 * f64::EPSILON;
 
 // ---------------------------------------------------------------- evaluation
 
@@ -210,7 +211,7 @@ fn build_tableau(normalized: &[(Vec<f64>, Sense, f64)], decision_cols: usize, sl
 /// Whether the point `y` over the decision columns is negative or breaks a normalized row. Each
 /// row may miss by `FEAS_TOL * max(1, |rhs|) + TERM_TOL * Σ|a_j y_j|`, so neither an unrelated
 /// large RHS nor large variable values can mask a violation.
-fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) -> bool {
+pub(super) fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) -> bool {
     y.iter().any(|&v| v < -FEAS_TOL)
         || normalized.iter().any(|(coeffs, sense, rhs)| {
             let lhs: f64 = coeffs.iter().zip(y).map(|(a, v)| a * v).sum();

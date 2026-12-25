@@ -2034,6 +2034,35 @@ fn simplex_infeasible_with_redundant_large_bound() {
 }
 
 #[test]
+fn simplex_scaled_bound_cannot_hide_a_unit_contradiction() {
+    // 1e-6 * A1 >= 1e6 forces A1 and A2 to 1e12, where B1 = A1 - A2 cancels: the miss of 1 between
+    // B1 >= 1 and B1 <= 0 is far above rounding error there.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1-A2"), ("C1", "=A1*0.000001")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1", "B1 <= 0", "C1 >= 1000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // The row check itself, which Phase I and the final point share.
+    let row = |sense, rhs| [(vec![1.0, -1.0], sense, rhs)];
+    let (ge, le) = (super::lp::Sense::Ge, super::lp::Sense::Le);
+    assert!(super::lp::violates_rows(&row(ge, 1.0), &[1e12, 1e12]));
+    assert!(super::lp::violates_rows(&row(le, 0.0), &[1e12 + 1.0, 1e12]));
+    // One unit in the last place of a value that large is rounding, not a violation.
+    assert!(!super::lp::violates_rows(&row(le, 0.0), &[1e12 + 0.0001220703125, 1e12]));
+}
+
+#[test]
 fn simplex_near_boundary_feasible_models() {
     let mut s = s();
     set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("B2", "=3*A1")]);
