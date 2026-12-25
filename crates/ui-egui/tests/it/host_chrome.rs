@@ -1,4 +1,5 @@
-//! A host that embeds the sheet in its own window can turn off the app's title bar and File tab.
+//! A host that embeds the sheet in its own window can turn off the app's title bar and File tab,
+//! and leave the community link out of About.
 
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
@@ -62,4 +63,18 @@ fn turning_the_file_tab_off_closes_an_open_backstage() {
     h.state_mut().chrome.file_tab = false;
     h.run_steps(3);
     assert!(h.state().backstage.is_none(), "and closes when the host turns the File tab off");
+}
+
+#[test]
+fn an_embedding_page_can_leave_the_community_link_out_of_about() {
+    for hidden in [false, true] {
+        let mut h = harness(Chrome::default());
+        if hidden {
+            h.state_mut().hide_about_community_link();
+        }
+        h.state_mut().open_dialog("about", serde_json::json!({}));
+        h.run_steps(3);
+        assert_eq!(h.query_by_label("Join the ArtCraft Discord").is_none(), hidden, "hidden: {hidden}");
+        assert!(h.query_by_label("getartcraft.com/apps/gridcraft").is_some(), "the app's own page stays (hidden: {hidden})");
+    }
 }

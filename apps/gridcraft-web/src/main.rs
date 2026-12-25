@@ -17,7 +17,8 @@
 //! `execute`, `commands`, `docInspect`, `uiInspect` and `screenshot` over the control methods
 //! (`api`).
 //! `?chrome=none|notitlebar|nofiletab` leaves the title bar and/or the File tab undrawn for a host
-//! that embeds the sheet in its own window (see `Chrome`). Preferences (theme, interface size,
+//! that embeds the sheet in its own window (see `Chrome`). `?embedded` leaves the community link
+//! out of About for a page that frames the editor. Preferences (theme, interface size,
 //! editing options…) are kept in `localStorage` (`prefs`).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
