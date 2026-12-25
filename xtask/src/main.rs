@@ -1,11 +1,12 @@
 //! Workspace tooling: `cargo xtask <command>` (or `cargo run -p xtask -- <command>`).
 //!
-//! Pure Rust (std, serde_json, chrono and sha2, plus the engine for `parity`). External tools (`cargo`, `git`)
+//! Rust tooling (std, serde_json, chrono, sha2, craft-fonts-build, plus the engine for `parity`). External tools (`cargo`, `git`)
 //! are invoked through `std::process::Command`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod assets;
+mod bench;
 mod i18n_report;
 mod ico;
 mod keytips;
@@ -15,6 +16,7 @@ mod parity;
 mod renderer_bench;
 mod stats;
 mod version;
+mod web_fonts;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -37,10 +39,15 @@ commands:
                   regenerate crates/ui-egui/src/keytips/generated.rs from keytips.json (--check: fail if stale)
   version [set X.Y.Z[-pre]]
                   print or set the workspace version ([workspace.package] in Cargo.toml)
+  bench [--quick] [--rows N] [--reps N] [--filter NAME] [--save] [--baseline PATH]
+                  release-build calculation benchmarks on fixed in-code workbooks; compares
+                  with <target>/bench/baseline.json (--save: make this run the baseline)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
   renderer-bench  build/run a source-verified native grid benchmark (--help for options)
+  web-fonts       publish the served Indic craft-fonts faces into <TRUNK_STAGING_DIR>/fonts/ui/
+                  (the Trunk post_build hook; a no-op without CRAFT_FONTS_DIR)
 ";
 
 fn main() -> ExitCode {
@@ -53,12 +60,14 @@ fn main() -> ExitCode {
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
         Some("ci") => cmd_ci(),
+        Some("bench") => bench::run(&root(), &rest),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("parity") => parity::run(&root(), &rest),
         Some("keytips") => keytips::run(&root(), &rest),
         Some("ico") => ico::run(&rest),
         Some("renderer-bench") => renderer_bench::run(&root(), &rest),
         Some("version") => version::run(&root(), &rest),
+        Some("web-fonts") => web_fonts::run(&root()),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
