@@ -13,6 +13,7 @@ workspace = true
 # one craft-libs revision every craft-libs dependency uses (see the root Cargo.toml).
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436" }
 craft-behavior = { workspace = true }
+craft-fonts-build = { workspace = true }
 craft-host = { workspace = true }
 craft-i18n = { workspace = true }
 craft-keymap = { workspace = true }
@@ -59,6 +60,7 @@ sys-locale = { workspace = true }
 web-sys = { version = "0.3", features = ["Window", "Navigator", "Performance"] }
 
 [build-dependencies]
+craft-fonts-build = { workspace = true }
 craft-i18n-build = { workspace = true }
 serde_json = { workspace = true }
 toml = "1"

@@ -3374,6 +3374,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-control",
+ "craft-fonts-build",
  "craft-host",
  "craft-i18n",
  "craft-i18n-build",
@@ -3407,6 +3408,7 @@ dependencies = [
 name = "gridcraft-web"
 version = "0.20.0"
 dependencies = [
+ "craft-ui",
  "craft-web-api",
  "craft-web-host",
  "eframe",
@@ -8218,6 +8220,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.20.0"
 dependencies = [
+ "craft-fonts-build",
  "craft-i18n",
  "gridcraft-engine",
  "serde_json",

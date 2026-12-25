@@ -17,6 +17,7 @@ default = ["engine"]
 engine = ["dep:gridcraft-engine", "dep:craft-i18n"]
 
 [dependencies]
+craft-fonts-build = { workspace = true }
 craft-i18n = { workspace = true, optional = true }
 serde_json = { workspace = true }
 gridcraft-engine = { workspace = true, optional = true }
