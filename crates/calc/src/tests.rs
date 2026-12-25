@@ -1344,6 +1344,81 @@ fn volatile_spill_anchor_feeding_through_a_scalar_freezes_at_the_post_budget_bou
 }
 
 #[test]
+fn volatile_spill_anchor_read_through_indirect_at_the_post_budget_bound() {
+    // Toaster on #3417, third round: the scalar-intermediary test above has
+    // the volatile anchor feed F through G1 == H2, a static edge the
+    // transitive head computation follows. Here the same read goes through
+    // INDIRECT("H2") inside F1 itself. INDIRECT is dynamic: its target is
+    // known only while evaluating, so the graph's static areas hold no edge
+    // from H2 to F1 — the pass records the areas F's evaluation actually
+    // read, and the head computation follows those too. Before the record,
+    // both H1 and F1 counted as heads at FREEZE_ALL_ROUND and froze in the
+    // same pass, F keeping the spill it computed from the previous round's
+    // H2 — one roll behind the value H1 was frozen on — while D, B and A1
+    // still settled against F's published spill, so only the F link
+    // disagreed.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the tests above.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2, read through INDIRECT");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn volatile_spill_anchor_read_through_a_switching_indirect_at_the_post_budget_bound() {
+    // The runtime record replaces, never accumulates: F1 reads the volatile
+    // anchor H through INDIRECT while the fixpoint driver C is still
+    // settling, and K — a second volatile anchor — once C has settled and
+    // the pointer P1 flips. At FREEZE_ALL_ROUND the head computation must
+    // see only the K edge: F is fed by K and settles against the spill K is
+    // frozen on, and no stale edge to H survives. The sheet is built
+    // without calculating, so one full recalculation holds the whole story:
+    // C2 grows by 2 a round and crosses 16 on the eighth round, P1 flips
+    // there, and the freeze is sixty-four rounds later.
+    let mut t = T::new();
+    for (at, f) in [
+        ("A1", "=B2+1000"),
+        ("B1", "=SEQUENCE(2)+D2"),
+        ("D1", "=SEQUENCE(2)+F2"),
+        ("F1", "=SEQUENCE(2)+INDIRECT(P1)"),
+        ("P1", "=IF(C2>=16,\"K2\",\"H2\")"),
+        ("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)"),
+        ("H1", "=RANDARRAY(2,1)"),
+        ("K1", "=RANDARRAY(2,1)"),
+    ] {
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::formula(Formula::new(f)));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the tests above —
+    // F's predecessor is the anchor the pointer names at the freeze.
+    let k2 = t.num("K2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + k2, 2.0 + k2), "F spills against the published K2, read through the switched INDIRECT");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // The record the freeze worked from: F is a dependent of the cell it
+    // reads now, and no longer one of the cell it read before the switch.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("K2"), &mut deps);
+    assert!(deps.contains(&(0, c("F1"))), "F is recorded reading K2 after the switch: {deps:?}");
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("H2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "the pre-switch read of H2 left no stale edge: {deps:?}");
+}
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each

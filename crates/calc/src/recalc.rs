@@ -1,6 +1,8 @@
 //! Dependency graph and recalculation.
 //!
-//! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
+//! The graph maps every formula cell to its static precedents (resolved areas), and, for a
+//! dynamic formula, to the areas its most recent evaluation read at runtime, recorded while
+//! it evaluated (see `Node::runtime`). A reverse index
 //! answers "which formulas read this cell?": single-cell precedents in a hash map, ranges as row
 //! intervals per column (wide ranges per sheet), each an interval index so a lookup costs
 //! O(log n + matches) however many ranges share the column. After an edit, the dirty set is the
@@ -309,14 +311,14 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
-                    self.graph.insert((si, c), Node { areas, dynamic });
+                    self.graph.insert((si, c), Node { areas, dynamic, runtime: Vec::new() });
                     if cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
                     }
                 } else if cell.py.is_some() {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
-                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
+                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false, runtime: Vec::new() });
                 }
             }
         }
@@ -508,7 +510,7 @@ impl Calc {
         for &k in keys {
             let Some(f) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_deref()) else { continue };
             match self.resolve_charged(&mut names, wb, k, Some(f)) {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new() }),
                 None => self.graph.remove(k),
             }
         }
@@ -554,10 +556,10 @@ impl Calc {
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new() }),
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
-                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false });
+                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false, runtime: Vec::new() });
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
                     // replaced by a constant.
@@ -730,7 +732,8 @@ impl Calc {
     }
 
     /// Whether `target` is one of `seeds` or reads one of them, directly or
-    /// through other formulas: reachability over dependency edges alone.
+    /// through other formulas: reachability over dependency edges alone — the
+    /// static ones and the runtime reads recorded for dynamic formulas alike.
     /// Unlike `dirty_closure` this does not seed the dynamic formulas. They
     /// belong in every dirty set, because their references are only known
     /// while evaluating, but seeding them here would put every dynamic
@@ -770,7 +773,9 @@ impl Calc {
     /// through a scalar (or a chain of scalars) reading its spill is fed
     /// all the same — the immediate dependents alone would call it a head
     /// and freeze it in the same pass as the anchor it follows, on the
-    /// spill it computed from that anchor's previous publication. A
+    /// spill it computed from that anchor's previous publication. A feed
+    /// through a runtime read (INDIRECT and its kin) counts the same way:
+    /// the dependents carry the edges the graph recorded for it. A
     /// changing set with no head would be a cycle, each of whose members
     /// reaches back to itself through the dependency graph.
     fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
@@ -859,8 +864,8 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+            let (results, spills, cycles, reads) = {
+                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python).with_tracked(&self.graph.dynamic);
                 if !self.saved_formulas.is_empty() {
                     host.saved_formulas = Some(&self.saved_formulas);
                     host.retained = retained.as_deref_mut();
@@ -876,7 +881,7 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
-                (host.results, host.spills, host.cycles)
+                (host.results, host.spills, host.cycles, host.reads)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -890,6 +895,9 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
+            // The round's recorded runtime reads go into the graph before the write-back,
+            // so it and the settling freeze below see the dependents those reads make.
+            self.record_runtime_reads(reads);
             let (mut spill_changes, anchor_dependents) = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
@@ -951,6 +959,20 @@ impl Calc {
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }
+    }
+
+    /// Hands the graph the areas the dynamic formulas evaluated in a round read at runtime,
+    /// replacing the records their previous evaluations left (see `Node::runtime`): a formula
+    /// fed through INDIRECT is then fed, not a head in its own right, and one whose target
+    /// moved keeps no edge to what it read before.
+    fn record_runtime_reads(&mut self, reads: HashMap<Key, Vec<Area>>) {
+        if reads.is_empty() {
+            return;
+        }
+        for (k, areas) in reads {
+            self.graph.set_runtime(k, areas);
+        }
+        self.graph.settle();
     }
 
     fn write_back(
@@ -1532,7 +1554,7 @@ pub(crate) mod tests {
                 if let Some(sh) = wb.sheet_mut(0) {
                     sh.cells.set(k.1, Cell::formula(Formula::new("=1")));
                 }
-                calc.graph.insert(k, Node { areas, dynamic: false });
+                calc.graph.insert(k, Node { areas, dynamic: false, runtime: Vec::new() });
                 keys.push(k);
                 if rng(&mut s).is_multiple_of(7) {
                     calc.graph.settle();

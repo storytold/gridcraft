@@ -38,6 +38,12 @@ pub type Key = (usize, CellRef);
 pub(super) struct Node {
     pub(super) areas: Vec<Area>,
     pub(super) dynamic: bool,
+    /// Areas the formula read at runtime in its most recent evaluation, recorded for a dynamic
+    /// formula, whose reads are only known while evaluating (INDIRECT, OFFSET, ...). They index
+    /// dependents like the static `areas`, so the settling freeze in `run` can tell an anchor
+    /// fed through a runtime read from a head. The record is replaced at every evaluation, so
+    /// a formula whose target moved leaves no stale edge behind.
+    pub(super) runtime: Vec<Area>,
 }
 
 /// Ranges wider than this many columns go to the per-sheet wide index instead of per-column ones.
@@ -273,20 +279,61 @@ impl Graph {
         (cells, cols, wide)
     }
 
-    pub(super) fn insert(&mut self, k: Key, node: Node) {
-        self.remove(k);
-        let (cells, cols, wide) = Self::entries(&node.areas);
+    /// Index entries of a formula's precedents, the static areas and the runtime record
+    /// together, without duplicates.
+    fn entries_of(node: &Node) -> Entries {
+        if node.runtime.is_empty() {
+            return Self::entries(&node.areas);
+        }
+        let mut all = node.areas.clone();
+        all.extend_from_slice(&node.runtime);
+        Self::entries(&all)
+    }
+
+    /// Adds a formula's precedent footprint to the reverse indexes for `k`.
+    fn index(&mut self, k: Key, entries: &Entries) {
+        let (cells, cols, wide) = entries;
         for c in cells {
-            self.cell_deps.entry(c).or_default().insert(k);
+            self.cell_deps.entry(*c).or_default().insert(k);
         }
         for (s, c, r0, r1) in cols {
-            self.col_deps.entry((s, c)).or_default().insert(r0, r1, k);
-            self.unsettled_cols.insert((s, c));
+            self.col_deps.entry((*s, *c)).or_default().insert(*r0, *r1, k);
+            self.unsettled_cols.insert((*s, *c));
         }
         for (s, r) in wide {
-            self.wide_deps.entry(s).or_default().insert(r.start.row, r.end.row, (r.start.col, r.end.col, k));
-            self.unsettled_wide.insert(s);
+            self.wide_deps.entry(*s).or_default().insert(r.start.row, r.end.row, (r.start.col, r.end.col, k));
+            self.unsettled_wide.insert(*s);
         }
+    }
+
+    /// Removes a formula's precedent footprint from the reverse indexes for `k`.
+    fn unindex(&mut self, k: Key, entries: &Entries) {
+        let (cells, cols, wide) = entries;
+        for c in cells {
+            if let Some(v) = self.cell_deps.get_mut(c) {
+                v.remove(&k);
+                if v.is_empty() {
+                    self.cell_deps.remove(c);
+                }
+            }
+        }
+        for (s, c, r0, r1) in cols {
+            if let Some(v) = self.col_deps.get_mut(&(*s, *c)) {
+                v.remove(*r0, *r1, k);
+                self.unsettled_cols.insert((*s, *c));
+            }
+        }
+        for (s, r) in wide {
+            if let Some(v) = self.wide_deps.get_mut(s) {
+                v.remove(r.start.row, r.end.row, (r.start.col, r.end.col, k));
+                self.unsettled_wide.insert(*s);
+            }
+        }
+    }
+
+    pub(super) fn insert(&mut self, k: Key, node: Node) {
+        self.remove(k);
+        self.index(k, &Self::entries_of(&node));
         if node.dynamic {
             self.dynamic.insert(k);
         }
@@ -295,31 +342,25 @@ impl Graph {
 
     pub(super) fn remove(&mut self, k: Key) {
         let Some(old) = self.nodes.remove(&k) else { return };
-        let (cells, cols, wide) = Self::entries(&old.areas);
-        for c in cells {
-            if let Some(v) = self.cell_deps.get_mut(&c) {
-                v.remove(&k);
-                if v.is_empty() {
-                    self.cell_deps.remove(&c);
-                }
-            }
-        }
-        for (s, c, r0, r1) in cols {
-            if let Some(v) = self.col_deps.get_mut(&(s, c)) {
-                v.remove(r0, r1, k);
-                self.unsettled_cols.insert((s, c));
-            }
-        }
-        for (s, r) in wide {
-            if let Some(v) = self.wide_deps.get_mut(&s) {
-                v.remove(r.start.row, r.end.row, (r.start.col, r.end.col, k));
-                self.unsettled_wide.insert(s);
-            }
-        }
+        self.unindex(k, &Self::entries_of(&old));
         self.dynamic.remove(&k);
     }
 
-    /// Tidies the range indexes changed by `insert`/`remove` (queries stay correct without it,
+    /// Replaces the areas formula `k` read at runtime in its most recent evaluation (see
+    /// [`Node::runtime`]): the reverse indexes lose the old record and gain the new one, so a
+    /// formula whose dynamic target moved keeps no edge to what it read before. A formula
+    /// outside the graph, or a record that didn't change, costs nothing.
+    pub(super) fn set_runtime(&mut self, k: Key, areas: Vec<Area>) {
+        let Some(mut node) = self.nodes.remove(&k) else { return };
+        if node.runtime != areas {
+            self.unindex(k, &Self::entries_of(&node));
+            node.runtime = areas;
+            self.index(k, &Self::entries_of(&node));
+        }
+        self.nodes.insert(k, node);
+    }
+
+    /// Tidies the range indexes changed by `insert`/`remove`/`set_runtime` (queries stay correct
     /// just slower).
     pub(super) fn settle(&mut self) {
         for key in std::mem::take(&mut self.unsettled_cols) {
