@@ -106,13 +106,13 @@ impl SheetApp {
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
         // A targeted control command may have switched the engine's active window without its
-        // interface state: the failure marker and message belong to the window being saved.
+        // interface state: the message belongs to the window being saved.
         self.follow_active_window();
-        let failed = self.grid.autosave_failed;
+        let failed = &self.autosave_failed;
         let dirty_xlsx = self
             .session
             .active()
-            .is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")) && failed != Some((d.uid, d.revision)));
+            .is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")) && failed.get(&d.uid) != Some(&d.revision));
         let now = crate::monotonic_ms();
         let autosave_due =
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && dirty_xlsx;
@@ -122,7 +122,12 @@ impl SheetApp {
             // A refused save (one that would drop a VBA project, #4351) is told once, not retried
             // every two seconds behind the user's back.
             if let Err(e) = self.session.run("file.save", json!({})) {
-                self.grid.autosave_failed = self.session.active().map(|d| (d.uid, d.revision));
+                if let Some(d) = self.session.active() {
+                    self.autosave_failed.insert(d.uid, d.revision);
+                }
+                // Closed workbooks' markers go, so the map stays as small as the open documents.
+                let docs = self.session.documents();
+                self.autosave_failed.retain(|uid, _| docs.iter().any(|d| d.uid == *uid));
                 self.message = Some(("GridCraft".into(), crate::clean_error(&e)));
             }
         } else if self.ui.autosave && dirty_xlsx {

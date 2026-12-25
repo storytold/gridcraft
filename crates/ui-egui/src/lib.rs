@@ -336,6 +336,10 @@ pub struct SheetApp {
     ui_window: Option<u64>,
     /// The other windows' interface state, by window id.
     parked: HashMap<u64, WindowUi>,
+    /// The revision AutoSave last failed to save, by document uid: reported once, and not retried
+    /// until the workbook changes again. Kept per document, not per window, so another window on
+    /// the same unchanged workbook does not report the same failure again.
+    autosave_failed: HashMap<u64, u64>,
     /// Each window is a native window of its own ([`doc_windows`] on the desktop): a window's
     /// close button closes that window, and quitting is asked for separately. Without it (web,
     /// tests, embedding hosts) one window shows the active workbook window, and its close button
