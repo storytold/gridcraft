@@ -3,6 +3,17 @@ use super::{
     clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
 };
 
+/// Whether a command parameter is absent or blank (`null`, `""` or `[]`), as a dialog or a keytip
+/// sends a field it left empty. A blank name means the same as no name at all.
+fn blank_param(v: Option<&Json>) -> bool {
+    match v {
+        None | Some(Json::Null) => true,
+        Some(Json::String(s)) => s.trim().is_empty(),
+        Some(Json::Array(a)) => a.is_empty(),
+        _ => false,
+    }
+}
+
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
@@ -109,11 +120,17 @@ impl SheetApp {
             self.arrange_windows = Some((arrange, windows));
         }
         // The new chart is selected, as after inserting any object, so Delete removes it, not its data.
-        if id == "insert.chart"
+        if (id == "insert.chart" || id == "insert.pivotChart")
             && let Ok(r) = &r
             && let Some(chart) = r.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
         {
-            self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
+            // A PivotChart can go to the worksheet that holds the report, which need not be the
+            // active one: select only an object the active sheet shows, so Delete and the
+            // selection handles never point at an object that is not on screen.
+            let obj = gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart);
+            if self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(obj)) {
+                self.selected_object = Some(obj);
+            }
         }
         if id == "file.exportPdf"
             && let Ok(r) = &r
@@ -153,7 +170,21 @@ impl SheetApp {
         r
     }
 
-    pub fn run_or_alert(&mut self, id: &str, params: Json) {
+    pub fn run_or_alert(&mut self, id: &str, mut params: Json) {
+        // An unfilled field reaches here as `""` or `[]`; for these two commands blank is the same
+        // as absent, so drop it and the branch below opens the dialog (or uses the active cell)
+        // instead of the command failing on an empty name.
+        let blank_key = match id {
+            "insert.pivotChart" => Some("pivot"),
+            "data.consolidate" => Some("sources"),
+            _ => None,
+        };
+        if let Some(key) = blank_key
+            && let Some(map) = params.as_object_mut()
+            && blank_param(map.get(key))
+        {
+            map.remove(key);
+        }
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
         if id == "file.print" {
             if self.services.print_native.is_some() {
@@ -181,6 +212,37 @@ impl SheetApp {
         if id == "insert.recommendedCharts" && params.get("type").is_none() {
             return self.open_dialog("recommendedCharts", json!({}));
         }
+        // Recommended PivotTables with no suggestion applied (ribbon menu, keytip, command search)
+        // lists its suggestions to choose from; programmatic callers of `run` still get the list.
+        if id == "insert.recommendedPivotTables" && params.get("apply").is_none() {
+            return self.open_dialog("recommendedPivotTables", json!({}));
+        }
+        // The Insert tab's PivotChart: with no PivotTable at the active cell the report has to be
+        // chosen first (Excel's Create PivotChart); the command alone needs one to be named.
+        if id == "insert.pivotChart" && params.get("pivot").is_none() && crate::pivot_pane::active_pivot(self).is_none() {
+            return self.open_dialog("pivotChart", json!({}));
+        }
+        // Data › Consolidate opens its dialog: the command needs source ranges, so it refuses a
+        // programmatic call without them.
+        if id == "data.consolidate" && params.get("sources").is_none() {
+            return self.open_dialog("consolidate", json!({}));
+        }
+        // Commands that only report data (Add-ins, Queries & Connections, Thesaurus, Custom Views)
+        // show what they returned in a dialog rather than throwing it away.
+        let result_dialog = match id {
+            "home.addIns" => Some("addIns"),
+            "data.queriesConnections" => Some("queriesConnections"),
+            "review.thesaurus" => Some("thesaurus"),
+            "view.customViews" => Some("customViews"),
+            "automate.allScripts" => Some("allScripts"),
+            // Command search runs Error Checking with no parameters: the dialog lists where the
+            // errors are, instead of the generic message that only names the error codes.
+            "formulas.errorChecking" => Some("errorChecking"),
+            _ => None,
+        };
+        if let Some(name) = result_dialog.filter(|_| params.as_object().is_none_or(|m| m.is_empty())) {
+            return self.open_dialog(name, json!({}));
+        }
         // Switch Windows with no window named (key tip, command search) opens the View tab's
         // list to choose from; programmatic callers of `run` get the list back.
         if id == "view.switchWindows" && ["window", "doc"].iter().all(|k| params.get(*k).is_none_or(Json::is_null)) {
@@ -204,8 +266,32 @@ impl SheetApp {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
-            Ok(_) => {}
+            // A command that reports failures in its result (Refresh All's PivotTables) keeps what
+            // worked and says what did not: the report stays stale where the refresh failed.
+            Ok(result) => self.report_result_errors(id, &result),
         }
+    }
+
+    /// Shows the failures a command reported in its result. Refresh All refreshes the
+    /// PivotTables it can and names the ones it could not.
+    fn report_result_errors(&mut self, id: &str, result: &Json) {
+        let Some(errors) = result.get("errors").and_then(Json::as_array).filter(|e| !e.is_empty()) else { return };
+        let text = errors
+            .iter()
+            .map(|e| {
+                let what = e.get("pivot").and_then(Json::as_str).unwrap_or_default();
+                let why = e.get("error").and_then(Json::as_str).unwrap_or_default();
+                match (what.is_empty(), why.is_empty()) {
+                    (true, _) => why.to_string(),
+                    (false, true) => what.to_string(),
+                    (false, false) => format!("{what}: {why}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let title = gridcraft_engine::find_command(id).map(|c| c.label.to_string()).unwrap_or_else(|| id.to_string());
+        self.follow_active_window();
+        self.message = Some((title, text));
     }
 
     /// Runs AutoSum on the active cell without entering it (`enter: false`) and points the
@@ -315,6 +401,19 @@ impl SheetApp {
             "view.animations" => {
                 self.ui.animations = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.animations);
                 Ok(json!({"on": self.ui.animations}))
+            }
+            "view.selectionPane" => {
+                // Page Layout › Arrange › Selection Pane. Which pane is open is view state, so it
+                // is a UI command; `arrange.selectionPane` only lists the sheet's objects.
+                let shown = self.grid.pane.as_deref() == Some("selection");
+                let on = p.get("on").and_then(Json::as_bool).unwrap_or(!shown);
+                if on {
+                    self.grid.pane = Some("selection".to_string());
+                } else if shown {
+                    // Only the Selection Pane closes: another pane (Watch, Format Chart) stays open.
+                    self.grid.pane = None;
+                }
+                Ok(json!({"on": on}))
             }
             "options.autoComplete" => {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
@@ -643,5 +742,36 @@ impl SheetApp {
             }
             Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test app with a new workbook and default services.
+    fn app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        SheetApp::new(session, crate::Services::default())
+    }
+
+    /// Refresh All keeps the PivotTables it can refresh and names the ones it could not: a
+    /// report that stays stale must not pass unnoticed.
+    #[test]
+    fn a_command_that_reports_failures_shows_them() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 1, "errors": [{"pivot": "PivotTable1", "error": "it does not fit"}]}));
+        let (title, text) = app.message.clone().expect("the failure is shown");
+        assert_eq!(title, "Refresh All");
+        assert_eq!(text, "PivotTable1: it does not fit");
+    }
+
+    /// A command that reports no failure leaves the window quiet.
+    #[test]
+    fn a_command_that_reports_no_failures_says_nothing() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 2, "errors": []}));
+        assert!(app.message.is_none(), "{:?}", app.message);
     }
 }

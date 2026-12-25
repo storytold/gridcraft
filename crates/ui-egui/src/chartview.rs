@@ -299,6 +299,47 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
+/// Paints the sheet background picture behind the cells (Page Layout › Background). It repeats at
+/// the picture's own size across the visible cells, as Excel shows it, and is not an object: the
+/// grid can neither select it nor hit-test it.
+pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
+    paint_background_doc(p, geo, sh, app.session.active().map_or(0, |d| d.uid));
+}
+
+/// The background for the document `doc`: the grid paints it under the cells, and a cell that hides
+/// the gridline under overflowing text repaints its patch.
+pub(crate) fn paint_background_doc(p: &Painter, geo: &Geo, sh: &Sheet, doc: u64) {
+    let Some(bg) = sh.background.and_then(|id| sh.images.iter().find(|i| i.id == id)) else { return };
+    let area = p.clip_rect();
+    let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, bg, area) else { return };
+    // A tile is the picture's own pixel size, not the anchor's and not the texture's (which is
+    // decoded at the viewport's scale): the background keeps the source's proportions.
+    let source = gridcraft_engine::io::image_size(&bg.data).map(|(w, h)| (w as f32, h as f32)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0);
+    let native = tex.size_vec2();
+    let (tw, th) = source.unwrap_or((native.x.max(1.0), native.y.max(1.0)));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let (cols, rows) = ((area.width() / tw).ceil().max(1.0), (area.height() / th).ceil().max(1.0));
+    if cols * rows > 4096.0 {
+        // Too many tiles to draw: show the picture over the whole viewport instead of leaving part
+        // of it empty.
+        p.image(tex.id(), area, uv, Color32::WHITE);
+        return;
+    }
+    // The tiles belong to the sheet, not the viewport: they start at A1 and scroll with the cells.
+    let origin = anchor_rect(geo, sh, &Anchor::default());
+    let start_x = origin.left() + ((area.left() - origin.left()) / tw).floor() * tw;
+    let start_y = origin.top() + ((area.top() - origin.top()) / th).floor() * th;
+    let mut y = start_y;
+    while y < area.bottom() {
+        let mut x = start_x;
+        while x < area.right() {
+            p.image(tex.id(), Rect::from_min_size(pos2(x, y), vec2(tw, th)), uv, Color32::WHITE);
+            x += tw;
+        }
+        y += th;
+    }
+}
+
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
     let mut painted = Vec::new();
     if objects_hidden(wb) {
@@ -407,7 +448,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         }
         done(start, r);
     }
-    for im in &sh.images {
+    for im in sh.images.iter().filter(|i| Some(i.id) != sh.background) {
         let r = anchor_rect(geo, sh, &im.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -655,6 +696,11 @@ pub fn chart_data_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Opti
 
 /// Where object `o` sits on the sheet (logical coordinates), when it exists on `sh`.
 pub fn object_rect(geo: &Geo, sh: &Sheet, o: ObjRef) -> Option<Rect> {
+    // The sheet background is not an object: nothing may select it, size its handles or delete it
+    // as a picture, whether the request comes from a hit or from an id.
+    if o.kind == ObjKind::Image && Some(o.id) == sh.background {
+        return None;
+    }
     sh.object_anchor(o).map(|a| anchor_rect(geo, sh, &a))
 }
 
@@ -711,7 +757,7 @@ pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Re
             return Some((ObjRef::new(ObjKind::Chart, ch.id), r));
         }
     }
-    for im in sh.images.iter().rev() {
+    for im in sh.images.iter().rev().filter(|i| Some(i.id) != sh.background) {
         let r = anchor_rect(geo, sh, &im.anchor);
         if r.contains(p) {
             return Some((ObjRef::new(ObjKind::Image, im.id), r));

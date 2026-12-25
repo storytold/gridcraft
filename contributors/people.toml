@@ -107,6 +107,9 @@ real_name = "Helen Kwok"
 real_name = "Robert Lee"
 sync_github_name = true
 
+[people.alosslessdev]
+real_name = "Francisco Herrera"
+
 [people.dylanmtaylor]
 sync_github_name = true
 
@@ -126,6 +129,3 @@ sync_github_name = false
 
 [people.gmrmad1]
 real_name = "Madhav Agarwal"
-
-[people.alosslessdev]
-real_name = "Francisco Herrera"

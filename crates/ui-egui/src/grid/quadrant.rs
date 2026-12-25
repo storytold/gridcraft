@@ -158,6 +158,8 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) cf: &'a mut CfCache,
     pub(crate) label_hit: &'a mut LabelHit,
     pub(crate) tokens: &'a Tokens,
+    /// The document whose textures the grid is painting (the background picture's cache key).
+    pub(crate) doc: u64,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
     /// Laid-out sparklines kept between frames.
@@ -207,17 +209,53 @@ fn paint_gridlines(q: &QuadrantPaint<'_>) {
         let bottom = geo.y_end(sh, r1);
         let left = geo.x(sh, c0);
         let right = geo.x_end(sh, c1);
-        let xs = geo.shown_cols(c0, c1).map(|c| geo.x(sh, c)).chain([right]);
-        for x in xs {
-            let x = x.round() - 0.5;
-            p.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+        // A merge hides the gridlines inside it; the background picture shows there instead. Only
+        // merges this quadrant shows take part: others project onto the wrong pane.
+        let range = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+        let merges: Vec<RangeRef> = sh.merges.iter().copied().filter(|m| m.start != m.end && m.intersects(&range)).collect();
+        for c in geo.shown_cols(c0, c1) {
+            let x = geo.x(sh, c).round() - 0.5;
+            let spans: Vec<(f32, f32)> =
+                merges.iter().filter(|m| c > m.start.col && c <= m.end.col).map(|m| (geo.y(sh, m.start.row), geo.y_end(sh, m.end.row))).collect();
+            for (a, b) in line_gaps(spans, top, bottom) {
+                p.line_segment([pos2(x, a), pos2(x, b)], stroke);
+            }
         }
-        let ys = geo.shown_rows(r0, r1).map(|r| geo.y(sh, r)).chain([bottom]);
-        for y in ys {
-            let y = y.round() - 0.5;
-            p.line_segment([pos2(left, y), pos2(right, y)], stroke);
+        let x = right.round() - 0.5;
+        p.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+        for r in geo.shown_rows(r0, r1) {
+            let y = geo.y(sh, r).round() - 0.5;
+            let spans: Vec<(f32, f32)> =
+                merges.iter().filter(|m| r > m.start.row && r <= m.end.row).map(|m| (geo.x(sh, m.start.col), geo.x_end(sh, m.end.col))).collect();
+            for (a, b) in line_gaps(spans, left, right) {
+                p.line_segment([pos2(a, y), pos2(b, y)], stroke);
+            }
         }
+        let y = bottom.round() - 0.5;
+        p.line_segment([pos2(left, y), pos2(right, y)], stroke);
     }
+}
+
+/// The parts of `[lo, hi]` that `spans` do not cover: a gridline is drawn only where no merge hides
+/// it.
+fn line_gaps(mut spans: Vec<(f32, f32)>, lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = Vec::new();
+    let mut cur = lo;
+    for (a, b) in spans {
+        let (a, b) = (a.clamp(lo, hi), b.clamp(lo, hi));
+        if b <= cur {
+            continue;
+        }
+        if a > cur {
+            out.push((cur, a));
+        }
+        cur = cur.max(b);
+    }
+    if cur < hi {
+        out.push((cur, hi));
+    }
+    out
 }
 
 fn visible_cells(q: &QuadrantPaint<'_>) -> Vec<CellRef> {
@@ -264,7 +302,9 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
-        } else if merge.is_some() {
+        } else if merge.is_some() && sh.background.is_none() {
+            // An unfilled merge is white, unless the sheet has a background picture: that one stays
+            // visible behind the cells, as in Excel.
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
         }
         looks.push((anchor, rect, lk, cfl));
@@ -388,6 +428,31 @@ fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment
     }
 }
 
+/// Masks the gridlines under text that overflows into empty neighbours. With a sheet background the
+/// mask must not paint over the picture, so there only the gridlines are covered.
+fn mask_overflow(q: &mut QuadrantPaint<'_>, left: Rect, right: Rect) {
+    let p = q.painter;
+    let background = q.sheet.background.is_some();
+    let grid_bg = q.tokens.grid_bg;
+    let doc = q.doc;
+    let geo = q.geo;
+    for r in [left, right] {
+        if r.width() <= 0.0 {
+            continue;
+        }
+        if background {
+            // Clear the patch first: a transparent pixel of the picture would otherwise leave the
+            // gridline showing. Then repaint the background, so the row tint below stays as bright
+            // as its neighbours.
+            p.rect_filled(r, 0.0, grid_bg);
+            crate::chartview::paint_background_doc(&p.with_clip_rect(r), geo, q.sheet, doc);
+        } else {
+            p.rect_filled(r, 0.0, grid_bg);
+            paint_active_row(q, Some(r));
+        }
+    }
+}
+
 /// Paint one worksheet cell using its computed appearance and visible geometry.
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
@@ -400,7 +465,6 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    let t = q.tokens;
     let z = geo.z;
     let (c0, c1) = q.cols;
     let in_merge = |cell| merges.iter().find(|m| m.contains(cell)).copied();
@@ -571,14 +635,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
             let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
             let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
             let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_l));
-            }
-            if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
-                paint_active_row(q, Some(extra_r));
-            }
+            mask_overflow(q, extra_l, extra_r);
         }
     }
     let x = match halign {

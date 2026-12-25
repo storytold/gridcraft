@@ -282,6 +282,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
 
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
     let root = from_craft_el(&sheet_part.root);
+    read_sheet_background(cx, &root, &rels, &mut sheet);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
     if st.may_keep_google_sheets_fallbacks
@@ -424,6 +425,28 @@ fn apply_craft_sheet_part(
         crate::drawing::read_drawing(cx, &target, sheet)?;
     }
     Ok(())
+}
+
+/// The worksheet's `<picture>` is Excel's sheet background: an image behind the cells, not a
+/// drawing object. Keep it in the sheet's `background` so the grid paints it there.
+fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate::package::Rel], sheet: &mut Sheet) {
+    let Some(rid) = root.child("picture").and_then(|p| p.attr("id")) else { return };
+    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external && r.kind == "image") else { return };
+    let Ok(Some(data)) = cx.pkg.read(&rel.target) else { return };
+    let id = cx.next_object_id();
+    let mime = match crate::drawing::mime_for(&rel.target) {
+        "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
+        mime => mime.to_string(),
+    };
+    sheet.images.push(gridcraft_model::Image {
+        id,
+        anchor: gridcraft_model::Anchor::default(),
+        data: data.into(),
+        mime,
+        alt: "Sheet background".into(),
+    });
+    sheet.background = Some(id);
+    cx.sheet_background = true;
 }
 
 fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
@@ -1430,6 +1453,7 @@ mod tests {
             styles: Default::default(),
             persons: Default::default(),
             next_id: 1,
+            sheet_background: false,
             num_fmts: Default::default(),
             cell_pictures: vec![],
             cf_ext_ids: vec![],

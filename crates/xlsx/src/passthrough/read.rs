@@ -610,6 +610,8 @@ impl KeptReader {
             .fragments
             .into_iter()
             .filter_map(|(slot, x)| if slot == "controls" { without_controls(&x, read_controls).map(|x| (slot, x)) } else { Some((slot, x)) })
+            // The sheet background was read into the model and is written from there.
+            .filter(|(slot, _)| !(slot == "picture" && cx.sheet_background))
             .collect();
         // Controls and OLE objects are drawn from shapes in the legacy VML drawing. Controls only
         // the drawing lists need it too, whether or not a `<controls>` element is left.

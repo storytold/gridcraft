@@ -163,7 +163,23 @@ pub(super) fn recommended(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(apply) = p.get("apply").and_then(Json::as_u64) else {
         return Ok(json!({"source": source, "suggestions": list}));
     };
-    let pick = list.get(apply as usize).cloned().ok_or_else(|| bad("insert.recommendedPivotTables", "no suggestion with that index"))?;
+    // The dialog sends the suggestion it showed: a value that changes type while it stays open
+    // would otherwise make the index name a different suggestion.
+    let pick = match p.get("suggestion") {
+        // A pinned suggestion must still be one the list shows: falling back to the index would
+        // insert a recipe the caller never saw.
+        Some(sug) if sug.is_object() => {
+            // The list embeds each suggestion's display index, which changes with the data but not
+            // the recipe: compare the fields that define the PivotTable.
+            let same = |a: &Json, b: &Json| ["rows", "columns", "values"].iter().all(|k| a.get(*k) == b.get(*k));
+            if list.iter().any(|s| same(s, sug)) {
+                sug.clone()
+            } else {
+                return Err(bad("insert.recommendedPivotTables", "the suggestion is no longer available; open Recommended PivotTables again"));
+            }
+        }
+        _ => list.get(apply as usize).cloned().ok_or_else(|| bad("insert.recommendedPivotTables", "no suggestion with that index"))?,
+    };
     let mut q = json!({
         "source": source,
         "rows": pick.get("rows").cloned().unwrap_or(json!([])),

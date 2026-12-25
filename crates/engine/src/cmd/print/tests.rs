@@ -5,6 +5,14 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn a_quarter_turn_swaps_the_rotated_bounds_around_their_center() {
+    let r = super::objects::rotated_bounds((0.0, 0.0, 40.0, 20.0), 90.0);
+    assert!((r.0 - 10.0).abs() < 1e-6 && (r.1 + 10.0).abs() < 1e-6, "{r:?}");
+    assert!((r.2 - 20.0).abs() < 1e-6 && (r.3 - 40.0).abs() < 1e-6, "{r:?}");
+    assert_eq!(super::objects::rotated_bounds((1.0, 2.0, 3.0, 4.0), 0.0), (1.0, 2.0, 3.0, 4.0));
+}
+
 fn s() -> Session {
     let mut s = Session::new();
     s.new_workbook();

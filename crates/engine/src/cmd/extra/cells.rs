@@ -85,13 +85,26 @@ pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "clear").unwrap_or(false) {
         let si = s.doc()?.wb.active_sheet();
         return edit(s, |cx| {
-            cx.sheet_mut(si)?.images.retain(|i| i.alt != "Sheet background");
+            let sh = cx.sheet_mut(si)?;
+            // Only the picture the sheet names as its background goes: an ordinary picture keeps
+            // whatever description it has, even one that reads "Sheet background".
+            let previous = sh.background.take();
+            sh.images.retain(|i| Some(i.id) != previous);
             Ok(Json::Null)
         });
     }
     let mut params = object_params(p);
-    params["alt"] = json!("Sheet background");
+    // The description stays the person's text; the sheet's `background` field is the identity.
+    if params.get("alt").and_then(Json::as_str).is_none_or(|a| a.trim().is_empty()) {
+        params["alt"] = json!("Sheet background");
+    }
     params["at"] = json!("A1");
+    // A background is always a floating picture at A1: a caller's `placement: "cell"` would store it
+    // in a cell instead, where the sheet's `background` field and Clear Background cannot see it.
+    params["placement"] = json!("overCells");
+    // The picture dialog this request opens has to confirm through this command again, or the
+    // picture never becomes the sheet's background and `clear` cannot remove it.
+    params["background"] = json!(true);
     s.execute("insert.picture", params)
 }
 

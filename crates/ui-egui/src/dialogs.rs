@@ -27,6 +27,7 @@ mod insert_function;
 mod names;
 mod paste;
 mod ref_edit;
+mod reports;
 mod show;
 mod sort_dialog;
 mod spelling;
@@ -78,7 +79,9 @@ pub struct Dialog {
     focus_first_field: bool,
     picture_inbox: Option<crate::Inbox>,
     /// The workbook and sheet that a dialog with a fixed target was opened on.
-    view_target: Option<(u64, usize)>,
+    /// The worksheet the dialog was opened on, by its identity (document uid, sheet uid): an index
+    /// would name a different sheet once one before it is deleted.
+    view_target: Option<(u64, u64)>,
     /// Create from Selection's original workbook and worksheet identity.
     name_selection_target: Option<(u64, u64)>,
     /// Page Setup's original workbook and worksheet identity.
@@ -133,6 +136,12 @@ impl Dialog {
         self.name_selection_edge_counts().is_some_and(|counts| counts != (0, 0))
     }
 
+    /// The worksheet the dialog was opened on, when it targets one: a picture dialog must not be
+    /// confirmed after the user switches sheets.
+    pub(crate) fn targets_view(&self) -> Option<(u64, u64)> {
+        self.view_target
+    }
+
     pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
         if self.name != "createFromSelection" {
             return Ok(());
@@ -181,6 +190,30 @@ impl Dialog {
         // Typing a separator in From Clipboard's Other box chooses Other.
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
+        }
+        // Recommended PivotTables applies the suggestion it shows: choosing another index re-pins
+        // the suggestion from the list, so OK never applies the one that was first.
+        if self.name == "recommendedPivotTables" && key == "apply" {
+            // Only an index naming a suggestion in the dialog's list is a choice: a truncated value
+            // or one past the list registers neither the index nor a pin, so OK cannot apply a
+            // recipe the list never showed.
+            let picked = value.as_u64().and_then(|v| usize::try_from(v).ok()).and_then(|i| {
+                self.result.as_ref().and_then(|r| r.get("suggestions")).and_then(Json::as_array).and_then(|l| l.get(i)).cloned().map(|sug| (i, sug))
+            });
+            match picked {
+                Some((i, sug)) => {
+                    self.list_index = i;
+                    self.values.insert("apply".into(), value);
+                    self.values.insert("suggestion".into(), sug);
+                }
+                None => {
+                    // No row is the choice any more: the list highlights nothing and OK sends none.
+                    self.values.remove("apply");
+                    self.values.remove("suggestion");
+                    self.list_index = usize::MAX;
+                }
+            }
+            return;
         }
         self.values.insert(key.into(), value);
     }
@@ -393,6 +426,9 @@ impl Dialog {
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
         use Field::*;
+        if matches!(name, "addIns" | "queriesConnections" | "thesaurus" | "allScripts" | "customViews") {
+            return result_dialog(app, name);
+        }
         if name == "insertFunction"
             && p("category").is_null()
             && let Some(d) = function_arguments::open(app, &json!({}))
@@ -1148,6 +1184,7 @@ impl Dialog {
                 select_chart(&mut d, 0);
                 d
             }
+            "recommendedPivotTables" => return recommended_pivot_tables_dialog(app),
             "selectData" => {
                 // Chart Design › Select Data: data range, series to keep, category axis labels.
                 let id = p("chart").as_u64();
@@ -1212,15 +1249,8 @@ impl Dialog {
                 json!({"chart": p("chart")}),
             ),
             "insertPicture" => {
-                let placement = params.get("placement").and_then(Json::as_str).unwrap_or("overCells");
-                let mut dialog = Dialog::form(
-                    "insertPicture",
-                    if placement == "cell" { "Place Picture in Cell" } else { "Place Picture over Cells" },
-                    "insert.picture",
-                    vec![],
-                    json!({"path": "", "placement": placement, "at": active}),
-                );
-                dialog.view_target = app.view_key();
+                let mut dialog = picture_dialog(&params, &active);
+                dialog.view_target = app.sheet_key();
                 dialog
             }
             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
@@ -1230,6 +1260,45 @@ impl Dialog {
             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "start" => Dialog::custom("start", "GridCraft", json!({})),
+            "pivotChart" => pivot_chart_dialog(app),
+            "consolidate" => {
+                // The destination is written on the active sheet, so it is qualified: a bare `E5`
+                // would be taken for whichever sheet is active when OK runs, not the one shown. The
+                // source references have no home of their own, so the dialog names its sheet: a
+                // confirmation after switching sheets is refused instead of reading the other one.
+                let cell = app
+                    .session
+                    .active()
+                    .and_then(|d| d.wb.active().map(|sh| format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), d.selection.active.a1())))
+                    .unwrap_or_else(|| "A1".into());
+                let mut d = Dialog::form(
+                    "consolidate",
+                    "Consolidate",
+                    "data.consolidate",
+                    vec![
+                        Choice {
+                            key: "function",
+                            label: "Function:",
+                            options: vec![
+                                ("sum", "Sum"),
+                                ("count", "Count"),
+                                ("countNums", "Count Numbers"),
+                                ("average", "Average"),
+                                ("max", "Max"),
+                                ("min", "Min"),
+                                ("product", "Product"),
+                            ],
+                        },
+                        Text { key: "sources", label: "Reference (separate ranges with ;):" },
+                        Text { key: "destination", label: "Destination:" },
+                        Check { key: "topRow", label: "Top row" },
+                        Check { key: "leftColumn", label: "Left column" },
+                    ],
+                    json!({"function": "sum", "sources": "", "destination": cell, "topRow": false, "leftColumn": false}),
+                );
+                d.view_target = app.sheet_key();
+                d
+            }
             "comments" => {
                 app.grid.pane = None;
                 app.run_or_alert("review.showComments", json!({"on": true}));
@@ -1251,6 +1320,108 @@ impl Dialog {
         ref_edit::record_home(app, &mut d);
         Some(d)
     }
+}
+
+/// Insert › PivotChart without a PivotTable at the active cell: Excel asks which report to chart
+/// ("Create PivotChart") instead of failing.
+fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
+    let mut d = Dialog::custom(
+        "pivotChart",
+        "Create PivotChart",
+        json!({"pivot": crate::pivot_pane::active_pivot(app).unwrap_or_default(), "type": "column"}),
+    );
+    d.command = Some("insert.pivotChart");
+    let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
+    // A client can confirm the dialog without a rendering pass, which is what fills the
+    // selection; preselect the active report here, else the first, so OK has a target.
+    // The value submitted is always the row's numeric `id`: the engine reads a string
+    // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
+    // An empty list registers no report: the command then says it needs one instead of applying a
+    // chooser entry that was never offered.
+    if let Some(pivots) = list.as_array().filter(|l| !l.is_empty()) {
+        // A recorded numeric choice is an id: comparing it with a row's name first could match a
+        // row that has no name at all. Ids govern; a name is only for a caller that sent one.
+        let matched = d.values.get("pivot").and_then(|sel| match sel {
+            Json::Number(_) => pivots.iter().find(|p| p.get("id") == Some(sel)),
+            _ => pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)),
+        });
+        if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
+            d.values.insert("pivot".into(), id);
+        }
+    }
+    d.result = Some(list);
+    d
+}
+/// The controls whose commands only report data: the dialog runs the command and shows what it
+/// returned, so the button never does something invisible.
+fn result_dialog(app: &mut SheetApp, name: &str) -> Option<Dialog> {
+    if name == "thesaurus" {
+        let word = reports::selected_word(app);
+        let mut d = Dialog::custom("thesaurus", "Thesaurus", json!({"word": word}));
+        d.result = Some(reports::thesaurus_result(app, &word));
+        return Some(d);
+    }
+    let (command, title, values) = match name {
+        "addIns" => ("home.addIns", "Add-ins", json!({})),
+        "queriesConnections" => ("data.queriesConnections", "Queries & Connections", json!({})),
+        "allScripts" => ("automate.allScripts", "All Scripts", json!({})),
+        "customViews" => ("view.customViews", "Custom Views", json!({"name": ""})),
+        _ => return None,
+    };
+    let mut d = Dialog::custom(name, title, values);
+    d.result = Some(app.session.run(command, json!({})).unwrap_or_else(|e| json!({"error": e})));
+    Some(d)
+}
+/// Insert › Recommended PivotTables: the engine's suggestions for the selected data, listed by the
+/// dialog, which OK applies by index. Errors (no range, nothing to suggest) show as a message
+/// instead of a dialog.
+fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
+    let recs = match app.session.run("insert.recommendedPivotTables", json!({})) {
+        Ok(r) => r,
+        Err(e) => {
+            app.message = Some(("Recommended PivotTables".into(), crate::clean_error(&e)));
+            return None;
+        }
+    };
+    // OK applies an index into a list the engine recomputes from the range it was asked about, so
+    // the dialog pins that range: a selection change while it stays open then applies the same
+    // suggestion the user saw instead of one from a different list.
+    let source = recs.get("source").cloned().unwrap_or(Json::Null);
+    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"source": source}));
+    // A list with no suggestion registers no choice: OK then asks the engine for the list instead
+    // of applying index 0, which names nothing. Otherwise the dialog pins what it shows, not only
+    // its index, so a type change while it stays open cannot make OK apply another suggestion.
+    if let Some(suggestions) = recs.get("suggestions").and_then(Json::as_array).filter(|l| !l.is_empty()) {
+        d.values.insert("apply".into(), json!(0));
+        if let Some(first) = suggestions.first().cloned() {
+            d.values.insert("suggestion".into(), first);
+        }
+    }
+    d.command = Some("insert.recommendedPivotTables");
+    d.result = Some(recs);
+    Some(d)
+}
+
+/// The picture dialog the Insert tab's Pictures and Page Layout's Background pick a file through.
+/// A background request carries `background`, so its OK runs `pageLayout.background` (which marks
+/// the picture and puts it at A1) instead of inserting an unmarked floating picture.
+fn picture_dialog(params: &Json, active: &str) -> Dialog {
+    let placement = params.get("placement").and_then(Json::as_str).unwrap_or("overCells");
+    let background = params.get("background").and_then(Json::as_bool).unwrap_or(false);
+    let title = if background {
+        "Sheet Background"
+    } else if placement == "cell" {
+        "Place Picture in Cell"
+    } else {
+        "Place Picture over Cells"
+    };
+    Dialog::form(
+        "insertPicture",
+        title,
+        if background { "pageLayout.background" } else { "insert.picture" },
+        vec![],
+        json!({"path": "", "placement": placement, "at": active}),
+    )
 }
 
 #[cfg(test)]
@@ -1301,7 +1472,6 @@ mod tests {
         assert_eq!(app.toast.map(|t| t.0), Some(want.clone()));
         assert!(!want.starts_with("Goal Seeking"));
     }
-
     #[test]
     fn remove_duplicates_prefills_the_selection_and_submits_the_edited_range() {
         let mut session = gridcraft_engine::Session::default();

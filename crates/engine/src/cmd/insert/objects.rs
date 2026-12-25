@@ -37,7 +37,16 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = str_param(p, "path") {
         crate::io::read_file(path)?
     } else {
-        s.ui_requests.push(crate::UiRequest::Dialog("insertPicture".into(), json!({"placement": placement})));
+        // Page Layout › Background picks its file through this dialog; the marker keeps the
+        // confirmation on `pageLayout.background`, so the picture is stored as a sheet background
+        // (Excel's "Sheet background" marker at A1) instead of a floating picture.
+        let mut request = json!({"placement": placement});
+        if bool_param(p, "background").unwrap_or(false)
+            && let Some(m) = request.as_object_mut()
+        {
+            m.insert("background".into(), json!(true));
+        }
+        s.ui_requests.push(crate::UiRequest::Dialog("insertPicture".into(), request));
         return ok();
     };
     if placement == "cell" {
@@ -67,6 +76,20 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let mime = str_param(p, "mime")
         .map(str::to_string)
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
+    let background = bool_param(p, "background").unwrap_or(false);
+    // A background with bytes the renderer cannot decode would leave the sheet with no usable
+    // background at all: decode it here, before the sheet's old background is replaced, and keep
+    // that one when the picture does not decode or is larger than the renderer decodes (60 MP).
+    if background {
+        // The size is read from the header first: the grid's texture decoder accepts 64 MP
+        // (floating_pictures::MAX_PIXELS), and a picture it would refuse must not cost its full
+        // RGBA buffer here or replace a background it can paint.
+        let size = crate::io::image_size(&data);
+        let fits = size.is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 64_000_000);
+        if !fits || image::load_from_memory(&data).is_err() {
+            return Err(bad("insert.picture", "the background picture is not a valid image"));
+        }
+    }
     let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
@@ -93,7 +116,14 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let sheet = d.wb.active_sheet();
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.images.push(img);
+        let sh = cx.sheet_mut(sheet)?;
+        sh.images.push(img);
+        // A sheet background is the one image the sheet names in `background`: a new one replaces
+        // the previous picture here, so the old background never shows around a smaller new one,
+        // and it is only dropped once the new picture is in the sheet.
+        if background && let Some(previous) = sh.background.replace(id) {
+            sh.images.retain(|i| i.id != previous);
+        }
         Ok(json!({"image": id}))
     })
 }
@@ -229,6 +259,12 @@ fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
 
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, o) = object_param(s, p, "object.delete")?;
+    // The background is a picture the sheet names, not an object: deleting it by id (a control
+    // client can list its image id) would silently drop the background. Clear Background is the
+    // command for it, and it is the one the UI offers.
+    if o.kind == ObjKind::Image && s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.background == Some(o.id)) {
+        return Err(bad("object.delete", "the sheet background is not an object; clear it with pageLayout.background"));
+    }
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.remove_object(o);
         Ok(json!({"deleted": o}))

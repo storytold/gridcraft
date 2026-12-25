@@ -656,6 +656,9 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// Steps the journal's limit dropped while a recording ran: the saved script would be missing
+    /// them, so stopping reports it instead of saving an apparently complete recording.
+    pub recording_lost: u32,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -971,6 +974,29 @@ impl Session {
             }
         }
         if n > 0 {
+            if let Some(start) = self.recording {
+                // Count the recorded script steps of the dropped range [start, n) before draining:
+                // `start` indexes the journal as it was. The stop handler expands a script run into
+                // its steps, so one counts; other automate commands and non-recorded ones do not.
+                // A script run expands into its commands at stop, so it loses as many steps as it
+                // holds; every other recorded command is one step.
+                let lost: u32 = self
+                    .journal
+                    .iter()
+                    .skip(start)
+                    .take(n.saturating_sub(start))
+                    .map(|(id, params)| {
+                        if id == "automate.runScript" {
+                            params.get("commands").and_then(Json::as_array).map_or(0, |a| a.len()) as u32
+                        } else if id.starts_with("automate.") || crate::record::NOT_RECORDED.contains(&id.as_str()) {
+                            0
+                        } else {
+                            1
+                        }
+                    })
+                    .sum();
+                self.recording_lost = self.recording_lost.saturating_add(lost);
+            }
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
             self.journal_bytes = kept;

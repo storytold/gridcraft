@@ -162,6 +162,8 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit
         }
         painted += 1;
         let pc = p.with_clip_rect(clip);
+        // Page Layout shows the same sheet: its background sits behind the cells here too.
+        crate::chartview::paint_sheet_background(app, &pc, geo, sh);
         let active_row = app.ui.highlight_active_row.then_some(sel.active.row);
         grid::paint_quadrant(grid::QuadrantPaint {
             painter: &pc,
@@ -174,6 +176,7 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit
             cf,
             label_hit,
             tokens: t,
+            doc: app.session.active().map_or(0, |d| d.uid),
             active_row,
             sparks: crate::sparkcache::Sparks::of(app, wb),
         });

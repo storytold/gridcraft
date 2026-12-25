@@ -200,6 +200,17 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
+    // Excel stores a sheet background as the worksheet's own `<picture>`, not as a drawing: the
+    // image belongs behind the cells and must survive the round trip there. It is inserted after
+    // the kept sheet elements are known, at its schema position.
+    let mut bg_frag = String::new();
+    if let Some(bg) = sheet.background.and_then(|id| sheet.images.iter().find(|i| i.id == id)).filter(|i| !i.data.is_empty()) {
+        let ext = image_ext(&bg.mime, &bg.data);
+        out.default_type(ext, image_content_type(ext));
+        let file = out.image_part(ext, &bg.data);
+        let rid = rels.add("image", &format!("../media/{file}"));
+        bg_frag = format!("<picture r:id=\"{rid}\"/>");
+    }
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
 
@@ -228,6 +239,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf);
     push_fragment_kids(&mut part.root, &ext_xml);
 
+    // A kept `<picture>` would duplicate the background the model writes; drop it then.
+    let notes_frag = if bg_frag.is_empty() { notes_frag } else { strip_picture(&notes_frag) };
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
     if !notes_frag.is_empty() {
         let after_data = xml
@@ -242,7 +255,105 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .unwrap_or(xml.len());
         xml.insert_str(pos, &notes_frag);
     }
+    if !bg_frag.is_empty() {
+        // Schema order: the background comes after the legacy drawings and before OLE objects,
+        // controls, tables and extensions.
+        // An `AlternateContent` wrapper (any namespace prefix) holds a controls block when the file
+        // uses extension markup, so the picture must come before the wrapper to stay a worksheet
+        // child.
+        // The picture is a worksheet child: it goes before the first child named here, whatever its
+        // namespace prefix, and a same-named element nested inside one (an OLE object's wrapper, a
+        // cell's text) is never considered.
+        let pos = worksheet_child_at(&xml, &["oleObjects", "controls", "tableParts", "extLst", "AlternateContent"])
+            .or_else(|| xml.find("</worksheet>"))
+            .unwrap_or(xml.len());
+        xml.insert_str(pos, &bg_frag);
+    }
     (xml, rels)
+}
+
+/// Removes a kept worksheet `<picture>` element: the sheet's background is written from the model.
+fn strip_picture(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    loop {
+        let Some(p) = find_picture(rest) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..p]);
+        let Some(end) = rest[p..].find("/>").map(|e| p + e + 2) else {
+            out.push_str(&rest[p..]);
+            break;
+        };
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// The offset of the first worksheet child whose local name is in `names`, however the element and
+/// its namespaces are prefixed. Only elements directly inside `<worksheet>` count, so a wrapper
+/// nested in an OLE object or a cell's text cannot move the picture out of the worksheet.
+fn worksheet_child_at(xml: &str, names: &[&str]) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut i = 0;
+    while let Some(p) = xml[i..].find('<').map(|p| i + p) {
+        if xml.len() <= p + 1 {
+            return None;
+        }
+        if xml[p..].starts_with("</") {
+            depth -= 1;
+            if depth <= 0 {
+                return None;
+            }
+            i = p + 2;
+            continue;
+        }
+        let end = xml[p..].find('>').map(|e| p + e)?;
+        // The XML declaration `<?xml …?>` and comments `<!-- … -->` are not elements.
+        if xml[p..].starts_with("<?") || xml[p..].starts_with("<!") {
+            i = end + 1;
+            continue;
+        }
+        let tag = &xml[p + 1..end];
+        let self_closing = tag.ends_with('/');
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+        let local = name.rsplit(':').next().unwrap_or(name);
+        if depth == 1 && names.contains(&local) {
+            return Some(p);
+        }
+        if !self_closing {
+            depth += 1;
+        }
+        i = end + 1;
+    }
+    None
+}
+/// Start of a `<picture` element however its namespace is prefixed: a kept sheet writes the prefix
+/// it was read with.
+fn find_picture(xml: &str) -> Option<usize> {
+    let mut at = 0;
+    let mut comment = xml.find("<!--");
+    while let Some(p) = xml[at..].find("picture") {
+        let i = at + p;
+        // A commented-out picture is not an element: skip to the end of the comment, tracking where
+        // the next one starts instead of rescanning the prefix.
+        // Only a comment that is still open at `i` hides the picture; one that closed earlier does
+        // not.
+        if let Some(c) = comment.filter(|c| *c < i && xml[*c..i].find("-->").is_none()) {
+            at = xml[c..].find("-->").map(|e| c + e + 3).unwrap_or(xml.len());
+            comment = xml[at..].find("<!--").map(|e| at + e);
+            continue;
+        }
+        if let Some(lt) = xml[..i].rfind('<') {
+            let name = &xml[lt + 1..i];
+            if xml[i..].starts_with("picture") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-') {
+                return Some(lt);
+            }
+        }
+        at = i + "picture".len();
+    }
+    None
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
@@ -519,14 +630,16 @@ fn write_sheet_notes_frag(
 }
 
 fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Option<String> {
-    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() {
+    // The sheet background is written as the worksheet's `<picture>`, not in the drawing.
+    let floating = |s: &Sheet| s.images.iter().any(|i| Some(i.id) != s.background);
+    if !floating(sheet) && sheet.charts.is_empty() && sheet.shapes.is_empty() {
         return None;
     }
     out.drawings += 1;
     let dn = out.drawings;
     let mut drels = Rels::default();
     let mut objs: Vec<Obj<'_>> = vec![];
-    for img in &sheet.images {
+    for img in sheet.images.iter().filter(|i| Some(i.id) != sheet.background) {
         if img.data.is_empty() {
             continue;
         }

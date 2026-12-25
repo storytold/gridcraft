@@ -169,7 +169,16 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let mut ids = ids.into_iter();
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
             sh.charts.iter_mut().for_each(|o| o.id = fresh());
-            sh.images.iter_mut().for_each(|o| o.id = fresh());
+            // The background is one of those pictures: the copy's reference follows its new id.
+            let mut background = sh.background;
+            sh.images.iter_mut().for_each(|o| {
+                let next = fresh();
+                if background == Some(o.id) {
+                    background = Some(next);
+                }
+                o.id = next;
+            });
+            sh.background = background;
             sh.shapes.iter_mut().for_each(|o| o.id = fresh());
             sh.slicers.iter_mut().for_each(|o| o.id = fresh());
             sh.controls.iter_mut().for_each(|o| o.id = fresh());

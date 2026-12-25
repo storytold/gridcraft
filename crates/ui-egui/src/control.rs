@@ -111,6 +111,8 @@ fn run(app: &mut SheetApp, id: &str, params: Json) -> Result<Json, String> {
 /// window afterwards unless the command itself switched windows.
 fn run_in(app: &mut SheetApp, target: gridcraft_engine::Target, id: &str, params: Json) -> Result<Json, String> {
     let guard = app.session.enter_target(target).map_err(|e| e.to_string())?;
+    // The engine window is the target now, so the per-window UI state has to follow it: UI
+    // commands such as `view.selectionPane` act on the displayed pane, not the originating one.
     // A UI command reads and changes the target window's interface state (its page range…),
     // and the active window's is back once the command is done.
     app.follow_active_window();
@@ -306,6 +308,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("view.darkMode", "Dark Mode", ""),
                 ("view.theme", "Display Theme", ""),
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
+                ("view.selectionPane", "Selection Pane", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.editDirectlyInCells", "Edit cells on double-click", "{on?: bool} (toggles without it) → {on}"),
                 ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
@@ -426,6 +429,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                         // sheet could not be saved): the command stays unrun, the dialog open.
                         app.dialog = Some(d);
                         return err(e);
+                    }
+                    // A picture dialog names the worksheet it was opened on: confirming it after
+                    // switching sheets must not insert the picture (or the background) elsewhere.
+                    if d.targets_view().is_some() && d.targets_view() != app.sheet_key() {
+                        app.dialog = Some(d);
+                        return err("the dialog was opened on another sheet: open it again there");
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();

@@ -6191,6 +6191,114 @@ fn image_cell(s: &Session, id: u32) -> Option<CellRef> {
     s.doc().unwrap().wb.active().unwrap().images.iter().find(|i| i.id == id).map(|i| i.anchor.cell)
 }
 
+/// Page Layout › Background asks for its picture through the picture dialog, and the request
+/// carries the background marker: the dialog must confirm through `pageLayout.background` again,
+/// or the picture lands unmarked and `clear` cannot remove it.
+#[test]
+fn background_marks_the_picture_dialog_request() {
+    let mut s = s();
+    s.execute("pageLayout.background", json!({})).unwrap();
+    let dialog = s
+        .take_ui_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            crate::UiRequest::Dialog(name, params) if name == "insertPicture" => Some(params),
+            _ => None,
+        })
+        .expect("Background asks for a picture");
+    assert_eq!(dialog.get("background"), Some(&json!(true)), "{dialog}");
+}
+
+#[test]
+fn background_stores_a_marked_picture_at_a1_and_clear_removes_it() {
+    let mut s = s();
+    s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.images.len(), 1);
+    assert_eq!(sh.background, Some(sh.images[0].id), "the sheet names its background picture");
+    assert_eq!(sh.images[0].alt, "Sheet background");
+    assert_eq!(sh.images[0].anchor.cell, CellRef::parse("A1").unwrap());
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "clear removes the sheet background");
+}
+
+/// A sheet background is written as the worksheet's own `<picture>` and read back as the
+/// background, not as a floating picture in the drawing.
+#[test]
+fn a_sheet_background_round_trips_as_the_worksheet_picture() {
+    let mut s = s();
+    s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let id = sh.background.expect("the background comes back");
+    assert!(sh.images.iter().any(|i| i.id == id && !i.data.is_empty()), "the picture comes back whole");
+    assert!(sh.charts.is_empty());
+}
+
+/// The background is a picture the sheet names, not an object: `object.delete` refuses it by id,
+/// so a client that lists the images cannot drop it behind Clear Background's back.
+#[test]
+fn deleting_the_background_picture_is_refused() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].clone();
+    let r = s.execute("object.delete", json!({"kind": "image", "id": id}));
+    assert!(r.is_err(), "{r:?}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.background.is_some(), "the background stays");
+    assert_eq!(sh.images.len(), 1);
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "Clear Background removes it");
+}
+
+/// A background picture the grid cannot decode is refused before it replaces the working one.
+#[test]
+fn an_unreadable_background_keeps_the_previous_one() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].as_u64();
+    let r = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(b"not a picture")}));
+    assert!(r.is_err(), "{r:?}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.background.map(u64::from), id, "the working background stays");
+    assert_eq!(sh.images.len(), 1);
+}
+
+/// Clearing a background removes only the picture the sheet names as its background: an ordinary
+/// picture whose description happens to read "Sheet background" is untouched.
+#[test]
+fn clear_keeps_an_ordinary_picture_with_the_same_description() {
+    let mut s = s();
+    let png = crate::io::base64_encode(&tiny_png());
+    s.execute("insert.picture", json!({"base64": png.clone(), "at": "C3", "alt": "Sheet background"})).unwrap();
+    s.execute("pageLayout.background", json!({"base64": png})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let background = sh.background.expect("the background is recorded");
+    assert_eq!(sh.images.len(), 2);
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.background.is_none());
+    assert_eq!(sh.images.len(), 1, "the ordinary picture stays");
+    assert_ne!(sh.images[0].id, background);
+}
+
+/// A second picture replaces the sheet background instead of stacking on top of it, and the
+/// sheet's ordinary pictures stay where they are.
+#[test]
+fn a_new_background_replaces_the_previous_one() {
+    let mut s = s();
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&tiny_png()), "at": "C3"})).unwrap();
+    let png = crate::io::base64_encode(&tiny_png());
+    let first =
+        s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap()["image"].as_u64().expect("the first background is stored");
+    let second = s.execute("pageLayout.background", json!({"base64": png})).unwrap()["image"].as_u64().expect("the second background is stored");
+    assert_ne!(first, second);
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let backgrounds: Vec<u64> = sh.images.iter().filter(|i| i.alt == "Sheet background").map(|i| u64::from(i.id)).collect();
+    assert_eq!(backgrounds, vec![second], "the new background is the one kept");
+    assert_eq!(sh.background, Some(second as u32));
+    assert_eq!(sh.images.iter().filter(|i| i.alt != "Sheet background").count(), 1, "floating pictures stay");
+}
+
 /// Every undo step holds a copy of the workbook. A picture's bytes and the VBA project are shared
 /// between those copies instead of copied into each: a 20 MB picture used to cost another 20 MB
 /// for every cell typed on its sheet, up to 100 steps (2 GB).
@@ -9137,7 +9245,9 @@ fn rotate_rejects_flip_param_instead_of_swapping_size() {
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
     }
     s.execute("arrange.rotate", json!({"kind": "shape", "id": id})).unwrap();
-    assert_eq!(size(&s), (h, w));
+    let sh = &s.doc().unwrap().wb.active().unwrap().shapes[0];
+    assert_eq!(sh.rotation, 90.0, "Rotate turns the shape");
+    assert_eq!((sh.anchor.width, sh.anchor.height), (w, h), "the turn is the shape's rotation, not a resize");
 }
 
 #[test]
@@ -9185,21 +9295,20 @@ fn journal_is_capped_by_serialized_size() {
     assert_eq!(s.journal.last().unwrap(), &("cell.set".to_string(), json!({"cell": "A2", "input": "=SUM(A1)"})));
 }
 
+/// The journal's cap drops the oldest entries; a recording that saw them cannot be saved as if it
+/// were complete, so stopping reports the loss instead of storing a partial script.
 #[test]
-fn recording_keeps_its_steps_when_the_journal_is_trimmed() {
+fn recording_that_loses_steps_to_the_journal_is_refused() {
     let mut s = s();
-    for _ in 0..9_990 {
+    s.execute("automate.recordActions", json!({})).unwrap();
+    // Past the 10,000-entry cap the oldest half is dropped, and these are recorded steps: the
+    // script would be missing them.
+    for _ in 0..10_020 {
         s.execute("selection.set", json!({"range": "A1"})).unwrap();
     }
-    s.execute("automate.recordActions", json!({})).unwrap();
-    // The 10th entry past the start overflows the 10,000-entry cap and drops the oldest half.
-    for i in 0..20 {
-        s.execute("cell.set", json!({"cell": "B1", "input": format!("step{i}")})).unwrap();
-    }
-    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Steps"})).unwrap();
-    assert_eq!(r["steps"], 20, "{r}");
-    let script = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").map(|n| n.formula.clone()).unwrap();
-    assert!(script.contains("step0") && script.contains("step19") && !script.contains("selection.set"), "{script}");
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Steps"}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(s.doc().unwrap().wb.names.iter().all(|n| n.name != "_sc_scripts"), "nothing is saved");
 }
 
 #[test]
