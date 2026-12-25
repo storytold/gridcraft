@@ -11,6 +11,9 @@ const FEAS_TOL: f64 = 1e-7;
 /// cannot hide a violation. At 1e-12, terms of 1e12 already hid a miss of 1.
 const TERM_TOL: f64 = 16.0 * f64::EPSILON;
 
+/// A tableau coefficient at or below this is elimination noise, not a way to close a row.
+const ROW_NOISE: f64 = 1e-12;
+
 // ---------------------------------------------------------------- evaluation
 
 type BoundRow = (Vec<(usize, f64)>, Sense, f64);
@@ -251,19 +254,8 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
             tableau.basis.get(i).is_some_and(|&basic| basic >= tableau.decision_cols + tableau.slack_cols)
                 && row.get(tableau.width).copied().unwrap_or(0.0) > EPS
         });
-    if has_pos_art {
-        let mut y = vec![0.0; tableau.decision_cols];
-        for (i, row) in tableau.rows.iter().enumerate() {
-            if let Some(&basic) = tableau.basis.get(i)
-                && basic < tableau.decision_cols
-                && let Some(slot) = y.get_mut(basic)
-            {
-                *slot = row.get(tableau.width).copied().unwrap_or(0.0);
-            }
-        }
-        if violates_rows(normalized, &y) {
-            return Err(Outcome::Infeasible);
-        }
+    if has_pos_art && violates_rows(normalized, &basic_point(tableau)) {
+        return Err(Outcome::Infeasible);
     }
     for i in 0..tableau.rows.len() {
         if tableau.basis.get(i).is_none_or(|basic| *basic < tableau.decision_cols + tableau.slack_cols) {
@@ -282,13 +274,44 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
             best.map(|(column, _)| column)
         });
         if let Some(column) = pivot_col {
+            let saved = (tableau.rows.clone(), objective.clone(), tableau.basis.clone());
             pivot(&mut tableau.rows, &mut objective, i, column);
             if let Some(basic) = tableau.basis.get_mut(i) {
                 *basic = column;
             }
+            // A pivot that moves the point off the rows is undone: the artificial stays basic at
+            // its small residual, as when no column qualifies, and the model is not judged by a
+            // point the cleanup itself made infeasible.
+            if violates_rows(normalized, &basic_point(tableau)) {
+                (tableau.rows, objective, tableau.basis) = saved;
+                // The row still reads `a + Σ c_j v_j = r` with r > 0. Unless some column has a
+                // positive coefficient, no point with v ≥ 0 brings the artificial to zero, so
+                // the rows contradict each other.
+                let open = tableau.decision_cols + tableau.slack_cols;
+                if let Some(row) = tableau.rows.get(i)
+                    && row.get(tableau.width).copied().unwrap_or(0.0) > EPS
+                    && !row.iter().take(open).any(|&c| c > ROW_NOISE)
+                {
+                    return Err(Outcome::Infeasible);
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// The values of the decision columns at the tableau's current basis.
+fn basic_point(tableau: &Tableau) -> Vec<f64> {
+    let mut y = vec![0.0; tableau.decision_cols];
+    for (i, row) in tableau.rows.iter().enumerate() {
+        if let Some(&basic) = tableau.basis.get(i)
+            && basic < tableau.decision_cols
+            && let Some(slot) = y.get_mut(basic)
+        {
+            *slot = row.get(tableau.width).copied().unwrap_or(0.0);
+        }
+    }
+    y
 }
 
 /// Depth-first branch and bound over a relaxation solver; returns the best integer point.
