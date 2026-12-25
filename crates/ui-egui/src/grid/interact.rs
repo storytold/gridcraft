@@ -230,7 +230,7 @@ pub(super) fn interact(
         let last = if src.end.row < cap { sh.last_contiguous_nonempty(neighbour, src.end.row + 1, cap) } else { src.end.row };
         if last > src.end.row {
             let target = RangeRef::new(src.start, CellRef::new(last, src.end.col));
-            let _ = app.run("edit.autoFill", json!({"source": src.a1(), "target": target.a1()}));
+            app.run_or_alert("edit.autoFill", json!({"source": src.a1(), "target": target.a1()}));
         }
         app.grid.drag = Drag::None;
         app.grid.drag_select = false;
@@ -590,7 +590,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         note_selecting_press(app);
         let _ = app.session.run("selection.set", json!({"cell": c.a1()}));
         if acts && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
-            let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
+            app.run_or_alert("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
         if acts
@@ -934,6 +934,15 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                     let _ = app.session.run("home.rowHeight", json!({"rows": rows, "height": h.round()}));
                     coalesce_resize_undo(app);
                 }
+            }
+            // No size was taken on the way, as on a protected sheet: trying the last one says why.
+            Drag::ResizeCol { col, start, orig, to: None } if resp.drag_stopped() => {
+                let w = nan_safe_size(orig + (pos.map_or(start, |p| p.x) - start) / geo.z);
+                app.run_or_alert("home.columnWidth", json!({"cols": resize_targets(&sel.ranges, col, true), "width": w.round()}));
+            }
+            Drag::ResizeRow { row, start, orig, to: None } if resp.drag_stopped() => {
+                let h = nan_safe_size(orig + (pos.map_or(start, |p| p.y) - start) / geo.z);
+                app.run_or_alert("home.rowHeight", json!({"rows": resize_targets(&sel.ranges, row, false), "height": h.round()}));
             }
             // The release may be the first frame to report the pointer's last position, so the
             // block is taken from there. (Esc already dropped a cancelled drag, and so did a

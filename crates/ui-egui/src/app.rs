@@ -226,6 +226,7 @@ impl SheetApp {
             return;
         }
         let t0 = now_ms();
+        let old_message = self.message.is_some();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
         // This window's key tip request that waited for this frame (its tab or ribbon was just
@@ -281,13 +282,13 @@ impl SheetApp {
         // A newly created message is still shown in the same frame (#2189).
         let had_message = self.message.is_some();
         if had_message {
-            widgets::message_box(self, &ctx);
+            widgets::message_box(self, &ctx, !old_message);
         }
         dialogs::show(self, &ctx);
         macro_ui::forget_closed_editor(self);
         macro_ui::question_box(self, &ctx);
         if !had_message {
-            widgets::message_box(self, &ctx);
+            widgets::message_box(self, &ctx, true);
         }
         widgets::toast(self, &ctx);
         // Last, so its resize cursors win over the widgets under the window edges.
