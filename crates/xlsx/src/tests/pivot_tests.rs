@@ -216,6 +216,8 @@ fn workbook() -> Workbook {
         style: "PivotStyleDark3".into(),
         show_headers: true,
         last_range: Some(rr("K2:Z30")),
+        row_header_caption: Some("Regions".into()),
+        col_header_caption: Some("Months & weeks".into()),
         ..PivotTable::default()
     };
     // Pivot 3: defaults, defined-name source, compact.
@@ -271,6 +273,15 @@ fn pivots_round_trip() {
     // A second trip is stable.
     let (again, _) = read_xlsx(&write_xlsx(&back).unwrap()).unwrap();
     assert_eq!(&again.sheet(1).unwrap().pivots, read);
+}
+
+/// A value field named with spaces keeps them: " " is a blank caption, not a missing one.
+#[test]
+fn a_blank_value_caption_round_trips() {
+    let mut wb = workbook();
+    wb.sheet_mut(1).unwrap().pivots[0].values[0].name = " ".into();
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(1).unwrap().pivots[0].values[0].name, " ");
 }
 
 #[test]
