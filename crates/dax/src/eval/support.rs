@@ -84,30 +84,127 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// Builds a row frame for one row of a table value, mapping columns back to the model by name
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
+    frame_for_at_position(ev, table, row, None, None)
+}
+
+/// [`frame_for`] for an iterator that already has the row index.
+pub(crate) fn frame_for_index(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize) -> RowFrame {
+    frame_for_at_position(ev, table, row, Some(position), None)
+}
+
+/// [`frame_for`] for an iterator that knows the row's position in `table`.
+///
+/// `fingerprint` identifies the table the rows came from: it is computed once for the table, so
+/// the iterator does not hash it again for every row.
+pub(crate) fn frame_for_at(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: usize, fingerprint: u64) -> RowFrame {
+    frame_for_at_position(ev, table, row, Some(position), Some(fingerprint))
+}
+
+fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], position: Option<usize>, fingerprint: Option<u64>) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
-    let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        None => vec![None; names.len()],
-    };
-    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
+    // A grouped or projected table records where each output column came from even when it has no
+    // table-wide lineage. Use that identity first; only plain model tables fall back to a name
+    // lookup within their lineage.
+    let recorded_origins = table.origins.iter().any(Option::is_some);
+    let model_columns: Vec<Option<(usize, usize)>> = table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            table.column_origin(index).or_else(|| {
+                if recorded_origins {
+                    return None;
+                }
+                table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
+            })
+        })
+        .collect();
+    // A single-source table can answer qualified references through that source. A table mixing
+    // origins from several model tables has no one lineage: its columns stay reachable by name
+    // but never masquerade as another table's model column.
+    let lineage = table.lineage.or_else(|| {
+        let mut origins = table.origins.iter().flatten().map(|(source, _)| *source);
+        let first = origins.next()?;
+        origins.all(|source| source == first).then_some(first)
+    });
+    RowFrame {
+        lineage,
+        names,
+        values: row.to_vec(),
+        model_columns,
+        position,
+        table_rows: position.map(|_| table.rows.len()),
+        table_fingerprint: fingerprint,
+        source_axis: position.and_then(|position| {
+            table.row_positions.as_ref().and_then(|positions| {
+                positions.get(position).copied().zip(table.row_position_axis).map(|(source, (fingerprint, rows))| (source, fingerprint, rows))
+            })
+        }),
+    }
+}
+
+/// A fingerprint of a table's rows: two tables with the same fingerprint hold the same rows in
+/// the same order. The visual axis uses it to tell an iterated table apart from the axis itself:
+/// a row position identifies an axis row only when the table it came from is the axis.
+pub(crate) fn table_fingerprint(rows: &[Vec<Scalar>]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for row in rows {
+        for value in row {
+            let tag: u8 = match value {
+                Scalar::Blank => 0,
+                Scalar::Boolean(_) => 1,
+                Scalar::Integer(_) => 2,
+                Scalar::Currency(_) => 3,
+                Scalar::Decimal(_) => 4,
+                Scalar::DateTime(_) => 5,
+                Scalar::String(_) => 6,
+            };
+            hash ^= u64::from(tag);
+            hash = hash.wrapping_mul(PRIME);
+            for byte in value.to_text().as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(PRIME);
+            }
+            hash ^= 0xff;
+            hash = hash.wrapping_mul(PRIME);
+        }
+        hash ^= 0xfe;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
 }
 
 /// Builds a frame for a plain model table row whose values follow the model column order.
 pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>) -> RowFrame {
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
-    let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns }
+    let model_columns: Vec<Option<(usize, usize)>> = (0..names.len()).map(|column| Some((table, column))).collect();
+    RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None, table_fingerprint: None, source_axis: None }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
-pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns }
+pub(crate) fn derived_row_frame(
+    lineage: Option<usize>,
+    names: Vec<String>,
+    values: Vec<Scalar>,
+    model_columns: Vec<Option<(usize, usize)>>,
+) -> RowFrame {
+    RowFrame { lineage, names, values, model_columns, position: None, table_rows: None, table_fingerprint: None, source_axis: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.
 pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
     Args { name, values }
+}
+
+/// Ordering comparison with folded text equality and the shared exact numeric order.
+pub(crate) fn folded_order(left: &Scalar, right: &Scalar) -> std::cmp::Ordering {
+    match (left, right) {
+        (Scalar::String(left), Scalar::String(right)) => left.to_lowercase().cmp(&right.to_lowercase()),
+        _ => total_order(left, right),
+    }
 }
 
 /// Orders two scalars for sorting: deterministic, transitive and total over every variant.
@@ -121,9 +218,10 @@ pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
 ///
 /// This ordering ranks whole classes instead, so mixed columns sort predictably:
 ///
-/// 1. numbers (`Integer`, `Currency`, `Decimal`, `DateTime`) by numeric value, through
-///    `f64::total_cmp`, so NaN has a fixed place (after every other number) and `-0.0` sorts
-///    before `0.0`;
+/// 1. numbers (`Integer`, `Currency`, `Decimal`, `DateTime`) by numeric value, exactly for whole
+///    values and through `f64::total_cmp` for the rest, so NaN has a fixed place (after every
+///    other number); a whole `-0.0` scales to zero and ties with `0.0`, and only a value with a
+///    fraction takes the `f64` route;
 /// 2. text, case-insensitively (Unicode lowercase, matching [`Scalar::compare`]); strings equal
 ///    under lowercasing tie-break on the raw strings, so `"A"` and `"a"` still have a fixed
 ///    order;
@@ -142,17 +240,105 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         }
     }
 
-    // BLANK counts as zero, as in DAX's default comparison; every other number-class variant has
-    // a numeric value, so the NaN fallback is unreachable but keeps the function total.
-    fn number(value: &Scalar) -> f64 {
-        value.to_number().unwrap_or(f64::NAN)
+    enum ExactNumber {
+        /// An exact value in currency scale (10,000 units per 1).
+        Scaled(i128),
+        Float(f64),
+    }
+
+    // BLANK counts as zero; Integer and Currency are exact scaled integers, so they keep their
+    // order however large they are. Decimal/DateTime are binary floats: compare them against the
+    // scaled values through their exact mantissa/exponent instead of rounding the scaled value
+    // into an `f64` neighbour.
+    fn exact_number(value: &Scalar) -> Option<ExactNumber> {
+        const SCALE: i128 = 10_000;
+        match value {
+            Scalar::Blank => Some(ExactNumber::Scaled(0)),
+            Scalar::Integer(number) => Some(ExactNumber::Scaled(i128::from(*number) * SCALE)),
+            Scalar::Currency(number) => Some(ExactNumber::Scaled(i128::from(*number))),
+            Scalar::Decimal(number) | Scalar::DateTime(number) => Some(ExactNumber::Float(*number)),
+            _ => None,
+        }
+    }
+
+    fn bit_length(value: u128) -> i64 {
+        (128 - value.leading_zeros()) as i64
+    }
+
+    /// Compares positive `a` with `b * 2^exponent` exactly. When the bit lengths agree the
+    /// required shift fits in `u128`, so the comparison never overflows.
+    fn compare_pow2(a: u128, b: u128, exponent: i32) -> Ordering {
+        if a == 0 {
+            return if b == 0 { Ordering::Equal } else { Ordering::Less };
+        }
+        if b == 0 {
+            return Ordering::Greater;
+        }
+        let a_bits = bit_length(a);
+        let b_bits = bit_length(b) + i64::from(exponent);
+        if a_bits != b_bits {
+            return a_bits.cmp(&b_bits);
+        }
+        if exponent >= 0 {
+            match b.checked_shl(exponent as u32) {
+                Some(shifted) => a.cmp(&shifted),
+                None => Ordering::Less,
+            }
+        } else {
+            match a.checked_shl((-exponent) as u32) {
+                Some(shifted) => shifted.cmp(&b),
+                None => Ordering::Greater,
+            }
+        }
+    }
+
+    /// Exact mantissa and binary exponent of a finite non-zero `f64`'s absolute value.
+    fn float_parts(value: f64) -> (u64, i32) {
+        let bits = value.to_bits();
+        let exponent_bits = ((bits >> 52) & 0x7FF) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        if exponent_bits == 0 { (fraction, -1074) } else { (fraction | (1u64 << 52), exponent_bits - 1075) }
+    }
+
+    /// Compares `scaled / 10,000` with `number` without rounding the exact value through `f64`.
+    fn compare_scaled_with_float(scaled: i128, number: f64) -> Ordering {
+        if number.is_nan() {
+            // Match `f64::total_cmp`'s placement: a negative NaN sorts first, a positive NaN last.
+            return if number.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+        }
+        if number.is_infinite() {
+            return if number.is_sign_positive() { Ordering::Less } else { Ordering::Greater };
+        }
+        if number == 0.0 {
+            return scaled.cmp(&0);
+        }
+        let negative = number < 0.0;
+        if (scaled < 0) != negative {
+            return if scaled < 0 { Ordering::Less } else { Ordering::Greater };
+        }
+        let (mantissa, exponent) = float_parts(number.abs());
+        let magnitude = compare_pow2(scaled.unsigned_abs(), (mantissa as u128) * 10_000, exponent);
+        if negative { magnitude.reverse() } else { magnitude }
+    }
+
+    /// Maps `-0.0` to `0.0`; every other value, NaN included, keeps its bits.
+    fn unsigned_zero(value: f64) -> f64 {
+        if value == 0.0 { 0.0 } else { value }
     }
 
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => match (exact_number(left), exact_number(right)) {
+                (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Scaled(b))) => a.cmp(&b),
+                (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Float(b))) => compare_scaled_with_float(a, b),
+                (Some(ExactNumber::Float(a)), Some(ExactNumber::Scaled(b))) => compare_scaled_with_float(b, a).reverse(),
+                // A signed zero is the same number as the scaled zero above, so -0.0 ties with 0.0
+                // too; `total_cmp` alone would order -0.0 first and break transitivity.
+                (Some(ExactNumber::Float(a)), Some(ExactNumber::Float(b))) => unsigned_zero(a).total_cmp(&unsigned_zero(b)),
+                _ => Ordering::Equal,
+            },
         },
         ordering => ordering,
     }
@@ -432,15 +618,24 @@ pub(crate) fn lcm(a: i64, b: i64) -> Option<i64> {
 pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     // Plain aggregations take numeric values only: DAX specifies that SUM/AVERAGE/MIN/MAX/PRODUCT
     // ignore logicals and text instead of coercing them. The `*A` variants below keep their own
-    // coercion and read `values` directly.
-    let numbers: Vec<f64> = values
-        .iter()
-        .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
-        .filter_map(Scalar::to_number)
-        .collect();
+    // coercion and read `values` directly. Only SUM, AVERAGE and PRODUCT need the `f64` projection;
+    // building it for COUNT/MIN/MAX/distinct counts would allocate and scan for nothing.
+    let numbers = || {
+        values
+            .iter()
+            .filter(|value| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_)))
+            .filter_map(Scalar::to_number)
+            .collect::<Vec<f64>>()
+    };
     match name.to_ascii_uppercase().as_str() {
-        "SUM" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) }),
-        "AVERAGE" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) }),
+        "SUM" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) })
+        }
+        "AVERAGE" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) })
+        }
         "AVERAGEA" => {
             // Every row counts: text (numeric or not) counts as 0, TRUE/FALSE as 1/0, and a BLANK
             // cell as 0, so it stays in the denominator — Microsoft's example averages 1, 20,
@@ -458,7 +653,10 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
                 .sum();
             Ok(Scalar::Decimal(sum / values.len() as f64))
         }
-        "PRODUCT" => Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) }),
+        "PRODUCT" => {
+            let numbers = numbers();
+            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().product()) })
+        }
         "MIN" | "MAX" => {
             // The winner keeps its own type — a date column answers a DateTime, an integer column
             // an Integer and a text column its alphabetical extremum — so this cannot read the
@@ -701,6 +899,26 @@ mod tests {
     }
 
     #[test]
+    fn whole_numbers_keep_their_exact_order() {
+        // Two integers above 2^53 are distinct values: the `f64` route would report them as the
+        // same number and let the stable sort keep them in storage order.
+        let big = Scalar::Integer(9_007_199_254_740_993);
+        let bigger = Scalar::Integer(9_007_199_254_740_992);
+        assert_eq!(total_order(&big, &bigger), Ordering::Greater);
+        assert_eq!(total_order(&bigger, &big), Ordering::Less);
+        // Two currency amounts are exact too, and one hundredth apart.
+        let cents = Scalar::Currency(10_000_000_000_000_001);
+        let more_cents = Scalar::Currency(10_000_000_000_000_002);
+        assert_eq!(total_order(&cents, &more_cents), Ordering::Less);
+        // A whole number and the same value in another variant stay equal.
+        assert_eq!(total_order(&Scalar::Integer(1), &Scalar::Currency(10_000)), Ordering::Equal);
+        assert_eq!(total_order(&Scalar::Integer(1), &Scalar::Decimal(1.0)), Ordering::Equal);
+        // A fractional value keeps the `f64` route, which orders it against the whole numbers.
+        assert_eq!(total_order(&Scalar::Decimal(1.5), &Scalar::Integer(1)), Ordering::Greater);
+        assert_eq!(total_order(&Scalar::Decimal(1.5), &Scalar::Integer(2)), Ordering::Less);
+    }
+
+    #[test]
     fn plain_aggregations_ignore_text_logicals_and_blanks() {
         // DAX specifies that SUM/AVERAGE/MIN/MAX/PRODUCT use the numeric rows only: text (even
         // numeric text), logicals and BLANK are ignored, unlike the `*A` variants.
@@ -787,5 +1005,29 @@ mod tests {
         assert_eq!(lcm(0, 7), Some(0));
         // Coprime operands above 2^32 overflow the product, which Excel answers with `#NUM!`.
         assert_eq!(lcm(1 << 40, (1 << 40) + 1), None);
+    }
+
+    #[test]
+    fn total_order_ties_every_kind_of_zero() {
+        let zeros = [Scalar::Decimal(-0.0), Scalar::Decimal(0.0), Scalar::Integer(0), Scalar::Currency(0), Scalar::Blank, Scalar::DateTime(-0.0)];
+        for left in &zeros {
+            for right in &zeros {
+                assert_eq!(total_order(left, right), Ordering::Equal, "{left:?} against {right:?}");
+            }
+        }
+        // The tie must not hide the real order around zero.
+        assert_eq!(total_order(&Scalar::Decimal(-0.0), &Scalar::Decimal(f64::MIN_POSITIVE)), Ordering::Less);
+        assert_eq!(total_order(&Scalar::Decimal(-f64::MIN_POSITIVE), &Scalar::Decimal(0.0)), Ordering::Less);
+    }
+
+    #[test]
+    fn total_order_keeps_large_whole_values_apart() {
+        // Two exact integers must not both tie with one decimal, so the exact route covers whole
+        // values above the old `9.2e18` bound.
+        let big = Scalar::Integer(i64::MAX);
+        let near = Scalar::Integer(i64::MAX - 1);
+        let decimal = Scalar::Decimal(9_223_372_036_854_775_808.0);
+        assert_eq!(total_order(&big, &near), Ordering::Greater);
+        assert_ne!(total_order(&big, &decimal), Ordering::Equal, "a large exact integer is not tied with the f64 that rounds to it");
     }
 }

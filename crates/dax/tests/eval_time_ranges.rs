@@ -11,6 +11,7 @@ use gridcraft_dax::{Binder, BoundExpr, Evaluator, FilterContext, Literal, Scalar
 const DATE_TABLE: usize = 0;
 const DATE_COLUMN: usize = 0;
 const YEAR_COLUMN: usize = 1;
+const MONTH_COLUMN: usize = 3;
 const SALES_TABLE: usize = 1;
 const AMOUNT_COLUMN: usize = 1;
 
@@ -367,6 +368,303 @@ fn range_tables_drive_calculate() {
         eval_with("CALCULATE(SUM(Sales[Amount]), DATESBETWEEN('Date'[Date], DATE(2024, 1, 1), DATE(2024, 3, 31)))", FilterContext::default()),
         Scalar::Decimal(1000.0)
     );
+}
+
+#[test]
+fn range_filters_override_other_filters_on_the_date_table() {
+    // A table filter on the date key replaces every inherited filter of the date table, so a Year
+    // slicer does not intersect the shifted window and hide it.
+    assert_eq!(eval_with("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    assert_eq!(eval_with("CALCULATE([Sales Amount], PREVIOUSYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    // The replacement clears only inherited filters: a sibling argument of the same call stays.
+    assert_eq!(eval_with("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]), 'Date'[Quarter] = 1)", year(2024)), Scalar::Decimal(30.0));
+}
+
+#[test]
+fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_type() {
+    // A model document may omit column types. The date key is then judged by its stored values,
+    // so the shifted window still replaces the Year and Month slicers instead of intersecting.
+    let mut untyped = model();
+    for table in &mut untyped.tables {
+        for column in &mut table.columns {
+            column.data_type = None;
+        }
+    }
+    untyped.parse_formulas().expect("model parses");
+    let run = |source: &str, filters: FilterContext| evaluate_in(&untyped, source, filters).expect("expression evaluates");
+    assert_eq!(run("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    assert_eq!(run("CALCULATE([Sales Amount], PREVIOUSMONTH('Date'[Date]))", march_2024), Scalar::Decimal(300.0));
+}
+
+#[test]
+fn nested_time_intelligence_predicate_does_not_clear_non_date_key_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Date".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                    ModelColumn { name: "Year".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::DateTime(serial(2023, 1, 1)), Scalar::Integer(2023)],
+                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Integer(2024)],
+                ],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Red".into())], vec![Scalar::Integer(2), Scalar::String("Blue".into())]],
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::DateTime(serial(2023, 1, 1)), Scalar::Decimal(5.0)],
+                    vec![Scalar::Integer(2), Scalar::DateTime(serial(2023, 1, 1)), Scalar::Decimal(5.0)],
+                    vec![Scalar::Integer(1), Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
+                    vec![Scalar::Integer(2), Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(20.0)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Date".into(),
+                to_table: "Date".into(),
+                to_column: "Date".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Products".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let mut filters = FilterContext::default();
+    filters.set(1, 1, [ScalarKey::from(&Scalar::String("Red".into()))]);
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2024))]);
+    let source = "CALCULATE(SUM(Fact[Amount]), FILTER(TREATAS({1, 2}, Products[ProductKey]), \
+        CALCULATE(COUNTROWS('Date'), PREVIOUSYEAR('Date'[Date])) > 0))";
+    let value = evaluate_in(&model, source, filters).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(10.0), "the inherited Color filter must survive a nested time-intelligence predicate");
+}
+
+#[test]
+fn filtered_treatas_calendar_filter_matches_direct_treatas() {
+    let model = model();
+    let direct = evaluate_in(&model, "CALCULATE([Sales Amount], TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]))", year(2024)).expect("direct TREATAS");
+    let through_filter = evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]), TRUE()))", year(2024))
+        .expect("filtered TREATAS");
+    assert_eq!(direct, Scalar::Decimal(10.0), "a TREATAS on the date key clears the inherited Year filter");
+    assert_eq!(through_filter, direct, "FILTER over TREATAS keeps the same calendar restrictions");
+    // A plain table filter on the date key also clears the other date-table filters: the three
+    // candidate dates span January to March, so preserving the Month=3 filter would yield 400
+    // while clearing it gives the cumulative 800 through March 15.
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    let cumulative = evaluate_in(
+        &model,
+        "CALCULATE([Sales Amount], FILTER(TREATAS({DATE(2024, 1, 5), DATE(2024, 2, 29), DATE(2024, 3, 15)}, 'Date'[Date]), \
+         'Date'[Date] <= MAX('Date'[Date])))",
+        march_2024.clone(),
+    )
+    .expect("cumulative date key filter");
+    assert_eq!(cumulative, Scalar::Decimal(800.0));
+    // A row-preserving FILTER over a time-intelligence range function keeps date-window replacement.
+    let wrapped =
+        evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", march_2024).expect("FILTER over PREVIOUSMONTH");
+    assert_eq!(wrapped, Scalar::Decimal(300.0));
+}
+
+#[test]
+fn running_total_over_all_dates_ignores_the_month_slicer() {
+    let model = model();
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    // Under Month = March the plain measure is March's sales only.
+    assert_eq!(evaluate_in(&model, "[Sales Amount]", march_2024.clone()).expect("plain measure"), Scalar::Decimal(400.0));
+    // The running-total pattern filters the date key, which clears the Month slicer: every sale up
+    // to March 31, 2024 counts.
+    let running =
+        evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(ALL('Date'), 'Date'[Date] <= MAX('Date'[Date])))", march_2024).expect("running total");
+    assert_eq!(running, Scalar::Decimal(1150.0));
+}
+
+#[test]
+fn untyped_numeric_date_serials_still_override_other_date_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Date".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Month".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(serial(2024, 1, 1)), Scalar::Integer(1)],
+                    vec![Scalar::Decimal(serial(2024, 2, 1)), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
+                    vec![Scalar::Decimal(serial(2024, 2, 1)), Scalar::Decimal(20.0)],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Date".into(),
+            to_table: "Date".into(),
+            to_column: "Date".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let mut filters = FilterContext::default();
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2))]);
+    let value = evaluate_in(&model, "CALCULATE(SUM(Sales[Amount]), PREVIOUSMONTH('Date'[Date]))", filters).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(10.0));
+}
+
+#[test]
+fn total_window_keeps_optional_table_filter_row_combinations() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(10.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(TOTALMTD(SUM(Sales[Amount]), Sales[Date], FILTER(Sales, TRUE())), \
+        TREATAS(UNION(ROW(\"C\", 1, \"A\", 10), ROW(\"C\", 2, \"A\", 20)), Sales[Category], Sales[Amount]))";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(30.0));
+}
+
+#[test]
+fn total_window_ignores_appended_filter_columns_and_keeps_keepfilters_tuples() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(10.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = evaluate_in(&model, "CALCULATE(COUNTROWS(Sales), ADDCOLUMNS(Sales, \"Category\", 2))", FilterContext::default())
+        .expect("derived filter table");
+    assert_eq!(rows, Scalar::Integer(4), "the appended Category column must not restrict Sales[Category]");
+    let kept =
+        evaluate_in(&model, "TOTALMTD(SUM(Sales[Amount]), Sales[Date], KEEPFILTERS(FILTER(Sales, Sales[Category] = 1)))", FilterContext::default())
+            .expect("keepfilters table filter");
+    assert_eq!(kept, Scalar::Decimal(30.0), "KEEPFILTERS must carry the tuple restriction");
+}
+
+#[test]
+fn total_window_optional_filters_replace_tuple_restrictions() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(TOTALMTD(SUM(Sales[Amount]), Sales[Date], Sales[Category] = 2), \
+        TREATAS(ROW(\"D\", DATE(2024, 1, 2), \"C\", 1), Sales[Date], Sales[Category]))";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(20.0));
+}
+
+#[test]
+fn non_date_relationship_keys_do_not_clear_dimension_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Red".into())], vec![Scalar::Integer(2), Scalar::String("Blue".into())]],
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Products".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(CALCULATE(COUNTROWS(Products), FILTER(TREATAS({2}, Products[ProductKey]), TRUE())), Products[Color] = \"Red\")";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert!(value.is_blank() || value == Scalar::Integer(0), "a ProductKey filter must keep the inherited Color filter: {value:?}");
 }
 
 #[test]

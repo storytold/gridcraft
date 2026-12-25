@@ -200,6 +200,15 @@ fn write_name_ref(out: &mut String, name: &NameRef) {
     write_name(out, &name.name);
 }
 
+/// Whether `expr` is a `VAR ... RETURN ...` block possibly nested under prefix `NOT` nodes.
+fn not_var_chain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::VarReturn { .. } => true,
+        ExprKind::Unary { op: UnaryOp::Not, expr } => not_var_chain(expr),
+        _ => false,
+    }
+}
+
 fn write_literal(out: &mut String, literal: &Literal) {
     match literal {
         Literal::Integer(n) => {
@@ -244,12 +253,20 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                 ExprKind::Name(name) => write_name_ref(out, name),
                 ExprKind::Unary { op, expr } => {
                     let bp = op.precedence();
-                    let parens = bp < min_bp;
+                    // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
+                    // prefix form prints the `VAR` operand without parentheses, which reparses as
+                    // a unary NOT with the same operand. The parser reads the RETURN body at
+                    // binding power zero, so a NOT chain ending in VAR/RETURN must be delimited
+                    // as a whole when a following operator would otherwise join the RETURN body;
+                    // a nested prefix NOT operand (min_bp == bp) stays unparenthesized.
+                    let var_not = matches!(op, UnaryOp::Not) && not_var_chain(expr);
+                    let parens = bp < min_bp || (var_not && min_bp > 0 && min_bp != bp);
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));
                     }
-                    stack.push(Task::Expr(expr, bp));
+                    let operand_bp = if var_not { 0 } else { bp };
+                    stack.push(Task::Expr(expr, operand_bp));
                     if matches!(op, UnaryOp::Plus | UnaryOp::Neg) && matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Plus | UnaryOp::Neg, .. }) {
                         // `--` would start a line comment; separate repeated signs.
                         stack.push(Task::Text(" "));

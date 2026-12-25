@@ -244,8 +244,10 @@ fn wildcard_match(text: &str, pattern: &str) -> Result<bool, EvalError> {
 /// `HASONEFILTER`: reports whether exactly one filter value is applied to the column.
 fn has_one_filter(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("HASONEFILTER needs a column"))?)?;
-    let filtered = ctx.filters.filters.get(&(table, column)).is_some_and(|values| values.len() == 1);
-    Ok(Scalar::Boolean(filtered))
+    // Only a direct filter (scalar or tuple group) counts; relationship propagation never
+    // installs one here. The tuple-backed values intersect sibling groups before projecting the
+    // column, matching `FILTERS`.
+    Ok(Scalar::Boolean(ev.has_one_direct_filter(table, column, &ctx.filters)))
 }
 
 /// `HASONEVALUE`: reports whether the filtered column holds a single distinct value.
@@ -391,7 +393,11 @@ fn ordering_with_blanks(left: &Scalar, right: &Scalar) -> Result<Ordering, EvalE
 /// `ISFILTERED`: reports whether any filter is applied to the column.
 fn is_filtered(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("ISFILTERED needs a column"))?)?;
-    Ok(Scalar::Boolean(ctx.filters.filters.contains_key(&(table, column))))
+    // A filter installed from a table expression is kept as a tuple group, including an empty
+    // group that rejects every row. It is still a direct filter on every column it names.
+    let direct = ctx.filters.filters.contains_key(&(table, column))
+        || ctx.filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
+    Ok(Scalar::Boolean(direct))
 }
 
 /// `ISCROSSFILTERED`: reports whether the table is filtered directly or transitively through the
@@ -1050,7 +1056,14 @@ mod tests {
         let expr = crate::parse_expression(&format!("ISINSCOPE(Product[{column}])")).expect("parse");
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         let BoundExpr::Call { args, .. } = bound else { panic!("ISINSCOPE is not a call") };
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: columns };
+        let mut ctx = Context {
+            filters: FilterContext::default(),
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: columns,
+            window_filters: None,
+            depth: 0,
+        };
         match is_in_scope(&evaluator, &args, &mut ctx).expect("in scope") {
             Scalar::Boolean(value) => value,
             other => panic!("ISINSCOPE answered {other:?}"),

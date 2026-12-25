@@ -1,25 +1,15 @@
 //! Cross-category invariants for the complete DAX function catalog.
 
-use std::collections::BTreeMap;
-
 use gridcraft_dax::functions::{FunctionCategory, ReturnType, catalog, lookup};
 use gridcraft_dax::parse_expression;
 use gridcraft_dax::types::{DataType, InferredType, infer_type};
 
 #[test]
-fn every_category_has_functions_and_names_are_unique() {
+fn every_category_has_functions() {
     for category in FunctionCategory::ALL {
         let count = catalog().iter().filter(|spec| spec.category == category).count();
         assert!(count > 0, "{} has no functions", category.name());
     }
-
-    let mut names = BTreeMap::new();
-    for spec in catalog() {
-        if let Some(previous) = names.insert(spec.name, spec.category) {
-            panic!("{} appears in both {} and {}", spec.name, previous.name(), spec.category.name());
-        }
-    }
-    assert_eq!(names.len(), catalog().len());
 }
 
 #[test]

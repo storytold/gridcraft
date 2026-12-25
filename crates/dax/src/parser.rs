@@ -721,6 +721,12 @@ impl Parser {
             }
             TokenKind::BracketIdent(word) => Ok(Expr::new(ExprKind::Name(NameRef::unqualified(Name::bracketed(word))), token.span)),
             TokenKind::Not => {
+                if matches!(self.peek(), TokenKind::LParen) {
+                    // The function form `NOT(<logical>)` is a primary: its result is the operand of
+                    // any following binary operator, so `NOT(FALSE()) IN {TRUE()}` negates FALSE
+                    // before the `IN` applies.
+                    return self.call(Name::bare("NOT".to_string()), token.span);
+                }
                 let operand = self.expr(UnaryOp::Not.precedence())?;
                 let span = token.span.to(operand.span);
                 Ok(Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, span))

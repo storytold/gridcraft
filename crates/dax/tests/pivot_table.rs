@@ -427,3 +427,237 @@ fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
         "{error:?}"
     );
 }
+
+#[test]
+fn pivot_cross_passes_the_leaf_grouping_scope_to_isinscope() {
+    let mut model = model();
+    model.measures.push(Measure {
+        name: "Region In Scope".into(),
+        formula: "IF(ISINSCOPE(Sales[Region]), 1, 0)".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.measures.push(Measure {
+        name: "Category In Scope".into(),
+        formula: "IF(ISINSCOPE(Sales[Category]), 1, 0)".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[Region]".into()]).expect("row fields");
+    let columns = pivot_fields(&model, &["Sales[Category]".into()]).expect("column fields");
+    let expected = vec![
+        vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank],
+        vec![text("East"), Scalar::Integer(1), Scalar::Integer(1)],
+        vec![text("West"), Scalar::Blank, Scalar::Integer(1)],
+    ];
+    let table = pivot_cross(&model, "Region In Scope", &rows, &columns).expect("pivot");
+    assert_eq!(table.rows, expected);
+    let categories = pivot_cross(&model, "Category In Scope", &rows, &columns).expect("pivot");
+    assert_eq!(categories.rows, expected);
+
+    // With no row fields, the column field is the entire grouping scope; Region is out of scope.
+    let no_rows = pivot_cross(&model, "Region In Scope", &[], &columns).expect("pivot");
+    assert_eq!(no_rows.rows, vec![vec![Scalar::Integer(0), Scalar::Integer(0)]], "{:?}", no_rows.rows);
+}
+
+#[test]
+fn pivot_cross_preserves_error_text_that_mentions_the_memory_budget() {
+    let mut model = model();
+    model.measures.push(Measure {
+        name: "Budget Error".into(),
+        formula: "ERROR(\"my own memory budget message\")".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[Region]".into()]).expect("row fields");
+    let error = pivot_cross(&model, "Budget Error", &rows, &[]).expect_err("ERROR propagates");
+    let PivotError::Eval(error) = error else { panic!("expected an evaluation error, got {error:?}") };
+    assert_eq!(error.message, "my own memory budget message");
+}
+
+#[test]
+fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
+    // Two 1,000,001-ID hierarchies cannot fit together in the 2,000,000-ID scratch budget even on
+    // a fresh evaluation; the formula handles that intrinsic refusal with IFERROR.
+    let rows: Vec<Vec<Scalar>> = (0..=1_000_000)
+        .map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank])
+        .collect();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P3".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P4".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P5".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P6".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: (1..=6).map(|key| vec![Scalar::Integer(key)]).collect(),
+            },
+        ],
+        relationships: Vec::new(),
+        measures: vec![
+            Measure {
+                name: "Handled Path".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Lazy Path".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "P2 Only".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), 0 + LEN(PATH(Node[Id], Node[P2])))".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Order Path".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), IF(SELECTEDVALUE(S[K]) = 1, IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P1])), 11) + LEN(PATH(Node[Id], Node[P2])), 111), IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P2])), 22) + LEN(PATH(Node[Id], Node[P1])), 222)))".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Handled P3P4".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P3])) + LEN(PATH(Node[Id], Node[P4]))), 0)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Handled P5P6".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P5])) + LEN(PATH(Node[Id], Node[P6]))), 0)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+        ],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = pivot_cross(&model, "Handled Path", &[], &[]).expect("the handled fallback is preserved");
+    assert_eq!(table.rows, vec![vec![Scalar::Integer(0)]]);
+
+    let expected = pivot_cross(&model, "P2 Only", &[], &[]).expect("fresh P2-only sum");
+    let expected_value = expected.rows[0][0].clone();
+    // K=1 uses P1 then refuses P2 and returns -1; K=2..6 request only P2, which must be retried
+    // on fresh scratch once and then reused without spending another retry per group.
+    let rows = pivot_fields(&model, &["S[K]".into()]).expect("row fields");
+    let lazy = pivot_cross(&model, "Lazy Path", &rows, &[]).expect("lazy branch retries");
+    assert_eq!(lazy.rows.len(), 6);
+    assert_eq!(lazy.rows[0], vec![Scalar::Integer(1), Scalar::Integer(-1)]);
+    for (index, row) in lazy.rows.iter().enumerate().skip(1) {
+        assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
+        assert_eq!(row[1], expected_value, "group K={} recovers the P2-only sum", index + 1);
+    }
+
+    // The first group admits P1 then refuses P2; the second requests P2 first and P1 second with
+    // distinct fallbacks, so the saved refusal must not be reused for the reversed order.
+    let ordered = pivot_cross(&model, "Order Path", &rows, &[]).expect("evaluation order is validated");
+    assert_eq!(ordered.rows[0], vec![Scalar::Integer(1), Scalar::Decimal(111.0)]);
+    for (index, row) in ordered.rows.iter().enumerate().skip(1) {
+        assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
+        assert_eq!(row[1], Scalar::Decimal(222.0), "group K={} retries in its own evaluation order", index + 1);
+    }
+
+    // Two measures with distinct large handled refusals keep competing for parked scratch; once
+    // the reconstruction budget is spent, PATH refuses before construction and IFERROR returns
+    // the completed fallback for every later cell instead of aborting the render.
+    let two_measures = PivotTable::new("two measures", "Handled P3P4")
+        .with_row_fields(vec!["S[K]".into()])
+        .with_values(vec!["Handled P3P4".into(), "Handled P5P6".into()])
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("both handled measures render through the reconstruction bound");
+    assert_eq!(two_measures.rows.len(), 6);
+    for (index, row) in two_measures.rows.iter().enumerate() {
+        assert_eq!(row, &[Scalar::Integer(index as i64 + 1), Scalar::Integer(0), Scalar::Integer(0)]);
+    }
+}
+
+#[test]
+fn pivot_cross_keeps_serving_one_oversized_acyclic_hierarchy_next_to_a_handled_refusal() {
+    // P1 is the one oversized (documented first-map exception) acyclic hierarchy; P2 is refused by
+    // the scratch budget and handled by IFERROR, whose fallback reads the real P1 path. Rebuilding
+    // P1's empty cycle set on later cells must not spend the render's retry budget.
+    let rows: Vec<Vec<Scalar>> = (0..=2_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: (1..=8).map(|key| vec![Scalar::Integer(key)]).collect(),
+            },
+        ],
+        relationships: Vec::new(),
+        measures: vec![Measure {
+            name: "Oversized Handled".into(),
+            formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1]))))".into(),
+            table: Some("S".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["S[K]".into()]).expect("row fields");
+    let table = pivot_cross(&model, "Oversized Handled", &rows, &[]).expect("every cell returns the real path");
+    assert_eq!(table.rows.len(), 8);
+    for (index, row) in table.rows.iter().enumerate() {
+        assert_eq!(row, &[Scalar::Integer(index as i64 + 1), Scalar::Decimal(1.0)], "cell K={}", index + 1);
+    }
+}
+
+#[test]
+fn pivot_cross_returns_blank_for_absent_combinations() {
+    // Source tuples (East, A) and (West, B): the crossed (East, B) and (West, A) cells do not exist.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "RowKey".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "ColumnKey".into(), data_type: Some("String".into()) },
+            ],
+            rows: vec![vec![text("East"), text("A")], vec![text("West"), text("B")]],
+        }],
+        relationships: Vec::new(),
+        measures: vec![Measure { name: "One".into(), formula: "1".into(), table: Some("Sales".into()), format: None, expr: None }],
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[RowKey]".into()]).expect("row fields");
+    let columns = pivot_fields(&model, &["Sales[ColumnKey]".into()]).expect("column fields");
+    let table = pivot_cross(&model, "One", &rows, &columns).expect("pivot");
+    assert_eq!(
+        table.rows,
+        vec![vec![text("East"), Scalar::Integer(1), Scalar::Blank], vec![text("West"), Scalar::Blank, Scalar::Integer(1)]],
+        "a crossed cell the source never held stays BLANK"
+    );
+}

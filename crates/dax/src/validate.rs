@@ -99,6 +99,11 @@ fn validate_call_at(call: &Call, call_span: Span) -> Vec<ValidationError> {
         if matching.iter().any(|overload| overload_accepts(overload, index, argument)) {
             continue;
         }
+        // `RANK(ORDERBY(...), 0)` omits the Relation argument: the trailing zero is the Reset
+        // slot, not a scalar passed as a table. Nonzero resets still fail validation.
+        if spec.name == "RANK" && index == 1 && is_zero_literal(argument) && call.args.first().is_some_and(is_orderby_clause) {
+            continue;
+        }
         let expected = expected_kinds(&matching, index);
         errors.push(ValidationError {
             function: spec.name,
@@ -160,6 +165,18 @@ fn accepts(kind: ParamKind, argument: &Expr) -> bool {
         | ParamKind::Reference
         | ParamKind::Json
         | ParamKind::Variant => true,
+    }
+}
+
+fn is_orderby_clause(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Call(call) if call.name.text.eq_ignore_ascii_case("ORDERBY"))
+}
+
+fn is_zero_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(crate::ast::Literal::Integer(0)) => true,
+        ExprKind::Literal(crate::ast::Literal::Decimal(value)) => *value == 0.0,
+        _ => false,
     }
 }
 

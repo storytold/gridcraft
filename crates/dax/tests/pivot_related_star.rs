@@ -99,10 +99,10 @@ fn related_row_field_groups_by_the_dimension_value() {
     let table = pivot().with_row_fields(vec!["Product[Name]".into()]).with_layout(PivotLayout::Tabular).render(&model()).expect("render");
 
     // A related field is labeled with its table, so two dimensions with the same column name stay
-    // apart. ProductKey 3 has no Product row: its fact row groups as BLANK, and the cell is BLANK
-    // because the BLANK member selects no related row, so the relationship filter keeps nothing.
+    // apart. ProductKey 3 has no Product row: its fact row groups under the BLANK label, whose
+    // virtual BLANK member passes the BLANK filter and keeps the orphan amount (40).
     assert_eq!(header(&table), vec!["Product[Name]".to_string(), "Total Sales".to_string()]);
-    assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank], vec![text("Gadget"), dec(35.0)], vec![text("Widget"), dec(180.0)],]);
+    assert_eq!(table.rows, vec![vec![Scalar::Blank, dec(40.0)], vec![text("Gadget"), dec(35.0)], vec![text("Widget"), dec(180.0)],]);
     assert_eq!(table.lineage, Some(0), "the rendered table keeps the source table's lineage");
 }
 
@@ -130,7 +130,8 @@ fn two_dimensions_cross_tabulate_with_two_measures() {
     assert_eq!(
         table.rows,
         vec![
-            vec![Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank],
+            // The orphan ProductKey 3 row is North: its BLANK member cell keeps 40 and 4.
+            vec![Scalar::Blank, dec(40.0), dec(4.0), Scalar::Blank, Scalar::Blank],
             vec![text("Gadget"), dec(25.0), dec(3.0), dec(10.0), dec(1.0)],
             // Widget x North: 100 + 30, quantities 1 + 1.
             vec![text("Widget"), dec(130.0), dec(2.0), dec(50.0), dec(2.0)],
@@ -151,7 +152,7 @@ fn two_related_row_fields_order_blank_first_and_total_every_fact_row() {
     assert_eq!(
         table.rows,
         vec![
-            vec![Scalar::Blank, text("North"), Scalar::Blank],
+            vec![Scalar::Blank, text("North"), dec(40.0)],
             vec![text("Gadget"), text("North"), dec(25.0)],
             vec![text("Gadget"), text("South"), dec(10.0)],
             vec![text("Widget"), text("North"), dec(130.0)],
@@ -181,7 +182,7 @@ fn a_filter_on_a_dimension_field_restricts_the_fact_table() {
         .with_layout(PivotLayout::Tabular)
         .render(&model())
         .expect("render");
-    assert_eq!(by_store.rows, vec![vec![Scalar::Blank, Scalar::Blank], vec![text("Gadget"), dec(25.0)], vec![text("Widget"), dec(130.0)]]);
+    assert_eq!(by_store.rows, vec![vec![Scalar::Blank, dec(40.0)], vec![text("Gadget"), dec(25.0)], vec![text("Widget"), dec(130.0)]]);
 
     // A filter that matches no dimension row keeps no fact row, but the header survives.
     let nothing = pivot()
@@ -249,6 +250,19 @@ fn a_duplicate_dimension_key_resolves_to_the_lowest_row_and_never_doubles_a_fact
 }
 
 #[test]
+fn the_related_blank_member_holds_the_orphan_amounts() {
+    let mut model = model();
+    // A BLANK key row on the one side is the virtual member unmatched fact rows belong to.
+    model.tables[1].rows.push(vec![Scalar::Blank, text("Unmatched"), text("None")]);
+
+    let table = pivot().with_row_fields(vec!["Product[ProductKey]".into()]).with_layout(PivotLayout::Tabular).render(&model).expect("render");
+
+    // The orphan key-3 amount lands in the BLANK member's cell instead of an empty cell.
+    let blank = table.rows.iter().find(|row| row[0].is_blank()).expect("blank member row");
+    assert_eq!(blank[1], dec(40.0), "{:?}", table.rows);
+}
+
+#[test]
 fn an_empty_dimension_table_groups_every_fact_row_as_blank() {
     let mut model = model();
     model.tables[1].rows.clear();
@@ -260,11 +274,10 @@ fn an_empty_dimension_table_groups_every_fact_row_as_blank() {
         .render(&model)
         .expect("render");
 
-    // Every key is an orphan, so every fact row groups as BLANK. The relationship has no BLANK
-    // member to attach them to, so the leaf cell is the empty-set measure (BLANK) while the grand
-    // total, which constrains no dimension, still sums the fact table.
+    // Every key is an orphan, so every fact row groups under BLANK. The virtual all-BLANK row
+    // passes the BLANK-label filter, so the leaf and the grand total both sum the fact table.
     assert_eq!(header(&table), vec!["Product[Name]".to_string(), "Total Sales".to_string()]);
-    assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank], vec![text("Grand Total"), dec(255.0)]]);
+    assert_eq!(table.rows, vec![vec![Scalar::Blank, dec(255.0)], vec![text("Grand Total"), dec(255.0)]]);
 }
 
 #[test]
@@ -280,7 +293,7 @@ fn related_grouping_survives_an_unfaithful_model() {
 
     let (table, stats) =
         pivot().with_row_fields(vec!["Product[Name]".into()]).with_layout(PivotLayout::Tabular).render_with_stats(&model).expect("render");
-    assert_eq!(table.rows, vec![vec![Scalar::Blank, Scalar::Blank], vec![text("Gadget"), dec(35.0)], vec![text("Widget"), dec(180.0)]]);
+    assert_eq!(table.rows, vec![vec![Scalar::Blank, dec(40.0)], vec![text("Gadget"), dec(35.0)], vec![text("Widget"), dec(180.0)]]);
     assert_eq!(stats.pivot_group_rows, 0, "grouping fell back to the model rows: {stats:?}");
     assert!(stats.row_scan_fallbacks > 0, "the unfaithful model must be reported: {stats:?}");
 
@@ -291,4 +304,29 @@ fn related_grouping_survives_an_unfaithful_model() {
         .render(&model)
         .expect("render");
     assert_eq!(filtered.rows, vec![vec![text("North"), dec(130.0)], vec![text("South"), dec(50.0)]]);
+}
+
+#[test]
+fn related_text_key_matches_case_insensitively_on_the_model_row_fallback() {
+    // The mixed Boolean/Integer Flag column makes the storage unfaithful, so grouping uses the
+    // model-row lookup path: the text foreign key still folds case like the indexed path.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: columns(&[("ProductKey", "String"), ("Amount", "Double"), ("Flag", "Boolean")]),
+                rows: vec![vec![text("widget"), int(10), Scalar::Boolean(true)], vec![text("widget"), int(20), int(2)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: columns(&[("ProductKey", "String"), ("Name", "String")]),
+                rows: vec![vec![text("Widget"), text("Widget Name")]],
+            },
+        ],
+        relationships: vec![relationship("Sales", "ProductKey", "Product", "ProductKey")],
+        measures: vec![measure("Total Sales", "SUM(Sales[Amount])", "Sales")],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = pivot().with_row_fields(vec!["Product[Name]".into()]).with_layout(PivotLayout::Tabular).render(&model).expect("render");
+    assert_eq!(table.rows, vec![vec![text("Widget Name"), dec(30.0)]]);
 }

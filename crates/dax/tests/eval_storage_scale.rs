@@ -3,13 +3,12 @@
 //! What is measured:
 //!
 //! * wall-clock time of `Evaluator::new` (one materialization), of `SUMX`/`COUNTROWS`/
-//!   `DISTINCTCOUNT` and of a 8-group pivot with a grand total, printed with `--nocapture` and
-//!   asserted to stay under [`BUDGET`];
+//!   `DISTINCTCOUNT` and of an 8-group and a 400-group pivot with a grand total, printed with
+//!   `--nocapture` as a diagnostic only (a runner pause must not fail the test);
 //! * the storage counters of the same calls, which prove the numbers were computed from columns
-//!   and bound the work: a pivot cell may only touch rows of its own group plus one pass over the
-//!   source row ids, so `rows_from_storage` has to stay linear in the row count (an accidental
-//!   per-cell full scan of a 100k-row model across 100 groups would blow the budget and the
-//!   bound below).
+//!   and bound the rows served to the aggregates: `rows_from_storage` counts rows that survived
+//!   filtering, not the rows a filter examined, so it bounds the aggregate inputs and not the
+//!   total filtering work.
 //!
 //! Peak memory is not sampled (it is not portable across the test hosts); the bound that matters
 //! is structural: the model keeps one scalar per cell, storage adds one typed value plus one null
@@ -20,7 +19,7 @@
 //! This is an integration-test binary: it is never compiled for wasm, so reading the clock here
 //! cannot hit the trap the workspace `disallowed_methods` lint guards against.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable};
 use gridcraft_dax::pivot_table::{PivotLayout, PivotTable};
@@ -29,9 +28,6 @@ use gridcraft_dax::{Binder, Evaluator, FilterContext, StorageStats, parse_expres
 
 const ROWS: usize = 100_000;
 const REGIONS: [&str; 8] = ["East", "West", "North", "South", "Centre", "Coastal", "Inland", "Metro"];
-/// Generous upper bound: a debug build handles this fixture in well under a second on the
-/// development machine, so 60 s only catches a pathological (quadratic or repeating-scan) change.
-const BUDGET: Duration = Duration::from_secs(60);
 
 fn amount(row: usize) -> i64 {
     (row % 1_000) as i64
@@ -42,7 +38,9 @@ fn region(row: usize) -> &'static str {
 }
 
 fn product_key(row: usize) -> i64 {
-    (row % 50) as i64 + 1
+    // An independent cycle from the region's: `row % 8` and `row % 50` share parity, so each
+    // region would hold only 25 products and the dense pivot would have 200 leaf groups.
+    ((row / REGIONS.len()) % 50) as i64 + 1
 }
 
 fn model() -> DataModel {
@@ -154,10 +152,24 @@ fn hundred_thousand_rows_evaluate_within_the_budget() {
     assert_eq!(stats.pivot_group_rows, ROWS as u64, "grouping read every source row once");
     assert_eq!(evaluator.storage_stats().row_scan_fallbacks, 0);
 
-    // Linear work per cell: 8 groups + the grand total + the grouping pass stay within a few
-    // passes of the 100k rows (an accidental per-cell full scan of the model would not).
-    assert!(stats.rows_from_storage < 20 * ROWS as u64, "rows served from columns must stay linear: {stats:?}");
-    assert!(total_time < BUDGET, "100k rows took {total_time:?}, over the {BUDGET:?} budget");
+    // Vary the group count: 400 groups instead of 8. The bound below is on the rows served to
+    // the aggregates, not on the rows examined by a filter: a filter can rescan the source and
+    // still produce the same aggregate inputs.
+    let dense = PivotTable::new("Sales by region and product", "Total Amount")
+        .with_row_fields(vec!["Sales[Region]".into(), "Sales[ProductKey]".into()])
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular);
+    let dense_started = Instant::now();
+    let (_dense_table, dense_stats) = dense.render_with_stats(&model).expect("render");
+    let dense_time = dense_started.elapsed();
+    eprintln!("400-group pivot render {dense_time:?}; counters: {dense_stats:?}");
+    // 400 leaf groups (8 regions x 50 products): the tabular layout interleaves a subtotal row per
+    // region, so the rendered row count is not the group count. `pivot_group_rows` is the group
+    // pass itself and stays one row per source row.
+    assert_eq!(dense_stats.pivot_group_rows, ROWS as u64, "the dense render still groups every source row once");
+    for stats in [&stats, &dense_stats] {
+        assert!(stats.rows_from_storage < 5 * ROWS as u64, "aggregate inputs must stay group-local: {stats:?}");
+    }
 }
 
 /// The filters path at scale: a single-group pivot restricted to one region.
@@ -183,7 +195,6 @@ fn filtered_pivot_at_scale_counts_one_region() {
     assert_eq!(table.rows[0], vec![Scalar::String("East".into()), Scalar::Decimal(expected as f64)]);
     assert_eq!(table.rows[1], vec![Scalar::String("Grand Total".into()), Scalar::Decimal(expected as f64)]);
     assert_eq!(stats.pivot_group_rows, ROWS as u64 / REGIONS.len() as u64);
-    assert!(elapsed < BUDGET);
 }
 
 /// Every measure evaluates at scale through storage, without a per-measure rebuild.
@@ -200,4 +211,35 @@ fn measures_at_scale_share_one_substrate() {
     assert_eq!(evaluator.evaluate_measure("Products", FilterContext::default()).expect("measure"), Scalar::Integer(50));
     let stats: StorageStats = evaluator.storage_stats();
     assert!(stats.aggregates >= 2 && stats.count_rows == 1, "{stats:?}");
+}
+
+/// `SUMMARIZE` over the model table evaluates each group's expressions from storage: the group's
+/// rows are selected by its column value sets, so no group installs a row filter that would make
+/// every aggregate rescan the table (groups x rows).
+#[test]
+fn summarize_over_a_model_table_does_not_rescan_the_table_per_group() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SUMMARIZE(Sales, Sales[ProductKey], \"Total\", SUM(Sales[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+
+    // Independent expectation from the generator: every product and its total.
+    let mut expected: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+    for row in 0..ROWS {
+        *expected.entry(product_key(row)).or_default() += amount(row);
+    }
+    assert_eq!(table.rows.len(), expected.len());
+    for row in &table.rows {
+        let (Scalar::Integer(product), Some(total)) = (&row[0], row[1].to_number()) else {
+            panic!("unexpected row {row:?}");
+        };
+        assert_eq!(expected.get(product).copied(), Some(total as i64), "{row:?}");
+    }
+
+    let stats = evaluator.storage_stats();
+    // Every group's aggregate came from the column. A row filter per group would make each
+    // aggregate fall back to a model row scan instead.
+    assert!(stats.aggregates >= expected.len() as u64, "{stats:?}");
+    assert_eq!(stats.row_scan_fallbacks, 0, "groups fell back to row scans: {stats:?}");
 }

@@ -47,12 +47,10 @@
 //!   rejected ([`PivotTableError::ForeignField`]).
 //! * A cell of a related field's group is evaluated with the group value as a filter on the
 //!   *related table*, so the evaluator's own relationship propagation (through the same indexes,
-//!   over any number of hops) restricts the source table. A group value the relationship cannot
-//!   resolve — an orphan key, shown as `(Blank)` — therefore selects no source rows and the
-//!   measure returns its empty-set value (BLANK for `SUM`), the model's inner-join semantics.
-//!   A BLANK foreign key is an orphan for the same reason and never joins a one-side row, even one
-//!   whose key is BLANK: the cell filter and the relationship join both drop it, which is the
-//!   VertiPaq rule the related-pivot suites pin.
+//!   over any number of hops) restricts the source table. Selecting the related BLANK member
+//!   (shown as `(Blank)`) keeps the unmatched fact rows with it: a BLANK foreign key or a key with
+//!   no row on the related side belongs to that virtual member in a regular many-to-one
+//!   relationship (the inner-join rule applies to limited relationships).
 //!   A related field whose one side repeats a key resolves to its lowest row id for the *label*,
 //!   while the cell's filter passes every related key, so a source row can be counted in more than
 //!   one leaf cell in such a model; `integrity` reports that duplicate one-side key.
@@ -455,6 +453,7 @@ impl<'a> Plan<'a> {
 
         let mut out_rows = Vec::with_capacity(rows.len());
         let mut previous_leaf: Option<Vec<Scalar>> = None;
+        let mut scratch_retries = 0usize;
         for row_group in &rows {
             let mut out = self.row_header_cells(row_group, previous_leaf.as_deref());
             if row_group.kind == RowKind::Leaf {
@@ -462,8 +461,18 @@ impl<'a> Plan<'a> {
             }
             for group in &columns {
                 let context = self.filter_context(&row_group.values, &group.values);
+                let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
-                    let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
+                    let value = self
+                        .evaluator
+                        .evaluate_measure_with_scratch_retry(
+                            measure,
+                            context.clone(),
+                            scope.clone(),
+                            &mut scratch_retries,
+                            crate::eval::MAX_RENDER_SCRATCH_RETRIES,
+                        )
+                        .map_err(|error| PivotTableError::Pivot(PivotError::from(error)))?;
                     out.push(value);
                 }
             }
@@ -569,6 +578,15 @@ impl<'a> Plan<'a> {
             narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
         }
         context
+    }
+
+    /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column
+    /// fields up to the column group's depth. `ISINSCOPE` reports these as in scope.
+    fn grouping_scope(&self, row: &RowGroup, column: &ColumnGroup) -> Option<Vec<(usize, usize)>> {
+        let mut scope: Vec<(usize, usize)> =
+            self.row_fields.iter().take(row.values.len()).map(|field| (field.field.table, field.field.column)).collect();
+        scope.extend(self.column_fields.iter().take(column.values.len()).map(|field| (field.field.table, field.field.column)));
+        Some(scope)
     }
 
     /// Every rendered column group: leaf groups plus subtotal and grand-total groups.
@@ -1018,7 +1036,7 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
     let mut current_row = row;
     for hop in &field.hops {
         let key = storage.value(current_table, hop.from_column, current_row).unwrap_or(Scalar::Blank);
-        let key = ScalarKey::from(&key);
+        let key = crate::value::relationship_key(&key);
         // A BLANK key never joins, even when the related table has its own BLANK key row: DAX
         // treats it as an orphan, and `model_field_value` groups it as one too.
         if key == ScalarKey::Blank {
@@ -1041,7 +1059,9 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
 fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar], field: &BoundField) -> Scalar {
     let mut current = row;
     for hop in &field.hops {
-        let key = ScalarKey::from(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
+        // The same key identity as the storage-indexed path: text folds to the model collation
+        // and numeric variants share one key.
+        let key = crate::value::relationship_key(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
         // A BLANK key is an orphan here too — a relationship never joins one, even when the
         // related table has a BLANK key row of its own — so both paths group the row the same way.
         if key == ScalarKey::Blank {
@@ -1052,7 +1072,7 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
         }
         let matched = lookups
             .get(&(hop.to_table, hop.to_column))
-            .and_then(|index| index.get(&crate::value::relationship_key_of(&key)).copied())
+            .and_then(|index| index.get(&key).copied())
             .and_then(|row_id| model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)));
         let Some(next) = matched else { return Scalar::Blank };
         current = next;
@@ -1080,7 +1100,7 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
             if let Some(table) = model.tables.get(hop.to_table) {
                 for (row_id, row) in table.rows.iter().enumerate() {
                     if let Some(value) = row.get(hop.to_column) {
-                        let key = crate::value::relationship_key_of_value(value);
+                        let key = crate::value::relationship_key(value);
                         // A NaN never joins, so it is not in the lookup.
                         if !crate::value::is_nan_key(&key) {
                             index.entry(key).or_insert(row_id);

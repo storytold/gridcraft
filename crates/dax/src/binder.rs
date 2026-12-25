@@ -28,6 +28,13 @@ impl BindError {
     }
 }
 
+/// Deepest active measure-dependency chain accepted by [`Binder::dependency_graph`].
+///
+/// `Evaluator::eval_measure` recurses through a measure reference, so an acyclic chain longer than
+/// this would overflow the stack instead of returning an error. 256 matches the parser's
+/// expression-depth bound.
+pub const MAX_MEASURE_DEPTH: usize = 256;
+
 /// The bound form of an expression.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoundExpr {
@@ -120,12 +127,6 @@ impl<'a> Binder<'a> {
     pub fn bind_measure(&self, name: &str) -> Result<BoundMeasure, BindError> {
         let index = self.model.measure_index(name).ok_or_else(|| BindError::new(format!("unknown measure `{name}`"), crate::Span::empty()))?;
         let measure = &self.model.measures[index];
-        if measure.expr.is_none() {
-            return Err(BindError::new(
-                format!("measure `{}` has no parsed formula; call DataModel::parse_formulas", measure.name),
-                crate::Span::empty(),
-            ));
-        }
         let Some(formula) = measure.expr.as_ref() else {
             return Err(BindError::new(
                 format!("measure `{}` has no parsed formula; call DataModel::parse_formulas", measure.name),
@@ -146,13 +147,23 @@ impl<'a> Binder<'a> {
             graph.insert(bound.name, bound.dependencies);
         }
         let mut state: BTreeMap<String, u8> = BTreeMap::new();
+        // The height of every completed measure: the length of the longest chain of measures
+        // that ends at it. A chain of measures is followed by the evaluator, so its length is
+        // what the depth limit has to bound.
+        let mut heights: BTreeMap<String, usize> = BTreeMap::new();
         for name in graph.keys() {
-            self.visit(name, &graph, &mut state)?;
+            self.visit(name, &graph, &mut state, &mut heights)?;
         }
         Ok(graph)
     }
 
-    fn visit(&self, name: &str, graph: &BTreeMap<String, BTreeSet<String>>, state: &mut BTreeMap<String, u8>) -> Result<(), BindError> {
+    fn visit(
+        &self,
+        name: &str,
+        graph: &BTreeMap<String, BTreeSet<String>>,
+        state: &mut BTreeMap<String, u8>,
+        heights: &mut BTreeMap<String, usize>,
+    ) -> Result<(), BindError> {
         // Iterative: a measure chain comes from the model JSON, so its length must not grow the
         // call stack (a long chain would otherwise abort the process instead of returning an error).
         if state.get(name).copied() == Some(2) {
@@ -169,11 +180,31 @@ impl<'a> Binder<'a> {
                         return Err(BindError::new(format!("circular measure dependency involving `{dependency}`"), crate::Span::empty()));
                     }
                     _ => {
+                        if stack.len() >= MAX_MEASURE_DEPTH {
+                            return Err(BindError::new(
+                                format!("measure dependency chain is nested too deeply (limit {MAX_MEASURE_DEPTH})"),
+                                crate::Span::empty(),
+                            ));
+                        }
                         state.insert(dependency.clone(), 1);
                         stack.push((dependency.as_str(), graph.get(dependency).unwrap_or(&empty).iter()));
                     }
                 },
                 None => {
+                    // The measure is complete: its height is one more than the tallest of its
+                    // dependencies. A dependency that is already complete has its height
+                    // recorded, so a chain the graph visits bottom-up is bounded too.
+                    let height = 1 + graph
+                        .get(*current)
+                        .map(|dependencies| dependencies.iter().filter_map(|dependency| heights.get(dependency)).copied().max().unwrap_or(0))
+                        .unwrap_or(0);
+                    if height > MAX_MEASURE_DEPTH {
+                        return Err(BindError::new(
+                            format!("measure dependency chain is nested too deeply (limit {MAX_MEASURE_DEPTH})"),
+                            crate::Span::empty(),
+                        ));
+                    }
+                    heights.insert((*current).to_string(), height);
                     state.insert((*current).to_string(), 2);
                     stack.pop();
                 }
@@ -261,13 +292,34 @@ impl<'a> Binder<'a> {
         if let Some(error) = validate_call(call).into_iter().next() {
             return Err(BindError::new(error.message, span));
         }
+        // SAMPLE repeats `(orderBy, Order)` pairs from index 2 on and each `Order` is optional, so
+        // a direction slot is decided by what was consumed as the preceding order expression, not
+        // by how that expression happens to be spelled: an order expression named `ASC` must not
+        // make the direction after it disappear.
+        let mut sample_order_slots: Vec<usize> = Vec::new();
+        if spec.name == "SAMPLE" {
+            let mut index = 2usize;
+            while index < call.args.len() {
+                let direction = call.args.get(index + 1).is_some_and(sample_direction);
+                if direction {
+                    // Only a bare ASC/DESC word needs keyword conversion; a numeric, Boolean or
+                    // quoted direction binds as its literal and the evaluator recognizes it too.
+                    if call.args.get(index + 1).and_then(keyword_name).is_some() {
+                        sample_order_slots.push(index + 1);
+                    }
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+        }
         let mut args = Vec::with_capacity(call.args.len());
         for (index, arg) in call.args.iter().enumerate() {
             // Documented enum parameters (intervals, ties, blanks, text type names) are written
             // as bare names. The parser cannot tell them from table/measure names, so each
             // documented slot is matched by function and position below; anything else goes
             // through normal name resolution.
-            let keyword = keyword_argument(spec.name, &call.args, index, arg)?;
+            let keyword = keyword_argument(spec.name, &call.args, index, arg, &sample_order_slots)?;
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -278,18 +330,34 @@ impl<'a> Binder<'a> {
     }
 }
 
+/// Whether a SAMPLE order slot holds the same direction spellings the evaluator's
+/// `constant_order` recognizes: `ASC`/`DESC` (bare or quoted), `1`/`TRUE` ascending and
+/// `0`/`FALSE` descending.
+fn sample_direction(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(name) if name.table.is_none() && name.name.style == crate::NameStyle::Bare => {
+            name.name.text.eq_ignore_ascii_case("ASC") || name.name.text.eq_ignore_ascii_case("DESC")
+        }
+        ExprKind::Literal(Literal::Boolean(_)) => true,
+        ExprKind::Literal(Literal::Integer(value)) => *value == 0 || *value == 1,
+        ExprKind::Literal(Literal::Decimal(value)) => *value == 0.0 || *value == 1.0,
+        ExprKind::Literal(Literal::String(word)) => word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC"),
+        _ => false,
+    }
+}
+
 /// The documented keyword at `index` of a call to `spec_name`, or `None` when the slot takes a
 /// value. Matching is by function and position so a documented word is never captured by a
 /// table, measure or in-scope variable; `DATEDIFF`'s interval is the single slot whose unknown
 /// bare word reports an interval typo instead of falling through to name resolution.
-fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
+fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr, sample_order_slots: &[usize]) -> Result<Option<String>, BindError> {
     if let Some(keyword) = data_type_keyword(spec_name, index, arg) {
         return Ok(Some(keyword));
     }
     if let Some(keyword) = interval_keyword(spec_name, index, arg)? {
         return Ok(Some(keyword));
     }
-    if let Some(keyword) = ordering_keyword(spec_name, index, arg) {
+    if let Some(keyword) = ordering_keyword(spec_name, index, arg, sample_order_slots) {
         return Ok(Some(keyword));
     }
     if let Some(keyword) = clause_keyword_argument(spec_name, args.len(), index, arg) {
@@ -334,7 +402,7 @@ fn interval_keyword(spec_name: &str, index: usize, arg: &Expr) -> Result<Option<
 /// argument is documented as `Dense`/`Skip` but catalogued as a Scalar, and its Order argument
 /// as `ASC`/`DESC`; only the documented words bind as keywords, so a typo stays an unknown name
 /// instead of reaching the evaluator as a keyword.
-fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr) -> Option<String> {
+fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr, sample_order_slots: &[usize]) -> Option<String> {
     match spec_name {
         "RANKX" if index == 4 => clause_keyword(arg, &["SKIP", "DENSE"]),
         "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
@@ -347,10 +415,11 @@ fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr) -> Option<String>
         // ROWNUMBER's Blanks argument takes the same three ordering words.
         "ROWNUMBER" if index == 2 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
         "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
-        // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at an
-        // even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for TOPNSKIP.
+        // TOPNSKIP repeats `(orderBy, Order)` pairs, so every order word sits at an even offset
+        // from the first one: 4, 6, 8, ... `. SAMPLE`'s optional slots are resolved by the
+        // caller because each Direction is optional.
         "TOPNSKIP" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),
-        "SAMPLE" if index >= 3 && (index - 3).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),
+        "SAMPLE" if sample_order_slots.contains(&index) => clause_keyword(arg, &["ASC", "DESC"]),
         // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even offset from
         // 4 is an order word.
         "CONCATENATEX" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),

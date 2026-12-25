@@ -333,13 +333,13 @@ fn measures_evaluate_through_storage() {
 }
 
 #[test]
-fn a_blank_foreign_key_and_an_orphan_key_group_as_blank_with_an_empty_cell() {
+fn a_blank_foreign_key_and_an_orphan_key_group_with_the_virtual_blank_member() {
     // `Product` has an "Unknown" row whose key is BLANK. `Sales` has a row matching `Widget`, a
     // row whose key has no `Product` at all, and a row whose key is BLANK. A relationship never
     // joins a BLANK key, and a key with no related row is an orphan, so grouping puts both under
-    // `(Blank)`; the `(Blank)` cell then selects no source rows and stays empty (`SUM` over an
-    // empty set). That is the model's inner-join semantics, and it is the rule the related-pivot
-    // suites pin.
+    // `(Blank)`. That cell filters `Product[Name] = BLANK`, which selects no physical Product row
+    // but admits the virtual all-BLANK row, so the BLANK member carries both unmatched amounts
+    // (20 + 40) and the leaves sum to the grand total.
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -387,10 +387,74 @@ fn a_blank_foreign_key_and_an_orphan_key_group_as_blank_with_an_empty_cell() {
         .with_layout(PivotLayout::Tabular);
     let (table, stats) = pivot.render_with_stats(&model).expect("render pivot");
 
-    // (Blank) is empty, Widget is 10, and the grand total still spans every fact row (70).
+    // (Blank) carries the orphan and BLANK-key amounts (60), Widget is 10, and the grand total
+    // still spans every fact row (70).
     assert_eq!(table.rows.len(), 3, "{:?}", table.rows);
-    assert_eq!(table.rows[0], vec![Scalar::Blank, Scalar::Blank]);
+    assert_eq!(table.rows[0], vec![Scalar::Blank, Scalar::Decimal(60.0)]);
     assert_eq!(table.rows[1], vec![text("Widget"), Scalar::Decimal(10.0)]);
     assert_eq!(table.rows[2], vec![text("Grand Total"), Scalar::Decimal(70.0)]);
     assert!(stats.aggregates > 0, "each pivot cell is a storage aggregate, got {stats:?}");
+    assert!(stats.relationship_lookups > 0, "the related-filter propagation must use storage, got {stats:?}");
+}
+
+#[test]
+fn a_blank_dimension_filter_keeps_orphans_on_the_row_scan_path() {
+    // A mixed Boolean/Integer column makes the model unfaithful to storage, so this exercises the
+    // row-scan propagation path with the same virtual BLANK member rule.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Flag".into(), data_type: Some("Boolean".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), text("Widget"), Scalar::Boolean(true)], vec![Scalar::Blank, text("Unknown"), Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(99), Scalar::Integer(20)],
+                    vec![Scalar::Blank, Scalar::Integer(40)],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Product".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![Measure {
+            name: "Total Amount".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+
+    let pivot = PivotTable::new("Sales by product", "Total Amount")
+        .with_row_fields(vec!["Product[Name]".into()])
+        .with_grand_totals(true)
+        .with_layout(PivotLayout::Tabular);
+    let (table, stats) = pivot.render_with_stats(&model).expect("render pivot");
+    assert!(stats.row_scan_fallbacks > 0, "the mixed-type model must use the row scan: {stats:?}");
+    assert_eq!(
+        table.rows,
+        vec![
+            vec![Scalar::Blank, Scalar::Decimal(60.0)],
+            vec![text("Widget"), Scalar::Decimal(10.0)],
+            vec![text("Grand Total"), Scalar::Decimal(70.0)],
+        ]
+    );
 }

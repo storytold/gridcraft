@@ -445,3 +445,47 @@ fn report_accessors_group_the_findings() {
     assert_eq!(json["findings"][0]["check"], "orphanRow");
     assert_eq!(json["findings"][0]["severity"], "error");
 }
+
+#[test]
+fn numeric_key_variants_join_under_strict_equality() {
+    // `Integer(2)` on the fact side and `Decimal(2.0)` on the dimension side are equal under
+    // `strict_eq`; the orphan check must not report the fact row.
+    let mut model = DataModel {
+        tables: vec![
+            table("Sales", vec![key_column("ProductKey")], vec![vec![Scalar::Integer(2)]]),
+            table("Product", vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Double".into()) }], vec![vec![Scalar::Decimal(2.0)]]),
+        ],
+        relationships: vec![relation("Sales", "ProductKey", "Product", "ProductKey", false)],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let report = validate_model(&model);
+    assert!(
+        report.findings.iter().all(|finding| finding.check != IntegrityCheck::OrphanRow),
+        "the cross-variant numeric key is not an orphan: {:?}",
+        report.findings
+    );
+    assert!(ModelStorage::from_model(&model).expect("storage").validate().findings.iter().all(|finding| finding.check != IntegrityCheck::OrphanRow));
+}
+
+#[test]
+fn text_key_findings_show_the_stored_spelling() {
+    // Text keys bucket under the model collation, but the report must show a spelling the data
+    // holds: the orphan `ACME` is not reported as `acme`, and the duplicated `East` is not `east`.
+    let model = DataModel {
+        tables: vec![
+            table("Sales", vec![text_column("Region")], vec![vec![Scalar::String("ACME".into())], vec![Scalar::String("acme".into())]]),
+            table("Region", vec![text_column("Region")], vec![vec![Scalar::String("East".into())], vec![Scalar::String("EAST".into())]]),
+        ],
+        relationships: vec![relation("Sales", "Region", "Region", "Region", false)],
+        measures: Vec::new(),
+    };
+    let report = validate_model(&model);
+    let orphan = report.findings.iter().find(|finding| finding.check == IntegrityCheck::OrphanRow).expect("an orphan finding");
+    assert_eq!(orphan.key, Some(Scalar::String("ACME".into())), "{orphan:?}");
+    assert!(orphan.message.contains("`ACME`") && !orphan.message.contains("`acme`"), "{}", orphan.message);
+    let duplicate = report.findings.iter().find(|finding| finding.check == IntegrityCheck::DuplicateKey).expect("a duplicate finding");
+    assert_eq!(duplicate.key, Some(Scalar::String("East".into())), "{duplicate:?}");
+    assert!(duplicate.message.contains("`East`"), "{}", duplicate.message);
+    assert!(storage_agrees(&model, &report));
+}
