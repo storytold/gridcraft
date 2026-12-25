@@ -395,6 +395,22 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
             check_table_shift(sh, &Edit::DeleteCells { axis, range })?;
         }
     }
+    // Compute any retained Excel Table body rows first so PivotTable teardown checks the rows
+    // that will actually be removed, not the raw request.
+    let mut areas = areas;
+    let retained = if axis == Axis::Rows && preserve_table_body {
+        let retained = s.doc()?.wb.sheet(sheet).map(|sh| retained_table_body_rows(sh, &areas)).unwrap_or_default();
+        areas.retain_mut(|(at, count)| {
+            if retained.iter().any(|row| row.start.row == *at) {
+                *at += 1;
+                *count -= 1;
+            }
+            *count > 0
+        });
+        retained
+    } else {
+        Vec::new()
+    };
     // Lines that take a PivotTable's whole report take the PivotTable with it, rather than leave
     // one with no report behind. Lines through part of a report move its cells (see
     // `shift_sheet_features`).
@@ -418,25 +434,14 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
         }
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
-        let mut areas = areas;
         {
             let sh = cx.sheet_mut(sheet)?;
-            if axis == Axis::Rows && preserve_table_body {
-                let retained = retained_table_body_rows(sh, &areas);
-                areas.retain_mut(|(at, count)| {
-                    if retained.iter().any(|row| row.start.row == *at) {
-                        *at += 1;
-                        *count -= 1;
-                    }
-                    *count > 0
-                });
-                for row in retained {
-                    for (at, mut cell) in sh.take_cells(row) {
-                        cell.value = gridcraft_core::Value::Empty;
-                        cell.formula = None;
-                        cell.py = None;
-                        sh.cells.set(at, cell);
-                    }
+            for row in retained {
+                for (at, mut cell) in sh.take_cells(row) {
+                    cell.value = gridcraft_core::Value::Empty;
+                    cell.formula = None;
+                    cell.py = None;
+                    sh.cells.set(at, cell);
                 }
             }
             // Cells move once, past every deleted area above or left of them.
