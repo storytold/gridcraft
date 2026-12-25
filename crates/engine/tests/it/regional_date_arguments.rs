@@ -302,6 +302,45 @@ fn nested_blanks_spill_as_zero_holidays() {
     }
 }
 
+/// A blank nested in a JSON cell is trimmed like a blank cell, live, cached in XLSX and reopened.
+#[test]
+fn nested_blanks_are_trimmed_in_json_and_xlsx() {
+    use gridcraft_engine::core::Array;
+    use gridcraft_engine::io::{base64_encode, save_bytes};
+    use gridcraft_model::Workbook;
+
+    let nested = Value::from(Array::scalar(Array::scalar(Value::Empty).into()));
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.set_value(CellRef::parse("A1").unwrap(), nested.clone());
+    sheet.set_value(CellRef::parse("A2").unwrap(), Value::Number(7.0));
+    sheet.set_value(CellRef::parse("E2").unwrap(), nested);
+    let input = save_bytes(&wb, "trim.json").unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name":"trim.json", "base64":base64_encode(&input)})).unwrap();
+    assert!(matches!(value(&s, "A1"), Value::Array(_)));
+    s.execute("cell.set", json!({"cell":"E1","input":"=3+4"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range":"G1","values":[
+            ["=ROWS(TRIMRANGE(A1:A2))", "=COLUMNS(TRIMRANGE(TRANSPOSE(A1:A2)))"],
+            ["=ROWS(TRIMRANGE(E1:E2))", "=COLUMNS(TRIMRANGE(TRANSPOSE(E1:E2)))"],
+            ["=ROWS(A1.:.A2)", "=ROWS(E1:.E2)"],
+            ["=ROWS(TRIMRANGE(A1:A2,0,0))", "=ROWS(TRIMRANGE(E1:E2,0,0))"]
+        ]}),
+    )
+    .unwrap();
+    check_through_xlsx(&s, &|book| {
+        let read = |cell| book.active().unwrap().value(CellRef::parse(cell).unwrap());
+        for cell in ["G1", "H1", "G2", "H2", "G3", "H3"] {
+            assert_eq!(read(cell), Value::Number(1.0), "{cell}");
+        }
+        for cell in ["G4", "H4"] {
+            assert_eq!(read(cell), Value::Number(2.0), "{cell}");
+        }
+    });
+}
+
 /// A number nested in a JSON cell counts once, alone or in a range, and JSON keeps its array.
 #[test]
 fn nested_numbers_aggregate_once_in_json_and_xlsx() {

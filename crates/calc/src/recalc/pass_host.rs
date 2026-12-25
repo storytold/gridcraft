@@ -808,7 +808,8 @@ impl Host for PassHost<'_> {
             if !checked_pass && (cell.formula.is_some() || cell.py.is_some()) {
                 return None;
             }
-            if !cell.value.is_empty() {
+            // One scalar per cell, also where a JSON cell stores an array.
+            if !cell.value.scalar_leaf().is_empty() {
                 let cell_range = RangeRef::cell(c);
                 bounds = Some(bounds.map_or(cell_range, |b| b.union(&cell_range)));
             }
