@@ -341,15 +341,18 @@ impl CalcSet {
     }
 
     /// Rewrites the quoted names in formula `i` that are bound to a source column and match
-    /// its header in `headers`, the headers this set was compiled from. `renamed` maps an old
-    /// header to its new spelling. All other text is kept. `formula` must be the text compiled
-    /// here. Returns `None` if nothing changes or the result would be too long.
+    /// its header in `headers`, the headers this set was compiled from, or for which `stored`
+    /// confirms that a native field on that column is saved under the same name. `renamed` maps
+    /// an old header to its new spelling. All other text is kept. `formula` must be the text
+    /// compiled here. Returns `None` if nothing changes. The caller must compile the result,
+    /// which also checks its length.
     pub(crate) fn rename_quoted_columns<'h>(
         &self,
         i: usize,
         formula: &str,
         headers: &[String],
         renamed: impl Fn(&str) -> Option<&'h str>,
+        stored: impl Fn(usize, &str) -> bool,
     ) -> Option<String> {
         let compiled = self.compiled.get(i)?.as_ref().ok()?;
         let chars: Vec<char> = formula.chars().collect();
@@ -359,10 +362,10 @@ impl CalcSet {
             if self.dependency_index(token).is_some() {
                 continue;
             }
-            let column = self.source_columns.get(&token.trim().to_ascii_lowercase());
-            let Some(header) = column.and_then(|c| headers.get(*c)) else { continue };
-            // A match by the spacing fallback does not prove which column was meant.
-            if !header.eq_ignore_ascii_case(token) {
+            let Some(&column) = self.source_columns.get(&token.trim().to_ascii_lowercase()) else { continue };
+            let Some(header) = headers.get(column) else { continue };
+            // A match by the spacing fallback alone does not prove which column was meant.
+            if !header.eq_ignore_ascii_case(token) && !stored(column, token) {
                 continue;
             }
             let Some(new) = renamed(header) else { continue };
@@ -379,7 +382,7 @@ impl CalcSet {
             return None;
         }
         out.extend(chars.get(copied..)?);
-        (out.trim().len() <= MAX_FORMULA_LEN).then_some(out)
+        Some(out)
     }
 
     /// Distinct source columns read by the formulas that compiled. Visiting every formula

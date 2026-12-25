@@ -389,27 +389,37 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
                         ),
                     ));
                 }
-                // A measure found only by the spacing fallback was the same field if the
-                // formula writes that very name for this column. Other roles can have an older
-                // spelling from a saved report, so the fallback is enough for them.
+                // A field found only by the spacing fallback, in any role, was the same field
+                // only if the formula writes that very name for this column.
                 let same_before = name.eq_ignore_ascii_case(field)
-                    || (pv::source_header_col(headers, name) == Some(old) && (!measure || tokens.iter().any(|t| t.eq_ignore_ascii_case(name))));
+                    || (pv::source_header_col(headers, name) == Some(old) && tokens.iter().any(|t| t.eq_ignore_ascii_case(name)));
                 if !same_before {
                     return Err(bad(C, format!("{kind} `{name}` and formula reference `{field}` would use the same source column")));
                 }
             }
         }
         // Keep the approved column in quoted formula references too. Only a token that matches
-        // its old header exactly is rewritten; the result must pass the same checks again.
+        // its old header or the stored name of a native field on the same column exactly is
+        // rewritten; the result must pass the same checks again.
         let rewritten: Vec<(usize, String)> = match &previous {
             Some((headers, previous)) => pt
                 .calculated_fields
                 .iter()
                 .enumerate()
                 .filter_map(|(i, field)| {
-                    let text = previous.rename_quoted_columns(i, &field.formula, headers, |old| {
-                        src.col(old).and_then(|column| src.headers.get(column)).map(String::as_str)
-                    })?;
+                    let text = previous.rename_quoted_columns(
+                        i,
+                        &field.formula,
+                        headers,
+                        |old| src.col(old).and_then(|column| src.headers.get(column)).map(String::as_str),
+                        |old, token| {
+                            headers
+                                .get(old)
+                                .and_then(|header| src.col(header))
+                                .and_then(|column| used.get(&column))
+                                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(token))
+                        },
+                    )?;
                     Some((i, text))
                 })
                 .collect(),
@@ -440,6 +450,30 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             }
             ok
         };
+        // Keep only the sort scope items in use before any field leaves or is renamed: those
+        // naming the other axis's fields, outer first, up to the first field not named. A dormant
+        // item must not attach to a field that takes its name below. As in the report, a field
+        // missing from the old source doesn't end the path.
+        let in_old_source = |name: &str| previous_headers.as_ref().is_none_or(|headers| pv::source_header_col(headers, name).is_some());
+        for rows in [true, false] {
+            let (fields, others) = if rows { (&mut pt.rows, &pt.columns) } else { (&mut pt.columns, &pt.rows) };
+            for field in fields.iter_mut() {
+                let mut active = vec![false; field.sort_scope.len()];
+                for other in others.iter() {
+                    match field.sort_scope.iter().position(|item| item.is_of(other)) {
+                        Some(i) => {
+                            if let Some(slot) = active.get_mut(i) {
+                                *slot = true;
+                            }
+                        }
+                        None if in_old_source(&other.source_col) => break,
+                        None => {}
+                    }
+                }
+                let mut active = active.into_iter();
+                field.sort_scope.retain(|item| active.next().unwrap_or(false) && src.col(&item.source_col).is_some());
+            }
+        }
         // Axis fields leave one by one so Σ Values keeps its place among the rest.
         for rows in [true, false] {
             let mut i = 0;
@@ -457,9 +491,13 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
         pt.values.retain(|f| f.origin == PivotValueOrigin::Calculated || keep(&f.source_col, &mut dropped));
         pt.filters.retain(|f| keep(&f.source_col, &mut dropped));
         // Keep the identity chosen by this change, so that a later one does not see the old spelling.
-        let approve = |name: &mut String| {
-            if let Some(header) = src.col(name.as_str()).and_then(|column| src.headers.get(column)) {
+        let mut names_changed = recompiled.is_some();
+        let mut approve = |name: &mut String| {
+            if let Some(header) = src.col(name.as_str()).and_then(|column| src.headers.get(column))
+                && *name != *header
+            {
                 name.clone_from(header);
+                names_changed = true;
             }
         };
         for value in pt.values.iter_mut().filter(|v| v.origin != PivotValueOrigin::Calculated) {
@@ -469,20 +507,20 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             approve(&mut filter.source_col);
         }
         // A sort scope names items of other axis fields, so it follows the renamed dimension.
-        let axes: Vec<String> = pt.rows.iter().chain(&pt.columns).map(|f| f.source_col.clone()).collect();
+        // Only items in use are left here.
         for field in pt.rows.iter_mut().chain(pt.columns.iter_mut()) {
             approve(&mut field.source_col);
             for item in field.sort_scope.iter_mut() {
-                if axes.iter().any(|name| name.eq_ignore_ascii_case(&item.source_col)) {
-                    approve(&mut item.source_col);
-                }
+                approve(&mut item.source_col);
             }
         }
-        if let Some(set) = &recompiled
+        // New native names can change the XLSX bindings even when no formula was rewritten.
+        let set = recompiled.as_ref().unwrap_or(&calculated);
+        if names_changed
             && let Some(sheet) = wb.sheet(src.sheet)
             && let Some(reason) = pv::xlsx_binding_conflict(wb, sheet, src.range, pt, &src.headers, set, &mut |_| false)
         {
-            return Err(bad(C, reason));
+            return Err(bad(C, format!("XLSX source field binding conflict after updating field names: {reason}")));
         }
         gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, &mut |_| false).map_err(|reason| bad(C, reason))?;
         Ok(json!({"source": source, "dropped": dropped}))
