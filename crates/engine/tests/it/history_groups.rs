@@ -206,7 +206,7 @@ fn saving_waits_for_an_open_group() {
     }
     assert!(!pdf.exists());
     assert!(s.execute("file.saveBytes", json!({"format": "xlsx"})).is_err(), "and so does the browser's download");
-    for format in ["csv", "html"] {
+    for format in ["csv", "html", "CSV", "htm", "txt"] {
         assert!(s.execute("file.saveBytes", json!({"format": format})).is_ok(), "the browser's {format} export doesn't");
     }
     let dialogs = s.ui_requests.len();
@@ -238,6 +238,113 @@ fn a_recording_is_not_saved_elsewhere_while_a_group_is_open() {
     assert_eq!(saved["steps"], json!(2), "the recording waited: only the new workbook and the switch back are left: {saved}");
 }
 
+/// Runs the journal of `s` in a new session with a blank workbook.
+fn replay(s: &Session) -> Session {
+    let mut again = workbook();
+    for (id, params) in s.journal.clone() {
+        again.execute(&id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
+    }
+    again
+}
+
+#[test]
+fn a_recording_waits_for_a_group_opened_through_the_api() {
+    let mut s = workbook();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    let token = s.group_begin("Host").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    let stop = json!({"stop": true, "name": "Host"});
+    assert!(s.execute("automate.recordActions", stop.clone()).is_err());
+    s.group_end(token).unwrap();
+    assert_eq!(s.execute("automate.recordActions", stop).unwrap()["steps"], json!(1));
+}
+
+#[test]
+fn a_replay_leaves_out_an_api_group_rolled_back_inside_a_kept_one() {
+    let mut s = workbook();
+    let outer = begin(&mut s, "Outer");
+    s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    let failed: Result<(), _> = s.grouped("Inner", |s| {
+        s.execute("cell.set", json!({"cell": "B1", "input": "discarded"}))?;
+        s.execute("home.borders", json!({"preset": "not a preset"})).map(|_| ())
+    });
+    assert!(failed.is_err());
+    end(&mut s, &outer);
+    let mut again = replay(&s);
+    assert_eq!(value(&mut again, "A1"), "kept");
+    assert_eq!(value(&mut again, "B1"), Value::Null);
+}
+
+/// A request can name another workbook to run in, which the journal doesn't tell: a rollback
+/// there must not reach the edits made meanwhile in the workbook in front.
+#[test]
+fn a_replay_keeps_edits_made_beside_a_group_rolled_back_on_another_workbook() {
+    let mut s = workbook();
+    let behind = s.active().unwrap().uid;
+    s.execute("file.new", json!({})).unwrap();
+    let on = |s: &mut Session, id: &str, params: Value| {
+        let guard = s.enter_target(gridcraft_engine::Target::Doc(behind)).unwrap();
+        let r = s.execute(id, params).unwrap();
+        s.leave_target(guard);
+        r
+    };
+    let g = on(&mut s, "history.beginGroup", json!({}))["group"].clone();
+    s.execute("cell.set", json!({"cell": "A1", "input": "in front"})).unwrap();
+    on(&mut s, "history.endGroup", json!({"group": g, "rollback": true}));
+    assert_eq!(value(&mut s, "A1"), "in front");
+    assert_eq!(value(&mut replay(&s), "A1"), "in front");
+}
+
+#[test]
+fn a_rollback_keeps_the_region_in_the_journal_and_the_recording() {
+    for script in [false, true] {
+        let mut s = workbook();
+        s.execute("automate.recordActions", json!({})).unwrap();
+        let g = begin(&mut s, "");
+        let region = json!({"region": "it-IT"});
+        let edit = json!({"cell": "A1", "input": "dropped"});
+        if script {
+            let steps = json!([{"command": "cell.set", "params": edit}, {"command": "app.region", "params": region}]);
+            s.execute("automate.runScript", json!({"commands": steps})).unwrap();
+        } else {
+            s.execute("cell.set", edit).unwrap();
+            s.execute("app.region", region).unwrap();
+        }
+        roll_back(&mut s, &g);
+        let mut again = replay(&s);
+        let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "Region"})).unwrap();
+        assert_eq!(saved["steps"], json!(1), "script: {script}, {saved}");
+        for s in [&mut s, &mut again] {
+            assert_eq!(s.execute("app.region", json!({})).unwrap()["region"], "it-IT", "script: {script}");
+            assert_eq!(value(s, "A1"), Value::Null);
+        }
+    }
+}
+
+#[test]
+fn a_rollback_takes_back_a_copy_made_in_the_group() {
+    let mut s = workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    let g = begin(&mut s, "");
+    s.execute("cell.set", json!({"cell": "A2", "input": "dropped"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    roll_back(&mut s, &g);
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(value(&mut s, "B1"), "before", "the earlier copy is back");
+    assert_eq!(value(&mut replay(&s), "B1"), "before");
+}
+
+#[test]
+fn a_given_group_id_must_be_new() {
+    let mut s = workbook();
+    let given = s.execute("history.beginGroup", json!({"group": 7})).unwrap()["group"].clone();
+    assert_eq!(given, json!(7));
+    assert!(s.execute("history.beginGroup", json!({"group": 7})).is_err());
+    end(&mut s, &given);
+    assert_eq!(begin(&mut s, ""), json!(8));
+}
+
 /// The journal is what the control protocol returns, to run again in another session.
 #[test]
 fn the_journal_replays_groups_and_the_workbooks_opened_inside_them() {
@@ -260,10 +367,7 @@ fn the_journal_replays_groups_and_the_workbooks_opened_inside_them() {
     s.execute("cell.set", json!({"cell": "A2", "input": "kept"})).unwrap();
     end(&mut s, &kept);
 
-    let mut again = workbook();
-    for (id, params) in s.journal.clone() {
-        again.execute(&id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"));
-    }
+    let mut again = replay(&s);
     assert_eq!(undo_labels(&mut again)[0], "Kept");
     for index in [0, 1] {
         for session in [&mut s, &mut again] {

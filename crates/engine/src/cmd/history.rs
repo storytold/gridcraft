@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Begin Undo Group",
             [],
             None,
-            "{label?: undo step name (default \"Grouped Changes\")} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group). The id is a handle, not a permission: any caller of this session that has it can end the group. Commands aren't tied to a group: one that arrives after Stop Action ended the group runs on its own, so a caller that may be stopped checks `grouping` in history.list, or waits for each reply, before sending more",
+            "{label?: undo step name (default \"Grouped Changes\"), group?: the id to give it, above every earlier one (a replayed journal names them)} → {group: id to pass to history.endGroup, open: groups now open on the active workbook}: until history.endGroup, the commands that change the active workbook make one undo step, and Undo, Redo and saving the workbook wait. Groups nest and end innermost first; a command that fails inside one doesn't end it, and what it changed before failing stays in the group (end with rollback to discard the whole group). The id is a handle, not a permission: any caller of this session that has it can end the group. Commands aren't tied to a group: one that arrives after Stop Action ended the group runs on its own, so a caller that may be stopped checks `grouping` in history.list, or waits for each reply, before sending more",
             has_doc,
             begin_group
         ),
@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, and a Record Actions recording drops the commands it ran there",
+            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, a copy made of the workbook since then is cleared, and the journal and a Record Actions recording drop the commands it ran there",
             has_doc,
             end_group
         ),
@@ -48,11 +48,6 @@ fn prune(s: &mut Session) {
     s.history_groups = tokens.into_iter().filter(|(_, t)| s.group_is_open(t)).collect();
 }
 
-/// Whether a group these commands opened is still open on any workbook.
-pub(crate) fn any_open(s: &Session) -> bool {
-    s.history_groups.iter().any(|(_, t)| s.group_is_open(t))
-}
-
 /// Whether a group these commands opened is still open on the document with this uid.
 pub(crate) fn open_on(s: &Session, doc: u64) -> bool {
     s.history_groups.iter().any(|(_, t)| t.doc() == doc && s.group_is_open(t))
@@ -68,9 +63,14 @@ fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     on_its_own(s, "history.beginGroup")?;
     prune(s);
     let label = str_param(p, "label").map(str::trim).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LABEL);
+    let next = s.last_history_group.saturating_add(1);
+    let group = match p.get("group").filter(|g| !g.is_null()) {
+        None => next,
+        // An id already given out could let a delayed end reach this group.
+        Some(g) => g.as_u64().filter(|id| *id >= next).ok_or_else(|| EngineError::Other(format!("group must be a new id: {next} or above.")))?,
+    };
     let token = s.group_begin(label)?;
-    s.last_history_group = s.last_history_group.saturating_add(1);
-    let group = s.last_history_group;
+    s.last_history_group = group;
     s.history_groups.push((group, token));
     Ok(json!({"group": group, "open": open_here(s)}))
 }

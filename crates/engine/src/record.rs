@@ -73,6 +73,39 @@ impl Default for Recorder {
     }
 }
 
+/// Commands whose effect is on the session, not on the workbook they run in: rolling back an undo
+/// group leaves it.
+const LASTING: &[&str] = &[
+    "app.region",
+    "automate.trustScripts",
+    "draw.eraser",
+    "draw.lasso",
+    "draw.pen",
+    "edit.clearClipboard",
+    "review.addToDictionary",
+    "view.arrangeAll",
+    "view.hideWindow",
+    "view.newWindow",
+    "view.ruler",
+    "view.unhideWindow",
+];
+
+/// Whether what the command did outlasts the rollback of an undo group it ran in.
+pub(crate) fn lasts(id: &str) -> bool {
+    LASTING.contains(&id)
+}
+
+/// Leaves only the steps of a journaled Run Script that outlast a rollback ([`lasts`]). Returns
+/// whether there are any.
+pub(crate) fn keep_lasting_steps((id, params): &mut (String, Json)) -> bool {
+    if id != "automate.runScript" {
+        return false;
+    }
+    let Some(steps) = params.get_mut("commands").and_then(Json::as_array_mut) else { return false };
+    steps.retain(|step| step.get("command").and_then(Json::as_str).is_some_and(lasts));
+    !steps.is_empty()
+}
+
 /// `params` with the state a toggle set (Bold's `on`, from the command's result), as Excel
 /// records `Bold = True`: playing the step back sets that state rather than flipping it again.
 /// `python.output` without `mode` is a toggle too: it keeps the return type it set (the result's

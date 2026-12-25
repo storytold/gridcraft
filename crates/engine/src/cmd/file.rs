@@ -256,7 +256,8 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     // The browser saves by downloading these bytes. A sheet as text or a page is an export, which
     // a group doesn't hold up (as `file.exportCsv` and `file.exportHtml`).
-    if !matches!(fmt, "csv" | "tsv" | "html") {
+    use crate::io::FileKind;
+    if !matches!(FileKind::from_path(&format!("book.{fmt}")), Some(FileKind::Csv | FileKind::Tsv | FileKind::Html)) {
         group_closed(s, "file.saveBytes")?;
     }
     let d = s.doc()?;

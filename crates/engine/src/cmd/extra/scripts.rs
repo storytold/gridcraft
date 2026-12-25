@@ -4,12 +4,12 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         // The script would keep edits that rolling back an open group then discards, and it may be
         // saved in another workbook: the recording waits, as Record Macro's does.
-        if s.recording.is_some() && crate::cmd::history::any_open(s) {
+        if s.recording.is_some() && s.docs.iter().any(|d| s.in_group(d.uid)) {
             return Err(EngineError::Disabled("automate.recordActions".into(), crate::cmd::file::GROUP_OPEN.into()));
         }
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
         let mut cmds = Vec::new();
-        for (id, params) in s.kept_journal(start) {
+        for (id, params) in s.journal.iter().skip(start) {
             if id == "automate.runScript"
                 && let Some(steps) = params.get("commands").and_then(Json::as_array)
             {
