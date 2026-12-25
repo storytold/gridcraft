@@ -131,11 +131,12 @@ impl Bridge {
         }
     }
 
-    /// The time keeps a late answer to a save from before a reload from matching a new one.
+    /// The time and the random number keep a late answer to a save from before a reload from
+    /// matching a new one: the count starts again, and the clock can be set back.
     fn next_save_id(&self) -> String {
         let n = self.save_ids.get().saturating_add(1);
         self.save_ids.set(n);
-        format!("{}-{n}", js_sys::Date::now())
+        format!("{}-{}-{n}", js_sys::Date::now(), js_sys::Math::random())
     }
 
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
