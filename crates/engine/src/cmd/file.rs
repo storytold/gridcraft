@@ -208,15 +208,20 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Whether saving `wb` as CSV/TSV drops workbook content (extra sheets, workbook properties,
-/// macros, formulas, Python code, non-default cell formatting, or non-cell sheet state).
+/// defined names, macros, formulas, Python code, non-default cell/row/column formatting, default
+/// column width or row height changes, or non-cell sheet state).
 fn csv_loses_content(wb: &gridcraft_model::Workbook) -> bool {
     let [sheet] = wb.sheets.as_slice() else { return true };
     let default_line = gridcraft_model::LineInfo::default();
     wb.props != gridcraft_model::DocProps::default()
+        || !wb.names.is_empty()
         || !wb.macros.is_empty()
+        || wb.vba_project.is_some()
         || !sheet.comments.is_empty()
         || sheet.cols.values().any(|l| l != &default_line)
         || sheet.rows.values().any(|l| l != &default_line)
+        || sheet.default_col_width != gridcraft_model::DEFAULT_COL_WIDTH
+        || sheet.default_row_height != gridcraft_model::DEFAULT_ROW_HEIGHT
         || !sheet.merges.is_empty()
         || sheet.freeze.is_some()
         || !sheet.validations.is_empty()
@@ -378,4 +383,52 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
     }
     s.close_window(id);
     Ok(json!({"closed": true, "document": true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_loses_content;
+    use gridcraft_model::{DefinedName, LineInfo, Style, Workbook};
+
+    #[test]
+    fn csv_loses_content_flags_styles_names_and_default_sizes() {
+        let plain = Workbook::new();
+        assert!(!csv_loses_content(&plain));
+
+        let mut col_styled = Workbook::new();
+        let mut style = Style::default();
+        style.font.bold = true;
+        let style_id = col_styled.styles.intern(style);
+        let sh = col_styled.sheet_mut(0).unwrap();
+        sh.cols.insert(0, LineInfo { style: Some(style_id), ..LineInfo::default() });
+        assert!(csv_loses_content(&col_styled));
+
+        let mut row_styled = Workbook::new();
+        let mut style = Style::default();
+        style.font.italic = true;
+        let style_id = row_styled.styles.intern(style);
+        let sh = row_styled.sheet_mut(0).unwrap();
+        sh.rows.insert(0, LineInfo { style: Some(style_id), ..LineInfo::default() });
+        assert!(csv_loses_content(&row_styled));
+
+        let mut default_line = Workbook::new();
+        default_line.sheet_mut(0).unwrap().cols.insert(0, LineInfo::default());
+        assert!(!csv_loses_content(&default_line));
+
+        let mut named = Workbook::new();
+        named.names.push(DefinedName { name: "Tax".into(), scope: None, formula: "0.2".into(), comment: String::new(), hidden: false });
+        assert!(csv_loses_content(&named));
+
+        let mut col_width = Workbook::new();
+        col_width.sheet_mut(0).unwrap().default_col_width = 120.0;
+        assert!(csv_loses_content(&col_width));
+
+        let mut row_height = Workbook::new();
+        row_height.sheet_mut(0).unwrap().default_row_height = 30.0;
+        assert!(csv_loses_content(&row_height));
+
+        let mut vba = Workbook::new();
+        vba.vba_project = Some(std::sync::Arc::new(vec![1, 2, 3]));
+        assert!(csv_loses_content(&vba));
+    }
 }
