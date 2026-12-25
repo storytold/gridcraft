@@ -3,7 +3,7 @@ name = "gridcraft-pdf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "GridCraft PDF 1.7 writer with shaped Arabic and Unicode TrueType text, standard fonts, vector drawing and RGBA images"
+description = "GridCraft PDF 1.7 writer with shaped Arabic, Devanagari, Gujarati and Unicode TrueType text, vector drawing and RGBA images"
 readme = "README.md"
 
 [lints]

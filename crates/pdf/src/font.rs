@@ -22,7 +22,7 @@ const MAX_COLLECTION_FACES: u32 = 128;
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
 fn collection_face_count(bytes: &[u8]) -> u32 {
-    if !bytes.get(..4).is_some_and(|magic| magic == b"ttcf") {
+    if bytes.get(..4).is_none_or(|magic| magic != b"ttcf") {
         return 1;
     }
     let Some(header) = bytes.get(8..12) else {

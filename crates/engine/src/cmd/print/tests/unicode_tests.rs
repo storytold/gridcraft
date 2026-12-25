@@ -293,7 +293,7 @@ fn long_unspaced_thai_wrapping_preserves_text_and_reports_time() {
         session.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
         session.execute("home.columnWidth", json!({"cols": "A:A", "chars": 20})).unwrap();
         let start = std::time::Instant::now();
-        let (pdf, _) = build_pdf(&mut session, &json!({}), "file.exportPdf").unwrap();
+        let (pdf, _, _) = build_pdf(&mut session, &json!({}), "file.exportPdf").unwrap();
         eprintln!("exported one wrapped cell with {count} Thai characters in {:?}", start.elapsed());
         assert!(contains(&pdf, "/FontFile2") && contains(&pdf, "/ToUnicode"));
     }
@@ -454,6 +454,30 @@ fn mixed_thai_arabic_english_keeps_bidi_and_one_logical_text_span() {
         1,
         "mixed font and bidi runs must share one semantic replacement span"
     );
+}
+
+#[test]
+fn mixed_thai_indic_keeps_type3_outlines_and_one_logical_text_span() {
+    let Some((catalog, _)) = thai_catalog() else { return };
+    let text = "ภาษาไทย हिन्दी क्षेत्र।";
+    let runs = shaped_runs_with_direction(&catalog, "Calibri", false, false, text, 12.0, TextDirection::Auto).unwrap();
+    assert!(runs.iter().any(|run| run.text.contains("ภาษาไทย") && matches!(&run.font, TextRunFont::Embedded(_))));
+    assert!(runs.iter().any(|run| run.text.contains("हिन्दी क्षेत्र।") && matches!(&run.font, TextRunFont::Standard(_))));
+
+    let mut baseline = PdfDoc::new();
+    baseline.add_page(300.0, 100.0).text(20.0, 40.0, 12.0, Font::Helvetica, [0, 0, 0], "हिन्दी क्षेत्र।");
+    let mut doc = PdfDoc::new();
+    let page = doc.add_page(300.0, 100.0);
+    draw_shaped_text_with_direction(page, &catalog, 20.0, 40.0, 12.0, "Calibri", false, false, [0, 0, 0], text, 0.0, TextDirection::Auto).unwrap();
+    assert_eq!(doc.missing_indic_font(), baseline.missing_indic_font(), "mixed text must preserve Indic font coverage reporting");
+    let missing_indic = doc.missing_indic_font();
+    let pdf = doc.finish().unwrap();
+    if !missing_indic {
+        assert!(contains(&pdf, "/Subtype /Type3"), "available Devanagari uses its Type3 subset");
+    }
+    assert!(contains(&pdf, "/FontFile2"), "Thai uses a TrueType subset");
+    assert!(has_actual_text(&pdf, text));
+    assert_eq!(pdf.windows(b"/ActualText".len()).filter(|window| *window == b"/ActualText").count(), 1);
 }
 
 #[test]

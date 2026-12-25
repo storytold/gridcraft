@@ -46,8 +46,8 @@ pub(super) fn shaped_runs_with_direction(
         for (_, cluster) in gridcraft_pdf::text_clusters(visual.text) {
             let is_thai = cluster.chars().any(|c| ('\u{0e00}'..='\u{0e7f}').contains(&c));
             let latin = cluster.chars().all(|c| c.is_ascii() || c == '?' || gridcraft_pdf::win_ansi(c) != b'?');
-            let arabic = gridcraft_pdf::uses_arabic_shaping(cluster);
-            let embedded = if arabic {
+            let type3 = gridcraft_pdf::uses_type3_shaping(cluster);
+            let embedded = if type3 {
                 None
             } else if latin {
                 catalog.family_face_for(family, bold, italic, cluster).ok()

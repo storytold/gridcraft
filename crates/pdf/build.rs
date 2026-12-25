@@ -16,9 +16,9 @@ fn main() -> Result<(), String> {
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_ARCH");
 
     let wasm = env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32");
-    let required = !wasm && env::var_os("CRAFT_FONTS_REQUIRED").is_some();
+    let required = env::var_os("CRAFT_FONTS_REQUIRED").is_some();
     let thai_required = !wasm && env::var_os("GRIDCRAFT_REQUIRE_THAI_FONT").is_some();
-    let configured = if wasm { None } else { env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from) };
+    let configured = env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from);
     let bundle = match configured {
         Some(path) => match load_bundle(&path) {
             Ok(bundle) => Some(bundle),
@@ -32,24 +32,29 @@ fn main() -> Result<(), String> {
         None => None,
     };
 
-    let arabic = match &bundle {
-        Some((root, entries)) => arabic_font_entries(root, entries),
-        None => Ok(String::new()),
-    };
-    let arabic = match arabic {
-        Ok(entries) => entries,
-        Err(error) if required => return Err(error),
-        Err(error) => {
-            println!("cargo:warning=building without bundled Arabic fonts: {error}");
-            String::new()
-        }
-    };
-    write_generated("arabic_fonts.rs", format!("pub(crate) static ARABIC_FONTS: &[(&str, &[u8])] = &[\n{arabic}];\n"))?;
+    let mut tables = String::new();
+    for script in &SCRIPTS {
+        let entries = match &bundle {
+            Some((root, entries)) => shaped_font_entries(root, entries, script),
+            None => Ok(String::new()),
+        };
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) if required => return Err(error),
+            Err(error) => {
+                println!("cargo:warning=building without bundled {} fonts: {error}", script.name);
+                String::new()
+            }
+        };
+        writeln!(tables, "pub(crate) static {}: &[(&str, &[u8])] = &[\n{entries}];", script.table)
+            .map_err(|error| format!("generating {} font catalog: {error}", script.name))?;
+    }
+    write_generated("shaped_fonts.rs", tables)?;
 
     // The web UI owns its font budget. PDF faces are supplied per export through `pdfFonts`,
     // so this crate must not add the desktop font manifest to the WASM binary.
     let mut catalog = String::from("pub const CRAFT_FONTS: &[(&str, &[u8])] = &[];\n");
-    if let Some((root, entries)) = &bundle {
+    if !wasm && let Some((root, entries)) = &bundle {
         match generated_catalog(root, entries, thai_required) {
             Ok(generated) => catalog = generated,
             Err(error) if required || thai_required => return Err(error),
@@ -118,28 +123,48 @@ impl ManifestEntry {
     }
 }
 
-/// Embed only Arabic fallback faces from the optional, separately licensed font bundle.
-fn arabic_font_entries(root: &Path, entries: &[ManifestEntry]) -> Result<String, String> {
+/// A script PDF export shapes, as craft-fonts' manifest names it, with letters its faces must draw.
+struct Script {
+    code: &'static str,
+    name: &'static str,
+    table: &'static str,
+    sample: &'static str,
+    /// Every craft-fonts checkout must have a face for it.
+    required: bool,
+}
+
+const SCRIPTS: [Script; 3] = [
+    Script { code: "Arab", name: "Arabic", table: "ARABIC_FONTS", sample: "العربية١٢٣", required: true },
+    Script {
+        code: "Deva", name: "Devanagari", table: "DEVANAGARI_FONTS", sample: "हिन्दीक्षेत्र१२३", required: false
+    },
+    Script {
+        code: "Gujr", name: "Gujarati", table: "GUJARATI_FONTS", sample: "ગુજરાતીક્ષેત્ર૧૨૩", required: false
+    },
+];
+
+/// Embed only shaped-script fallback faces from the optional, separately licensed font bundle.
+fn shaped_font_entries(root: &Path, entries: &[ManifestEntry], script: &Script) -> Result<String, String> {
     use skrifa::MetadataProvider;
 
     let mut out = String::new();
     let mut has_regular = false;
-    for entry in entries.iter().filter(|entry| entry.scripts.split(',').any(|script| script.trim() == "Arab")) {
+    for entry in entries.iter().filter(|entry| entry.scripts.split(',').any(|code| code.trim() == script.code)) {
         let (path, bytes) = entry.read_font(root)?;
         let ManifestEntry { family, style, file, .. } = entry;
-        let font = skrifa::FontRef::from_index(&bytes, 0).map_err(|error| format!("invalid Arabic font {file}: {error:?}"))?;
-        if !"العربية١٢٣".chars().all(|character| font.charmap().map(character).is_some()) {
-            return Err(format!("{file} lacks Arabic glyphs"));
+        let font = skrifa::FontRef::from_index(&bytes, 0).map_err(|error| format!("invalid {} font {file}: {error:?}", script.name))?;
+        if !script.sample.chars().all(|character| font.charmap().map(character).is_some()) {
+            return Err(format!("{file} lacks {} glyphs", script.name));
         }
         writeln!(out, "    ({:?}, include_bytes!({:?})),", format!("craft:{family}:{style}"), path)
-            .map_err(|error| format!("generating Arabic font catalog: {error}"))?;
+            .map_err(|error| format!("generating {} font catalog: {error}", script.name))?;
         has_regular |= style != "Bold";
     }
-    if out.is_empty() {
-        return Err("craft-fonts manifest contains no Arabic face; update the checkout".into());
+    if out.is_empty() && script.required {
+        return Err(format!("craft-fonts manifest contains no {} face; update the checkout", script.name));
     }
-    if !has_regular {
-        return Err("craft-fonts manifest has only bold Arabic faces; regular text needs a regular or variable face".into());
+    if !out.is_empty() && !has_regular {
+        return Err(format!("craft-fonts manifest has only bold {} faces; regular text needs a regular or variable face", script.name));
     }
     Ok(out)
 }
