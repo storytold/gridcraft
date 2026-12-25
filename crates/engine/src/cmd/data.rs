@@ -31,6 +31,8 @@ use sort::{quick_sort, sort};
 #[cfg(test)]
 use tools::split_delimited;
 use tools::{remove_duplicates, text_to_columns};
+#[cfg(test)]
+pub(crate) use validation::CUTS_COMPARED;
 pub use validation::{check_validation, list_items};
 use validation::{circle_invalid, validate_cmd, validation};
 pub(super) use validation::{move_rule_formula, remove_validation_cells, subtract_ranges};

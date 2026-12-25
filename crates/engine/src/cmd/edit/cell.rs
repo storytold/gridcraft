@@ -331,14 +331,19 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         // it's General, its own format otherwise, text where it's Text. That depends only on
         // the cell's style, so the input is parsed once per style.
         let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
+        // Finding the cells no earlier range covered compares every pair of ranges, so it is left
+        // out where no array needs it.
+        let record = cx.wb.sheet(sheet).is_some_and(crate::cmd::has_legacy_array);
         for (i, r) in ranges.iter().enumerate() {
             if r.count() > 2_000_000 {
                 return Err(bad("range.fill", "range too large"));
             }
             let skip = cx.wb.sheet(sheet).map(|sh| super::filtered_rows(sh, *r)).unwrap_or_default();
-            // Cells an earlier range already covered are recorded once.
-            let new = crate::cmd::data::subtract_ranges(*r, ranges.get(..i).unwrap_or_default());
-            cx.written.extend(new.into_iter().flat_map(|n| super::paste_special::without_rows(n, &skip)).map(|n| (sheet, n)));
+            if record {
+                // Cells an earlier range already covered are recorded once.
+                let new = crate::cmd::data::subtract_ranges(*r, ranges.get(..i).unwrap_or_default());
+                cx.written.extend(new.into_iter().flat_map(|n| super::paste_special::without_rows(n, &skip)).map(|n| (sheet, n)));
+            }
             for at in r.iter() {
                 if skip.contains(&at.row) {
                     continue;

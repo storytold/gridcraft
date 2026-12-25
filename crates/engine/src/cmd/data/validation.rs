@@ -18,10 +18,18 @@ fn op_param(s: Option<&str>) -> CfOperator {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Cuts [`subtract_ranges`] compared with its range, for tests that count work.
+    pub(crate) static CUTS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Removes a set of cuts from one range in a row sweep, updating the result once
 /// instead of fragmenting it again for every cut.
 pub(in crate::cmd) fn subtract_ranges(r: RangeRef, cuts: &[RangeRef]) -> Vec<RangeRef> {
     let mut events = std::collections::BTreeMap::<u64, Vec<((u32, u32), bool)>>::new();
+    #[cfg(test)]
+    CUTS_COMPARED.with(|n| n.set(n.get() + cuts.len()));
     for cut in cuts {
         let Some(i) = r.intersection(cut) else { continue };
         let columns = (i.start.col, i.end.col);

@@ -700,6 +700,12 @@ pub(crate) fn legacy_array_at(sh: &gridcraft_model::Sheet, anchor: CellRef) -> O
     sh.cell(anchor).and_then(|x| x.formula.as_ref()).and_then(|f| f.array).filter(|a| a.start == anchor && !a.is_single())
 }
 
+/// Whether `sh` holds a multi-cell legacy array, so that what a command wrote matters to
+/// `check_arrays`.
+pub(crate) fn has_legacy_array(sh: &gridcraft_model::Sheet) -> bool {
+    sh.spill_ranges.keys().any(|&anchor| legacy_array_at(sh, anchor).is_some())
+}
+
 /// Whether an edit put new content into a multi-cell legacy array's formula cell without writing
 /// the rest of its cells (#3894): the array would vanish, its other results with it, though only
 /// one cell was changed. Re-entering the array over at least its range, or writing every one of
