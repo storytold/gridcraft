@@ -52,6 +52,9 @@ impl MacroUi {
 pub struct Question {
     /// The workbook (`DocState::uid`) the question is about: the answer runs only there.
     pub doc: u64,
+    /// The workbook's `revision` when asked: if the workbook changed meanwhile, the stale
+    /// approval is dropped instead of overwriting cells it didn't check.
+    pub revision: u64,
     pub title: String,
     pub text: String,
     pub command: String,
@@ -156,8 +159,8 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
     } else {
         return false;
     };
-    let doc = app.session.active().map_or(0, |d| d.uid);
-    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices });
+    let (doc, revision) = app.session.active().map_or((0, 0), |d| (d.uid, d.revision));
+    app.macros.question = Some(Question { doc, revision, title: title.into(), text, command: id.into(), params: params.clone(), choices });
     true
 }
 
@@ -230,15 +233,29 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     });
-    match answer {
+    if let Some(choice) = answer {
+        resolve_answer(app, &q, choice);
+    }
+}
+
+/// Applies a user's answer to `q` (`None` = Cancel), refusing stale approval if the active
+/// workbook switched or changed since `q` was asked.
+fn resolve_answer(app: &mut SheetApp, q: &Question, choice: Option<Json>) {
+    match choice {
         // Another workbook became active meanwhile (an agent): the answer would run there.
-        Some(Some(_)) if app.session.active().is_none_or(|d| d.uid != q.doc) => {
+        Some(_) if app.session.active().is_none_or(|d| d.uid != q.doc) => {
             app.macros.question = None;
             let book = app.session.documents().iter().find(|d| d.uid == q.doc).map(|d| d.display_title()).unwrap_or_default();
             app.message =
                 Some((q.title.clone(), format!("The question was about “{book}”, which is no longer the active workbook, so nothing was done.")));
         }
-        Some(Some(extra)) => {
+        // The workbook changed while the prompt was open (an agent): the approval no longer covers
+        // the write the command would make now.
+        Some(_) if app.session.active().is_some_and(|d| d.revision != q.revision) => {
+            app.macros.question = None;
+            app.message = Some((q.title.clone(), "The workbook changed before you answered, so nothing was done.".into()));
+        }
+        Some(extra) => {
             app.macros.question = None;
             let mut params = q.params.clone();
             if let (Some(m), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
@@ -247,8 +264,7 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             // A second question (approve, then make room) asks again.
             call(app, &q.title, &q.command, params);
         }
-        Some(None) => app.macros.question = None,
-        None => {}
+        None => app.macros.question = None,
     }
 }
 
@@ -484,8 +500,10 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     Kind::Macro => ("Delete Macro", "macro.delete", "macro"),
                     Kind::Script => ("Delete Script", "automate.deleteScript", "script"),
                 };
+                let (doc, revision) = app.session.active().map_or((0, 0), |d| (d.uid, d.revision));
                 app.macros.question = Some(Question {
-                    doc: app.session.active().map_or(0, |d| d.uid),
+                    doc,
+                    revision,
                     title: title.into(),
                     text: format!("Do you want to delete {what} “{}”?", e.name),
                     command: command.into(),
@@ -734,5 +752,48 @@ mod tests {
         assert_eq!(question_text(e, "approve: ").as_deref(), Some("Run macro 'M'? It came with a workbook you opened."));
         assert_eq!(question_text("confirm: Replace it? (run again with `overwrite: true`)", "approve: "), None);
         assert_eq!(question_text("confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+    }
+
+    #[test]
+    fn stale_overwrite_approval_is_dropped_after_a_workbook_edit() {
+        use gridcraft_engine::Session;
+        use gridcraft_engine::core::CellRef;
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("cell.set", json!({"cell": "A1", "input": "The quick brown fox jumps over the lazy dog and keeps running far away"})).unwrap();
+        app.run("cell.set", json!({"cell": "A6", "input": "keep"})).unwrap();
+        app.run_or_alert("edit.fillJustify", json!({}));
+        let q = app.macros.question.clone().expect("Fill Justify asks before overwriting A6");
+        // An edit arrives before the user clicks OK.
+        app.run("cell.set", json!({"cell": "A6", "input": "new data"})).unwrap();
+        resolve_answer(&mut app, &q, Some(json!({"overwrite": true})));
+        assert!(app.macros.question.is_none());
+        assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A6").unwrap()).display(), "new data");
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("changed before you answered")));
+    }
+
+    #[test]
+    fn overwrite_retry_preserves_an_explicit_sheet() {
+        use gridcraft_engine::Session;
+        use gridcraft_engine::core::CellRef;
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("home.insertSheet", json!({"name": "Data"})).unwrap();
+        app.run("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        app.run(
+            "cell.set",
+            json!({"sheet": "Data", "cell": "A1", "input": "The quick brown fox jumps over the lazy dog and keeps running far away"}),
+        )
+        .unwrap();
+        app.run("cell.set", json!({"sheet": "Data", "cell": "A6", "input": "keep"})).unwrap();
+        app.run_or_alert("edit.fillJustify", json!({"sheet": "Data"}));
+        let q = app.macros.question.clone().expect("Fill Justify asks before overwriting Data!A6");
+        assert_eq!(q.params["sheet"], "Data");
+        resolve_answer(&mut app, &q, Some(json!({"overwrite": true})));
+        let d = app.session.active().unwrap();
+        let data = d.wb.sheet(d.wb.sheet_index("Data").unwrap()).unwrap();
+        assert_ne!(data.value(CellRef::parse("A6").unwrap()).display(), "keep");
     }
 }
