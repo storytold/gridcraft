@@ -2427,12 +2427,8 @@ fn trims_see_one_scalar_leaf_per_cell() {
 
     let nest = |leaf: Value| Value::from(Array::scalar(Array::row(vec![leaf, Value::Number(9.0)]).into()));
     let mut t = T::new();
-    let stored = [
-        ("A1", nest(Value::Empty)),
-        ("E2", nest(Value::Empty)),
-        ("G1", nest(Value::Number(0.0))),
-        ("H1", nest(Value::Error(CellError::Div0))),
-    ];
+    let stored =
+        [("A1", nest(Value::Empty)), ("E2", nest(Value::Empty)), ("G1", nest(Value::Number(0.0))), ("H1", nest(Value::Error(CellError::Div0)))];
     for (at, value) in stored {
         t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::value(value));
         t.calc.cells_changed(&mut t.wb, &[(0, c(at))]);
