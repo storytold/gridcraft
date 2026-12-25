@@ -1,4 +1,5 @@
 use super::{Rect, Sense, SheetApp, Stroke, StrokeKind, Style, Tokens, Ui, keytip_table, pos2, theme, vec2};
+use crate::controls::EditorUi as _;
 
 pub(super) fn sep(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -165,7 +166,7 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
                 s.store(ui.ctx(), text_id);
             }
         }
-        ui.separator();
+        ui.rule();
         lower = text.to_lowercase();
     }
     let filtered: Vec<usize> = items.iter().enumerate().filter(|(_, (_, d))| d.to_lowercase().contains(&lower)).map(|(i, _)| i).collect();
@@ -193,7 +194,7 @@ fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, String)], row_w: f32
     }
     for (pos, i) in filtered.iter().enumerate() {
         let (value, disp) = &items[*i];
-        let row = ui.add(egui::Button::selectable(pos as i32 == sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
+        let row = ui.add(crate::controls::Action::choice(pos as i32 == sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
         if (down || up) && pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
             row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
         }
@@ -277,11 +278,12 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
     let mut buttons = Vec::new();
     for (label, id, p) in items {
         if *label == "-" {
-            ui.separator();
+            ui.rule();
             continue;
         }
         let lang = app.ui.language;
-        let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
+        // Key tips move host focus directly between rows, including wrapping.
+        let response = ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(220.0, 22.0)));
         if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }

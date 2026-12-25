@@ -7,6 +7,7 @@
 //! edited in place: clicking a page's top or bottom margin edits that section, and the edit is
 //! committed through `pageLayout.headerFooter` (one undo step) when the user clicks elsewhere.
 
+use crate::controls::EditorUi as _;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextEdit, pos2, vec2};
@@ -821,7 +822,7 @@ fn ruler_margins(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, pg: &PageGrid
         let value = if metric { format!("{:.2} cm", inches * 2.54) } else { format!("{inches:.2} in") };
         let text = format!("{}: {value}", app.ui.language.tr(edge.label()));
         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("ruler_margin_tip"), egui::PopupAnchor::Pointer).show(|ui| {
-            ui.label(text);
+            ui.caption(text);
         });
     };
     let cursor = |ui: &egui::Ui, edge: Edge| {
@@ -897,7 +898,7 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
                 (format!("{file}, Page 1"), "&C&F, Page &P"),
             ];
             for (text, spec) in presets {
-                if ui.button(text).clicked() {
+                if ui.action(text).clicked() {
                     let sheet = app.grid.hf_edit.as_ref().map(|e| e.sheet).unwrap_or(0);
                     cancel(app);
                     app.run_or_alert("pageLayout.headerFooter", json!({"sheet": sheet, hf_key(kind, part): spec}));
@@ -934,19 +935,19 @@ pub fn ribbon_tab(app: &mut SheetApp, ui: &mut egui::Ui) {
         });
     ui.vertical(|ui| {
         let (mut f, mut o) = (first, odd_even);
-        if ui.checkbox(&mut f, tr(app, "Different First Page")).changed() {
+        if ui.check(&mut f, tr(app, "Different First Page")).changed() {
             set_option(app, "differentFirst", f);
         }
-        if ui.checkbox(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
+        if ui.check(&mut o, tr(app, "Different Odd & Even Pages")).changed() {
             set_option(app, "differentOddEven", o);
         }
     });
     ui.vertical(|ui| {
         let (mut sd, mut am) = (scale_doc, align);
-        if ui.checkbox(&mut sd, tr(app, "Scale with Document")).changed() {
+        if ui.check(&mut sd, tr(app, "Scale with Document")).changed() {
             set_option(app, "scaleWithDoc", sd);
         }
-        if ui.checkbox(&mut am, tr(app, "Align with Page Margins")).changed() {
+        if ui.check(&mut am, tr(app, "Align with Page Margins")).changed() {
             set_option(app, "alignWithMargins", am);
         }
     });

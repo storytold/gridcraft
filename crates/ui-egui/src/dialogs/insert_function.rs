@@ -1,5 +1,6 @@
 use super::show::{ok_cancel, take_first_focus};
 use super::{Dialog, Json, SheetApp, json, vec2};
+use crate::controls::EditorUi as _;
 
 /// Insert Function: search names (as the formula language spells them) and descriptions, or pick
 /// a category (Most Recently Used, All or one category), then a function; each hit shows its
@@ -9,7 +10,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     use crate::function_library::{self as lib, ALL, MOST_RECENTLY_USED};
     let language = app.ui.language;
     ui.horizontal(|ui| {
-        ui.label(language.tr("Search:"));
+        ui.caption(language.tr("Search:"));
         let r = ui.add(egui::TextEdit::singleline(&mut d.search).desired_width(300.0).hint_text(language.tr("e.g. lookup, average, date")));
         // Once only, so Tab can move on to the category list.
         take_first_focus(d, &r);
@@ -34,13 +35,13 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     // (Enter on a row picks it and closes the menu in this frame).
     let menu_was_open = egui::Popup::is_any_open(ui.ctx());
     let picker = ui.horizontal(|ui| {
-        let label = ui.label(language.tr("Or select a category:"));
+        let label = ui.caption(language.tr("Or select a category:"));
         egui::ComboBox::from_id_salt("insertFunctionCategory")
             .width(220.0)
             .selected_text(language.tr(&category))
             .show_ui(ui, |ui| {
                 for c in [MOST_RECENTLY_USED, ALL].into_iter().chain(lib::CATEGORIES.iter().map(|(_, l)| *l)) {
-                    ui.selectable_value(&mut category, c.to_string(), language.tr(c));
+                    ui.choose(&mut category, c.to_string(), language.tr(c));
                 }
             })
             .response
@@ -79,7 +80,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     let name_w = rows.iter().map(|(n, _)| ui.painter().layout_no_wrap(n.to_string(), font.clone(), t.text).size().x).fold(0.0_f32, f32::max);
     egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, false]).show(ui, |ui| {
         if rows.is_empty() {
-            ui.label(egui::RichText::new(language.tr("No functions match.")).italics());
+            ui.caption(egui::RichText::new(language.tr("No functions match.")).italics());
         }
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
         for (i, (name, category)) in rows.iter().enumerate() {
@@ -103,9 +104,9 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
         }
     });
     if let Some(f) = hits.get(d.list_index) {
-        ui.separator();
-        ui.label(egui::RichText::new(crate::formula_locale::signature(&f.name, locale, language).unwrap_or_default()).strong());
-        ui.label(crate::formula_locale::description(&f.name, locale, language).unwrap_or_default());
+        ui.rule();
+        ui.caption(egui::RichText::new(crate::formula_locale::signature(&f.name, locale, language).unwrap_or_default()).strong());
+        ui.caption(crate::formula_locale::description(&f.name, locale, language).unwrap_or_default());
     }
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);

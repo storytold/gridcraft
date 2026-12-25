@@ -1,3 +1,4 @@
+use crate::controls::EditorUi as _;
 use gridcraft_engine::cf::CfCache;
 
 use super::{
@@ -53,12 +54,12 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 out.close = app.services.print_native.is_none();
             }
             ui.add_space(16.0);
-            egui::ComboBox::from_id_salt("backstage_print_scope")
+            crate::controls::Picker::new("backstage_print_scope")
                 .width(230.0)
                 .selected_text(lang.tr(bs.print_scope.label()))
                 .show_ui(ui, |ui| {
                     for scope in PrintScope::ALL {
-                        if ui.selectable_label(bs.print_scope == scope, lang.tr(scope.label())).clicked() {
+                        if ui.choice(bs.print_scope == scope, lang.tr(scope.label())).clicked() {
                             bs.print_scope = scope;
                             bs.preview_page = 0;
                         }
@@ -77,11 +78,11 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
                 }
             });
             ui.add_space(8.0);
-            if ui.checkbox(&mut bs.fit_to_page, lang.tr("Fit Sheet on One Page")).changed() {
+            if ui.check(&mut bs.fit_to_page, lang.tr("Fit Sheet on One Page")).changed() {
                 bs.preview_page = 0;
             }
             ui.add_space(8.0);
-            if ui.link(lang.tr("Page Setup…")).clicked() {
+            if ui.link_action(lang.tr("Page Setup…")).clicked() {
                 app.open_dialog("pageSetup", json!({}));
             }
         });
@@ -112,14 +113,14 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             dim(ui, &format!("{sheet} · {range}"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(bs.preview_page > 0, egui::Button::new("◀")).on_hover_text(lang.tr("Previous page")).clicked() {
+                if ui.add_enabled(bs.preview_page > 0, crate::controls::Action::new("◀")).on_hover_text(lang.tr("Previous page")).clicked() {
                     bs.preview_page = bs.preview_page.saturating_sub(1);
                 }
                 // The page's own number in the job, as its header and footer print it.
                 let number = page.get("page").and_then(Json::as_u64).unwrap_or(bs.preview_page as u64 + 1);
                 let text = lang.tr("Page {page} of {pages}").replace("{page}", &number.to_string()).replace("{pages}", &total.to_string());
-                ui.label(text);
-                if ui.add_enabled(bs.preview_page < last, egui::Button::new("▶")).on_hover_text(lang.tr("Next page")).clicked() {
+                ui.caption(text);
+                if ui.add_enabled(bs.preview_page < last, crate::controls::Action::new("▶")).on_hover_text(lang.tr("Next page")).clicked() {
                     bs.preview_page = (bs.preview_page + 1).min(last);
                 }
             });
@@ -134,7 +135,7 @@ pub(super) fn page_range_fields(ui: &mut Ui, lang: Language, id: &str, drafts: &
     let mut next = range;
     for (i, (label, bound)) in [("Pages", &mut next.from), ("Print pages|to", &mut next.to)].into_iter().enumerate() {
         let Some(draft) = drafts.get_mut(i) else { continue };
-        let label = ui.label(lang.tr(label));
+        let label = ui.caption(lang.tr(label));
         let field = ui.make_persistent_id((id, i));
         if !ui.ctx().memory(|m| m.has_focus(field)) {
             *draft = bound.map(|page| page.to_string()).unwrap_or_default();
