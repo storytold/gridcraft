@@ -103,12 +103,7 @@ fn new_workbook_width_option(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) || !edited {
                 return;
             }
-            let trimmed = text.trim();
-            let parsed = if separator == ',' && trimmed.contains('.') {
-                None
-            } else {
-                trimmed.replace(separator, ".").parse::<f64>().ok().filter(|w| w.is_finite() && (0.0..=1800.0).contains(w))
-            };
+            let parsed = parse_ui_number(&text, separator).filter(|w| (0.0..=1800.0).contains(w));
             match parsed {
                 Some(w) if (w as f32) != width => {
                     app.run_or_alert("options.newWorkbookColumnWidth", json!({"width": w}));
@@ -298,12 +293,14 @@ fn iteration_options(app: &mut SheetApp, ui: &mut Ui, lang: Language, calc: &gri
                 ui.end_row();
                 let label = ui.label(lang.tr("Maximum Change:"));
                 let id = ui.make_persistent_id("backstage_max_change");
-                let committed = crate::widgets::committed_text(ui, id, &calc.max_change.to_string(), Some(80.0));
+                let separator = lang.ui_decimal_separator();
+                let display_change = calc.max_change.to_string().replace('.', &separator.to_string());
+                let committed = crate::widgets::committed_text(ui, id, &display_change, Some(80.0));
                 if let Some(response) = ui.ctx().read_response(id) {
                     response.labelled_by(label.id);
                 }
                 if let Some(text) = committed.filter(|_| iterative) {
-                    match parse_max_change(&text, lang.formula_locale()) {
+                    match parse_ui_number(&text, separator).filter(|d| *d >= 0.0) {
                         Some(d) if d != calc.max_change => {
                             app.run_or_alert("formulas.calculationOptions", json!({"maxChange": d}));
                         }
@@ -330,11 +327,30 @@ fn parse_max_iterations(text: &str) -> Option<u32> {
     (1..=gridcraft_engine::model::CalcSettings::MAX_ITERATIONS).contains(&n).then_some(n)
 }
 
-/// Maximum Change as typed: a finite number of 0 or more, or `None`. The interface's decimal
-/// separator is accepted as well as a dot.
-fn parse_max_change(text: &str, locale: gridcraft_engine::formula::FormulaLocale) -> Option<f64> {
-    let d = text.trim().replace(locale.decimal_separator(), ".").parse::<f64>().ok()?;
-    (d.is_finite() && d >= 0.0).then_some(d)
+/// A finite number typed in a numeric setting. The interface's decimal separator and a dot are
+/// accepted, except that a dot writing a thousands group (`1.500`) is refused where the interface
+/// writes a comma.
+fn parse_ui_number(text: &str, separator: char) -> Option<f64> {
+    let trimmed = text.trim();
+    if separator == ',' && looks_grouped(trimmed) {
+        return None;
+    }
+    trimmed.replace(separator, ".").parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+/// Whether `text` writes a dot-grouped whole number such as `1.500` or `1.500.000`.
+fn looks_grouped(text: &str) -> bool {
+    if text.contains(',') {
+        return false;
+    }
+    let unsigned = text.strip_prefix('-').or_else(|| text.strip_prefix('+')).unwrap_or(text);
+    let mut groups = unsigned.split('.');
+    let Some(first) = groups.next() else { return false };
+    if !(1..=3).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let rest: Vec<&str> = groups.collect();
+    !rest.is_empty() && rest.iter().all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit())) && (rest.len() > 1 || first != "0")
 }
 
 /// The platform the app was built for, e.g. "macOS (aarch64)"; the web build reports "Web".
