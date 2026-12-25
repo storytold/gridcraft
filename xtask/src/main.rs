@@ -1,6 +1,6 @@
 //! Workspace tooling: `cargo xtask <command>` (or `cargo run -p xtask -- <command>`).
 //!
-//! Pure Rust (std + serde_json, plus the engine for `parity`). External tools (`cargo`, `git`)
+//! Rust tooling (std, serde_json, chrono, sha2, craft-fonts-build, plus the engine for `parity`). External tools (`cargo`, `git`)
 //! are invoked through `std::process::Command`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -13,6 +13,7 @@ mod keytips;
 mod layers;
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
 mod parity;
+mod renderer_bench;
 mod stats;
 mod version;
 mod web_fonts;
@@ -44,6 +45,7 @@ commands:
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
+  renderer-bench  build/run a source-verified native grid benchmark (--help for options)
   web-fonts       publish the served Indic craft-fonts faces into <TRUNK_STAGING_DIR>/fonts/ui/
                   (the Trunk post_build hook; a no-op without CRAFT_FONTS_DIR)
 ";
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         Some("parity") => parity::run(&root(), &rest),
         Some("keytips") => keytips::run(&root(), &rest),
         Some("ico") => ico::run(&rest),
+        Some("renderer-bench") => renderer_bench::run(&root(), &rest),
         Some("version") => version::run(&root(), &rest),
         Some("web-fonts") => web_fonts::run(&root()),
         Some("-h" | "--help" | "help") | None => {

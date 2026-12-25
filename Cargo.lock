@@ -3388,6 +3388,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "skrifa 0.44.0",
  "sys-locale",
  "toml",
@@ -8213,9 +8214,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.20.0"
 dependencies = [
+ "chrono",
  "craft-fonts-build",
  "gridcraft-engine",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
