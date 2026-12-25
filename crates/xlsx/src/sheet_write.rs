@@ -40,7 +40,6 @@ fn sqref(ranges: &[RangeRef]) -> String {
     ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")
 }
 
-/// Serializes worksheet `si` of `wb` into an OOXML `<worksheet>` XML document and its relationships.
 fn to_craft_cell_ref(c: CellRef) -> CraftCellRef {
     CraftCellRef::new(c.row, c.col)
 }

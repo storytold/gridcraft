@@ -93,7 +93,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Verifies macro execution deny, permission, and allow classifications across commands.
     #[test]
     fn the_deny_and_permission_lists() {
         let none = json!({});

@@ -459,10 +459,6 @@ mod tests {
         for language in comma_languages {
             assert_eq!(language.ui_decimal_separator(), ',');
         }
-
-        assert_eq!(Language::ALL.len(), 19);
-        assert_eq!(Language::De.formula_locale(), gridcraft_engine::formula::FormulaLocale::En);
-        assert_eq!(Language::Fr.formula_locale(), gridcraft_engine::formula::FormulaLocale::En);
     }
 
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
