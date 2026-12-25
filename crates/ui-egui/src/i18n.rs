@@ -257,7 +257,20 @@ impl Language {
     /// Decimal separator for numeric UI fields, independent of formula syntax.
     pub const fn ui_decimal_separator(self) -> char {
         match self {
-            Self::En | Self::Zh | Self::Ja | Self::Ko => '.',
+            Self::En
+            | Self::Zh
+            | Self::Ja
+            | Self::Ko
+            | Self::Hi
+            | Self::Bn
+            | Self::Mr
+            | Self::Te
+            | Self::Ta
+            | Self::Gu
+            | Self::Kn
+            | Self::Ml
+            | Self::Or
+            | Self::Pa => '.',
             Self::Es
             | Self::El
             | Self::Ru
@@ -564,7 +577,7 @@ mod tests {
     /// Decimal separator for numeric UI fields matches each supported language's locale.
     #[test]
     fn ui_decimal_separator_matches_supported_languages() {
-        for language in [Language::En, Language::Zh, Language::Ja, Language::Ko] {
+        for language in [Language::En, Language::Zh, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
             assert_eq!(language.ui_decimal_separator(), '.');
         }
 
