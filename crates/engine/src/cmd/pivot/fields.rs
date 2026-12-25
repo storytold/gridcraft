@@ -135,18 +135,84 @@ pub(super) fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cac
     display.filter(|name| role_uses(pt, name) && !role_uses(pt, stable)).or(Some(stable))
 }
 
-/// Whether a source role is stored under exactly this name (ignoring case).
-fn role_uses(pt: &PivotTable, wanted: &str) -> bool {
+/// The stored names of all source roles.
+fn native_roles(pt: &PivotTable) -> impl Iterator<Item = &String> {
     let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
     let filters = pt.filters.iter().map(|f| &f.source_col);
     let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
-    axes.chain(filters).chain(values).any(|name| name.eq_ignore_ascii_case(wanted))
+    axes.chain(filters).chain(values)
 }
 
-/// The text of a raw header value; `None` for any other type.
+/// Whether a source role is stored under exactly this name (ignoring case).
+fn role_uses(pt: &PivotTable, wanted: &str) -> bool {
+    native_roles(pt).any(|name| name.eq_ignore_ascii_case(wanted))
+}
+
+/// Whether the role stored as `name` was proven, when selected, to be this column with this header.
+fn has_alias_proof(pt: &PivotTable, src: &pv::Source, column: usize, name: &str) -> bool {
+    pt.alias_proofs.get(&name.to_ascii_lowercase()).is_some_and(|(c, display)| *c == column && src.headers.get(column) == Some(display))
+}
+
+/// Call before adding a role that stores `name` for `column`. If it is the first role of the
+/// column and the cells prove its raw name, moves the quoted tokens of that column to the name
+/// and records the proof. A role that already resolves to the column proves nothing.
+pub(super) fn prepare_new_role(pt: &mut PivotTable, src: &pv::Source, wb: &Workbook, cache_names: &[String], column: usize, name: &str) {
+    // The proof of a removed role must not pass to a later one.
+    let active: Vec<String> = native_roles(pt).map(|n| n.to_ascii_lowercase()).collect();
+    pt.alias_proofs.retain(|key, _| active.contains(key));
+    if role_uses(pt, name) || native_roles(pt).any(|n| src.col(n) == Some(column)) {
+        return;
+    }
+    let Some(display) = src.headers.get(column) else { return };
+    if !is_proven_raw_name(&src.headers, &source_raw_headers(wb, src), cache_names, column, name) {
+        return;
+    }
+    normalize_formulas(pt, src, column, name);
+    pt.alias_proofs.insert(name.to_ascii_lowercase(), (column, display.clone()));
+}
+
+/// Records the proven raw names of the current roles again, after an approved source change.
+pub(super) fn rebuild_alias_proofs(pt: &mut PivotTable, src: &pv::Source, wb: &Workbook, cache_names: &[String]) {
+    let raw = source_raw_headers(wb, src);
+    let proofs = native_roles(pt)
+        .filter_map(|name| {
+            let column = src.col(name)?;
+            let display = src.headers.get(column)?;
+            is_proven_raw_name(&src.headers, &raw, cache_names, column, name).then(|| (name.to_ascii_lowercase(), (column, display.clone())))
+        })
+        .collect();
+    pt.alias_proofs = proofs;
+}
+
+/// Rewrites the quoted displayed header of `column` to its proven `name` in all formulas, or in
+/// none if a binding would change.
+fn normalize_formulas(pt: &mut PivotTable, src: &pv::Source, column: usize, name: &str) {
+    let set = crate::pivot_calc::CalcSet::new(pt, &src.headers);
+    let mut copy = pt.clone();
+    let mut changed = Vec::new();
+    for (i, field) in copy.calculated_fields.iter_mut().enumerate() {
+        let renamed = |header: &str| (src.col(header) == Some(column)).then_some(name);
+        if let Some(text) = set.rename_quoted_columns(i, &field.formula, &src.headers, renamed, |_, _| false) {
+            field.formula = text;
+            changed.push(i);
+        }
+    }
+    if !changed.is_empty() && keeps_bindings(&copy, src, &set, &changed) {
+        pt.calculated_fields = copy.calculated_fields;
+    }
+}
+
+/// Whether the `changed` formulas of `copy` compile and all bindings are the same as in `set`.
+fn keeps_bindings(copy: &PivotTable, src: &pv::Source, set: &crate::pivot_calc::CalcSet, changed: &[usize]) -> bool {
+    let next = crate::pivot_calc::CalcSet::new(copy, &src.headers);
+    changed.iter().all(|&i| next.error(i).is_none() && !next.is_cyclic(i)) && set.changed_binding(&next, |a, b| a == b).is_none()
+}
+
+/// The XLSX label of a raw text or number header; `None` for any other type.
 fn raw_header_text(value: &gridcraft_core::Value) -> Option<String> {
     match value {
         gridcraft_core::Value::Text(t) => Some(t.to_string()),
+        gridcraft_core::Value::Number(n) => Some(gridcraft_core::number_to_text(*n)),
         _ => None,
     }
 }
@@ -195,6 +261,8 @@ fn stable_formula(pt: &PivotTable, src: &pv::Source, wb: &Workbook, set: &crate:
             let column = src.col(header)?;
             new_role_source_name(pt, src, &cache_names, column)
                 .filter(|name| is_proven_raw_name(&src.headers, &raw, &cache_names, column, name))
+                // An existing role can be left from another column: only its recorded proof counts.
+                .filter(|name| !role_uses(pt, name) || has_alias_proof(pt, src, column, name))
                 .map(|name| name.as_str())
         },
         |_, _| false,
@@ -202,20 +270,18 @@ fn stable_formula(pt: &PivotTable, src: &pv::Source, wb: &Workbook, set: &crate:
     // Accept the new text only if it compiles to the same bindings.
     let mut copy = pt.clone();
     copy.calculated_fields.get_mut(i)?.formula = text.clone();
-    let next = crate::pivot_calc::CalcSet::new(&copy, &src.headers);
-    let valid = next.error(i).is_none() && !next.is_cyclic(i) && set.changed_binding(&next, |a, b| a == b).is_none();
-    valid.then_some(text)
+    keeps_bindings(&copy, src, set, &[i]).then_some(text)
 }
 
-/// The name a role moved to `area` takes: its own if a role there already has it, else the only
-/// spelling used there for the same column. Axes also count the filters with their hidden items.
+/// The name a role moved to `area` takes: its own, unless the filters use only one other spelling
+/// for the same column. The name of another axis, or of its hidden items, is never taken: an old
+/// alias does not prove that the two axes are the same.
 fn destination_name(pt: &PivotTable, src: &pv::Source, name: &str, area: &str) -> String {
     let column = src.col(name);
     if column.is_none() || area == "values" {
         return name.to_string();
     }
-    let axes = pt.rows.iter().chain(&pt.columns).filter(|_| area != "filters").map(|f| &f.source_col);
-    let names: Vec<&String> = pt.filters.iter().map(|f| &f.source_col).chain(axes).filter(|n| src.col(n) == column).collect();
+    let names: Vec<&String> = pt.filters.iter().map(|f| &f.source_col).filter(|n| src.col(n) == column && !in_axes(pt, n)).collect();
     if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
         return name.to_string();
     }
@@ -507,6 +573,9 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     update(s, p, |pt, src, wb| {
         let cache_names = source_cache_names(wb, src);
         let role_source = src.col(&field).and_then(|c| new_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
+        if let (Some(column), Some(stored), None) = (src.col(&field), role_source, calc_field(pt, &field)) {
+            prepare_new_role(pt, src, wb, &cache_names, column, stored);
+        }
         let placement = AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos };
         add_to_area_as(pt, src, placement, role_source)?;
         set_drop_values_position(C, pt, p, area)?;
@@ -680,7 +749,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let src_field = remove_from_area(C, pt, &field, from)?;
         // The moved role keeps its stored name unless the destination spells the column otherwise.
         let target = destination_name(pt, src, &src_field, to);
-        let role_source = Some(target.as_str()).filter(|_| src.col(&src_field).is_some());
+        let role_source = src.col(&src_field).is_some().then_some(target.as_str());
         let placement = AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos };
         add_to_area_as(pt, src, placement, role_source)?;
         if matches!(to, "rows" | "columns") {

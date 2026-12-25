@@ -223,6 +223,11 @@ pub struct PivotTable {
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
+    /// Raw header names proven when their role was selected: lowercase (ASCII) stored name to the
+    /// source column index and the header displayed at that time. Not part of XLSX; a file
+    /// without it has no proof.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub alias_proofs: std::collections::BTreeMap<String, (usize, String)>,
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -412,6 +417,7 @@ impl Default for PivotTable {
             data_index: PivotLookup::default(),
             values_on_rows: false,
             values_position: None,
+            alias_proofs: Default::default(),
         }
     }
 }

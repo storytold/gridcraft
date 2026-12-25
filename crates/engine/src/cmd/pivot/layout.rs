@@ -1,6 +1,7 @@
 use super::create::source_param;
 use super::fields::{
-    canonical, in_axes, new_role_source_name, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
+    canonical, in_axes, new_role_source_name, prepare_new_role, rebuild_alias_proofs, shift_values, source_cache_names, stable_source_name,
+    stored_name, update, update_with_source,
 };
 use super::params::{group_param, layout_name};
 use super::{
@@ -41,11 +42,6 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let exact = |name: &str| name.eq_ignore_ascii_case(&field);
         let same = |name: &str| column.is_some() && src.col(name) == column;
         let i = pt.filters.iter().position(|f| exact(&f.source_col)).or_else(|| pt.filters.iter().position(|f| same(&f.source_col)));
-        let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
-        let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| {
-            let cache_names = source_cache_names(wb, src);
-            column.and_then(|c| new_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
-        });
         match (i, selected) {
             (Some(i), None) => {
                 // Classify by the filter's own name: an old axis alias can now resolve to its column.
@@ -61,7 +57,20 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
                     f.selected = Some(sel);
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: stored, selected: Some(sel) }),
+            (None, Some(sel)) => {
+                let cache_names = source_cache_names(wb, src);
+                let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+                let stored = axes()
+                    .find(|name| exact(name))
+                    .or_else(|| axes().find(|name| same(name)))
+                    .or_else(|| column.and_then(|c| new_role_source_name(pt, src, &cache_names, c)))
+                    .cloned()
+                    .unwrap_or_else(|| field.clone());
+                if let Some(c) = column {
+                    prepare_new_role(pt, src, wb, &cache_names, c, &stored);
+                }
+                pt.filters.push(PivotFilter { source_col: stored, selected: Some(sel) });
+            }
             (None, None) => {}
         }
         Ok(json!({"field": field}))
@@ -538,6 +547,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(bad(C, format!("XLSX source field binding conflict after updating field names: {reason}")));
         }
         gridcraft_xlsx::validate_pivot_replacement(wb, pt, si, &mut |_| false).map_err(|reason| bad(C, reason))?;
+        rebuild_alias_proofs(pt, src, wb, &cache_headers);
         Ok(json!({"source": source, "dropped": dropped}))
     })
 }
