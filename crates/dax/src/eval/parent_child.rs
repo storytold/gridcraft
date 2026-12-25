@@ -232,7 +232,12 @@ impl ParentScratchState {
             }
         });
         self.dropped.extend(dropped);
-        self.cycles_dropped.extend(self.cycles.keys().copied());
+        // A dropped map is rebuilt under one reconstruction charge and its cycle classification is
+        // recomputed as part of that rebuild, so only classifications whose map is not dropped
+        // (and therefore not rebuilt) keep their own marker.
+        let dropped_maps = &self.dropped;
+        self.cycles_dropped.extend(self.cycles.keys().filter(|key| !dropped_maps.contains(key)).copied());
+        self.cycles_dropped.retain(|key| !dropped_maps.contains(key));
         self.cycles.clear();
     }
 
@@ -901,6 +906,23 @@ mod tests {
         assert_eq!(builds, 3, "each hierarchy is built once in the evaluation, not once per row");
         assert_eq!(retained.lock().expect("retained lock").len(), 1, "the retained cache stays within its budget");
         assert_eq!(scratch.lock().expect("scratch lock").entries.len(), 3, "the evaluation scratch keeps the whole working set");
+    }
+
+    #[test]
+    fn dropping_maps_charges_a_hierarchy_once_for_its_map_and_cycle_set() {
+        let dropped_key = (0, 0, 1);
+        let orphan_key = (0, 1, 2);
+        let mut state = ParentScratchState::default();
+        state.entries.push_back((dropped_key, map_of(3)));
+        state.cycles.insert(dropped_key, Arc::new(BTreeSet::new()));
+        state.cycles.insert(orphan_key, Arc::new(BTreeSet::new()));
+        // A marker left by an earlier clear for the same hierarchy is superseded by the map drop.
+        state.cycles_dropped.insert(dropped_key);
+        state.drop_maps();
+        assert!(state.dropped.contains(&dropped_key));
+        assert!(!state.cycles_dropped.contains(&dropped_key), "the map rebuild already pays for the classification");
+        assert!(state.cycles_dropped.contains(&orphan_key), "a classification whose map is not rebuilt keeps its own charge");
+        assert!(state.cycles.is_empty());
     }
 
     #[test]

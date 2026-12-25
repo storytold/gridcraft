@@ -2848,7 +2848,7 @@ fn rollup_level_states(subtotal_count: usize, subtotal_groups: &[Vec<usize>], ha
         // count those survivors before reserving so missing flag columns do not trip the cap.
         let cuts: Vec<usize> = (0..group.len()).filter(|position| has_flag.get(group[*position]).copied().unwrap_or(false)).collect();
         if states.len().saturating_mul(cuts.len() + 1) > MAX_GROUP_ROWS {
-            return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
+            return Err(EvalError::new("ADDMISSINGITEMS has too many rollup combinations"));
         }
         let mut next = Vec::with_capacity(states.len().saturating_mul(cuts.len() + 1));
         for state in &states {
