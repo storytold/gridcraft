@@ -209,7 +209,7 @@ pub struct DocState {
     pub redo: Vec<HistoryEntry>,
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
-    /// Copies handed to a host that don't count as saved yet, all of the same snapshot
+    /// Copies handed to a host that don't count as saved yet, oldest first
     /// ([`DocState::hand_over`]).
     pub handed: Vec<HandedCopy>,
     pub revision: u64,
@@ -269,8 +269,12 @@ pub struct HandedCopy {
 #[must_use]
 pub(crate) struct CurrentMarks {
     saved: bool,
-    handed: bool,
+    /// For each handed copy.
+    handed: Vec<bool>,
 }
+
+/// The most handed copies a workbook waits for an answer about.
+const MAX_HANDED: usize = 16;
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const UNDO_LIMIT: usize = 100;
@@ -453,16 +457,14 @@ impl DocState {
     /// Notes which snapshots are the workbook as it is now, before a change that is not an edit (a
     /// view, a region): [`DocState::keep_marks`] then moves them along with it.
     pub(crate) fn current_marks(&self) -> CurrentMarks {
-        CurrentMarks { saved: !self.is_dirty(), handed: self.handed.iter().any(|h| Arc::ptr_eq(&h.wb, &self.wb)) }
+        CurrentMarks { saved: !self.is_dirty(), handed: self.handed.iter().map(|h| Arc::ptr_eq(&h.wb, &self.wb)).collect() }
     }
     pub(crate) fn keep_marks(&mut self, marks: CurrentMarks) {
         if marks.saved {
             self.saved = self.wb.clone();
         }
-        if marks.handed {
-            for copy in &mut self.handed {
-                copy.wb = self.wb.clone();
-            }
+        for (copy, _) in self.handed.iter_mut().zip(marks.handed).filter(|(_, current)| *current) {
+            copy.wb = self.wb.clone();
         }
     }
     /// Notes that a copy of the workbook as it is now went to a host under `name`. It counts as
@@ -471,12 +473,15 @@ impl DocState {
     /// stored and the protected original doesn't have the edits. That one waits until the host
     /// answers with `id`.
     pub fn hand_over(&mut self, name: String, id: Option<String>) {
-        // An answer about an older snapshot changes nothing: newer edits are still waiting.
-        self.handed.retain(|h| Arc::ptr_eq(&h.wb, &self.wb));
+        // A host that never answers must not keep every version alive.
+        if self.handed.len() >= MAX_HANDED {
+            self.handed.remove(0);
+        }
         self.handed.push(HandedCopy { wb: self.wb.clone(), name, id: id.filter(|_| self.decrypted) });
     }
     /// Marks the handed copy that is stored as saved: one the host answered for (`stored`), or one
-    /// that needs no answer.
+    /// that needs no answer. The latest one wins, and older ones are dropped with it. Edits made
+    /// after that copy stay unsaved, until an Undo goes back to it.
     pub fn settle_handed(&mut self, stored: &[String]) {
         let Some(at) = self.handed.iter().rposition(|h| h.id.as_ref().is_none_or(|id| stored.contains(id))) else { return };
         if let Some(copy) = self.handed.drain(..=at).next_back() {

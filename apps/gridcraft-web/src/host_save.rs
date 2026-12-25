@@ -123,7 +123,12 @@ mod tests {
         // Saved again after another edit: an answer about the first copy leaves the edit unsaved.
         edit(&mut app, "43")?;
         save(&mut app);
+        // Undoing that edit goes back to what the host stored.
         answer(&mut app, "1");
+        assert!(dirty(&app));
+        app.run("edit.undo", json!({}))?;
+        assert!(!dirty(&app));
+        app.run("edit.redo", json!({}))?;
         assert!(dirty(&app));
 
         // The answer comes while another workbook is in front, and marks the one it is about.
@@ -164,6 +169,20 @@ mod tests {
             answer(&mut app, id);
             assert!(!dirty(&app), "{id}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_view_change_does_not_move_an_older_copy_to_newer_edits() -> Result<(), String> {
+        let mut app = hosted_app(true)?;
+        save(&mut app);
+        edit(&mut app, "43")?;
+        save(&mut app);
+        app.run("view.zoom", json!({"percent": 150}))?;
+        answer(&mut app, "1");
+        assert!(dirty(&app), "the host stored only the first copy");
+        answer(&mut app, "2");
+        assert!(!dirty(&app));
         Ok(())
     }
 
