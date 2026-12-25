@@ -43,8 +43,11 @@ pub fn run(root: &Path) -> Result<(), String> {
         }
     }
     if let Some(checkout) = std::env::var_os("CRAFT_I18N_DIR").filter(|dir| !dir.is_empty()) {
-        let languages = std::fs::read_to_string(dir.with_extension("rs")).unwrap_or_default();
-        print!("{}", count_shared(&mut catalogs, Path::new(&checkout), &languages));
+        let source = dir.with_extension("rs");
+        match std::fs::read_to_string(&source) {
+            Ok(languages) => print!("{}", count_shared(&mut catalogs, Path::new(&checkout), &languages)),
+            Err(e) => println!("i18n-report: the craft-i18n catalogs are not counted: can't read {}: {e}", source.display()),
+        }
     }
     print!("{}", render(&catalogs));
     print!("{}", function_help(&help));
