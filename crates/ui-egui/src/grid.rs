@@ -307,11 +307,11 @@ pub struct ListPickerItems {
 }
 
 /// The unsaved changes AutoSave is collecting for one workbook (`SheetApp::autosave_batches`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutosaveBatch {
-    /// `DocState::saved` when the batch began: once the workbook is saved again, its changes make a
-    /// new batch.
-    pub saved: std::sync::Arc<gridcraft_engine::model::Workbook>,
+    /// `DocState::unsaved_run` when the batch began: once the workbook has had no unsaved changes,
+    /// the next ones make a new batch.
+    pub run: u64,
     /// When the batch's first change was seen (`monotonic_ms`).
     pub since: f64,
 }

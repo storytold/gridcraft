@@ -142,7 +142,7 @@ impl SheetApp {
         }
         let pending: Vec<_> = if self.ui.autosave {
             let due = self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx));
-            due.map(|d| (d.uid, d.unsaved_actions(), d.saved.clone())).collect()
+            due.map(|d| (d.uid, d.unsaved_actions(), d.unsaved_run())).collect()
         } else {
             Vec::new()
         };
@@ -153,11 +153,12 @@ impl SheetApp {
         }
         let now = crate::monotonic_ms();
         let mut recheck: Option<f64> = None;
-        for (uid, actions, saved) in pending {
-            // A batch left from before a Save covered changes that are saved now.
-            let batch = self.autosave_batches.entry(uid).or_insert_with(|| AutosaveBatch { saved: saved.clone(), since: now });
-            if !std::sync::Arc::ptr_eq(&batch.saved, &saved) {
-                *batch = AutosaveBatch { saved, since: now };
+        for (uid, actions, run) in pending {
+            let batch = self.autosave_batches.entry(uid).or_insert(AutosaveBatch { run, since: now });
+            // One left from before a Save, or an Undo back to the saved workbook, covered changes
+            // that are saved or gone now.
+            if batch.run != run {
+                *batch = AutosaveBatch { run, since: now };
             }
             let waited = now - batch.since;
             let due = actions >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
@@ -218,9 +219,10 @@ impl SheetApp {
         if self.hold_autosave() {
             return Ok(false);
         }
-        // Nor does it try a file the folders it would save within don't hold.
-        if let Some(recheck) = self.autosave_waits_for_scope() {
-            return Ok(recheck);
+        // Nor does it try a file the folders this pass runs confined to don't hold. That ends with
+        // the pass, so it is checked again soon, also in an app left idle.
+        if self.autosave_waits_for_pass() {
+            return Ok(true);
         }
         if let Some(uid) = self.session.active().map(|d| d.uid) {
             self.autosave_batches.remove(&uid);
@@ -229,35 +231,26 @@ impl SheetApp {
         Ok(false)
     }
 
-    /// Whether saving the active workbook waits for the folders the save would run within: those of
-    /// the agent that changed it (see [`Self::autosave_save`]) and those this pass runs confined to
-    /// (an agent's request or its queued input, until the pass ends, also the one that empties the
-    /// queue). It waits when either is known not to hold the file, and when they are different
-    /// folders, since a save runs within one of them. The answer is whether to check again soon: a
-    /// wait for this pass's confinement ends with the pass, also in an app left idle, while an
-    /// agent's change outside its folders waits for the person's Save. A file that can't be
-    /// checked is tried, so a failure is said rather than waited on.
-    fn autosave_waits_for_scope(&self) -> Option<bool> {
+    /// Whether saving the active workbook waits for this pass to end: an agent's request or its
+    /// queued input runs it confined to that agent's folders (also the pass that empties the
+    /// queue), and they are known not to hold the file, or aren't those of the agent that changed
+    /// the workbook, since a save runs within one of the two ([`Self::autosave_save`]). A file that
+    /// can't be checked is tried, so a failure is said rather than waited on.
+    fn autosave_waits_for_pass(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = self.session.active()
             && let Some(path) = d.path.as_deref()
+            && let Some(roots) = gridcraft_engine::file_access::current()
         {
-            use gridcraft_engine::file_access::{Access, current};
-            let changed_by = self.agent_changed.get(&d.uid);
-            if changed_by.is_some_and(|roots| roots.outside(path, Access::Write)) {
-                return Some(false);
-            }
-            let differs = |roots: &gridcraft_engine::file_access::AutomationRoots| changed_by.is_some_and(|c| c.write_root() != roots.write_root());
-            if current().is_some_and(|roots| roots.outside(path, Access::Write) || differs(&roots)) {
-                return Some(true);
-            }
+            return roots.outside(path, gridcraft_engine::file_access::Access::Write)
+                || self.agent_changed.get(&d.uid).is_some_and(|by| by.write_root() != roots.write_root());
         }
-        None
+        false
     }
 
     /// Whether AutoSave leaves the active workbook to the person's own Save, because saving it would
-    /// drop something whose loss wasn't agreed to or replace what another open workbook saved to
-    /// the same file. The hold is said once, in a notice whose button saves (and asks about losses).
+    /// drop something whose loss wasn't agreed to, write an agent's change outside that agent's
+    /// folders, or replace what another open workbook saved to the same file. The hold is said once, in a notice whose button saves (and asks about losses).
     fn hold_autosave(&mut self) -> bool {
         let Some(hold) = self.autosave_hold() else {
             self.end_autosave_hold();
@@ -267,6 +260,7 @@ impl SheetApp {
         if self.autosave_holds.get(&uid) != Some(&hold) {
             let why = match &hold {
                 AutosaveHold::Losses(losses) => losses.messages().join(" "),
+                AutosaveHold::AgentFolders => "An agent changed it, and its file is outside the agent's folders.".into(),
                 AutosaveHold::SharedFile => "Another open workbook is saved to the same file, and saving one replaces the other.".into(),
             };
             let text = format!("AutoSave is on hold for this workbook. {why}");
@@ -283,6 +277,10 @@ impl SheetApp {
         }
         let d = self.session.active()?;
         let path = d.path.as_deref()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agent_changed.get(&d.uid).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
+            return Some(AutosaveHold::AgentFolders);
+        }
         let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
         others.any(|other| same_file(path, other)).then_some(AutosaveHold::SharedFile)
     }
@@ -363,7 +361,8 @@ impl SheetApp {
     }
 
     /// What the title bar shows next to the AutoSave switch while it is on: "Saving…" while
-    /// changes wait for their batch, "Saved" once the file has them all, and "Not saved to a
+    /// changes wait for their batch, "On hold until you save" while AutoSave leaves them to the
+    /// person ([`Self::hold_autosave`]), "Saved" once the file has them all, and "Not saved to a
     /// file" for a workbook AutoSave cannot write to (one opened or created after AutoSave was
     /// turned on), so the switch never reads as saving work it isn't. `None` while it is off.
     pub fn autosave_status(&self) -> Option<&'static str> {
@@ -373,6 +372,8 @@ impl SheetApp {
         let d = self.session.active()?;
         Some(if !d.path.as_deref().is_some_and(is_xlsx) {
             "Not saved to a file"
+        } else if d.is_dirty() && self.autosave_holds.contains_key(&d.uid) {
+            "On hold until you save"
         } else if d.is_dirty() {
             "Saving…"
         } else {
@@ -399,7 +400,7 @@ impl SheetApp {
         #[cfg(not(target_arch = "wasm32"))]
         crate::control::attribute_agent_changes(self);
         // What AutoSave's batches wait for is asked about.
-        if self.autosave_hold().is_some() || self.autosave_waits_for_scope().is_some() {
+        if self.autosave_hold().is_some() || self.autosave_waits_for_pass() {
             return false;
         }
         let saved = self.autosave_save();

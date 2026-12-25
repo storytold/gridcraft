@@ -45,6 +45,8 @@ pub(crate) struct AfterSave {
 pub(crate) enum AutosaveHold {
     /// Saving drops something whose loss wasn't agreed to.
     Losses(gridcraft_engine::cmd::file::SaveLosses),
+    /// An agent changed it, and that agent's folders don't hold its file.
+    AgentFolders,
     /// Another open workbook has the same file: the later save would replace the earlier one.
     SharedFile,
 }

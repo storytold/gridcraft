@@ -252,6 +252,9 @@ pub struct Perf {
 /// The folders an agent's requests may use (`gridcraft_engine::file_access`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// An open cell or text box draft: workbook, sheet, place and text.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type OpenDraft = (u64, u64, String, String);
 /// Each open workbook by document uid, to tell later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
@@ -316,10 +319,10 @@ pub struct SheetApp {
     /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
-    /// The cell draft's text when the agent's queued input last started a frame (`None`: no draft),
+    /// The open draft when the agent's queued input last started a frame (`None`: no draft),
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_seen_draft: Option<String>,
+    pub(crate) agent_seen_draft: Option<OpenDraft>,
     pub grid: grid::GridState,
     pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,

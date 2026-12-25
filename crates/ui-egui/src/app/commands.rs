@@ -93,7 +93,7 @@ impl SheetApp {
         self.follow_active_window();
         self.after_engine();
         // The engine answered that the workbook has changes to ask about, but AutoSave saved them
-        // and closed it (`open_dialog`): there is no question left to answer.
+        // and closed it (`after_engine`): there is no question left to answer.
         if matches!(id, "file.close" | "window.close")
             && self.session.documents().len() < open_before
             && let Ok(r) = &mut r
@@ -466,6 +466,14 @@ impl SheetApp {
         self.prune_views();
         for req in self.session.take_ui_requests() {
             match req {
+                // Closing a workbook with AutoSave on (its window's close button, File › Close):
+                // AutoSave saves it and it closes, as answering Save would, instead of asking.
+                // Quitting saves in `continue_quit`, before it asks. A workbook AutoSave can't save
+                // is asked about. Only the engine's own close asks this way: a request to show the
+                // dialog closes nothing.
+                UiRequest::Dialog(name, _) if name == "saveChanges" && self.autosave_before_close() => {
+                    self.run_or_alert("file.close", json!({"force": true, "document": true}));
+                }
                 UiRequest::Dialog(name, params) => self.open_dialog(&name, params),
                 UiRequest::Message(m) => self.message = Some(("GridCraft".into(), m)),
                 UiRequest::EditCell(text) => {
@@ -501,13 +509,6 @@ impl SheetApp {
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
-            return;
-        }
-        // Closing a workbook with AutoSave on (its window's close button, File › Close): AutoSave
-        // saves it and it closes, as answering Save would, instead of asking. Quitting saves in
-        // `continue_quit`, before it asks. A workbook AutoSave can't save is asked about.
-        if name == "saveChanges" && params.get("quit") != Some(&Json::Bool(true)) && self.autosave_before_close() {
-            self.run_or_alert("file.close", json!({"force": true, "document": true}));
             return;
         }
         // A protection action taken while a reference box picks on another sheet is for the

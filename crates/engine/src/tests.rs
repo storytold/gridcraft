@@ -10787,4 +10787,10 @@ fn unsaved_actions_count_what_one_undo_takes_back() {
     assert_eq!(count(&s), 0);
     set(&mut s, "A1", "after").unwrap();
     assert_eq!(count(&s), 1, "the count starts again after a save");
+    let run = s.doc().unwrap().unsaved_run();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(count(&s), 0, "undone back to the saved workbook");
+    set(&mut s, "A1", "again").unwrap();
+    assert_eq!(count(&s), 1, "and after such an Undo");
+    assert_ne!(s.doc().unwrap().unsaved_run(), run);
 }

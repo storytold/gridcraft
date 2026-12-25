@@ -586,8 +586,8 @@ mod lifecycle_tests {
     }
 
     fn make_doc_autosave_due(app: &mut SheetApp, uid: u64) {
-        let saved = app.session.documents().iter().find(|d| d.uid == uid).unwrap().saved.clone();
-        app.autosave_batches.insert(uid, crate::grid::AutosaveBatch { saved, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 });
+        let run = app.session.documents().iter().find(|d| d.uid == uid).unwrap().unsaved_run();
+        app.autosave_batches.insert(uid, crate::grid::AutosaveBatch { run, since: monotonic_ms() - files::AUTOSAVE_DELAY_MS - 1.0 });
     }
 
     /// A test app whose workbook has an .xlsx file in a fresh folder, with AutoSave on.
@@ -838,6 +838,32 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// Undoing back to the saved workbook ends the batch: a new change waits its own delay, also
+    /// when both happen between two ticks.
+    fn an_undo_to_the_saved_workbook_starts_a_new_autosave_batch() {
+        let ctx = egui::Context::default();
+        let (mut app, path) = autosaving_app("undone");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        make_autosave_due(&mut app);
+        app.run("edit.undo", serde_json::json!({})).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "2"})).unwrap();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(!path.exists() && app.session.active().unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    /// A request to show the Save Changes dialog shows it: only closing saves and closes.
+    fn showing_the_save_changes_dialog_closes_nothing() {
+        let (mut app, path) = autosaving_app("dialog-only");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        app.run("ui.dialog", serde_json::json!({"name": "saveChanges"})).unwrap();
+        assert!(!path.exists() && app.session.documents().len() == 1);
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     /// What saving a workbook behind says about it waits in that workbook's window.
     fn a_save_notice_of_a_workbook_behind_stays_in_its_window() {
         let ctx = egui::Context::default();
@@ -928,6 +954,9 @@ mod lifecycle_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"", "neither is saved over the other");
         assert!(app.session.documents().iter().all(|d| d.is_dirty()));
         assert!(app.ui.autosave && app.notice.as_ref().is_some_and(|n| n.text.contains("same file")), "it says why it waits");
+        let held = app.autosave_status();
+        app.autosave_holds.clear();
+        assert_ne!(held, app.autosave_status(), "a held workbook doesn't read as being saved");
         assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"), "quitting asks");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

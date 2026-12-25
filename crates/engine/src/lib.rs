@@ -198,8 +198,7 @@ pub struct DocState {
     pub path: Option<String>,
     pub saved: Arc<Workbook>,
     pub revision: u64,
-    /// The actions done since a snapshot was the saved one ([`DocState::unsaved_actions`]).
-    actions_since: (std::sync::Weak<Workbook>, u64),
+    unsaved: UnsavedRun,
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
     pub uid: u64,
@@ -236,6 +235,16 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+}
+
+/// The changes made since the workbook last had none unsaved.
+#[derive(Clone, Debug, Default)]
+struct UnsavedRun {
+    /// Numbers the runs: a save, or an Undo back to the saved workbook, ends one.
+    id: u64,
+    /// The saved snapshot the run started from.
+    saved: std::sync::Weak<Workbook>,
+    actions: u64,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -396,7 +405,7 @@ impl DocState {
             redo: vec![],
             path,
             revision: 1,
-            actions_since: Default::default(),
+            unsaved: UnsavedRun::default(),
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title,
             sheet_selections: vec![],
@@ -418,14 +427,22 @@ impl DocState {
     /// How many actions were done since the last save. One command counts once whatever it runs, and
     /// so does an undo group; `revision` also moves with each step inside them.
     pub fn unsaved_actions(&self) -> u64 {
-        let (saved, count) = &self.actions_since;
-        if self.is_dirty() && std::ptr::eq(saved.as_ptr(), Arc::as_ptr(&self.saved)) { *count } else { 0 }
+        if self.is_dirty() && self.unsaved.saved.as_ptr() == Arc::as_ptr(&self.saved) { self.unsaved.actions } else { 0 }
     }
-    fn note_action(&mut self) {
-        if !std::ptr::eq(self.actions_since.0.as_ptr(), Arc::as_ptr(&self.saved)) {
-            self.actions_since = (Arc::downgrade(&self.saved), 0);
+    /// Which run of unsaved changes this is: the number changes once the workbook has had none.
+    pub fn unsaved_run(&self) -> u64 {
+        self.unsaved.id
+    }
+    /// Notes that a command changed the workbook, `actions` of them being an action of its own.
+    fn note_change(&mut self, actions: u64) {
+        if !self.is_dirty() {
+            self.unsaved.saved = std::sync::Weak::new();
+            return;
         }
-        self.actions_since.1 = self.actions_since.1.saturating_add(1);
+        if self.unsaved.saved.as_ptr() != Arc::as_ptr(&self.saved) {
+            self.unsaved = UnsavedRun { id: self.unsaved.id.wrapping_add(1), saved: Arc::downgrade(&self.saved), actions: 0 };
+        }
+        self.unsaved.actions = self.unsaved.actions.saturating_add(actions);
     }
     /// Reinterprets formula date text in the session's region, preserving the saved state.
     /// Undo/redo uses this too: a history snapshot must not restore an old application option.
@@ -1209,12 +1226,11 @@ impl Session {
         }
         // A command inside an undo group is part of the group's action (`group_end`).
         if self.depth == 0
-            && !in_group_now
             && let Some(uid) = doc_uid
             && let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid)
             && Some(d.revision) != revision_before
         {
-            d.note_action();
+            d.note_change(u64::from(!in_group_now));
         }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
@@ -1302,7 +1318,7 @@ impl Session {
             d.revision += 1;
             // Inside a command, the outermost command is the action.
             if self.depth == 0 {
-                d.note_action();
+                d.note_change(1);
             }
         }
         if !outer {

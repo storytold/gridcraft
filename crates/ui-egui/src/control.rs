@@ -622,13 +622,13 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         }
         let queued = app.synthetic.len();
         let before = workbooks(app);
-        let draft_before = app.editor.as_ref().map(|e| e.text.clone());
+        let draft_before = open_draft(app);
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
         mark_agent_changes(app, &before, &roots);
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
         // request really changes it; a refused one leaves it as it was.
-        let draft_after = app.editor.as_ref().map(|e| e.text.clone());
+        let draft_after = open_draft(app);
         if app.agent_draft.is_none() && draft_after.is_some() && draft_after != draft_before {
             app.agent_draft = Some((roots.clone(), before));
         }
@@ -637,7 +637,7 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         // can't save outside them or change the agent settings.
         if app.synthetic.len() > queued {
             if app.agent_input.is_none() {
-                app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
+                app.agent_seen_draft = open_draft(app);
             }
             app.agent_input = Some(roots.clone());
             app.agent_seen = workbooks(app);
@@ -671,19 +671,28 @@ pub(crate) fn attribute_agent_changes(app: &mut SheetApp) {
         mark_agent_changes(app, &seen, &roots);
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
-        let draft = app.editor.as_ref().map(|e| e.text.clone());
+        let draft = open_draft(app);
         if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
             app.agent_draft = Some((roots, workbooks(app)));
         }
         app.agent_seen_draft = draft;
     }
     if let Some((roots, before)) = app.agent_draft.take() {
-        if app.editor.is_some() {
+        if open_draft(app).is_some() {
             app.agent_draft = Some((roots, before));
         } else {
             mark_agent_changes(app, &before, &roots);
         }
     }
+}
+
+/// The cell or text box being edited, if any: where it is and its text. Two drafts with the same
+/// text in different places are different drafts.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_draft(app: &SheetApp) -> Option<crate::OpenDraft> {
+    let cell = app.editor.as_ref().map(|e| (e.doc, e.sheet_uid, format!("cell {}", e.cell.a1()), e.text.clone()));
+    let text_box = || app.text_box_editor.as_ref().map(|e| (e.uid, e.sheet as u64, format!("text box {}", e.id), e.text.clone()));
+    cell.or_else(text_box)
 }
 
 /// Each open workbook by document uid, to see later which ones changed.
@@ -704,7 +713,16 @@ fn mark_agent_changes(
     for d in app.session.documents() {
         let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
         if !unchanged && d.is_dirty() {
-            app.agent_changed.insert(d.uid, roots.clone());
+            // Changes made under different folders are all in the next save: neither agent's folders
+            // answer for the other's, so it is left to the person.
+            app.agent_changed
+                .entry(d.uid)
+                .and_modify(|by| {
+                    if by.write_root() != roots.write_root() {
+                        *by = gridcraft_engine::file_access::AutomationRoots::none();
+                    }
+                })
+                .or_insert_with(|| roots.clone());
         }
     }
     if app.agent_input.is_some() {
