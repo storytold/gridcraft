@@ -271,6 +271,12 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         if ui.checkbox(&mut dl, "Data Labels").changed() {
             app.run_or_alert("chart.set", json!({"chart": id, "dataLabels": dl}));
         }
+        if chart.supports_last_data_labels() {
+            let mut last = chart.data_labels_last;
+            if ui.checkbox(&mut last, lang.tr("Last value only")).changed() {
+                app.run_or_alert("chart.set", json!({"chart": id, "dataLabelsLast": last}));
+            }
+        }
         let mut gl = chart.gridlines;
         if ui.checkbox(&mut gl, "Gridlines").changed() {
             app.run_or_alert("chart.set", json!({"chart": id, "gridlines": gl}));
