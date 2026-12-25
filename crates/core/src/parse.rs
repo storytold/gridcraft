@@ -595,9 +595,13 @@ fn parse_date(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&Regi
     None
 }
 
+/// First year the date parser reads, in both date systems. A dotted text with a lower
+/// four-digit first group can't be a date.
+const MIN_DATE_YEAR: i64 = 1900;
+
 fn valid_ymd(sys: DateSystem, y: i64, m: i64, d: i64) -> Option<f64> {
     // Dates before 1900 stay text (`DATE()` would add 1900 to such a year).
-    if !(1..=12).contains(&m) || d < 1 || y < 1900 {
+    if !(1..=12).contains(&m) || d < 1 || y < MIN_DATE_YEAR {
         return None;
     }
     let max = crate::date::days_in_month_in(sys, y as i32, m as u32) as i64;
@@ -629,13 +633,15 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&
     // A valid numeric date with a year wins over the same text as a time, so `02.01.26` reads
     // like `02.01.2026`. An invalid date (`10.30.15` day first) stays a time, and the time after
     // a date never gets here: the tail goes straight to `parse_time`.
-    // Four digits in the first group mark a year, so an invalid year-first date (`2026.02.30`)
-    // is rejected instead of becoming a duration of 2026 hours.
+    // Four digits from `MIN_DATE_YEAR` up in the first group mark a year, so an invalid
+    // year-first date (`2026.02.30`) is rejected instead of becoming a duration of 2026 hours.
+    // A lower first group (`1500.30.15`) can't be a year and is left to the time parser.
     if is_dotted_date_or_time(t, r) {
         if let Some((d, f)) = parse_date(t, sys, r, month_fallback) {
             return Some((d, Some(f)));
         }
-        if t.split('.').next().is_some_and(|year| year.trim().len() == 4) {
+        let is_year = |p: &str| p.len() == 4 && p.parse::<i64>().is_ok_and(|y| y >= MIN_DATE_YEAR);
+        if t.split('.').next().is_some_and(|first| is_year(first.trim())) {
             return None;
         }
     }
@@ -774,7 +780,7 @@ mod tests {
         }
     }
 
-    /// Four digits in the first dotted group mark a year: an invalid date is not a duration.
+    /// Four digits from 1900 up in the first dotted group mark a year: an invalid date is not a duration.
     #[test]
     fn invalid_dotted_year_first_date_is_not_a_duration() {
         for (decimal, fractional) in [('.', "2026.02.30.5"), (',', "2026.02.30,5")] {
@@ -806,6 +812,44 @@ mod tests {
             assert_eq!(parse_numeric("2026.02.30", sys, &region), None);
             assert_eq!(parse_number_text_in("2026.02.30", sys), None);
             assert_eq!(parse_number_text_in("2024.02.29", sys), serial_from_ymd(sys, 2024, 2, 29));
+        }
+    }
+
+    /// The year guard starts where dates do: below 1900 a four-digit first group counts hours.
+    #[test]
+    fn dotted_duration_below_first_date_year() {
+        for (decimal, fractional) in [('.', "1500.30.15.5"), (',', "1500.30.15,5")] {
+            let region = Region { time_sep: '.', decimal, date_order: DateOrder::Dmy, ..EN_US };
+            for sys in [DateSystem::D1900, DateSystem::D1904] {
+                let check = |s: &str, expected: Option<f64>| {
+                    assert_eq!(parse_number_text_with_date_region(s, sys, &region), expected, "{sys:?} {decimal:?}: {s:?}");
+                    assert_eq!(parse_date_argument_text_in(s, sys, &region), expected, "argument, {sys:?} {decimal:?}: {s:?}");
+                };
+                let requested = parse_number_text_with_date_region("1500.30.15", sys, &region).unwrap();
+                assert!((requested - 62.5210069444).abs() < 1e-9, "{sys:?} {decimal:?}: {requested}");
+                for (s, h, m, sec) in [
+                    ("1500.30.15", 1500.0, 30.0, 15.0),
+                    (fractional, 1500.0, 30.0, 15.5),
+                    ("1500:30:15", 1500.0, 30.0, 15.0),
+                    ("1899.30.15", 1899.0, 30.0, 15.0),
+                    ("1899.12.31", 1899.0, 12.0, 31.0),
+                    ("1900:30:15", 1900.0, 30.0, 15.0),
+                ] {
+                    check(s, Some(time_fraction(h, m, sec)));
+                }
+                for s in ["1900.30.15", "1900.13.01", "2026.02.30"] {
+                    check(s, None);
+                }
+                // From 1900 up the text is a date or nothing, never a duration.
+                check("1900.03.01", serial_from_ymd(sys, 1900, 3, 1));
+            }
+        }
+        // Typed input shares the rule and gets an elapsed-time format.
+        let region = Region { time_sep: '.', date_order: DateOrder::Dmy, ..EN_US };
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            let time = time_fraction(1500.0, 30.0, 15.0);
+            assert_eq!(parse_numeric("1500.30.15", sys, &region), Some((time, Some("[h]:mm:ss"))));
+            assert_eq!(parse_numeric("1900.30.15", sys, &region), None);
         }
     }
 
