@@ -2576,3 +2576,35 @@ fn cut_rows_holding_a_report_cant_be_inserted_elsewhere() {
     assert!(err.contains("PivotTable report"), "{err}");
     assert_eq!((pivot_count(&s), pt(&s).last_range), (1, Some(r)));
 }
+
+#[test]
+fn clearing_all_over_a_report_removes_a_merge_inside_it() {
+    let mut s = sales();
+    let r = RangeRef::parse(&region_report(&mut s)).unwrap();
+    let header = RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col));
+    s.execute("home.mergeCells", json!({"range": header.a1()})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().merges.len(), 1);
+    s.execute("edit.clearAll", json!({"range": r.a1()})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.pivots.len(), 0);
+    assert!(sh.merges.is_empty(), "Clear All removes merges inside the deleted report");
+}
+
+#[test]
+fn deleting_a_table_body_beside_a_report_keeps_a_pivottable_on_the_retained_row() {
+    let mut s = sales();
+    let r = RangeRef::parse(&region_report(&mut s)).unwrap();
+    let hdr_row = r.start.row.checked_sub(1).expect("report leaves room for a table header above");
+    let tbl_range = RangeRef::new(CellRef::new(hdr_row, r.end.col + 2), CellRef::new(r.end.row, r.end.col + 3));
+    let mut rows = vec![vec![json!("Item"), json!("Qty")]];
+    for i in 0..r.height() {
+        rows.push(vec![json!(format!("item{i}")), json!(i + 1)]);
+    }
+    s.execute("range.setValues", json!({"range": tbl_range.start.a1(), "values": rows})).unwrap();
+    s.execute("insert.table", json!({"range": tbl_range.a1(), "name": "SideTbl"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "SideTbl", "on": true})).unwrap();
+    // Deleting the table's body keeps its first row (r.start.row), so the neighboring PivotTable
+    // is not fully covered by the rows actually removed and must survive.
+    s.execute("home.deleteRows", json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)})).unwrap();
+    assert_eq!(pivot_count(&s), 1);
+}
