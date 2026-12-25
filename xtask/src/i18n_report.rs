@@ -86,22 +86,19 @@ struct Shared {
 }
 
 /// The craft-i18n catalogs of the languages `i18n.rs` (`languages`) has a code for. `pt-br` also has
-/// the rows of `pt`, the locale the app's lookup falls back to. As in `craft-i18n-build`, a catalog
-/// of any locale that can't be read is an error, and so are two folders for one locale.
+/// the rows of `pt`, the locale the app's lookup falls back to. `craft-i18n-build` picks and checks
+/// the files, as in the app's build, so a checkout the build drops (a relative path, a catalog that
+/// is too large or can't be read) is an error here.
 #[cfg(feature = "engine")]
 fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, Shared>, String> {
-    let locales = checkout.join("locales");
+    // The helper also writes the table a build includes, which the report has no use for.
+    let table = std::env::temp_dir().join(format!("gridcraft-i18n-report-{}-{:?}.rs", std::process::id(), std::thread::current().id()));
+    let locales = craft_i18n_build::Catalogs::new("gridcraft").dir(checkout).required(true).write(&table);
+    let _ = std::fs::remove_file(&table);
     let mut found = BTreeMap::new();
-    for entry in std::fs::read_dir(&locales).map_err(|e| unreadable(&locales, &e))? {
-        let dir = entry.map_err(|e| unreadable(&locales, &e))?.path();
-        let Some(locale) = dir.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase) else { continue };
-        if locale.starts_with('.') || locale == "en" || locale == "pseudo" || !std::fs::metadata(&dir).map_err(|e| unreadable(&dir, &e))?.is_dir() {
-            continue;
-        }
-        let rows = (shared_rows(&dir.join("common.tsv"))?, shared_rows(&dir.join("gridcraft.tsv"))?);
-        if found.insert(locale, rows).is_some() {
-            return Err(format!("{} differs from another locale folder only in case", dir.display()));
-        }
+    for locale in locales.map_err(|e| e.to_string())? {
+        let rows = (shared_rows(locale.shared.as_deref())?, shared_rows(locale.app.as_deref())?);
+        found.insert(locale.code, rows);
     }
     let mut out = BTreeMap::new();
     for (locale, (common, app)) in &found {
@@ -128,17 +125,10 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, 
 
 /// The labels of the catalog at `path`, or `None` when there is none: a locale need not have both.
 #[cfg(feature = "engine")]
-fn shared_rows(path: &Path) -> Result<Option<BTreeSet<String>>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(tsv_keys(&text))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unreadable(path, &e)),
-    }
-}
-
-#[cfg(feature = "engine")]
-fn unreadable(path: &Path, e: &std::io::Error) -> String {
-    format!("can't read {}: {e}", path.display())
+fn shared_rows(path: Option<&Path>) -> Result<Option<BTreeSet<String>>, String> {
+    let Some(path) = path else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Some(tsv_keys(&text)))
 }
 
 /// The interface labels of a craft-i18n catalog, read with the app's own parser, so a row the app
@@ -412,11 +402,58 @@ mod tests {
             assert_eq!(catalogs["hi"], BTreeSet::from(["Paste".to_owned()]));
             assert_eq!(catalogs["pt"], own["de"], "pt-br falls back to pt");
             assert!(rejected_note.contains("common.tsv"), "{rejected_note}");
-            assert!(count_shared(&mut rejected, &checkout, languages).contains("can't read"), "a missing checkout is reported");
+            assert!(count_shared(&mut rejected, &checkout, languages).contains("no locales/ folder"), "a missing checkout is reported");
         } else {
             assert!(note.contains("not counted"), "{note}");
             assert_eq!(catalogs, own, "no language is listed with an empty catalog");
         }
+    }
+
+    /// A checkout with one Hindi row, under `target/` so that it has a relative path on any drive.
+    #[cfg(feature = "engine")]
+    fn hindi_checkout(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let checkout = Path::new("../target").join(format!("i18n-report-{name}-{}", std::process::id()));
+        let catalog = checkout.join("locales/hi/gridcraft.tsv");
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        std::fs::write(&catalog, "\tPaste\tx\n#").unwrap();
+        (checkout, catalog)
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_relative_checkout_is_not_counted() {
+        let (relative, _) = hindi_checkout("relative");
+        let count = |checkout: &Path| {
+            let mut catalogs = BTreeMap::new();
+            let note = count_shared(&mut catalogs, checkout, "Self::Hi => \"hi\",");
+            (catalogs.contains_key("hi"), note)
+        };
+        let from_absolute = count(&std::path::absolute(&relative).unwrap());
+        let from_relative = count(&relative);
+        std::fs::remove_dir_all(&relative).unwrap();
+        assert_eq!(from_absolute, (true, String::new()));
+        assert!(!from_relative.0, "the build drops a relative CRAFT_I18N_DIR");
+        assert!(from_relative.1.contains("not counted") && from_relative.1.contains("absolute path"), "{}", from_relative.1);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_checkout_with_an_oversize_catalog_is_not_counted() {
+        let (relative, catalog) = hindi_checkout("oversize");
+        let checkout = std::path::absolute(&relative).unwrap();
+        // The row stays valid: the added bytes extend the comment after it.
+        let count = |bytes: u64| {
+            std::fs::File::options().write(true).open(&catalog).unwrap().set_len(bytes).unwrap();
+            let mut catalogs = BTreeMap::new();
+            let note = count_shared(&mut catalogs, &checkout, "Self::Hi => \"hi\",");
+            (catalogs.contains_key("hi"), note)
+        };
+        let largest = count(craft_i18n_build::MAX_CATALOG_BYTES);
+        let oversize = count(craft_i18n_build::MAX_CATALOG_BYTES + 1);
+        std::fs::remove_dir_all(&checkout).unwrap();
+        assert_eq!(largest, (true, String::new()));
+        assert!(!oversize.0, "the build drops a checkout with an oversize catalog");
+        assert!(oversize.1.contains("not counted") && oversize.1.contains("larger than"), "{}", oversize.1);
     }
 
     #[test]

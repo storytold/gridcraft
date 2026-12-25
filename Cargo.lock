@@ -8222,6 +8222,7 @@ version = "0.20.0"
 dependencies = [
  "craft-fonts-build",
  "craft-i18n",
+ "craft-i18n-build",
  "gridcraft-engine",
  "serde_json",
 ]
