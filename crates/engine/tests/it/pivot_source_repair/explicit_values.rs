@@ -819,3 +819,104 @@ fn formatted_source_can_add_a_second_measure_before_its_first_repair() {
     assert_eq!(change["dropped"], json!([]));
     assert_eq!((value(&s, "G6"), value(&s, "H6")), (Value::Number(32.0), Value::Number(2.0)));
 }
+
+fn report_on_formatted_fee() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    for row in [1, 8] {
+        s.execute(
+            "range.setValues",
+            json!({
+                "range": format!("A{row}"),
+                "parse": false,
+                "values": [["Month", "Fee", "Amount"], ["Jan", 10, 100], ["Feb", 20, 200]]
+            }),
+        )
+        .unwrap();
+    }
+    s.execute("home.numberFormat", json!({"range":"B8","code":r#"0;0;0;" "@" ""#})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({
+            "name":"Repair1","source":"Sheet1!$A$1:$C$3","destination":"Sheet1!F3","rows":["Month"],"values":["Amount"]
+        }),
+    )
+    .unwrap();
+    s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$8:$C$10"})).unwrap();
+    s
+}
+
+#[test]
+fn formatted_filter_belongs_to_axis_when_the_field_is_added() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"rows"})).unwrap();
+    let fields = s.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+    let xlsx = s.execute("file.saveBytes", json!({"format":"xlsx"})).map(|_| ()).map_err(|e| e.to_string());
+    assert_eq!((fields["filters"][0]["report"].clone(), fields["fields"][1]["areas"].clone(), xlsx), (json!(false), json!(["rows"]), Ok(())));
+    s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$1:$C$3"})).unwrap();
+}
+
+#[test]
+fn formatted_filter_belongs_to_axis_when_the_field_is_moved() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("pivot.moveField", json!({"pivot":"Repair1","field":"Fee","from":"filters","to":"rows"})).unwrap();
+    let fields = s.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(fields["filters"][0]["report"], false);
+    s.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+}
+
+#[test]
+fn formatted_filter_added_to_filters_keeps_single_selection() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"filters"})).unwrap();
+    let info = s.execute("pivot.fields", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(info["filters"].as_array().unwrap().len(), 1);
+    assert_eq!(info["filters"][0]["selected"], json!(["10"]));
+}
+
+#[test]
+fn formatted_measure_added_to_a_filter_keeps_the_same_source_identity() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"filters"})).unwrap();
+    let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$1:$C$3"})).unwrap();
+    assert_eq!(changed["dropped"], json!([]));
+}
+
+#[test]
+fn formatted_measure_keeps_its_automatic_caption_when_changing_function() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    s.execute("pivot.valueSettings", json!({"pivot":"Repair1","index":1,"func":"average"})).unwrap();
+    let report = &s.doc().unwrap().wb.active().unwrap().pivots[0];
+    assert_eq!(report.values[1].name, "Average of  Fee ");
+}
+
+#[test]
+fn formatted_measure_can_sort_by_the_public_field_name() {
+    let mut s = report_on_formatted_fee();
+    let added = s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    s.execute("pivot.sort", json!({"pivot":"Repair1","field":"Month","by":added["field"],"order":"desc"})).unwrap();
+}
+
+#[test]
+fn formatted_measure_can_share_a_column_with_an_explicit_formula_added_after_repair() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"=' Fee '"})).unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Fee","area":"values","func":"count"})).unwrap();
+    let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$1:$C$3"})).unwrap();
+    assert_eq!(changed["dropped"], json!([]));
+}
+
+#[test]
+fn formatted_filter_can_share_a_column_with_an_explicit_formula_added_after_repair() {
+    let mut s = report_on_formatted_fee();
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Bonus","formula":"=' Fee '"})).unwrap();
+    s.execute("pivot.filter", json!({"pivot":"Repair1","field":"Fee","selected":["10"]})).unwrap();
+    let changed = s.execute("pivot.changeSource", json!({"pivot":"Repair1","source":"Sheet1!$A$1:$C$3"})).unwrap();
+    assert_eq!(changed["dropped"], json!([]));
+    assert_eq!(last_grand_total(&s), Value::Number(10.0));
+}

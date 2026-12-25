@@ -129,16 +129,31 @@ pub(super) fn stable_source_name<'a>(src: &'a pv::Source, cache_names: &'a [Stri
 
 /// The name a new role stores for a source column: the stable name, unless the column's existing
 /// roles use exactly the displayed header and none uses the stable name.
-pub(super) fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
+fn new_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
     let stable = stable_source_name(src, cache_names, column)?;
-    let used = |wanted: &String| {
-        let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
-        let filters = pt.filters.iter().map(|f| &f.source_col);
-        let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
-        axes.chain(filters).chain(values).any(|name| name.eq_ignore_ascii_case(wanted))
-    };
     let display = src.headers.get(column).filter(|name| src.col(name) == Some(column));
-    display.filter(|name| used(name) && !used(stable)).or(Some(stable))
+    display.filter(|name| role_uses(pt, name) && !role_uses(pt, stable)).or(Some(stable))
+}
+
+/// Whether a source role is stored under exactly this name (ignoring case).
+fn role_uses(pt: &PivotTable, wanted: &str) -> bool {
+    let axes = pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
+    let filters = pt.filters.iter().map(|f| &f.source_col);
+    let values = pt.values.iter().filter(|v| v.origin != PivotValueOrigin::Calculated).map(|v| &v.source_col);
+    axes.chain(filters).chain(values).any(|name| name.eq_ignore_ascii_case(wanted))
+}
+
+/// Like [`new_role_source_name`], but while no role uses the stable name, a formula that quotes
+/// the displayed header for this same column makes the added role share that spelling.
+pub(super) fn added_role_source_name<'a>(pt: &PivotTable, src: &'a pv::Source, cache_names: &'a [String], column: usize) -> Option<&'a String> {
+    let name = new_role_source_name(pt, src, cache_names, column)?;
+    let display = src.headers.get(column).filter(|d| *d != name && src.col(d) == Some(column));
+    let Some(display) = display.filter(|_| !role_uses(pt, name)) else {
+        return Some(name);
+    };
+    let calcs = crate::pivot_calc::CalcSet::new(pt, &src.headers);
+    let quoted = calcs.quoted_source_names(column).any(|q| q.eq_ignore_ascii_case(display));
+    Some(if quoted { display } else { name })
 }
 
 /// The calculated field named `field`, if any.
@@ -184,23 +199,24 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
     add_to_area_as(pt, src, placement, None)
 }
 
-/// Like [`add_to_area`], but a new source value field stores `value_source` as its source name.
-fn add_to_area_as(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>, value_source: Option<&str>) -> Result<()> {
+/// Like [`add_to_area`], but a source field is matched and stored in every area as `role_source`.
+fn add_to_area_as(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>, role_source: Option<&str>) -> Result<()> {
     let AreaPlacement { cmd, field, area, func, name, position } = placement;
     let is_calc = src.col(field).is_none() && calc_field(pt, field).is_some();
     if is_calc && area != "values" {
         return Err(other("A calculated field can only be placed in the Values area."));
     }
     let field = canonical_any(cmd, pt, src, field)?;
+    let source = role_source.filter(|_| !is_calc).unwrap_or(&field).to_string();
     match area {
         "rows" | "columns" => {
-            if pt.rows.len() + pt.columns.len() >= pv::MAX_AXIS_FIELDS && !in_axes(pt, &field) {
+            if pt.rows.len() + pt.columns.len() >= pv::MAX_AXIS_FIELDS && !in_axes(pt, &source) {
                 return Err(other(format!("A PivotTable can have at most {} row and column fields.", pv::MAX_AXIS_FIELDS)));
             }
-            let existing = take_from_axes(pt, &field).unwrap_or_else(|| PivotField { source_col: field.clone(), ..Default::default() });
+            let existing = take_from_axes(pt, &source).unwrap_or_else(|| PivotField { source_col: source.clone(), ..Default::default() });
             // A report filter that selects nothing in particular goes away; a selection stays
             // as the field's hidden items.
-            pt.filters.retain(|f| !(f.source_col.eq_ignore_ascii_case(&field) && f.selected.is_none()));
+            pt.filters.retain(|f| !(f.source_col.eq_ignore_ascii_case(&source) && f.selected.is_none()));
             insert_axis_field(pt, area == "rows", existing, position);
         }
         "values" => {
@@ -223,17 +239,16 @@ fn add_to_area_as(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacemen
             };
             let nm = unique_value_name(pt, &base, None);
             let origin = if is_calc { PivotValueOrigin::Calculated } else { PivotValueOrigin::Source };
-            let source_col = value_source.filter(|_| !is_calc).map_or(field, str::to_string);
-            let v = PivotValue { source_col, origin, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
+            let v = PivotValue { source_col: source, origin, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
             let at = position.unwrap_or(pt.values.len()).min(pt.values.len());
             pt.values.insert(at, v);
         }
         _ => {
-            take_from_axes(pt, &field);
-            let existing = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field));
+            take_from_axes(pt, &source);
+            let existing = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&source));
             let entry = match existing {
                 Some(i) => pt.filters.remove(i),
-                None => PivotFilter { source_col: field, selected: None },
+                None => PivotFilter { source_col: source, selected: None },
             };
             let at = position.unwrap_or(pt.filters.len()).min(pt.filters.len());
             pt.filters.insert(at, entry);
@@ -422,9 +437,9 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     let pos = position_param(p);
     update(s, p, |pt, src, wb| {
         let cache_names = source_cache_names(wb, src);
-        let value_source = src.col(&field).and_then(|c| new_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
+        let role_source = src.col(&field).and_then(|c| added_role_source_name(pt, src, &cache_names, c)).map(String::as_str);
         let placement = AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos };
-        add_to_area_as(pt, src, placement, value_source)?;
+        add_to_area_as(pt, src, placement, role_source)?;
         set_drop_values_position(C, pt, p, area)?;
         Ok(json!({"field": canonical_any(C, pt, src, &field)?, "area": area}))
     })
@@ -586,7 +601,10 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let src_field = remove_from_area(C, pt, &field, from)?;
-        add_to_area(pt, src, AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos })?;
+        // The moved role keeps the name it was stored under.
+        let role_source = Some(src_field.as_str()).filter(|f| src.col(f).is_some());
+        let placement = AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos };
+        add_to_area_as(pt, src, placement, role_source)?;
         if matches!(to, "rows" | "columns") {
             let list = if to == "rows" { &mut pt.rows } else { &mut pt.columns };
             if let (Some(k), Some(slot)) = (kept, list.iter_mut().find(|f| f.source_col.eq_ignore_ascii_case(&src_field))) {
@@ -649,12 +667,24 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
             v.func = f;
             // An automatic caption follows the function. Count Numbers was captioned "Count
             // Numbers of …" before it took Excel's "Count of …", and saved workbooks still carry it.
-            let is_auto = |base: &str| {
-                cur.name.eq_ignore_ascii_case(base) || cur.name.strip_prefix(base).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
+            // The caption may spell the field as stored or as its header is displayed; an exact
+            // match wins over one with a numeric suffix.
+            let captions = |field: &str| {
+                let mut names = vec![auto_name(cur.func, field)];
+                if cur.func == PivotFunc::CountNumbers {
+                    names.push(format!("Count Numbers of {field}"));
+                }
+                names
             };
-            let legacy = cur.func == PivotFunc::CountNumbers && is_auto(&format!("Count Numbers of {}", cur.source_col));
-            if is_auto(&auto_name(cur.func, &cur.source_col)) || legacy {
-                v.name = unique_value_name(pt, &auto_name(f, &cur.source_col), Some(i));
+            let numbered = |base: &str| cur.name.strip_prefix(base).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()));
+            let display = src.col(&cur.source_col).filter(|_| !is_calc).and_then(|c| src.headers.get(c));
+            let spellings: Vec<&String> = std::iter::once(&cur.source_col).chain(display).collect();
+            let spelling = spellings
+                .iter()
+                .find(|s| captions(s).iter().any(|base| cur.name.eq_ignore_ascii_case(base)))
+                .or_else(|| spellings.iter().find(|s| captions(s).iter().any(|base| numbered(base))));
+            if let Some(s) = spelling {
+                v.name = unique_value_name(pt, &auto_name(f, s), Some(i));
             }
         }
         if let Some(n) = &name {

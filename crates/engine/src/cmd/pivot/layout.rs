@@ -1,6 +1,6 @@
 use super::create::source_param;
 use super::fields::{
-    canonical, in_axes, new_role_source_name, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
+    added_role_source_name, canonical, in_axes, shift_values, source_cache_names, stable_source_name, stored_name, update, update_with_source,
 };
 use super::params::{group_param, layout_name};
 use super::{
@@ -44,7 +44,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         let axes = || pt.rows.iter().chain(&pt.columns).map(|f| &f.source_col);
         let stored = axes().find(|name| exact(name)).or_else(|| axes().find(|name| same(name))).cloned().unwrap_or_else(|| {
             let cache_names = source_cache_names(wb, src);
-            column.and_then(|c| new_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
+            column.and_then(|c| added_role_source_name(pt, src, &cache_names, c)).cloned().unwrap_or_else(|| field.clone())
         });
         match (i, selected) {
             (Some(i), None) => {
@@ -87,13 +87,18 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
     };
     // Sort by a value field (its caption or source field) instead of by the item labels.
     let by = str_param(p, "by").map(str::to_string);
-    update(s, p, |pt, _, _| {
+    update(s, p, |pt, src, _| {
         let by = match by {
             Some(b) => Some(
                 pt.values
                     .iter()
                     .find(|v| v.name.eq_ignore_ascii_case(&b))
                     .or_else(|| pt.values.iter().find(|v| v.source_col.eq_ignore_ascii_case(&b)))
+                    .or_else(|| {
+                        // The displayed header of a source measure stored under another spelling.
+                        let column = src.col(&b)?;
+                        pt.values.iter().find(|v| v.origin != PivotValueOrigin::Calculated && src.col(&v.source_col) == Some(column))
+                    })
                     .map(|v| v.name.clone())
                     .ok_or_else(|| bad(C, format!("`{b}` isn't in the values area")))?,
             ),
