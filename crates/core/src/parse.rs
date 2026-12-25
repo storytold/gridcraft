@@ -49,6 +49,140 @@ pub fn parse_input_in(s: &str, sys: DateSystem, region: &Region) -> Parsed {
     Parsed { value: Value::text(s), format: None }
 }
 
+/// The canonical spelling of human-entered plain numeric text with regional marks. Validates
+/// grouping before translating it; a different decimal convention never silently wins. Leaves
+/// dates, fractions, and currencies other than `$` to their existing entry paths.
+pub fn canonical_number_input(input: &str, region: &Region) -> Option<String> {
+    let t = input.trim();
+    let accounting = parenthesized(t);
+    let plain = accounting.as_deref().unwrap_or(t);
+    if !plain.chars().all(|c| {
+        c.is_ascii_digit() || matches!(c, '+' | '-' | 'e' | 'E' | '%' | '$') || c.is_whitespace() || c == region.decimal || region.is_group(c)
+    }) || accounting.as_ref().is_some_and(|s| s.strip_prefix('$').map_or(s.as_str(), str::trim_start).starts_with(['-', '+', '(']))
+    {
+        return None;
+    }
+    let (_, style) = parse_plain(plain, region)?;
+    let mut canonical: String = t.chars().filter(|&c| !region.is_group(c)).map(|c| if c == region.decimal { '.' } else { c }).collect();
+    if matches!(style, Some("#,##0" | "#,##0.00")) {
+        // Rewrite Indian groups into the canonical three-digit pattern without converting to an
+        // f64 and back, so recorded commands preserve the original number and inferred style.
+        let start = canonical.find(|c: char| c.is_ascii_digit())?;
+        let count = canonical[start..].bytes().take_while(u8::is_ascii_digit).count();
+        let (prefix, rest) = canonical.split_at(start);
+        let (digits, suffix) = rest.split_at(count);
+        let mut grouped = String::with_capacity(canonical.len() + count / 3);
+        grouped.push_str(prefix);
+        for (i, d) in digits.bytes().enumerate() {
+            if i > 0 && (count - i).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(char::from(d));
+        }
+        grouped.push_str(suffix);
+        canonical = grouped;
+    }
+    Some(canonical)
+}
+
+/// What a person typed in `region`, spelled so that [`parse_input`] (the canonical en-US reader
+/// that commands, macros and files use) reads the same value and, where it can, the same
+/// automatic format: `25/09/2026` in en-GB becomes `9/25/2026`, `05.12.2026` in de-DE
+/// `12/5/2026`, `1.234,5` in de-DE `1234.5`. `None` when the input needs no change: both
+/// readers agree, or it is a formula or forced text. When the en-US reader would turn the region's
+/// text into a number or a numeric date (`1.234` in a region that groups with spaces, `$1.234`
+/// where the currency isn't `$`), the input comes back as forced text (`'…`): the value is never
+/// guessed in the other convention.
+pub fn canonical_typed_input(input: &str, sys: DateSystem, region: &Region) -> Option<String> {
+    if input.starts_with(['\'', '=']) {
+        return None;
+    }
+    if let Some(number) = canonical_number_input(input, region) {
+        return Some(number);
+    }
+    let regional = parse_input_in(input, sys, region);
+    let us = parse_input(input, sys);
+    if regional == us {
+        return None;
+    }
+    if let Value::Number(n) = regional.value {
+        let candidates = spellings(n, sys);
+        // The same value and automatic format. Otherwise the same value in the same kind of
+        // format (a date stays a date, a time a time, a date with a time both), and anything else
+        // (a currency the canonical reader doesn't know, `3 €`) the plain number, never a date or
+        // time that happens to share its serial.
+        let kind = format_kind(regional.format);
+        let same = |c: &&String| parse_input(c, sys) == regional;
+        let value = |c: &&String| {
+            let p = parse_input(c, sys);
+            matches!(p.value, Value::Number(m) if m == n) && format_kind(p.format) == kind
+        };
+        if let Some(c) = candidates.iter().find(same).or_else(|| candidates.iter().find(value)) {
+            return Some(c.clone());
+        }
+        return Some(format!("'{input}"));
+    }
+    // The region reads text. Quote it only where the en-US reader would make a number out of the
+    // same digits; unambiguous words (`Mar 4, 2026`, `TRUE`) keep their canonical meaning.
+    let digits_only = !input.chars().any(char::is_alphabetic);
+    (canonical_number_input(input, &EN_US).is_some() || (digits_only && matches!(us.value, Value::Number(_)))).then(|| format!("'{input}"))
+}
+
+/// The automatic formats a typed date or time gets, by kind.
+const DATE_FORMATS: [&str; 5] = ["m/d/yyyy", "yyyy-mm-dd", "d-mmm-yy", "d-mmm", "mmm-yy"];
+const TIME_FORMATS: [&str; 4] = ["h:mm", "h:mm:ss", "h:mm AM/PM", "h:mm:ss AM/PM"];
+
+/// What kind of value an automatic format shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FormatKind {
+    Other,
+    Date,
+    Time,
+    DateTime,
+    Elapsed,
+}
+
+fn format_kind(format: Option<&str>) -> FormatKind {
+    match format {
+        Some(f) if DATE_FORMATS.contains(&f) => FormatKind::Date,
+        Some(f) if TIME_FORMATS.contains(&f) => FormatKind::Time,
+        Some("m/d/yyyy h:mm") => FormatKind::DateTime,
+        Some("[h]:mm:ss") => FormatKind::Elapsed,
+        _ => FormatKind::Other,
+    }
+}
+
+/// Every canonical en-US spelling of a serial for [`canonical_typed_input`]: its time of day, its
+/// date where that day exists in the date system (serial 0 is 1 January 1904 in the 1904 system,
+/// but no day in the 1900 system), the date with each time (midnight included), the elapsed
+/// hours, and the plain number. The caller picks by format, so the order doesn't decide.
+fn spellings(n: f64, sys: DateSystem) -> Vec<String> {
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut out = Vec::new();
+    if let Some(dt) = crate::date::datetime_from_serial(sys, n) {
+        let (y, m, d) = (dt.year, dt.month, dt.day);
+        let mon = MON.get(m.saturating_sub(1) as usize).copied().unwrap_or("Jan");
+        let (h, mi, s) = (dt.hour, dt.minute, dt.second);
+        let (h12, ap) = (if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
+        // Seconds with any fraction the serial carries (`10:30:15,5` in de-DE is `10:30:15.5`).
+        let ms = dt.milli;
+        let sec = if ms == 0 { format!("{s:02}") } else { format!("{s:02}.{}", format!("{ms:03}").trim_end_matches('0')) };
+        let times = [format!("{h}:{mi:02}"), format!("{h}:{mi:02}:{sec}"), format!("{h12}:{mi:02} {ap}"), format!("{h12}:{mi:02}:{sec} {ap}")];
+        out.extend(times.iter().cloned());
+        let day_exists = n >= 1.0 || (sys == DateSystem::D1904 && n >= 0.0);
+        if day_exists {
+            let dates =
+                [format!("{m}/{d}/{y}"), format!("{y:04}-{m:02}-{d:02}"), format!("{d}-{mon}-{y}"), format!("{d}-{mon}"), format!("{mon}-{y}")];
+            out.extend(dates.iter().cloned());
+            out.extend(dates.iter().flat_map(|date| times.iter().map(move |t| format!("{date} {t}"))));
+        }
+        let total = (n * 24.0).floor();
+        out.push(format!("{total}:{mi:02}:{sec}"));
+    }
+    out.push(format!("{n}"));
+    out
+}
+
 /// Numeric text as arithmetic coerces it ("1,000", "50%", "$3", "1/2/2020", "10:00"). en-US:
 /// worksheet text coercion does not follow the region.
 pub fn parse_number_text(s: &str) -> Option<f64> {
@@ -139,8 +273,13 @@ fn groups_ok(groups: &[&str], grouping: Grouping) -> bool {
     if first.is_empty() || first.len() > 3 {
         return false;
     }
+    // `1.5e3` in a region that groups with `.` is not 1 and 5e3: every group is digits.
+    if !groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
     let thousands = groups.iter().skip(1).all(|g| g.len() == 3);
     match grouping {
+        Grouping::None => false,
         Grouping::Thousands => thousands,
         // Indian: 12,34,567. The thousands pattern is read too.
         Grouping::Indian => {
@@ -731,6 +870,118 @@ mod tests {
     }
 
     /// Parse synthetic text in a named registry region using the 1900 date system.
+    #[test]
+    /// Typed regional dates and times reach the canonical reader as the same value.
+    fn typed_regional_entries_are_respelled_for_the_canonical_reader() {
+        use crate::region::{all, find};
+        let c = |s: &str, tag: &str| canonical_typed_input(s, DateSystem::D1900, find(tag).unwrap());
+        assert_eq!(c("01/02/2024", "en-GB").as_deref(), Some("2/1/2024"));
+        assert_eq!(c("13/02/2024", "en-GB").as_deref(), Some("2/13/2024"));
+        assert_eq!(c("05.12.2026", "de-DE").as_deref(), Some("12/5/2026"));
+        assert_eq!(c("1.234,5", "de-DE").as_deref(), Some("1,234.5"), "grouping kept, so #,##0 is inferred");
+        assert_eq!(c("2/1/2024", "en-US"), None, "en-US needs nothing");
+        assert_eq!(c("Total", "de-DE"), None);
+        // A dollar amount where the currency isn't `$` is never read the en-US way.
+        assert_eq!(c("$1.234", "es-ES").as_deref(), Some("'$1.234"));
+        // A currency the canonical reader doesn't know keeps its value as a plain number, not a date.
+        assert_eq!(c("3 €", "de-DE").as_deref(), Some("3"));
+        assert_eq!(c("0,50 €", "de-DE").as_deref(), Some("0.5"));
+        assert_eq!(c("£5", "en-GB").as_deref(), Some("5"));
+        // Fractional seconds keep their value and time format.
+        let t = c("10:30:15,5", "de-DE").unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1900), parse_input_in("10:30:15,5", DateSystem::D1900, find("de-DE").unwrap()));
+        // The first day of the 1904 system stays a date.
+        let fr = find("fr-FR").unwrap();
+        let t = canonical_typed_input("1 janvier 1904", DateSystem::D1904, fr).unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("1 janvier 1904", DateSystem::D1904, fr));
+        // ... and midnight typed as a time stays a time there.
+        let ja = find("ja-JP").unwrap();
+        let t = canonical_typed_input("午前12:00", DateSystem::D1904, ja).unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("午前12:00", DateSystem::D1904, ja));
+        // `.` groups in de-DE, so `1.5e3` isn't 1 and 5e3; `1,5e3` is the German spelling of 1500.
+        assert_eq!(c("1.5e3", "de-DE").as_deref(), Some("'1.5e3"));
+        assert_eq!(c("1,5e3", "de-DE").map(|t| parse_input(&t, DateSystem::D1900).value), Some(Value::Number(1500.0)));
+        // Date-times in the 1904 system keep their date; midnight as a date-time keeps both parts.
+        let t = canonical_typed_input("1 janvier 1904 12:00", DateSystem::D1904, fr).unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("1 janvier 1904 12:00", DateSystem::D1904, fr));
+        let de = find("de-DE").unwrap();
+        let t = c("05.12.2026 00:00", "de-DE").unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1900), parse_input_in("05.12.2026 00:00", DateSystem::D1900, de));
+        let inputs = [
+            "01/02/2024",
+            "1/2/24",
+            "25.09.2026",
+            "2026/1/2",
+            "2026-01-02",
+            "5/12",
+            "3:30",
+            "15:45:10",
+            "3:30 PM",
+            "3:30 p. m.",
+            "午後3:30",
+            "午前12:00",
+            "0:00",
+            "12:00",
+            "24:00:00",
+            "30:15:00",
+            "01/02/2024 13:45",
+            "01.01.1904",
+            "01/01/1904",
+            "1904-01-01",
+            "1904-01-01 12:00",
+            "01.01.1904 00:00",
+            "05.12.2026 00:00",
+            "1 janvier 1904",
+            "1 janvier 1904 12:00",
+            "10:30:15,5",
+            "10:30:15.25",
+            "1.234,5",
+            "1 234,5",
+            "1'234.5",
+            "12,5 %",
+            "4 mars 2026",
+            "4-Mar-2026",
+            "1.5e3",
+            "1,5e3",
+            "3 €",
+            "0,50 €",
+            "1.234,50 €",
+            "£5",
+            "R$ 5",
+            "¥5",
+            "₹5",
+            "5 ₽",
+            "5 Kč",
+        ];
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            for r in all() {
+                for s in inputs {
+                    let regional = parse_input_in(s, sys, r);
+                    match canonical_typed_input(s, sys, r) {
+                        // Forced text only where the region read text: a regional number or date is never lost.
+                        Some(t) if t.starts_with('\'') => {
+                            assert!(!matches!(regional.value, Value::Number(_)), "{s:?} in {} {sys:?} → {t:?}", r.tag)
+                        }
+                        Some(t) => {
+                            let canonical = parse_input(&t, sys);
+                            assert_eq!(canonical.value, regional.value, "{s:?} in {} {sys:?} → {t:?}", r.tag);
+                            // The same kind of display: a date stays a date, a time a time, a date-time
+                            // both, and a non-date (a currency) never becomes a date or time.
+                            assert_eq!(format_kind(canonical.format), format_kind(regional.format), "{s:?} in {} {sys:?} → {t:?}", r.tag);
+                        }
+                        // Unchanged: both readers agree, or the region reads text that the canonical reader
+                        // reads unambiguously by its words (`4-Mar-2026`).
+                        None => assert!(
+                            parse_input(s, sys) == regional || (s.chars().any(char::is_alphabetic) && matches!(regional.value, Value::Text(_))),
+                            "{s:?} in {} {sys:?}",
+                            r.tag
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
     fn pin(region: &str, s: &str) -> Parsed {
         parse_input_in(s, DateSystem::D1900, crate::region::find(region).unwrap())
     }
