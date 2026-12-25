@@ -516,19 +516,7 @@ impl PassHost<'_> {
             return Value::Error(CellError::Calc);
         }
         // Resolve the fallback before storing the value or letting dependents read it.
-        let v = if let Some(saved) = saved {
-            let (value, reason) = saved.resolve(v);
-            if let Some(retained) = &mut self.retained {
-                if let Some(reason) = reason {
-                    retained.insert(k, reason);
-                } else {
-                    retained.remove(&k);
-                }
-            }
-            value
-        } else {
-            v
-        };
+        let v = self.resolve_saved(k, saved, v);
         let own_reads = std::mem::replace(&mut self.reads, outer_reads);
         let own_formulas = std::mem::replace(&mut self.read_formulas, outer_formulas);
         // A legacy array formula fills the range it was entered in.
@@ -603,38 +591,62 @@ impl PassHost<'_> {
             }
             _ => v,
         };
-        // A formula that reads a spilled cell (not its own anchor) of the array it just spilled is
-        // a circular reference in Excel: keep its values and spill rather than `#CIRC!`, and while
-        // the loop stands leave the initial value and array frozen across subsequent recalculations.
-        // The fresh array is checked even when blocked: a frozen array that fits still stands.
-        if !self.iterate
-            && let Some(a) = fresh
-            && (a.rows > 1 || a.cols > 1)
-        {
-            let spill_range = RangeRef::new(
-                k.1,
-                CellRef::new(k.1.row.saturating_add((a.rows as u32).saturating_sub(1)), k.1.col.saturating_add((a.cols as u32).saturating_sub(1))),
-            );
-            let in_spill = |s: usize, r: RangeRef| s == k.0 && r.intersection(&spill_range).is_some_and(|ov| ov.start != k.1 || ov.end != k.1);
-            let frozen = self.frozen_self_spills.and_then(|m| m.get(&k)).filter(|f| std::sync::Arc::ptr_eq(&f.expr, &expr));
-            // A standing loop may run through formulas this pass doesn't calculate.
-            if self.read_through(&own_reads, &own_formulas, self.graph.filter(|_| frozen.is_some()), in_spill) {
-                self.self_spills.insert(k);
-                if let Some(frozen) = frozen
-                    && !spill_blocked(self, k, &frozen.array)
-                {
-                    let array = std::sync::Arc::clone(&frozen.array);
-                    self.spill_index.remove(k);
-                    self.spill_index.insert(k, array.rows, array.cols);
-                    self.spills.insert(k, array);
-                    v = frozen.value.clone();
-                }
-            }
-        }
         if !self.iterate {
+            v = self.apply_self_spill(k, &expr, fresh, &own_reads, &own_formulas, v);
             self.remember_reads(k, own_reads, own_formulas);
         }
         self.results.insert(k, v.clone());
+        v
+    }
+
+    fn resolve_saved(&mut self, k: Key, saved: Option<&super::SavedFormula>, v: Value) -> Value {
+        let Some(saved) = saved else { return v };
+        let (value, reason) = saved.resolve(v);
+        if let Some(retained) = &mut self.retained {
+            if let Some(reason) = reason {
+                retained.insert(k, reason);
+            } else {
+                retained.remove(&k);
+            }
+        }
+        value
+    }
+
+    /// A formula that reads a spilled cell (not its own anchor) of the array it just spilled is
+    /// a circular reference in Excel: keep its values and spill rather than `#CIRC!`, and while
+    /// the loop stands leave the initial value and array frozen across subsequent recalculations.
+    /// The fresh array is checked even when blocked: a frozen array that fits still stands.
+    fn apply_self_spill(
+        &mut self,
+        k: Key,
+        expr: &std::sync::Arc<Expr>,
+        fresh: Option<std::sync::Arc<Array>>,
+        own_reads: &[(usize, RangeRef)],
+        own_formulas: &[Key],
+        mut v: Value,
+    ) -> Value {
+        let Some(a) = fresh.filter(|a| a.rows > 1 || a.cols > 1) else {
+            return v;
+        };
+        let spill_range = RangeRef::new(
+            k.1,
+            CellRef::new(k.1.row.saturating_add((a.rows as u32).saturating_sub(1)), k.1.col.saturating_add((a.cols as u32).saturating_sub(1))),
+        );
+        let in_spill = |s: usize, r: RangeRef| s == k.0 && r.intersection(&spill_range).is_some_and(|ov| ov.start != k.1 || ov.end != k.1);
+        let frozen = self.frozen_self_spills.and_then(|m| m.get(&k)).filter(|f| std::sync::Arc::ptr_eq(&f.expr, expr));
+        // A standing loop may run through formulas this pass doesn't calculate.
+        if self.read_through(own_reads, own_formulas, self.graph.filter(|_| frozen.is_some()), in_spill) {
+            self.self_spills.insert(k);
+            if let Some(frozen) = frozen
+                && !spill_blocked(self, k, &frozen.array)
+            {
+                let array = std::sync::Arc::clone(&frozen.array);
+                self.spill_index.remove(k);
+                self.spill_index.insert(k, array.rows, array.cols);
+                self.spills.insert(k, array);
+                v = frozen.value.clone();
+            }
+        }
         v
     }
 

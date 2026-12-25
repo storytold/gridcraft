@@ -846,28 +846,7 @@ impl Calc {
             self.circular.extend(cycles);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
             if !self_spills.is_empty() {
-                let mut ordered: Vec<Key> = self_spills.into_iter().collect();
-                ordered.sort_by_key(|(s, c)| (*s, c.row, c.col));
-                for k in ordered {
-                    if wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)).is_some() {
-                        if !self.circular.contains(&k) {
-                            self.circular.push(k);
-                        }
-                        if let (Some(expr), Some(array)) = (exprs.get(&k), spills.get(&k)) {
-                            let same_frozen = self
-                                .self_spill_loops
-                                .get(&k)
-                                .is_some_and(|f| std::sync::Arc::ptr_eq(&f.expr, expr) && std::sync::Arc::ptr_eq(&f.array, array));
-                            if !same_frozen {
-                                let value = wb.sheet(k.0).and_then(|s| s.cell(k.1)).map(|c| c.value.clone()).unwrap_or_default();
-                                self.self_spill_loops
-                                    .insert(k, FrozenSelfSpill { expr: std::sync::Arc::clone(expr), value, array: std::sync::Arc::clone(array) });
-                            }
-                        }
-                    } else {
-                        self.self_spill_loops.remove(&k);
-                    }
-                }
+                self.update_self_spill_loops(wb, self_spills, &exprs, &spills);
             }
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
@@ -898,6 +877,37 @@ impl Calc {
             self.self_spill_loops.retain(|k, _| self.graph.nodes.contains_key(k));
         }
         self.sync_self_spill_circular(wb);
+    }
+
+    fn update_self_spill_loops(
+        &mut self,
+        wb: &Workbook,
+        self_spills: HashSet<Key>,
+        exprs: &HashMap<Key, std::sync::Arc<Expr>>,
+        spills: &HashMap<Key, std::sync::Arc<Array>>,
+    ) {
+        let mut ordered: Vec<Key> = self_spills.into_iter().collect();
+        ordered.sort_by_key(|(s, c)| (*s, c.row, c.col));
+        for k in ordered {
+            if wb.sheet(k.0).and_then(|s| s.spill_ranges.get(&k.1)).is_some() {
+                if !self.circular.contains(&k) {
+                    self.circular.push(k);
+                }
+                if let (Some(expr), Some(array)) = (exprs.get(&k), spills.get(&k)) {
+                    let same_frozen = self
+                        .self_spill_loops
+                        .get(&k)
+                        .is_some_and(|f| std::sync::Arc::ptr_eq(&f.expr, expr) && std::sync::Arc::ptr_eq(&f.array, array));
+                    if !same_frozen {
+                        let value = wb.sheet(k.0).and_then(|s| s.cell(k.1)).map(|c| c.value.clone()).unwrap_or_default();
+                        self.self_spill_loops
+                            .insert(k, FrozenSelfSpill { expr: std::sync::Arc::clone(expr), value, array: std::sync::Arc::clone(array) });
+                    }
+                }
+            } else {
+                self.self_spill_loops.remove(&k);
+            }
+        }
     }
 
     /// Keeps each sheet's `self_spill_circular` map in sync with `self.self_spill_loops` so
