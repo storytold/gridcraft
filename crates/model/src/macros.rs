@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The macro format version written by this build.
-pub const MACRO_VERSION: u32 = 1;
+/// Format 2: `data.getData` gained `replaceRange` bounded refresh, whose
+/// parameters an older engine would ignore and misread as a plain import.
+/// Bumping the format makes older engines refuse macros saved now instead.
+pub const MACRO_VERSION: u32 = 2;
 /// The most macros a workbook keeps.
 pub const MAX_MACROS: usize = 1_000;
 /// The most steps in one macro, counting the steps inside Repeat and If.

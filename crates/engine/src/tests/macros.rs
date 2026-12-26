@@ -2514,3 +2514,233 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+#[test]
+fn workbook_refresh_requires_approval_and_clears_stale_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xlsx");
+    let mut report = s();
+    set(&mut report, "A1", "Item");
+    set(&mut report, "A2", "Apples");
+    std::fs::write(&path, crate::io::save_bytes(&report.doc().unwrap().wb, "report.xlsx").unwrap()).unwrap();
+
+    let mut inventory = s();
+    set(&mut inventory, "B4", "Stale");
+    set(&mut inventory, "C4", "Keep");
+    let step = json!({"command":"data.getData","params":{"path":path,"sourceSheet":"Sheet1","replaceRange":"Sheet1!B2:B4"}});
+    put(&mut inventory, json!({"name":"Refresh","steps":[step],"permissions":["data.getData"]}));
+    assert!(matches!(inventory.execute("macro.run", json!({"name":"Refresh"})), Err(EngineError::Approve(_))));
+    assert!(v(&inventory, "B2").is_empty());
+    assert!(matches!(inventory.execute("macro.run", json!({"name":"Refresh","approve":true})), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&inventory, "B4"), gridcraft_core::Value::text("Stale"));
+    assert!(v(&inventory, "B2").is_empty());
+    inventory.execute("macro.run", json!({"name":"Refresh","overwrite":true})).unwrap();
+    assert_eq!(v(&inventory, "B3"), gridcraft_core::Value::text("Apples"));
+    assert!(v(&inventory, "B4").is_empty());
+    assert_eq!(v(&inventory, "C4"), gridcraft_core::Value::text("Keep"));
+}
+
+/// A reply to a question that no longer stands fails without asking a new one: a prompt built
+/// from it would offer Overwrite without saying what is overwritten.
+fn refused(result: Result<serde_json::Value, EngineError>) {
+    assert!(matches!(&result, Err(EngineError::Other(m)) if m.contains("no longer current")), "{result:?}");
+}
+
+#[test]
+fn pending_overwrite_follows_renames_and_survives_other_macros() {
+    for renamed in ["Fill", "FILL", "Fill Block"] {
+        let mut session = s();
+        for name in ["Fill", "Other"] {
+            put(&mut session, json!({"name":name,"steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+        }
+        set(&mut session, "B1", "old");
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+        if renamed == "Fill" {
+            assert!(matches!(session.execute("macro.run", json!({"name":"Other"})), Err(EngineError::Confirm(_))));
+            session.execute("macro.run", json!({"name":"Other","onConflict":"overwrite"})).unwrap();
+        } else {
+            session.execute("macro.rename", json!({"name":"fill","to":renamed})).unwrap();
+        }
+        set(&mut session, "B1", "edited");
+        let retry = json!({"name":renamed,"onConflict":"overwrite","confirmReply":true});
+        refused(session.execute("macro.run", retry.clone()));
+        assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+        assert!(matches!(session.execute("macro.run", json!({"name":renamed})), Err(EngineError::Confirm(_))));
+        let id = session.doc().unwrap().uid;
+        let mut retry = retry;
+        retry["confirmId"] = json!(session.overwrite_question_id(id, renamed).unwrap());
+        session.execute("macro.run", retry).unwrap();
+        assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+    }
+}
+
+#[test]
+fn a_reply_naming_a_stale_question_is_refused() {
+    let mut session = s();
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+    set(&mut session, "B1", "old");
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let id = session.doc().unwrap().uid;
+    let first = session.overwrite_question_id(id, "fill").unwrap();
+    // A newer ask for the same macro mints a successor question.
+    set(&mut session, "B1", "edited");
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    assert_ne!(session.overwrite_question_id(id, "fill").unwrap(), first);
+    let stale = json!({"name":"fill","onConflict":"overwrite","confirmReply":true,"confirmId":first});
+    refused(session.execute("macro.run", stale));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+}
+
+#[test]
+fn a_repeated_reply_is_refused() {
+    let mut session = s();
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+    set(&mut session, "B1", "old");
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let id = session.doc().unwrap().uid;
+    let confirm_id = session.overwrite_question_id(id, "fill").unwrap();
+    let reply = json!({"name":"fill","onConflict":"overwrite","confirmReply":true,"confirmId":confirm_id});
+    session.execute("macro.run", reply.clone()).unwrap();
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+    // Repeating the same reply finds no live question.
+    refused(session.execute("macro.run", reply));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+}
+
+#[test]
+fn an_overwrite_answer_only_applies_to_its_workbook() {
+    let mut session = s();
+    for index in 0..2 {
+        if index == 1 {
+            session.new_workbook();
+        }
+        put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+        set(&mut session, "B1", "old");
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    }
+    let id = session.doc().unwrap().uid;
+    let mut retry = json!({"name":"fill","overwrite":true,"confirmReply":true});
+    retry["confirmId"] = json!(session.overwrite_question_id(id, "fill").unwrap());
+    session.execute("macro.run", retry.clone()).unwrap();
+    session.set_active(0);
+    set(&mut session, "B1", "edited");
+    refused(session.execute("macro.run", retry));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+}
+
+#[test]
+fn overwrite_reply_cannot_change_the_output_anchor() {
+    let mut s = s();
+    set(&mut s, "A1", "first");
+    set(&mut s, "B1", "second");
+    put(
+        &mut s,
+        json!({"name":"Demo","output":{"anchor":"A1","onConflict":"ask"},
+        "steps":[{"command":"cell.set","params":{"cell":"Output","input":"new"}}]}),
+    );
+    let uid = s.doc().unwrap().uid;
+    assert!(matches!(s.execute("macro.run", json!({"name":"Demo","output":"A1"})), Err(EngineError::Confirm(_))));
+    let id = s.overwrite_question_id(uid, "Demo").unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let retry = s.execute("macro.run", json!({"name":"Demo","output":"B1","confirmReply":true,"confirmId":id,"onConflict":"overwrite"}));
+    refused(retry);
+    assert_eq!(before, s.doc().unwrap().wb);
+}
+
+#[test]
+fn overwrite_reply_cannot_follow_the_selection() {
+    let mut session = s();
+    set(&mut session, "A1", "first");
+    set(&mut session, "B1", "second");
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"input":"new"}}]}));
+    session.execute("selection.set", json!({"range":"A1"})).unwrap();
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let doc = session.doc().unwrap().uid;
+    let id = session.overwrite_question_id(doc, "Fill").unwrap();
+    session.execute("selection.set", json!({"range":"B1"})).unwrap();
+    let mut reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    refused(session.execute("macro.run", reply.clone()));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
+    reply["confirmId"] = json!(session.overwrite_question_id(doc, "Fill").unwrap());
+    session.execute("macro.run", reply).unwrap();
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+    assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("first"));
+}
+
+#[test]
+fn overwrite_reply_cannot_follow_an_unqualified_address_to_another_sheet() {
+    let mut session = s();
+    set(&mut session, "B1", "first");
+    session.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    set(&mut session, "B1", "second");
+    session.execute("sheet.activate", json!({"sheet":"Sheet1"})).unwrap();
+    put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    let id = session.overwrite_question_id(session.doc().unwrap().uid, "Fill").unwrap();
+    session.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+    let reply = json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    refused(session.execute("macro.run", reply));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("second"));
+}
+
+#[test]
+fn a_macro_that_switches_sheets_asks_once_and_a_late_reply_keeps_the_current_question() {
+    let mut session = s();
+    session.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    set(&mut session, "A1", "old");
+    session.execute("sheet.activate", json!({"sheet":"Sheet1"})).unwrap();
+    let steps = json!([{"command":"sheet.activate","params":{"sheet":"Other"}},{"command":"cell.set","params":{"cell":"A1","input":"new"}}]);
+    put(&mut session, json!({"name":"Fill","steps":steps}));
+    let doc = session.doc().unwrap().uid;
+    let mut ask = || {
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+        session.overwrite_question_id(doc, "Fill").unwrap()
+    };
+    let (first, second) = (ask(), ask());
+    let reply = |id: u64| json!({"name":"Fill","onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    refused(session.execute("macro.run", reply(first)));
+    session.execute("macro.run", reply(second)).unwrap();
+    assert_eq!(v(&session, "A1"), gridcraft_core::Value::text("new"));
+}
+
+#[test]
+fn a_late_reply_keeps_a_current_question_about_other_inputs() {
+    let mut session = s();
+    set(&mut session, "A2", "one");
+    set(&mut session, "B2", "two");
+    put(
+        &mut session,
+        json!({"name":"Fill","inputs":[{"name":"Cell","kind":"cell"}],"steps":[{"command":"cell.set","params":{"cell":"Cell.offset(1,0)","input":"new"}}]}),
+    );
+    let doc = session.doc().unwrap().uid;
+    let mut ask = |cell: &str| {
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill","inputs":{"Cell":cell}})), Err(EngineError::Confirm(_))));
+        session.overwrite_question_id(doc, "Fill").unwrap()
+    };
+    let (first, second) = (ask("A1"), ask("B1"));
+    let reply = |cell: &str, id: u64| json!({"name":"Fill","inputs":{"Cell":cell},"onConflict":"overwrite","confirmReply":true,"confirmId":id});
+    refused(session.execute("macro.run", reply("A1", first)));
+    session.execute("macro.run", reply("B1", second)).unwrap();
+    assert_eq!(v(&session, "A2"), gridcraft_core::Value::text("one"));
+    assert_eq!(v(&session, "B2"), gridcraft_core::Value::text("new"));
+}
+
+#[test]
+fn an_outdated_reply_does_not_approve_the_macro_that_replaced_the_one_asked_about() {
+    let (mut session, dir) = (s(), tempfile::tempdir().unwrap());
+    let export = |file: &str| {
+        let path = dir.path().join(file);
+        json!({"name":"Fill","permissions":["file.exportCsv"],"steps":[
+            {"command":"cell.set","params":{"cell":"B1","input":"new"}},
+            {"command":"file.exportCsv","params":{"path":path}}]})
+    };
+    put(&mut session, export("asked.csv"));
+    set(&mut session, "B1", "old");
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill","approve":true})), Err(EngineError::Confirm(_))));
+    let id = session.overwrite_question_id(session.doc().unwrap().uid, "Fill").unwrap();
+    session.execute("macro.delete", json!({"name":"Fill"})).unwrap();
+    put(&mut session, export("other.csv"));
+    refused(session.execute("macro.run", json!({"name":"Fill","approve":true,"onConflict":"overwrite","confirmReply":true,"confirmId":id})));
+    assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Approve(_))));
+}

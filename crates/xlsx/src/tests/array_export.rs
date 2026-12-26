@@ -7,7 +7,7 @@ use gridcraft_model::{Cell, DefinedName, Formula, Sheet, Table, TableColumn, Tot
 
 use crate::package::Package;
 use crate::xml::El;
-use crate::{read_xlsx, write_xlsx};
+use crate::{ReadOptions, read_xlsx, read_xlsx_with, write_xlsx};
 
 fn at(s: &str) -> CellRef {
     CellRef::parse(s).unwrap()
@@ -130,6 +130,23 @@ fn dynamic_spills_and_legacy_cse_keep_distinct_ranges() {
     assert!(sh.cell(at("B2")).is_none());
     assert!(sh.cell(at("B3")).is_none());
     assert_eq!(sh.value(at("C1")), Value::Number(6.0));
+}
+
+#[test]
+fn values_only_reading_keeps_cached_results_inside_dynamic_ranges() {
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.cells.set(at("B1"), formula("SEQUENCE(3)", 1.0));
+    sh.spill_ranges.insert(at("B1"), range("B1:B3"));
+    sh.spill.insert(at("B2"), Value::Number(2.0));
+    sh.spill.insert(at("B3"), Value::Number(3.0));
+    let bytes = write_xlsx(&wb).unwrap();
+    // An import reads saved results only and never recalculates, so the
+    // cached children survive as plain values.
+    let (back, _) = read_xlsx_with(&bytes, ReadOptions { values_only: true, ..Default::default() }).unwrap();
+    let sh = back.sheet(0).unwrap();
+    assert_eq!(sh.value(at("B2")), Value::Number(2.0));
+    assert_eq!(sh.value(at("B3")), Value::Number(3.0));
 }
 
 #[test]

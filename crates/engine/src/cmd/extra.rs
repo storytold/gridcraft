@@ -225,9 +225,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text} (CSV/TSV/JSON array of objects) → new sheet table",
+            "{path | text} CSV/TSV/JSON records, or {path: workbook, navigator? | sourceSheet?, sourceTable? | sourceRange?, replaceRange? | at? | sheet?} → saved values",
             has_doc,
-            from_csv
+            data::get_data
         ),
         cmd!(
             "data.fromTableRange",
