@@ -4,7 +4,8 @@ use super::output::{
 };
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, number_to_text,
+    read_source, shown_name,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -111,8 +112,12 @@ fn aggregate_record(
 ) -> Result<(), String> {
     for (((c, _, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
         if let Some(selected) = selected {
-            let label = item_label(input.wb, rec.get(*c).unwrap_or(&Value::Empty), *group, fmt);
-            if !selected.contains(&label.to_ascii_lowercase()) {
+            let v = rec.get(*c).unwrap_or(&Value::Empty);
+            let label = item_label(input.wb, v, *group, fmt);
+            // A file names a number item by its unformatted text.
+            let in_file =
+                || matches!(v, Value::Number(n) if *group == PivotDateGroup::None && selected.contains(&number_to_text(*n).to_ascii_lowercase()));
+            if !selected.contains(&label.to_ascii_lowercase()) && !in_file() {
                 return Ok(());
             }
         }
@@ -155,7 +160,7 @@ fn aggregate_record(
         .iter()
         .zip(data.col_items.iter())
         .zip(col_path.iter())
-        .position(|(((_, field), items), &item)| !field.collapsed_items.is_empty() && is_collapsed(field, &items.label(item)))
+        .position(|(((_, field), items), &item)| is_collapsed(field, items, item))
         .map_or(col_path.len(), |depth| depth + 1);
     data.col_leaves.insert(col_path[..shown_depth].to_vec());
     if let Some(paths) = probe.as_deref_mut().and_then(|value| value.paths.as_mut()) {
@@ -732,7 +737,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         let name = src.headers.get(*c).cloned().unwrap_or_default();
         let shown = match &f.selected {
             None => "(All)".to_string(),
-            Some(v) if v.len() == 1 => v.first().cloned().unwrap_or_default(),
+            Some(v) if v.len() == 1 => v.first().map(|name| shown_name(wb, src, *c, name)).unwrap_or_default(),
             Some(_) => "(Multiple Items)".to_string(),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);

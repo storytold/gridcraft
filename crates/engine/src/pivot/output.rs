@@ -161,12 +161,12 @@ pub(super) fn shows_subtotals(pt: &PivotTable, f: Option<&&PivotField>) -> bool 
 
 impl Ctx<'_> {
     /// (shown value, number format, item label, shown label) of a row item.
-    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<String>, String, String) {
+    fn label_cell(&self, depth: usize, item: u32) -> (Value, Option<String>, String) {
         let Some(it) = self.row_items.get(depth).and_then(|fi| fi.get(item)) else {
-            return (Value::Empty, None, String::new(), String::new());
+            return (Value::Empty, None, String::new());
         };
         let fmt = if it.formatted && it.caption.is_none() { self.row_fmts.get(depth).cloned() } else { None };
-        (it.shown_value(), fmt, it.label.clone(), it.shown_label().to_string())
+        (it.shown_value(), fmt, it.shown_label().to_string())
     }
 
     /// (column, indent) of a row level (Σ Values counts as a level) in Compact/Outline form.
@@ -232,8 +232,8 @@ impl Ctx<'_> {
         let (col, indent) = self.level_cell(depth + usize::from(vi.is_some() && self.vpos.is_some()));
         for node in nodes {
             prefix.push(node.item);
-            let (v, fmt, label, shown) = self.label_cell(depth, node.item);
-            let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+            let (v, fmt, shown) = self.label_cell(depth, node.item);
+            let collapsed = depth + 1 < n && field.is_some_and(|f| self.row_items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
             let leaf = depth + 1 >= n || collapsed || node.children.is_empty();
             let mut labels = repeat.clone();
             labels.push((col, v.clone(), indent, fmt.clone()));
@@ -328,10 +328,10 @@ impl Ctx<'_> {
         let col = depth + usize::from(vi.is_some() && self.vpos.is_some());
         for (i, node) in nodes.iter().enumerate() {
             prefix.push(node.item);
-            let (v, fmt, label, shown) = self.label_cell(depth, node.item);
+            let (v, fmt, shown) = self.label_cell(depth, node.item);
             let mut labels: Vec<Label> = if i == 0 { pending.to_vec() } else { repeat.clone() };
             labels.push((col, v.clone(), 0, fmt.clone()));
-            let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+            let collapsed = depth + 1 < n && field.is_some_and(|f| self.row_items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
             if depth + 1 >= n || collapsed || node.children.is_empty() {
                 if values_below {
                     self.flatten_tabular_values(&[], self.vpos.unwrap_or(depth + 1), prefix, &labels, repeat, out);
@@ -379,8 +379,7 @@ pub(super) fn flatten_cols(
     let field = fields.get(depth);
     for node in nodes {
         prefix.push(node.item);
-        let label = items.get(depth).map(|fi| fi.label(node.item)).unwrap_or_default();
-        let collapsed = depth + 1 < n && field.is_some_and(|f| is_collapsed(f, &label));
+        let collapsed = depth + 1 < n && field.is_some_and(|f| items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
         if depth + 1 >= n || collapsed || node.children.is_empty() {
             out.push(ColSpec { kind: ColKind::Leaf, path: prefix.clone() });
         } else {
