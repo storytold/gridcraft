@@ -31,6 +31,12 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    // The optional shared translations (<https://github.com/storytold/craft-i18n>): with
+    // `CRAFT_I18N_DIR=<absolute checkout>` its GridCraft catalogs are embedded for `i18n::shared`.
+    if let Err(e) = craft_i18n_build::Catalogs::new("gridcraft").write("craft_i18n.rs") {
+        println!("cargo::error=craft-i18n: {e}");
+    }
+    emit_served_craft_fonts();
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from
@@ -74,9 +80,56 @@ fn emit_craft_fonts() {
     }
 }
 
+/// Emits `craft_fonts_served.rs` (`&[ServedFace]`) for web builds using `craft_fonts_build::Embed::serve`.
+/// Indic faces are served beside the wasm under `fonts/ui/` and fetched on demand through
+/// `UiFonts::served_faces` + `FontFetcher`. Native builds emit an empty slice.
+fn emit_served_craft_fonts() {
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    if !wasm {
+        let dest = out.join("craft_fonts_served.rs");
+        let empty = "&[]\n";
+        if std::fs::read_to_string(&dest).ok().as_deref() != Some(empty)
+            && let Err(e) = std::fs::write(&dest, empty)
+        {
+            println!("cargo::error=writing {}: {e}", dest.display());
+        }
+        return;
+    }
+    let dir = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let embed = craft_fonts_build::Embed::new().required(false);
+    let embed = match dir {
+        Some(dir) => embed.dir(dir),
+        None => embed,
+    };
+    if let Err(e) =
+        embed.filter(|f| craft_fonts_policy::web_served(&f.family, &f.style)).serve(out.join("served"), "fonts/ui/").write("craft_fonts_served.rs")
+    {
+        println!("cargo::warning=building without served craft-fonts: {e}");
+        let dest = out.join("craft_fonts_served.rs");
+        if let Err(write_err) = std::fs::write(&dest, "&[]\n") {
+            println!("cargo::error=writing {}: {write_err}", dest.display());
+        }
+    }
+}
+
 /// One `CraftFont { .. }` initialiser per manifest row GridCraft may embed.
 fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<String, String> {
-    let manifest = dir.join("fonts/manifest.txt");
+    // Every file embedded comes from inside the checkout: a manifest row (or a symlink) naming a
+    // path outside it would put that file of the build machine into the binary.
+    let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let inside = |path: std::path::PathBuf| -> Result<std::path::PathBuf, String> {
+        let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        if real.starts_with(&root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
+    };
+    // Registered before validation, by the path as given (and its folder, to see the manifest appear
+    // or a symlink replaced): a build that skipped the fonts must rebuild once they are there.
+    let manifest_path = dir.join("fonts/manifest.txt");
+    println!("cargo::rerun-if-changed={}", manifest_path.display());
+    if let Some(parent) = manifest_path.parent() {
+        println!("cargo::rerun-if-changed={}", parent.display());
+    }
+    let manifest = inside(manifest_path)?;
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let rows = craft_fonts_policy::parse_manifest(&text)?;
@@ -84,7 +137,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     if required {
         craft_fonts_policy::check_required(&rows)?;
     }
-    let chinese = if wasm { Vec::new() } else { chinese_font_rows(dir, required)? };
+    let chinese = if wasm { Vec::new() } else { chinese_font_rows(&root, required)? };
     for row in rows.iter().chain(&chinese) {
         if craft_fonts_policy::barred(&row.family) {
             println!("cargo::warning=craft-fonts: not embedding {} {} (repository asset policy)", row.family, row.style);
@@ -92,7 +145,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     }
     let mut out = String::new();
     for row in craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm)) {
-        let path = dir.join(&row.file).canonicalize().map_err(|e| format!("{}: {e}", row.file))?;
+        let path = inside(root.join(&row.file)).map_err(|e| format!("{}: {e}", row.file))?;
         println!("cargo::rerun-if-changed={}", path.display());
         let scripts: Vec<String> = row.scripts.iter().map(|s| format!("{s:?}")).collect();
         let family = &row.family;
@@ -120,6 +173,10 @@ fn chinese_font_rows(dir: &std::path::Path, required: bool) -> Result<Vec<craft_
             Ok(Vec::new())
         }
     };
+    // `dir` is the canonical checkout: the manifest itself must not lead out of it either.
+    if manifest.canonicalize().is_ok_and(|real| !real.starts_with(dir)) {
+        return optional(format!("{} is outside the craft-fonts checkout", manifest.display()));
+    }
     match std::fs::read_to_string(&manifest) {
         Ok(text) => match craft_fonts_policy::parse_manifest(&text).and_then(|rows| {
             craft_fonts_policy::check_declared_scripts(&rows)?;
