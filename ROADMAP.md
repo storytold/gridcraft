@@ -97,7 +97,8 @@ added 10-11), the
 interface follows the system language, and CJK, Thai and Hebrew text falls back to system fonts
 (#38). Japanese (10-17) and Brazilian Portuguese also translate the dialog titles and labels,
 message boxes, Backstage/File-view items, template names and native menus: 943 strings each, ~43%.
-The remaining dialogs, menus and messages are English; formulas and number formats are en-US only.
+Ten Indian languages, translated in craft-i18n (12-24), cover menus, File view, dialogs and
+messages: ~62%. The remaining dialogs, menus and messages are English; formulas and number formats are en-US only.
 Localized German formulas and numbers are in PR #163. Detail: [localization-parity.md](docs/localization-parity.md).
 
 | Language | Code | Status | UI strings |
@@ -105,7 +106,7 @@ Localized German formulas and numbers are in PR #163. Detail: [localization-pari
 | English | en | full (source language) | 100% |
 | Simplified Chinese | zh-Hans | menus only | ~12% |
 | Spanish | es | none | 0% |
-| Hindi | hi | none | 0% |
+| Hindi | hi | menus, File view, dialogs, messages | ~62% |
 | Arabic | ar | catalog pending; shared shaping/bidi works | 0% |
 | French | fr | none | 0% |
 | Portuguese | pt-BR | menus, File view, dialogs | ~43% |
@@ -115,7 +116,7 @@ Localized German formulas and numbers are in PR #163. Detail: [localization-pari
 | Korean | ko | menus only | ~12% |
 | Vietnamese | vi | none | 0% |
 
-Other shipped languages: 3 (Russian and German, menus only, ~12%; Dutch, menus, File view and dialog titles, ~24%).
+Other shipped languages: 12 (Russian and German, menus only, ~12%; Dutch, menus, File view and dialog titles, ~24%), and nine Indian languages (Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia, Punjabi; menus, File view, dialogs and messages, ~62%).
 
 ## Upcoming
 

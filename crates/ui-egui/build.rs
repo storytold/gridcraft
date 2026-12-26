@@ -31,6 +31,11 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    // The optional shared translations (<https://github.com/storytold/craft-i18n>): with
+    // `CRAFT_I18N_DIR=<absolute checkout>` its GridCraft catalogs are embedded for `i18n::shared`.
+    if let Err(e) = craft_i18n_build::Catalogs::new("gridcraft").write("craft_i18n.rs") {
+        println!("cargo::error=craft-i18n: {e}");
+    }
     emit_served_craft_fonts();
 }
 
