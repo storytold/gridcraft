@@ -311,14 +311,14 @@ pub(crate) fn check_objects_unlocked(s: &Session, sheet: usize, kind: ObjKind, i
         return Ok(());
     }
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Ok(()) };
-    if sh.is_protected() && sh.controls.iter().any(|c| c.locked && ids.contains(&c.id)) {
+    if sh.locks_objects() && sh.controls.iter().any(|c| c.locked && ids.contains(&c.id)) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     Ok(())
 }
 
 fn check_unlocked(s: &Session, sheet: usize, c: &FormControl) -> Result<()> {
-    if c.locked && s.doc()?.wb.sheet(sheet).is_some_and(Sheet::is_protected) {
+    if c.locked && s.doc()?.wb.sheet(sheet).is_some_and(Sheet::locks_objects) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     Ok(())

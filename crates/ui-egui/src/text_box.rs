@@ -36,8 +36,9 @@ impl SheetApp {
         let Some(shape) = sh.shapes.iter().find(|s| s.id == id && matches!(s.kind, ShapeKind::TextBox | ShapeKind::WordArt)) else {
             return false;
         };
-        // shape.setText refuses edits on a protected sheet; don't open an editor that can't commit.
-        if sh.is_protected() {
+        // shape.setText refuses edits where protection locks objects; don't open an editor that
+        // can't commit.
+        if sh.locks_objects() {
             self.message = Some(("Text Box".into(), "The cell or chart you're trying to change is on a protected sheet.".into()));
             return false;
         }
