@@ -41,8 +41,8 @@ fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: 
             }
         }
     }
-    let mut had = HashSet::new();
-    let each = names.iter().flat_map(|name| match other.get(&name.to_lowercase()) {
+    let (mut had, mut asked) = (HashSet::new(), HashSet::new());
+    let each = names.iter().filter(|n| asked.insert(n.to_lowercase())).flat_map(|name| match other.get(&name.to_lowercase()) {
         Some(to) => to.as_slice(),
         None if taken.contains(&name.to_lowercase()) => &[],
         None => std::slice::from_ref(name),

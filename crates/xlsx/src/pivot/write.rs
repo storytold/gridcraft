@@ -918,7 +918,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
             s.push_str(" subtotalTop=\"0\"");
         }
         if axis.is_some() {
-            let collapsed: &[String] = af.map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
+            let collapsed: std::collections::HashSet<String> = af.iter().flat_map(|f| &f.collapsed_items).map(|x| x.to_lowercase()).collect();
             let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).unwrap_or(&[]);
             // Items in display order: the manual order (unlisted items after), else cache order.
             let order = written_order(&labels, af);
@@ -934,7 +934,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
                 if hide.get(x).copied().unwrap_or(false) {
                     s.push_str(" h=\"1\"");
                 }
-                if collapsed.iter().any(|cl| same(cl, l)) {
+                if collapsed.contains(&l.to_lowercase()) {
                     s.push_str(" sd=\"0\"");
                 }
                 s.push_str("/>");

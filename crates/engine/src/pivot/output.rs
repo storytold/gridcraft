@@ -1,4 +1,4 @@
-use super::items::{Acc, FieldItems, Node, is_collapsed};
+use super::items::{Acc, FieldItems, Node};
 use super::{
     BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotDataCell, PivotField, PivotLayout,
     PivotTable, Style, Value,
@@ -233,7 +233,7 @@ impl Ctx<'_> {
         for node in nodes {
             prefix.push(node.item);
             let (v, fmt, shown) = self.label_cell(depth, node.item);
-            let collapsed = depth + 1 < n && field.is_some_and(|f| self.row_items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
+            let collapsed = depth + 1 < n && self.row_items.get(depth).is_some_and(|fi| fi.is_collapsed(node.item));
             let leaf = depth + 1 >= n || collapsed || node.children.is_empty();
             let mut labels = repeat.clone();
             labels.push((col, v.clone(), indent, fmt.clone()));
@@ -331,7 +331,7 @@ impl Ctx<'_> {
             let (v, fmt, shown) = self.label_cell(depth, node.item);
             let mut labels: Vec<Label> = if i == 0 { pending.to_vec() } else { repeat.clone() };
             labels.push((col, v.clone(), 0, fmt.clone()));
-            let collapsed = depth + 1 < n && field.is_some_and(|f| self.row_items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
+            let collapsed = depth + 1 < n && self.row_items.get(depth).is_some_and(|fi| fi.is_collapsed(node.item));
             if depth + 1 >= n || collapsed || node.children.is_empty() {
                 if values_below {
                     self.flatten_tabular_values(&[], self.vpos.unwrap_or(depth + 1), prefix, &labels, repeat, out);
@@ -379,7 +379,7 @@ pub(super) fn flatten_cols(
     let field = fields.get(depth);
     for node in nodes {
         prefix.push(node.item);
-        let collapsed = depth + 1 < n && field.is_some_and(|f| items.get(depth).is_some_and(|fi| is_collapsed(f, fi, node.item)));
+        let collapsed = depth + 1 < n && items.get(depth).is_some_and(|fi| fi.is_collapsed(node.item));
         if depth + 1 >= n || collapsed || node.children.is_empty() {
             out.push(ColSpec { kind: ColKind::Leaf, path: prefix.clone() });
         } else {

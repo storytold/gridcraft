@@ -1,4 +1,4 @@
-use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags, is_collapsed};
+use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags};
 use super::output::{
     AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, caption, data_cols_exceed_sheet, flatten_cols,
 };
@@ -152,13 +152,8 @@ fn aggregate_record(
             }
         }
     }
-    let shown_depth = input
-        .cols
-        .iter()
-        .zip(data.col_items.iter())
-        .zip(col_path.iter())
-        .position(|(((_, field), items), &item)| is_collapsed(field, items, item))
-        .map_or(col_path.len(), |depth| depth + 1);
+    let shown_depth =
+        data.col_items.iter().zip(col_path.iter()).position(|(items, &item)| items.is_collapsed(item)).map_or(col_path.len(), |depth| depth + 1);
     data.col_leaves.insert(col_path[..shown_depth].to_vec());
     if let Some(paths) = probe.as_deref_mut().and_then(|value| value.paths.as_mut()) {
         paths.push((ri, row_path.clone(), col_path.clone()));
@@ -178,8 +173,8 @@ fn aggregate_record(
 
 fn aggregate_source(input: AggregateInput<'_>, probe: &mut Option<&mut Probe>) -> Result<AggregateData, String> {
     let mut data = AggregateData {
-        row_items: input.rows.iter().map(|_| FieldItems::default()).collect(),
-        col_items: input.cols.iter().map(|_| FieldItems::default()).collect(),
+        row_items: input.rows.iter().map(|(_, f)| FieldItems::of(f)).collect(),
+        col_items: input.cols.iter().map(|(_, f)| FieldItems::of(f)).collect(),
         ..AggregateData::default()
     };
     for (ri, record) in input.src.rows.iter().enumerate() {
