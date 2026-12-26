@@ -88,6 +88,18 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
     }
 }
 
+/// Whether `t` is written as a worksheet table: it has a row beyond its header and totals rows, or
+/// only a header row.
+pub(crate) fn written(t: &Table) -> bool {
+    t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32)
+}
+
+/// The connection id a written table's XML names: none for a query table without its part, which
+/// is written as a plain table.
+pub(crate) fn written_connection_id(t: &Table) -> Option<u32> {
+    t.connection_id.filter(|_| t.table_type.as_deref() != Some("queryTable") || t.query_table.is_some())
+}
+
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
@@ -114,11 +126,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         _ => sheet.tables.clone(),
     };
     let mut overrides: BTreeMap<CellRef, String> = BTreeMap::new();
-    let tables: Vec<(&Table, Vec<String>)> = folded
-        .iter()
-        .filter(|t| t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32))
-        .map(|t| (t, table_columns(t)))
-        .collect();
+    let tables: Vec<(&Table, Vec<String>)> = folded.iter().filter(|t| written(t)).map(|t| (t, table_columns(t))).collect();
     for (t, cols) in &tables {
         if t.header_row {
             for (i, name) in cols.iter().enumerate() {
@@ -221,6 +229,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
                 out.part(&format!("xl/tables/_rels/table{n}.xml.rels"), None, table_rels.xml().into_bytes());
             }
             part.features.table_parts.push(rels.add("table", &format!("../tables/table{n}.xml")));
+            out.written_tables.insert(t.id, name);
         }
     }
 

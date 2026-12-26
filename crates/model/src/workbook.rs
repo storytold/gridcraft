@@ -493,6 +493,16 @@ pub struct Workbook {
     /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csv_delimiter: Option<u8>,
+    /// Saved web connections, each filling a worksheet table. XLSX keeps them in
+    /// `xl/connections.xml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_connections: Vec<crate::features::WebConnection>,
+    /// The ids of the web connections read from a file's connections part. A save refuses to
+    /// remove one while a table still refers to its id, also when the part itself was not kept or
+    /// the workbook went through the native format, which keeps this list but not the part. Empty
+    /// in a native file that predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_connections_read: Vec<u32>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -875,6 +885,8 @@ impl Workbook {
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,
+            web_connections: vec![],
+            web_connections_read: vec![],
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),
@@ -1118,7 +1130,8 @@ impl Workbook {
 
     /// `count` distinct ids no object in the workbook uses, sorted: the ones above the largest id
     /// in use while they last, then the lowest free ones. Fewer come back only when the id space
-    /// is exhausted.
+    /// is exhausted. The id of a table a web connection fills stays taken after the table is gone,
+    /// so a new table does not take over the connection.
     pub fn free_object_ids(&self, count: usize) -> Vec<u32> {
         let mut used: Vec<u32> = self
             .sheets
@@ -1133,6 +1146,7 @@ impl Workbook {
                     .chain(s.slicers.iter().map(|o| o.id))
                     .chain(s.controls.iter().map(|o| o.id))
             })
+            .chain(self.web_connections.iter().filter_map(|c| c.table_id))
             .collect();
         used.sort_unstable();
         used.dedup();
@@ -1345,6 +1359,25 @@ mod tests {
         }
         assert_eq!(wb.free_object_ids(4), vec![1, 2, 4, 5], "3 and the largest id are taken");
         assert_eq!(wb.next_object_id(), 1);
+    }
+
+    /// A web connection fills a table by id: when the table is removed, a new table must not take
+    /// its id and with it the connection.
+    #[test]
+    fn a_web_connections_table_id_stays_taken_after_the_table_is_removed() {
+        let mut wb = Workbook::new();
+        wb.web_connections.push(crate::WebConnection {
+            name: "Rates".into(),
+            url: "https://example.com/rates".into(),
+            format: crate::WebFormat::Json,
+            table_id: Some(1),
+            interval_minutes: 0,
+            refresh_on_open: false,
+            connection_id: None,
+            extension_only: false,
+        });
+        assert_ne!(wb.next_object_id(), 1);
+        assert!(!wb.free_object_ids(3).contains(&1));
     }
 
     /// A file can use the largest id and the one below it: nothing is free above them, so the free

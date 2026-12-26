@@ -297,7 +297,7 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
     if let Some(ty) = t.table_type.as_ref().filter(|ty| *ty != "queryTable" || t.query_table.is_some()) {
         let _ = write!(s, " tableType=\"{}\"", esc_attr(ty));
     }
-    if let Some(c) = t.connection_id.filter(|_| t.table_type.as_deref() != Some("queryTable") || t.query_table.is_some()) {
+    if let Some(c) = written_connection_id(t) {
         let _ = write!(s, " connectionId=\"{c}\"");
     }
     s.push('>');

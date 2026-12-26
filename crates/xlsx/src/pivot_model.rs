@@ -50,19 +50,25 @@
 //! PivotTable definition. Calculated members, value filters, grouping and member properties are
 //! reported as warnings, following the range-pivot reader's style.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text};
 use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Workbook};
+use quick_xml::Reader;
+use quick_xml::events::Event;
 
 use crate::IoError;
 use crate::ReadReport;
 use crate::package::Package;
 use crate::passthrough::MAX_KEPT_PART;
+use crate::web_conn::{attr, held_ids, kept_part_in};
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
+
+/// The SpreadsheetML namespace of a strict (ISO/IEC 29500) file.
+const NS_STRICT: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
 /// Content type of a PivotTable definition part.
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
@@ -1139,39 +1145,111 @@ pub(crate) fn fresh_part_name_for_test(p: &Preserved, dir: &str, stem: &str, ext
     fresh_part_name(p, &[], dir, stem, ext, start)
 }
 
-fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
-    match xml.rfind(close) {
-        Some(pos) => {
-            xml.insert_str(pos, insert);
-            true
-        }
-        None => false,
-    }
-}
-
-fn model_connection_xml(id: u32) -> String {
+/// The model connection under `id`; `ns` is the namespace to declare on it, for a root that names its
+/// own by prefix.
+fn model_connection_xml(id: u32, ns: Option<&str>) -> String {
+    let ns = ns.map(|ns| format!(" xmlns=\"{}\"", esc_attr(ns))).unwrap_or_default();
     format!(
-        "<connection id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
+        "<connection{ns} id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
     )
 }
 
-/// The `id` of the workbook's model connection in a `xl/connections.xml` part.
-fn model_connection_id(xml: &str) -> Option<u32> {
-    let at = xml.find(&format!("name=\"{MODEL_CONNECTION_NAME}\""))?;
-    let start = xml.get(..at)?.rfind('<')?;
-    let end = at.checked_add(xml.get(at..)?.find('>')?)?;
-    let tag = xml.get(start..end)?;
-    let value = tag.split(" id=\"").nth(1)?.split('"').next()?;
-    value.trim().parse::<u32>().ok()
+/// What adding the model connection to a connections part takes to know of it.
+#[derive(Default)]
+struct ConnectionsRoot {
+    /// The root's start tag, start to end.
+    tag: (usize, usize),
+    /// The start of its end tag; `None` for a self-closing root.
+    end: Option<usize>,
+    /// Its name as written, and the namespace of that name's prefix when it has one.
+    name: String,
+    ns: Option<String>,
+    /// The `id` of the workbook's model connection.
+    model: Option<u32>,
+    /// Every connection id in the part, those inside markup-compatibility content included.
+    used: HashSet<u32>,
+    /// The names of its connections to worksheet data.
+    worksheet: Vec<String>,
 }
 
-/// `wanted` when no other connection in `text` declares it, else the lowest free connection id.
+/// Finds the SpreadsheetML `<connections>` root of `text`, whatever its prefix, and the ids below
+/// it. `None` when the XML is damaged or the root is something else.
 ///
-/// The ids are read through the XML parser: attribute spacing, quoting and line breaks are the
+/// The ids are read through the XML reader: attribute spacing, quoting and line breaks are the
 /// document's business, and a missed `id` here would duplicate one.
-fn free_connection_id(text: &str, wanted: u32) -> u32 {
-    let used: std::collections::BTreeSet<u32> =
-        crate::xml::parse(text.as_bytes()).map(|root| root.kids("connection").filter_map(|c| c.attr_u32("id")).collect()).unwrap_or_default();
+fn connections_root(text: &str) -> Option<ConnectionsRoot> {
+    // The reader skips a second byte order mark without counting it, so its offsets would be off.
+    if text.starts_with('\u{feff}') {
+        return None;
+    }
+    let mut reader = Reader::from_str(text);
+    let mut root = ConnectionsRoot::default();
+    let mut depth = 0usize;
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        let (e, empty) = match reader.read_event().ok()? {
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(_) => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    root.end = Some(start);
+                    return Some(root);
+                }
+                continue;
+            }
+            Event::Eof => return None,
+            _ => continue,
+        };
+        let name = e.name();
+        let name: &str = name.as_ref();
+        let (prefix, local) = name.split_once(':').map_or((None, name), |(p, l)| (Some(p), l));
+        if depth == 0 {
+            if local != "connections" {
+                return None;
+            }
+            root.tag = (start, usize::try_from(reader.buffer_position()).ok()?);
+            root.name = name.to_string();
+            let ns = attr(&e, &prefix.map_or_else(|| "xmlns".to_string(), |p| format!("xmlns:{p}")))?;
+            if ns != NS_MAIN && ns != NS_STRICT {
+                return None;
+            }
+            root.ns = prefix.map(|_| ns);
+            if empty {
+                return Some(root);
+            }
+        } else if local == "connection" {
+            let id = attr(&e, "id").and_then(|v| v.trim().parse().ok());
+            root.used.extend(id);
+            if depth == 1
+                && let Some(name) = attr(&e, "name")
+            {
+                // The name alone could be another source's: type 5 is an OLE DB source, which the
+                // Data Model is, and 102 is worksheet data in the model.
+                match attr(&e, "type").as_deref().map(str::trim) {
+                    Some("5") if root.model.is_none() && name == MODEL_CONNECTION_NAME => root.model = id,
+                    Some("102") => root.worksheet.push(name),
+                    _ => {}
+                }
+            }
+        }
+        depth += usize::from(!empty);
+    }
+}
+
+/// `text` with `connection` as the last child of its root, as a UTF-8 part.
+fn add_connection(text: &str, root: &ConnectionsRoot, connection: &str) -> Option<String> {
+    // The prolog is written anew: the text is UTF-8 now, whatever the original declaration says.
+    let (start, stop) = root.tag;
+    if let Some(end) = root.end {
+        return Some(format!("{XML_DECL}{}{connection}{}", text.get(start..end)?, text.get(end..)?));
+    }
+    let tag = text.get(start..stop)?.strip_suffix("/>")?;
+    Some(format!("{XML_DECL}{tag}>{connection}</{}>{}", root.name, text.get(stop..)?))
+}
+
+/// `wanted` when it is not `used`, else the lowest free connection id.
+fn free_connection_id(used: &HashSet<u32>, wanted: u32) -> u32 {
     if !used.contains(&wanted) {
         return wanted;
     }
@@ -1182,40 +1260,39 @@ fn free_connection_id(text: &str, wanted: u32) -> u32 {
     id
 }
 
-/// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
-/// (the cache must point at it).
-fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoError> {
+/// The name of the workbook's connections part: the one it relates to, else `xl/connections.xml`.
+fn connections_part(p: &Preserved) -> String {
+    kept_part_in(p).map_or("xl/connections.xml", |(_, part)| part.name.as_str()).to_string()
+}
+
+/// Makes sure the connections part declares the model connection; returns the `id` it has there
+/// (the cache must point at it). A connection added here takes none of the `held` ids, which the
+/// workbook uses for connections the part may not hold yet ([`held_ids`]).
+fn ensure_connections(p: &mut Preserved, connection_id: u32, held: &HashSet<u32>) -> Result<u32, IoError> {
     let wanted = connection_id.max(1);
-    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
-        let text = String::from_utf8_lossy(&part.data).into_owned();
-        if let Some(id) = model_connection_id(&text) {
+    let name = connections_part(p);
+    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&name)) {
+        // Returning an id the part does not declare would point the cache at a connection that does
+        // not exist; the staged apply is refused instead.
+        let refused = || IoError::Xml("the workbook's kept xl/connections.xml can't be read as a <connections> element".into());
+        let decoded = crate::xml::to_utf8(&part.data);
+        let text = std::str::from_utf8(&decoded).map_err(|_| refused())?;
+        let mut root = connections_root(text).ok_or_else(refused)?;
+        if let Some(id) = root.model {
             return Ok(id);
         }
         // The requested id may already name another connection: the cache must point at an id the
         // part really declares, so the next free one is used instead.
-        let id = free_connection_id(&text, wanted);
-        let mut patched = text;
-        if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
-            // A valid empty connections part (`<connections …/>`) has no close tag to insert
-            // before: open it in place. Anything else cannot take the connection.
-            let Some(slash) = patched.rfind("/>") else {
-                // Returning an id the part does not declare would point the cache at a connection
-                // that does not exist; the staged apply is refused instead.
-                return Err(IoError::Xml("the workbook's kept xl/connections.xml is not a <connections> element".into()));
-            };
-            patched.replace_range(slash..slash + 2, &format!(">{}</connections>", model_connection_xml(id)));
-        }
+        root.used.extend(held);
+        let id = free_connection_id(&root.used, wanted);
+        let patched = add_connection(text, &root, &model_connection_xml(id, root.ns.as_deref())).ok_or_else(refused)?;
         part.data = Arc::from(patched.into_bytes());
         return Ok(id);
     }
-    let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
-    p.parts.push(PreservedPart {
-        name: "xl/connections.xml".to_string(),
-        content_type: CT_CONNECTIONS.to_string(),
-        data: Arc::from(xml.into_bytes()),
-        ..Default::default()
-    });
-    Ok(wanted)
+    let id = free_connection_id(held, wanted);
+    let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(id, None));
+    p.parts.push(PreservedPart { name, content_type: CT_CONNECTIONS.to_string(), data: Arc::from(xml.into_bytes()), ..Default::default() });
+    Ok(id)
 }
 
 /// Fills the tables without a connection name from the workbook's kept `xl/connections.xml`: Excel
@@ -1225,17 +1302,18 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
     if spec.tables.iter().all(|t| !t.connection.trim().is_empty()) {
         return spec.clone();
     }
-    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) else { return spec.clone() };
-    let text = String::from_utf8_lossy(&part.data);
-    let names: Vec<&str> = text.split("name=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let name = connections_part(p);
+    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&name)) else { return spec.clone() };
+    let decoded = crate::xml::to_utf8(&part.data);
+    let Some(root) = std::str::from_utf8(&decoded).ok().and_then(connections_root) else { return spec.clone() };
     let mut out = spec.clone();
     for table in &mut out.tables {
         if !table.connection.trim().is_empty() {
             continue;
         }
         let suffix = format!("!{}", table.name);
-        if let Some(name) = names.iter().find(|n| n.ends_with(&suffix)) {
-            table.connection = (*name).to_string();
+        if let Some(name) = root.worksheet.iter().find(|n| n.ends_with(&suffix)) {
+            table.connection = name.clone();
         }
     }
     out
@@ -1631,7 +1709,7 @@ pub fn attach_model_pivot(
     }
     let built = &built;
     let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1), report);
-    let connection_id = ensure_connections(p, built.connection_id)?;
+    let connection_id = ensure_connections(p, built.connection_id, &held_ids(wb))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
     let (cache_part, table_part) = match &reused {
         Some((table_part, cache_part, _)) if !shared_cache => (cache_part.clone(), table_part.clone()),
@@ -1698,7 +1776,7 @@ pub fn attach_model_pivot(
         }
     }
     let cache_rid = ensure_rel(p, REL_PIVOT_CACHE, &cache_part);
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
+    if kept_part_in(p).is_none() && p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
         let _ = ensure_rel(p, REL_CONNECTIONS, "xl/connections.xml");
     }
     if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(&model_part)) {

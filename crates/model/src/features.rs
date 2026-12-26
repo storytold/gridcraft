@@ -84,6 +84,145 @@ pub struct XmlColumnPr {
     pub denormalized: bool,
 }
 
+/// Most web connections a workbook holds: past it, a file's other web connections are left out on
+/// open.
+pub const MAX_WEB_CONNECTIONS: usize = 1024;
+
+/// How the response of a web connection becomes rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum WebFormat {
+    /// One table of an HTML page: the tables named `table` (a table's `id`, else `Table N` in page
+    /// order) counted from 0, the `occurrence`-th of them, as a page can repeat a name.
+    Html { table: String, occurrence: u32 },
+    /// Comma-separated text.
+    Csv,
+    /// A JSON array of records.
+    Json,
+}
+
+/// A saved web connection: a worksheet table filled from a web address, which a refresh fetches
+/// again. Only its definition is saved here; the table's cells hold the last data like any other
+/// cells, so the workbook works offline.
+///
+/// The interval and refresh on open are settings the file carries, not permission to fetch: they
+/// are off by default, and a workbook from elsewhere must not make the recipient's machine fetch
+/// until the user allows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebConnection {
+    /// The connection's name, as connection lists show it.
+    pub name: String,
+    /// The `http` or `https` address it fetches.
+    pub url: String,
+    pub format: WebFormat,
+    /// The worksheet table it fills, by [`Table::id`]. `None` when the file named no table, or none
+    /// that is there.
+    #[serde(default)]
+    pub table_id: Option<u32>,
+    /// Minutes between refreshes while the workbook is open; 0, the default, never refreshes by
+    /// time. At most [`WebConnection::MAX_INTERVAL_MINUTES`].
+    #[serde(default)]
+    pub interval_minutes: u32,
+    /// Refresh when the workbook opens. Off by default.
+    #[serde(default)]
+    pub refresh_on_open: bool,
+    /// The id the file's connection had (XLSX `<connection id>`), which a file's tables and query
+    /// tables refer to. A save keeps it while no other connection holds it; `None` for a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<u32>,
+    /// Read from a file in GridCraft's own form only, with no standard web query or text source, or
+    /// as a text source that asks for its file: written anew, by any save, it is in GridCraft's own
+    /// form, as the file did not let other programs refresh it, or not without asking.
+    /// `false` for a new connection, whose form a save chooses. Always written in the native format;
+    /// a native file without it reads as `true`, as nothing there let other programs refresh it.
+    #[serde(default = "own_form_only")]
+    pub extension_only: bool,
+}
+
+/// [`WebConnection::extension_only`] for a native file that does not say.
+fn own_form_only() -> bool {
+    true
+}
+
+impl WebConnection {
+    /// The longest refresh interval kept, in minutes.
+    pub const MAX_INTERVAL_MINUTES: u32 = 32_767;
+    /// The longest address kept, in bytes.
+    pub const MAX_URL_BYTES: usize = 8 * 1024;
+    /// The longest name kept, in characters: the connection's and its HTML page table's.
+    pub const MAX_NAME_CHARS: usize = 255;
+
+    /// Why the connection can't be saved as it is, or `None` when it can. A file's reader takes
+    /// back exactly what passes, so a command that adds or edits a connection checks this first,
+    /// and a writer refuses a connection that fails it instead of writing one that is lost on the
+    /// next open. It does not make the address safe to fetch.
+    pub fn problem(&self) -> Option<&'static str> {
+        if !Self::is_name(&self.name) {
+            return Some("its name is empty, longer than 255 characters or holds a character a file can't hold");
+        }
+        if !Self::is_web_url(&self.url) {
+            return Some("its address is not a complete http or https address");
+        }
+        if let WebFormat::Html { table, .. } = &self.format
+            && !Self::is_name(table)
+        {
+            return Some("its page table is empty, longer than 255 characters or holds a character a file can't hold");
+        }
+        if self.interval_minutes > Self::MAX_INTERVAL_MINUTES {
+            return Some("its refresh interval is longer than 32,767 minutes");
+        }
+        None
+    }
+
+    /// Whether `s` can be a connection's or a page table's name: not blank, at most
+    /// [`WebConnection::MAX_NAME_CHARS`], and no control character or U+FFFE and U+FFFF, which a
+    /// file would not give back as it was.
+    pub fn is_name(s: &str) -> bool {
+        !s.trim().is_empty() && s.chars().count() <= Self::MAX_NAME_CHARS && !s.chars().any(Self::unkept)
+    }
+
+    /// A character an XML file can't hold as it is: a control character, or U+FFFE and U+FFFF,
+    /// which XML has no place for.
+    fn unkept(c: char) -> bool {
+        c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}')
+    }
+
+    /// Whether `url` is a complete `http` or `https` address a connection may hold: a host after
+    /// the scheme (a name, or an IPv6 address in brackets), a port of at most 65535 if any, no
+    /// whitespace or character a file can't hold, and at most [`WebConnection::MAX_URL_BYTES`]. Readers use
+    /// it to leave an address like `https://`, `http:///path` or `https://a:1:2/` unread; it does
+    /// not make an address safe to fetch.
+    pub fn is_web_url(url: &str) -> bool {
+        if url.len() > Self::MAX_URL_BYTES || url.chars().any(|c| c.is_whitespace() || Self::unkept(c)) {
+            return false;
+        }
+        let scheme = ["https://", "http://"].into_iter().find(|p| url.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)));
+        let Some(rest) = scheme.and_then(|p| url.get(p.len()..)) else { return false };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let (host, port) = match host_port.strip_prefix('[') {
+            // An IPv6 literal: `[::1]` or `[::1]:8080`.
+            Some(v6) => match v6.split_once(']') {
+                Some((h, _)) if h.parse::<std::net::Ipv6Addr>().is_err() => return false,
+                Some((h, "")) => (h, None),
+                Some((h, after)) => match after.strip_prefix(':') {
+                    Some(p) => (h, Some(p)),
+                    None => return false,
+                },
+                None => return false,
+            },
+            // A name: the first `:` starts the port, and a bracket has no place in it.
+            None => match host_port.split_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (host_port, None),
+            },
+        };
+        // `parse` alone would take a sign.
+        let port_ok = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && (p.is_empty() || p.parse::<u16>().is_ok());
+        !host.is_empty() && !host.contains(['[', ']']) && port.is_none_or(port_ok)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub id: u32,
@@ -1687,6 +1826,51 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn a_web_address_needs_one_host_and_a_port_in_range() {
+        for url in ["https://[::1]:8080/rates", "http://user@[2001:db8::7]/", "https://example.com:65535/x?a=b:c"] {
+            assert!(WebConnection::is_web_url(url), "{url}");
+        }
+        let malformed =
+            ["https://rates.invalid:123:456/rates", "https://[rates.invalid]/rates", "https://example.com:65536/", "https://example.com:+80/"];
+        for url in malformed {
+            assert!(!WebConnection::is_web_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_connection_that_a_file_would_not_give_back_has_a_problem() {
+        let fine = WebConnection {
+            name: "Rates".into(),
+            url: "https://example.com/rates".into(),
+            format: WebFormat::Html { table: "rates".into(), occurrence: 0 },
+            table_id: None,
+            interval_minutes: WebConnection::MAX_INTERVAL_MINUTES,
+            refresh_on_open: false,
+            connection_id: None,
+            extension_only: false,
+        };
+        assert_eq!(fine.problem(), None);
+        let broken = [
+            WebConnection { name: " ".into(), ..fine.clone() },
+            WebConnection { name: "n".repeat(256), ..fine.clone() },
+            WebConnection { name: "Tab\there".into(), ..fine.clone() },
+            WebConnection { url: "file:///C:/rates.csv".into(), ..fine.clone() },
+            WebConnection { url: "https://".into(), ..fine.clone() },
+            WebConnection { format: WebFormat::Html { table: String::new(), occurrence: 0 }, ..fine.clone() },
+            WebConnection { format: WebFormat::Html { table: "Line\nbreak".into(), occurrence: 0 }, ..fine.clone() },
+            // XML has no place for U+FFFE and U+FFFF: a file would drop them.
+            WebConnection { name: "Rates\u{FFFE}".into(), ..fine.clone() },
+            WebConnection { format: WebFormat::Html { table: "rates\u{FFFF}".into(), occurrence: 0 }, ..fine.clone() },
+            WebConnection { url: "https://example.com/\u{FFFF}".into(), ..fine.clone() },
+            WebConnection { interval_minutes: WebConnection::MAX_INTERVAL_MINUTES + 1, ..fine.clone() },
+        ];
+        for c in &broken {
+            assert!(c.problem().is_some(), "{c:?}");
+        }
+        assert_eq!(WebConnection { name: "n".repeat(255), format: WebFormat::Json, ..fine }.problem(), None);
     }
 }
 
