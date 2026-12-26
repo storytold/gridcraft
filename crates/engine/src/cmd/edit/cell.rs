@@ -135,6 +135,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    // A step a macro, script or button runs counts as a write even when it keeps the value.
+    let direct = s.depth() <= 1;
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -142,6 +144,28 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         && let Some(m) = locked_cell_error(sh, at, &d.unlocked_ranges)
     {
         return Err(EngineError::Other(m));
+    }
+    // Re-entering what a plain value cell already holds changes nothing: keep the workbook, its
+    // clean state and the undo/redo history as they are (like `shape.setText` with the same text).
+    // A macro's dry run logs every write, also one that keeps the value, so it takes the edit path.
+    if direct && !array && d.touched.is_none() {
+        let mut probe = (*d.wb).clone();
+        let cell = input_to_cell(&input, sheet, at, &mut probe)?;
+        let sh = d.wb.sheet(sheet);
+        let has_picture = sh.is_some_and(|sh| sh.cell_pictures.contains_key(&at));
+        let same = match (&cell, sh.and_then(|sh| sh.cell(at))) {
+            (Some(new), Some(old)) => new.formula.is_none() && old.formula.is_none() && new == old && !has_picture,
+            // An absent cell reads as empty in its row's or column's style.
+            (Some(new), None) => *new == Cell { style: sh.map(|sh| sh.style_id(at)).unwrap_or_default(), ..Cell::default() } && !has_picture,
+            (None, None) => true,
+            _ => false,
+        };
+        // Retyping a value right next to a table or filter range takes it in, so that needs the edit.
+        let takes_in = cell.as_ref().is_some_and(|c| !c.value.is_empty()) && sh.is_some_and(|sh| crate::tables::entry_may_grow(sh, at));
+        if same && !takes_in {
+            let v = d.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
+            return Ok(json!({"cell": at.a1(), "value": v.display()}));
+        }
     }
     let active_sheet = s.doc()?.wb.active_sheet();
     edit(s, |cx| {

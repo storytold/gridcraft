@@ -426,6 +426,24 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
     cx.structural = true;
 }
 
+/// Whether a value entered at `at` may grow a table (below or right of it) or the filter range (below it).
+/// A protected sheet, another table or a multi-cell array in the way stops a table, as in [`expand_pass`].
+pub(crate) fn entry_may_grow(sh: &gridcraft_model::Sheet, at: CellRef) -> bool {
+    let below = |r: RangeRef| at.row == r.end.row.saturating_add(1) && at.col >= r.start.col && at.col <= r.end.col;
+    let right = |r: RangeRef| at.col == r.end.col.saturating_add(1) && at.row >= r.start.row && at.row <= r.end.row;
+    let free = |ti: usize, grown: RangeRef| {
+        !sh.tables.iter().enumerate().any(|(oi, t)| oi != ti && t.range.intersects(&grown))
+            && !multi_cell_arrays(sh).iter().any(|r| r.intersects(&grown))
+    };
+    let grows_table = !sh.is_protected()
+        && sh.tables.iter().enumerate().any(|(ti, t)| {
+            let r = t.range;
+            (!t.totals_row && below(r) && free(ti, RangeRef::new(r.start, CellRef::new(at.row, r.end.col))))
+                || (right(r) && free(ti, RangeRef::new(r.start, CellRef::new(r.end.row, at.col))))
+        });
+    grows_table || sh.autofilter.as_ref().is_some_and(|a| below(a.range))
+}
+
 /// Grows a table over an entry made right next to it, as Excel's "Include new rows and columns in
 /// table" does: a cell filled in the row below adds the row (its formulas, formats and validation
 /// filled down), one in the column to the right adds a column. Totals rows, other tables, protected
