@@ -47,8 +47,11 @@ fn page_labels_follow_every_interface_language() {
         (Language::Nl, "Pagina 1"),
         (Language::Ro, "Pagina 1"),
     ];
-    assert_eq!(translations.len(), Language::ALL.len());
-    for (language, label) in translations {
+    let external =
+        [Language::Hi, Language::Bn, Language::Mr, Language::Te, Language::Ta, Language::Gu, Language::Kn, Language::Ml, Language::Or, Language::Pa];
+    assert_eq!(translations.len() + external.len(), Language::ALL.len());
+    let catalog_labels = external.map(|language| (language, language.tr("Page {page}").replace("{page}", "1")));
+    for (language, label) in translations.into_iter().chain(catalog_labels.iter().map(|(lang, label)| (*lang, label.as_str()))) {
         h.state_mut().ui.language = language;
         h.run_steps(4);
         assert!(
