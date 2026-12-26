@@ -289,6 +289,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         for (a, n) in shm.object_anchors_mut().zip(new_anchors) {
             *a = n;
         }
+        shm.self_spill_circular.retain(|c, _| !body.contains(*c));
         // A sort can change which rows match the filter (see `sort_changes_filter`). The filter
         // reapplies after the commit recalculates formulas, not here, where they are still stale.
         // The rows the filters hid are taken from the pre-sort workbook, before the cells moved.

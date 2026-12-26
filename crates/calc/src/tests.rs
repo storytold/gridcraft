@@ -4163,3 +4163,218 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
 }
+
+#[test]
+fn self_spill_read_is_circular_and_keeps_initial_array() {
+    // #5234: direct ref, defined name, LET, and INDIRECT reading a cell of the formula's own
+    // spilled array are each listed once in `circular`, keep Excel's `[1, 2, 3]` values, and do
+    // not recalculate or drift on unrelated edits or full recalculation.
+    for (label, setup_name, formula) in [
+        ("direct", None, "=SEQUENCE(3)+C2"),
+        ("name", Some(("own_cell", "=Sheet1!$C$2")), "=SEQUENCE(3)+own_cell"),
+        ("let", None, "=LET(below,C2,SEQUENCE(3)+below)"),
+        ("indirect", None, "=SEQUENCE(3)+INDIRECT(\"C2\")"),
+    ] {
+        let mut t = T::new();
+        if let Some((name, target)) = setup_name {
+            t.wb.names.push(gridcraft_model::DefinedName {
+                name: name.into(),
+                formula: target.into(),
+                scope: None,
+                comment: String::new(),
+                hidden: false,
+            });
+        }
+        t.set("C1", formula);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{label}: listed once on entry");
+        assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0), "{label}: initial spill");
+
+        // Unrelated edit and full recalculation leave values and circular status intact.
+        t.set("Z1", "42");
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{label}: stays listed after unrelated edit");
+        assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0), "{label}: unchanged after unrelated edit");
+
+        t.calc.recalc_all(&mut t.wb);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{label}: stays listed after recalc_all");
+        assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0), "{label}: unchanged after recalc_all");
+    }
+}
+
+#[test]
+fn self_spill_defined_name_ranges_stay_frozen_on_input_change_and_recalc() {
+    // Excel measurements from #5234: `scale_row` and chained `chain_row` -> `plus_one`.
+    let mut t = T::new();
+    t.wb.names.push(gridcraft_model::DefinedName {
+        name: "scale_row".into(),
+        formula: "=Sheet1!$C$4:$D$4".into(),
+        scope: None,
+        comment: String::new(),
+        hidden: false,
+    });
+    t.set("A1", "0");
+    t.set("D4", "2");
+    t.set("B4", "=IF(Sheet1!$A$1=0,scale_row+0,5)");
+    assert_eq!(t.calc.circular, vec![(0, c("B4"))]);
+    assert_eq!((t.num("B4"), t.num("C4")), (0.0, 2.0));
+
+    // Changing input D4 while the loop stands keeps B4=0, C4=2 (even across recalc_all).
+    t.set("D4", "5");
+    assert_eq!(t.calc.circular, vec![(0, c("B4"))]);
+    assert_eq!((t.num("B4"), t.num("C4")), (0.0, 2.0));
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.calc.circular, vec![(0, c("B4"))]);
+    assert_eq!((t.num("B4"), t.num("C4")), (0.0, 2.0));
+
+    // Switching A1 away from 0 breaks the self-spill loop: B4 becomes 5 and leaves `circular`.
+    t.set("A1", "1");
+    assert!(t.calc.circular.is_empty(), "{:?}", t.calc.circular);
+    assert_eq!(t.num("B4"), 5.0);
+    assert_eq!(t.get("C4"), Value::Empty);
+
+    // Chained defined names: `chain_row` -> `plus_one`.
+    let mut t2 = T::new();
+    t2.wb.names.push(gridcraft_model::DefinedName {
+        name: "chain_row".into(),
+        formula: "=Sheet1!$C$1:$D$1".into(),
+        scope: None,
+        comment: String::new(),
+        hidden: false,
+    });
+    t2.wb.names.push(gridcraft_model::DefinedName {
+        name: "plus_one".into(),
+        formula: "=chain_row+1".into(),
+        scope: None,
+        comment: String::new(),
+        hidden: false,
+    });
+    t2.set("D1", "2");
+    t2.set("B1", "=plus_one+0");
+    assert_eq!(t2.calc.circular, vec![(0, c("B1"))]);
+    assert_eq!((t2.num("B1"), t2.num("C1")), (1.0, 3.0));
+    t2.set("D1", "5");
+    assert_eq!(t2.calc.circular, vec![(0, c("B1"))]);
+    assert_eq!((t2.num("B1"), t2.num("C1")), (1.0, 3.0));
+    t2.calc.recalc_all(&mut t2.wb);
+    assert_eq!(t2.calc.circular, vec![(0, c("B1"))]);
+    assert_eq!((t2.num("B1"), t2.num("C1")), (1.0, 3.0));
+}
+
+#[test]
+fn self_spill_neighbor_shrink_and_block_behavior() {
+    // Reading a cell just outside the array (or taking ROW(C2) without reading C2's value) is not a loop.
+    let mut t = T::new();
+    t.set("C4", "10");
+    t.set("C1", "=SEQUENCE(3)+C4");
+    assert!(t.calc.circular.is_empty(), "{:?}", t.calc.circular);
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (11.0, 12.0, 13.0));
+    t.set("C4", "20");
+    assert!(t.calc.circular.is_empty(), "{:?}", t.calc.circular);
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (21.0, 22.0, 23.0));
+
+    t.set("E1", "=SEQUENCE(3)+ROW(E2)");
+    assert!(t.calc.circular.is_empty(), "{:?}", t.calc.circular);
+    assert_eq!((t.num("E1"), t.num("E2"), t.num("E3")), (3.0, 4.0, 5.0));
+
+    // Shrinking the array away from the read cell removes it from `circular` (via input and via edit).
+    let mut s = T::new();
+    s.set("A1", "3");
+    s.set("C1", "=SEQUENCE(A1)+C2");
+    assert_eq!(s.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((s.num("C1"), s.num("C2"), s.num("C3")), (1.0, 2.0, 3.0));
+    s.set("A1", "1");
+    assert!(s.calc.circular.is_empty(), "{:?}", s.calc.circular);
+    assert_eq!(s.num("C1"), 1.0);
+    assert_eq!(s.get("C2"), Value::Empty);
+
+    // Blocking the spill with a constant turns C1 into #SPILL! (not circular); clearing restores the loop.
+    s.set("C1", "=SEQUENCE(3)+C2");
+    assert_eq!(s.calc.circular, vec![(0, c("C1"))]);
+    s.set("C2", "99");
+    assert_eq!(s.get("C1"), Value::Error(CellError::Spill));
+    assert!(s.calc.circular.is_empty(), "{:?}", s.calc.circular);
+    s.set("C2", "");
+    assert_eq!(s.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((s.num("C1"), s.num("C2"), s.num("C3")), (1.0, 2.0, 3.0));
+
+    // Editing the formula so its array shrinks away clears `circular`.
+    s.set("C1", "=SEQUENCE(1)+C2");
+    assert!(s.calc.circular.is_empty(), "{:?}", s.calc.circular);
+    assert_eq!(s.num("C1"), 1.0);
+}
+
+#[test]
+fn formatted_empty_cell_under_spill_still_reads_spilled_value() {
+    let mut t = T::new();
+    let style = t.wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("0.00"), ..Default::default() });
+    t.wb.sheet_mut(0).unwrap().cells.set(c("C2"), gridcraft_model::Cell::styled(Value::Empty, style));
+    t.set("C1", "=SEQUENCE(3)");
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0));
+    t.set("B1", "=C2");
+    assert_eq!(t.num("B1"), 2.0);
+    // A self-spill over a formatted empty cell still reports as circular and freezes [1, 2, 3].
+    t.set("C1", "=SEQUENCE(3)+C2");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((t.num("C1"), t.num("C2"), t.num("C3")), (1.0, 2.0, 3.0));
+    assert_eq!(t.num("B1"), 2.0);
+}
+
+#[test]
+fn self_spill_read_through_a_precedent_formula_is_circular_and_stays_frozen() {
+    // `=SEQUENCE(3)+B1` with B1 `=C2` reads its own spill through B1, whether B1 is calculated
+    // before C1 (B1) or inside C1's evaluation (D1, after it in reading order).
+    for precedent in ["B1", "D1"] {
+        let mut t = T::new();
+        t.set(precedent, "=C2");
+        t.set("C1", &format!("=SEQUENCE(3)+{precedent}"));
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: listed once");
+        let values = |t: &T| (t.get("C1"), t.get("C2"), t.get("C3"), t.get(precedent));
+        let frozen = values(&t);
+
+        t.set("Z1", "42");
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: stays listed after unrelated edit");
+        assert_eq!(values(&t), frozen, "{precedent}: unchanged after unrelated edit");
+
+        t.calc.recalc_all(&mut t.wb);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{precedent}: stays listed after recalc_all");
+        assert_eq!(values(&t), frozen, "{precedent}: unchanged after recalc_all");
+    }
+}
+
+#[test]
+fn self_spill_frozen_array_stands_when_the_fresh_array_is_blocked() {
+    // The fresh array grows into a blocker outside the frozen one: the loop still stands and its
+    // frozen array still fits, so it keeps spilling, as when the fresh array grows unblocked.
+    let mut t = T::new();
+    t.set("A1", "3");
+    t.set("C5", "blocker");
+    t.set("C1", "=SEQUENCE(A1)+C2");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    let frozen = (t.get("C1"), t.get("C2"), t.get("C3"));
+    t.set("A1", "5");
+    assert_eq!(t.calc.circular, vec![(0, c("C1"))]);
+    assert_eq!((t.get("C1"), t.get("C2"), t.get("C3")), frozen);
+}
+
+#[test]
+fn self_spill_read_through_a_clean_precedent_stays_frozen_when_an_input_changes() {
+    // Editing A1 recalculates C1 (and D1) but not B1, which is read with its stored value: the
+    // loop through B1 still stands, so the frozen array stays.
+    for (d1, c1) in [("", "=SEQUENCE(3)+B1+A1"), ("=B1+A1", "=SEQUENCE(3)+D1")] {
+        let mut t = T::new();
+        t.set("A1", "0");
+        t.set("B1", "=C2");
+        if !d1.is_empty() {
+            t.set("D1", d1);
+        }
+        t.set("C1", c1);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: listed");
+        let values = |t: &T| (t.get("C1"), t.get("C2"), t.get("C3"), t.get("B1"));
+        let frozen = values(&t);
+        t.set("A1", "10");
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: stays listed after an input edit");
+        assert_eq!(values(&t), frozen, "{c1}: unchanged after an input edit");
+        t.calc.recalc_all(&mut t.wb);
+        assert_eq!(t.calc.circular, vec![(0, c("C1"))], "{c1}: stays listed after recalc_all");
+        assert_eq!(values(&t), frozen, "{c1}: unchanged after recalc_all");
+    }
+}
