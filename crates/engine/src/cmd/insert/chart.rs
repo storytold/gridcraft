@@ -292,6 +292,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
             _ => LegendPos::Bottom,
         },
         data_labels: false,
+        data_labels_last: false,
         data_table: None,
         gridlines: !matches!(kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst | ChartKind::Funnel),
         style: Chart::DEFAULT_STYLE,
@@ -374,6 +375,19 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = bool_param(p, "dataLabels") {
             c.data_labels = v;
+            c.data_labels_last = false;
+        }
+        if let Some(v) = bool_param(p, "dataLabelsLast") {
+            if v && !c.supports_last_data_labels() {
+                return Err(bad("dataLabelsLast", "last-value labels require a line chart"));
+            }
+            c.data_labels_last = v;
+            if v {
+                c.data_labels = true;
+            }
+        }
+        if !c.supports_last_data_labels() {
+            c.data_labels_last = false;
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;

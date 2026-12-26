@@ -110,29 +110,34 @@ fn table_style_strip(app: &mut SheetApp, ui: &mut Ui, tname: &str, current: &str
 
 pub(super) fn chart_design(app: &mut SheetApp, ui: &mut Ui) {
     let Some(id) = app.selected_chart() else { return };
+    let last_supported = app
+        .session
+        .active()
+        .and_then(|d| d.wb.active().and_then(|s| s.charts.iter().find(|c| c.id == id)))
+        .is_some_and(|c| c.supports_last_data_labels());
     let ae = big_button(ui, Icon::Chart, "Add Chart\nElement", "Add Chart Element", true);
     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["chart.set"]) {
         keytip(app, ui, sequence, ae.rect.center_bottom());
     }
     egui::Popup::menu(&ae).show(|ui| {
-        menu_items(
-            app,
-            ui,
-            &[
-                ("Legend: Bottom", "chart.set", json!({"chart": id, "legend": "bottom"})),
-                ("Legend: Right", "chart.set", json!({"chart": id, "legend": "right"})),
-                ("Legend: Top", "chart.set", json!({"chart": id, "legend": "top"})),
-                ("Legend: None", "chart.set", json!({"chart": id, "legend": "none"})),
-                ("-", "", json!(null)),
-                ("Data Labels: Show", "chart.set", json!({"chart": id, "dataLabels": true})),
-                ("Data Labels: None", "chart.set", json!({"chart": id, "dataLabels": false})),
-                ("Data Table: With Legend Keys", "chart.addElement", json!({"chart": id, "element": "dataTable", "dataTableKeys": true})),
-                ("Data Table: No Legend Keys", "chart.addElement", json!({"chart": id, "element": "dataTable", "dataTableKeys": false})),
-                ("Data Table: None", "chart.addElement", json!({"chart": id, "element": "dataTable", "on": false})),
-                ("Gridlines: Show", "chart.set", json!({"chart": id, "gridlines": true})),
-                ("Gridlines: None", "chart.set", json!({"chart": id, "gridlines": false})),
-            ],
-        );
+        let mut items = vec![
+            ("Legend: Bottom", "chart.set", json!({"chart": id, "legend": "bottom"})),
+            ("Legend: Right", "chart.set", json!({"chart": id, "legend": "right"})),
+            ("Legend: Top", "chart.set", json!({"chart": id, "legend": "top"})),
+            ("Legend: None", "chart.set", json!({"chart": id, "legend": "none"})),
+            ("-", "", json!(null)),
+            ("Data Labels: Show", "chart.set", json!({"chart": id, "dataLabels": true})),
+            ("Data Labels: None", "chart.set", json!({"chart": id, "dataLabels": false})),
+            ("Data Table: With Legend Keys", "chart.addElement", json!({"chart": id, "element": "dataTable", "dataTableKeys": true})),
+            ("Data Table: No Legend Keys", "chart.addElement", json!({"chart": id, "element": "dataTable", "dataTableKeys": false})),
+            ("Data Table: None", "chart.addElement", json!({"chart": id, "element": "dataTable", "on": false})),
+            ("Gridlines: Show", "chart.set", json!({"chart": id, "gridlines": true})),
+            ("Gridlines: None", "chart.set", json!({"chart": id, "gridlines": false})),
+        ];
+        if last_supported {
+            items.insert(7, ("Data Labels: Last value only", "chart.set", json!({"chart": id, "dataLabelsLast": true})));
+        }
+        menu_items(app, ui, &items);
     });
     let __k = big_button(ui, Icon::Redo, "Switch\nRow/Column", "Switch Row/Column", false);
     control_keytip(app, ui, &__k, "chart.switchRowColumn");

@@ -658,6 +658,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         series,
         legend,
         data_labels: dc.data_labels || series_labels,
+        data_labels_last: false,
         data_table: dc.data_table.map(|t| ChartDataTable {
             show_keys: t.show_keys,
             horizontal_border: t.horizontal_border,
@@ -687,6 +688,14 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
+    if ch.supports_last_data_labels()
+        && root.and_then(|r| r.child("extLst")).is_some_and(|list| {
+            list.kids("ext").any(|e| e.attr("uri") == Some("urn:gridcraft:data-labels-last") && e.child("lastDataLabels").is_some())
+        })
+    {
+        ch.data_labels = true;
+        ch.data_labels_last = true;
+    }
     (ch, caches)
 }
 
@@ -1010,7 +1019,7 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
 
 /// Series `s` in group `g`, drawn as kind `own`: a line or scatter series keeps its own markers
 /// or lines within its group.
-fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize) -> String {
+fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize, last_labels: bool) -> String {
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
@@ -1047,6 +1056,12 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         _ => {}
+    }
+    if last_labels
+        && matches!(g, G::Line { .. })
+        && let Some(last) = last_numeric_point(wb, si, &s.values)
+    {
+        let _ = write!(x, r#"<c:dLbls><c:dLbl><c:idx val="{last}"/><c:showVal val="1"/></c:dLbl><c:showVal val="0"/></c:dLbls>"#);
     }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
@@ -1139,6 +1154,18 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
+/// Match the numeric point indices used by the bounded numeric cache writer.
+fn last_numeric_point(wb: &Workbook, si: usize, f: &str) -> Option<usize> {
+    if f.trim().starts_with('{') {
+        return array_items(f.trim()).iter().rposition(|e| match e {
+            Expr::Number(n) => n.is_finite(),
+            Expr::Unary(gridcraft_formula::UnOp::Neg, n) => matches!(**n, Expr::Number(v) if v.is_finite()),
+            _ => false,
+        });
+    }
+    ref_values(wb, si, f)?.iter().rposition(|v| matches!(v, Value::Number(n) if n.is_finite()))
+}
+
 fn dlbls(show: bool) -> String {
     format!(
         "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
@@ -1148,9 +1175,10 @@ fn dlbls(show: bool) -> String {
 
 /// Group `g` of `series`, each drawn as its kind in `kinds` (by series index).
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
+    let last = ch.data_labels && ch.data_labels_last && ch.supports_last_data_labels();
     let sers: String =
-        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels);
+        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si, last)).collect();
+    let dl = dlbls(ch.data_labels && !last);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
@@ -1399,6 +1427,12 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     if let Some(p) = pos {
         let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
     }
-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
+    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
+    // Native point labels describe the current endpoint. The extension records the
+    // dynamic mode so GridCraft follows new values after reopening the workbook.
+    if ch.data_labels && ch.data_labels_last && ch.supports_last_data_labels() {
+        s.push_str(r#"<c:extLst><c:ext uri="urn:gridcraft:data-labels-last"><gc:lastDataLabels xmlns:gc="urn:gridcraft:chart"/></c:ext></c:extLst>"#);
+    }
+    s.push_str("</c:chartSpace>");
     s
 }
