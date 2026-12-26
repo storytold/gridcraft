@@ -44,6 +44,7 @@ impl SheetApp {
             printing: Default::default(),
             print_pages: Default::default(),
             print_feedback_seen: None,
+            properties_pending: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
             synthetic_pending: false,

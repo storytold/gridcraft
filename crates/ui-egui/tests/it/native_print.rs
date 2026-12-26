@@ -79,6 +79,45 @@ fn print_settings_are_visible_in_a_narrow_window() {
 }
 
 #[test]
+/// Properties… shows only where the host can open a printer's own dialog; pressing it asks for the chosen printer once, and a kept
+/// change is announced.
+fn printer_properties_open_for_the_chosen_printer() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut app = crate::common::prepare(SheetApp::new(session, Services::default()));
+    app.services.printers = Some(Box::new(|| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(vec![Printer::new("Test queue").is_default(true)]).unwrap();
+        receiver
+    }));
+    app.run("ui.backstage", json!({"page":"print"})).unwrap();
+    let mut harness = crate::common::builder().with_size(egui::vec2(800.0, 700.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    harness.run_steps(5);
+    assert!(harness.query_by_label("Properties…").is_none(), "no host service, no button");
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    harness.state_mut().services.printer_properties = Some(Box::new(move |printer| {
+        seen.borrow_mut().push(printer.to_owned());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok(true)).unwrap();
+        receiver
+    }));
+    harness.run_steps(3);
+    harness.get_by_label("Properties…").click();
+    harness.run_steps(4);
+    assert_eq!(*asked.borrow(), ["Test queue"], "one dialog, for the printer chosen on the page");
+    assert!(harness.state().toast.is_some(), "kept settings are announced");
+}
+
+#[test]
 /// Every malformed print-settings request errors and leaves the prior settings unchanged.
 fn invalid_print_settings_are_rejected_without_partial_changes() {
     let mut session = Session::new();
