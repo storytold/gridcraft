@@ -33,9 +33,10 @@ use font_fallback::{
 use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match};
 use font_setup::pick;
 pub use font_setup::{
-    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD, available_text,
-    cell_family, cell_text_width, chinese_font_loaded, craft_font_scripts, craft_fonts_cover, craft_fonts_loaded, craft_fonts_required,
-    font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions, symbol_fallback, ui_bold, ui_font,
+    CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, SERVED_FONTS, ServedFace, UI,
+    UI_BOLD, available_text, cell_family, cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts, craft_fonts_cover,
+    craft_fonts_loaded, craft_fonts_required, font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions,
+    symbol_fallback, ui_bold, ui_font,
 };
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
@@ -61,6 +62,8 @@ pub struct Tokens {
     /// Behind the pages in Page Layout view.
     pub desk: Color32,
     pub gridline: Color32,
+    /// Normal view's dashed page breaks. The grid is white in both themes, so this stays dark.
+    pub page_break: Color32,
     pub header_bg: Color32,
     pub header_text: Color32,
     pub header_line: Color32,
@@ -234,6 +237,7 @@ impl Tokens {
             grid_bg: Color32::WHITE,
             desk: pick(dark, Color32::from_rgb(0xDE, 0xDE, 0xDE), Color32::from_rgb(0x3A, 0x3A, 0x3A)),
             gridline: Color32::from_rgb(0xE1, 0xE1, 0xE1),
+            page_break: Color32::from_rgb(0x61, 0x61, 0x61),
             header_bg: pick(dark, Color32::from_rgb(0xF8, 0xF8, 0xF8), Color32::from_rgb(0x30, 0x30, 0x30)),
             header_text: pick(dark, Color32::from_rgb(0x42, 0x42, 0x42), Color32::from_rgb(0xCC, 0xCC, 0xCC)),
             header_line: pick(dark, Color32::from_rgb(0xD6, 0xD6, 0xD6), Color32::from_rgb(0x45, 0x45, 0x45)),

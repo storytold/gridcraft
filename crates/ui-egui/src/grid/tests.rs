@@ -171,6 +171,7 @@ fn filter_menu_uses_the_table_whose_header_was_clicked() {
         filter: vec![],
         table_type: None,
         connection_id: None,
+        query_table: None,
     };
     let mut sh = Sheet::new("S");
     sh.tables.push(table(1, 0, 2));
@@ -221,7 +222,7 @@ fn german_context_menus_have_no_two_items_alike() {
     assert_eq!(Language::De.tr("Insert…"), "Zellen einfügen…");
     assert_eq!(Language::De.tr("Header Menu|Insert"), "Zellen einfügen");
     // Only German changed: the header menu's Insert reads as the plain Insert everywhere else.
-    for language in Language::ALL.into_iter().filter(|l| *l != Language::De) {
+    for language in Language::offered().into_iter().filter(|l| *l != Language::De) {
         assert_eq!(language.tr("Header Menu|Insert"), language.tr("Insert"), "{}", language.code());
     }
 }

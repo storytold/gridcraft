@@ -5,7 +5,7 @@ use gridcraft_model::{Cell, Formula, StyleId};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, bad, bool_param, can_redo, can_undo, cell_param, cell_param_on, cmd, edit, f64_param, has_clipboard, has_doc,
+    CommandSpec, EngineError, Result, bad, bool_param, can_redo, can_undo, cell_param_on, cmd, edit, f64_param, has_clipboard, has_doc,
     locked_cell_error, ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
 };
 use crate::selection::{current_region, jump};
@@ -23,7 +23,7 @@ use cell::{cell_set, range_fill, range_set_values};
 pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
 pub(crate) use clipboard::parse_tsv;
-use clipboard::{clear_clipboard, copy, cut, paste, range_move};
+use clipboard::{clear_clipboard, copy, copy_markdown, cut, paste, range_move};
 use fill::{auto_fill, fill_dir, fill_series, flash_fill};
 #[cfg(test)]
 use find::replace_ci;
@@ -76,10 +76,11 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "selection.row", "Select Entire Row", [], Some("Shift+Space"), "{}", has_doc, select_row),
         cmd!(noundo "selection.column", "Select Entire Column", [], Some("Ctrl+Space"), "{}", has_doc, select_col),
         cmd!(noundo "edit.goTo", "Go To…", ["Home", "Editing", "Find & Select"], Some("Ctrl+G"), "{reference: \"B5\" | \"Sheet2!A1:C3\" | name | \"Sheet2!Name\" | \"B14:C22,F19:G30\" | \"Price, Type\", record?: bool} (record: keep a reference without names among the recent ones) or {list: true} → {names, recent}", has_doc, go_to),
-        cmd!(noundo "edit.goToSpecial", "Go To Special…", ["Home", "Editing", "Find & Select"], None, "{kind: blanks|constants|formulas|comments|lastCell|currentRegion|visible|conditionalFormats|dataValidation|errors|numbers|text}", has_doc, go_to_special),
+        cmd!(noundo "edit.goToSpecial", "Go To Special…", ["Home", "Editing", "Find & Select"], None, "{kind: blanks|constants|formulas|comments|lastCell|currentRegion|currentArray|visible|conditionalFormats|dataValidation|errors|numbers|text, valueTypes?: [numbers|text|logicals|errors]} (valueTypes applies to constants and formulas. Omit it or list all four for all results. An empty array matches nothing. Null counts as omitted.)", has_doc, go_to_special),
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{steps?: 1}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{steps?: 1}", can_redo, redo),
         cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, copy),
+        cmd!(query "edit.copyMarkdown", "Copy as Markdown Table", ["Home", "Clipboard"], None, "{range?} → {range, text} (one range, first visible row is the header)", has_doc, copy_markdown),
         cmd!(noundo "edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, cut),
         cmd!(
             "edit.paste",
@@ -159,7 +160,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Painter",
             ["Home", "Clipboard"],
             None,
-            "{sticky?: bool} — first call picks up the selection's formats; with {apply: \"C3:D4\"} pastes them",
+            "{sticky?: bool} — picks up the selection's formats; {apply: \"C3:D4\", exact?: bool} pastes them. Exact keeps a one-cell target from expanding to the source size.",
             has_doc,
             format_painter
         ),
@@ -191,8 +192,10 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 
 // ---------------------------------------------------------------- history
 
+/// Restore prior content and selection while keeping the active formula region and save-point identity.
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -207,16 +210,27 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
+        // Only the step count bounds the redo history, not the byte budget: undoing moves
+        // snapshots that already exist, but the bulk of a step (a whole-column border) is charged
+        // to its snapshot only once it is undone, so the budget would drop the latest steps and
+        // redoing everything would not give the workbook back (#3865). A new edit clears it.
+        crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
+    super::extra::keep_page_breaks(d, &now);
+    d.apply_region(region);
     d.calc.rebuild(&d.wb);
+    if let Some(rewrite) = list_kept {
+        super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
+    }
     d.revision += 1;
     Ok(json!({"undone": label}))
 }
 
+/// Reapply undone content while retaining the current formula region and original history labels.
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -231,8 +245,13 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
+    super::extra::keep_page_breaks(d, &now);
+    d.apply_region(region);
     d.calc.rebuild(&d.wb);
+    if let Some(rewrite) = list_kept {
+        super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
+    }
     d.revision += 1;
     Ok(json!({"redone": label}))
 }
@@ -383,13 +402,15 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
 
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(dest) = str_param(p, "apply").and_then(RangeRef::parse) {
+        let exact = bool_param(p, "exact").unwrap_or(false);
         let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());
-            let dest = if dest.is_single() { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
+            let dest =
+                if dest.is_single() && !exact { RangeRef::new(dest.start, dest.start.offset_clamped(h as i64 - 1, w as i64 - 1)) } else { dest };
             // Whole rows or columns take a line format, as the ribbon's formatting commands give
             // them, instead of a style on each of their cells (a column alone has a million). The
             // line format comes from the first cell of the source pattern across the line; cells

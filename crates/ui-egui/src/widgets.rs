@@ -132,9 +132,12 @@ pub fn big_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (Res
         ui.painter().rect_filled(rect, 5.0, t.hover);
         ui.painter().line_segment([pos2(rect.left() + 4.0, split), pos2(rect.right() - 4.0, split)], Stroke::new(1.0, t.separator));
     }
-    for (part, r) in [(&main, main_rect), (&arrow, arrow_rect)] {
+    for (part, rect) in [(&main, main_rect), (&arrow, arrow_rect)] {
         if part.is_pointer_button_down_on() {
-            ui.painter().rect_filled(r, 5.0, t.pressed);
+            ui.painter().rect_filled(rect, 5.0, t.pressed);
+        }
+        if part.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         }
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(30.0, 30.0)), icon, t.text);
@@ -244,8 +247,7 @@ pub fn small_toggle_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, on: 
 /// A split button: main part runs the default action, the arrow opens a menu.
 /// Returns (main clicked, arrow response).
 pub fn split_button(ui: &mut Ui, icon: Icon, accent: Option<Color32>, tip: &str) -> (bool, Response) {
-    let (main, arrow) = split_button_state(ui, icon, accent, false, tip);
-    (main.clicked(), arrow)
+    split_button_with_icon(ui, accent, tip, None, |painter, rect, color| icons::paint(painter, rect, icon, color))
 }
 
 /// The named split button: the label sits inside the button, as the ribbon's other named controls
@@ -262,6 +264,8 @@ pub fn split_toggle(ui: &mut Ui, icon: Icon, accent: Option<Color32>, on: bool, 
     let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
     let m = ui.interact(main, ui.scope_id().with((tip, "main")), Sense::click());
     let a = ui.interact(arrow, ui.scope_id().with((tip, "arrow")), Sense::click());
+    let enabled = ui.is_enabled();
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{label} options")));
     if on {
         ui.painter().rect_filled(rect, 4.0, t.pressed);
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
@@ -279,26 +283,37 @@ pub fn split_toggle(ui: &mut Ui, icon: Icon, accent: Option<Color32>, on: bool, 
     (m.on_hover_text(label), a)
 }
 
-fn split_button_state(ui: &mut Ui, icon: Icon, accent: Option<Color32>, on: bool, tip: &str) -> (Response, Response) {
+/// A split button whose main icon is drawn by the caller.
+/// Its interaction regions, tooltip and arrow are identical to `split_button`. `state` is what
+/// the icon shows (already translated); it joins the main part's accessible name.
+pub fn split_button_with_icon(
+    ui: &mut Ui,
+    accent: Option<Color32>,
+    tip: &str,
+    state: Option<&str>,
+    paint_icon: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> (bool, Response) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(38.0, 24.0), Sense::hover());
     let main = Rect::from_min_size(rect.min, vec2(25.0, 24.0));
     let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
     let m = ui.interact(main, ui.scope_id().with((tip, "main")), Sense::click());
     let a = ui.interact(arrow, ui.scope_id().with((tip, "arrow")), Sense::click());
-    if on {
-        ui.painter().rect_filled(rect, 4.0, t.pressed);
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
-    } else if m.hovered() || a.hovered() {
+    if let Some(state) = state {
+        let enabled = ui.is_enabled();
+        let name = format!("{}: {state}", tr(ui, tip).replace('\n', " "));
+        m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    }
+    if m.hovered() || a.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
         ui.painter().line_segment([pos2(main.right(), rect.top() + 3.0), pos2(main.right(), rect.bottom() - 3.0)], Stroke::new(1.0, t.separator));
     }
-    icons::paint(ui.painter(), Rect::from_center_size(main.center() - vec2(0.0, 2.0), vec2(16.0, 16.0)), icon, t.text);
+    paint_icon(ui.painter(), Rect::from_center_size(main.center() - vec2(0.0, 2.0), vec2(16.0, 16.0)), t.text);
     if let Some(c) = accent {
         ui.painter().rect_filled(Rect::from_min_size(pos2(main.left() + 4.0, main.bottom() - 5.0), vec2(17.0, 3.0)), 0.0, c);
     }
     icons::paint(ui.painter(), Rect::from_center_size(arrow.center(), vec2(10.0, 10.0)), Icon::Chevron, t.text_dim);
-    (m.on_hover_text(tip_text(ui, tip)), a)
+    (m.on_hover_text(tip_text(ui, tip)).clicked(), a)
 }
 
 /// A small ribbon split button with a label (Error Checking): the icon and label run the default
@@ -687,7 +702,8 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
         |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                ui.label(msg);
+                let label = ui.label(msg);
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             });
         },
     );
@@ -705,24 +721,35 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
     };
     let mut dismiss = false;
     let mut action: Option<(String, String)> = None;
-    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
+    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
+        // A long warning scrolls inside the bar rather than taking over the window.
+        let max_text_height = (ui.ctx().viewport_rect().height() * 0.2).clamp(48.0, 120.0);
         // Bottom border as a 1px strip spanning the bar.
         let bar = ui.max_rect();
         ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
-        ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            icons::paint(
-                ui.painter(),
-                r,
-                match notice.kind {
-                    crate::NoticeKind::Warning => Icon::Lock,
-                    crate::NoticeKind::Info => Icon::Note,
-                },
-                border,
-            );
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Lay out the controls before wrapping the message so a long warning cannot push them offscreen.
+        egui::containers::Sides::new().shrink_left().wrap().show(
+            ui,
+            |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                icons::paint(
+                    ui.painter(),
+                    r,
+                    match notice.kind {
+                        crate::NoticeKind::Warning => Icon::Lock,
+                        crate::NoticeKind::Info => Icon::Note,
+                    },
+                    border,
+                );
+                ui.add_space(6.0);
+                // `Sides` centres its children, so the scroll area sits in a top-down layout to shrink to its text.
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
+                        ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                    });
+                });
+            },
+            |ui| {
                 if icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0)).clicked() {
                     dismiss = true;
                 }
@@ -731,8 +758,8 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                 {
                     action = Some((label.clone(), dialog.clone()));
                 }
-            });
-        });
+            },
+        );
     });
     if let Some((_, dialog)) = action {
         app.open_dialog(&dialog, serde_json::json!({}));
