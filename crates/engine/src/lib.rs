@@ -113,6 +113,29 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The number of the last journal entry when the group began: a rollback takes out the entries
+    /// journaled since on its document, so a replay doesn't run discarded edits.
+    journaled: u64,
+    /// Which copy the clipboard held when the group began: a rollback empties it of a later one.
+    copied: Option<u64>,
+}
+
+static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Clipboard {
+    /// A new copy's [`Clipboard::id`].
+    pub(crate) fn next_id() -> u64 {
+        NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Where a journal entry was made.
+#[derive(Clone, Copy, Debug, Default)]
+struct JournalPlace {
+    /// The entry's number: from 1, never reused. Entries added from outside get 0.
+    seq: u64,
+    /// The uid of the workbook the entry's effects stay in, if they stay in one.
+    doc: Option<u64>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -148,6 +171,8 @@ pub struct Clipboard {
     /// A multi-area copy: the areas as selected (for the marquee). `wb` then holds them slid
     /// together into one block at `range`. Empty for a single-range copy.
     pub areas: Vec<RangeRef>,
+    /// Tells this copy from any other, also of the same cells ([`Clipboard::next_id`]).
+    pub id: u64,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }
@@ -354,6 +379,12 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     while history.len() > 1 && (history.len() > UNDO_LIMIT || total > byte_budget) {
         total = total.saturating_sub(history.remove(0).retained_bytes);
     }
+}
+
+/// Counted as it is written, without building the text: a paste's params can be MBs.
+fn journal_entry_size(entry: &(String, Json)) -> usize {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, entry).map_or(0, |()| counter.0)
 }
 
 /// A writer that only counts the bytes written to it.
@@ -656,6 +687,9 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// Where each journal entry was made, so a rolled-back undo group can take out its own entries.
+    journal_places: Vec<JournalPlace>,
+    journal_seq: u64,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -686,6 +720,12 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
+    /// Undo groups opened by `history.beginGroup` and not yet ended, innermost last, each with
+    /// the id its caller got.
+    pub(crate) history_groups: Vec<(u64, GroupToken)>,
+    /// The last id `history.beginGroup` gave out. These groups are counted apart from the ones
+    /// commands open for themselves, so replaying the journal gives them the same ids.
+    pub(crate) last_history_group: u64,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
     /// macro run or dry run that is rolled back puts it back, so a debugger can tell whether a
     /// kept top-level command chose the zoom, at any depth, even to the value it already had.
@@ -944,19 +984,19 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json) {
-        // Counted as it is written, without building the text: a paste's params can be MBs.
-        let size = |e: &(String, Json)| {
-            let mut counter = ByteCounter(0);
-            serde_json::to_writer(&mut counter, e).map_or(0, |()| counter.0)
-        };
+    fn push_journal(&mut self, id: &str, params: Json, doc: Option<u64>) {
         // `journal` is public: if it was changed from outside, measure it again.
         if self.journal_sizes.len() != self.journal.len() {
-            self.journal_sizes = self.journal.iter().map(size).collect();
+            self.journal_sizes = self.journal.iter().map(journal_entry_size).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
+        if self.journal_places.len() != self.journal.len() {
+            self.journal_places = vec![JournalPlace::default(); self.journal.len()];
+        }
+        self.journal_seq = self.journal_seq.saturating_add(1);
+        self.journal_places.push(JournalPlace { seq: self.journal_seq, doc });
         let entry = (id.to_string(), params);
-        let entry_size = size(&entry);
+        let entry_size = journal_entry_size(&entry);
         self.journal.push(entry);
         self.journal_sizes.push(entry_size);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
@@ -973,6 +1013,7 @@ impl Session {
         if n > 0 {
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
+            self.journal_places.drain(..n);
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
@@ -985,7 +1026,38 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         self.journal.truncate(keep);
+        self.journal_places.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
+    }
+
+    /// Takes out the journal entries made on `doc` after entry number `after`: an undo group rolled
+    /// their edits back. What the rest of the session did meanwhile stays, so replaying the journal
+    /// (or a recording of it) runs only what lasted.
+    fn cut_journal(&mut self, after: u64, doc: u64) {
+        // Places that don't line up (the journal was changed from outside) say nothing.
+        if self.journal_places.len() != self.journal.len() || self.journal_sizes.len() != self.journal.len() {
+            return;
+        }
+        let start = self.recording;
+        let (mut dropped_before, mut at) = (0usize, 0usize);
+        let mut keep = Vec::with_capacity(self.journal.len());
+        for (entry, place) in self.journal.iter_mut().zip(&self.journal_places) {
+            let lasted = place.seq <= after || place.doc != Some(doc) || record::keep_lasting_steps(entry);
+            if !lasted && start.is_some_and(|start| at < start) {
+                dropped_before = dropped_before.saturating_add(1);
+            }
+            at = at.saturating_add(1);
+            keep.push(lasted);
+        }
+        fn retain<T>(items: &mut Vec<T>, keep: &[bool]) {
+            let mut keep = keep.iter();
+            items.retain(|_| keep.next().copied().unwrap_or(true));
+        }
+        retain(&mut self.journal, &keep);
+        retain(&mut self.journal_places, &keep);
+        self.journal_sizes = self.journal.iter().map(journal_entry_size).collect();
+        self.journal_bytes = self.journal_sizes.iter().sum();
+        self.recording = start.map(|start| start.saturating_sub(dropped_before));
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -1054,8 +1126,29 @@ impl Session {
                 rec.attach_ran(ran);
             }
         }
-        if journals && self.journal_paused == 0 {
-            self.push_journal(id, cmd::journal_params(params));
+        // The rollback took its group's entries out of the journal, so there is none to end. A Stop
+        // Action that stopped nothing must not stop a group when replayed either.
+        let rolls_back = match id {
+            "history.endGroup" => params.get("rollback").and_then(Json::as_bool) == Some(true),
+            "automate.stopAction" => true,
+            _ => false,
+        };
+        if journals && self.journal_paused == 0 && !rolls_back {
+            // A command that opened, closed or switched workbooks reaches past the one it ran on,
+            // and rolling back a group there doesn't undo that: it belongs to no workbook. Nor does
+            // one that changed the session, such as its region.
+            let doc = before.map(|(uid, ..)| *uid).filter(|uid| !record::lasts(id) && self.active().is_some_and(|d| d.uid == *uid));
+            let mut params = cmd::journal_params(params);
+            // The groups taken out leave gaps in the ids: a replay gives this one the same id.
+            if id == "history.beginGroup"
+                && let Ok(r) = result
+            {
+                if !params.is_object() {
+                    params = Json::Object(Default::default());
+                }
+                params["group"] = r["group"].clone();
+            }
+            self.push_journal(id, params, doc);
         }
     }
 
@@ -1321,6 +1414,8 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            journaled: self.journal_seq,
+            copied: self.clipboard.as_ref().map(|c| c.id),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1441,6 +1536,12 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
+        self.cut_journal(g.journaled, g.doc);
+        // A copy of the workbook made in the group holds cells that were rolled back, and its journal
+        // entry is gone: pasting it later would leave content no replay can make.
+        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc && g.copied != Some(c.id)) {
+            self.clipboard = None;
+        }
         Ok(())
     }
 
@@ -1479,6 +1580,12 @@ impl Session {
     /// Whether the token's undo group is still open (nothing has ended or rolled it back).
     pub fn group_is_open(&self, token: &GroupToken) -> bool {
         self.groups.iter().any(|g| g.id == token.id)
+    }
+
+    /// Whether an undo group opened after the token's is open on the same document (ending the
+    /// token's group would end it too).
+    pub fn group_has_inner(&self, token: &GroupToken) -> bool {
+        self.groups.iter().any(|g| g.doc == token.doc && g.id > token.id)
     }
 
     /// Whether an undo group is open on the document with this uid.

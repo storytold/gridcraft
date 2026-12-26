@@ -40,6 +40,8 @@ const DENIED: &[(&str, &str)] = &[
     ("view.hideWindow", "macros don't open, hide or show windows"),
     ("view.unhideWindow", "macros don't open, hide or show windows"),
     ("control.press", "macros don't press form controls"),
+    ("history.beginGroup", "a macro is one undo step already, so it doesn't open undo groups"),
+    ("history.endGroup", "a macro is one undo step already, so it doesn't end undo groups"),
 ];
 
 /// Commands under a denied prefix that only change the workbook.

@@ -160,6 +160,10 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
+    // A rollback restores the workbook only in memory: a file saved while an automation caller's
+    // undo group is open (a PDF, or a browser download through the Save As dialog, included)
+    // could keep changes the group then discards.
+    group_closed(s, "file.save")?;
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
@@ -216,6 +220,10 @@ fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
     crate::io::FileKind::from_path(path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path)))
 }
 
+/// Why saving waits while an undo group is open on the workbook.
+pub(crate) const GROUP_OPEN: &str =
+    "an undo group is open on this workbook (history.beginGroup): end it, or stop it with automate.stopAction, before saving";
+
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
 /// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
 const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.";
@@ -236,6 +244,8 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
 }
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
+    // Before the dialog: a caller shouldn't pick a file for a save that is then refused.
+    group_closed(s, "file.saveAs")?;
     if str_param(p, "path").is_none() {
         s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
@@ -243,8 +253,22 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     save(s, p)
 }
 
+/// Refuses `id` while an automation caller's undo group is open on the active workbook.
+fn group_closed(s: &Session, id: &str) -> Result<()> {
+    if s.active().is_some_and(|d| super::history::open_on(s, d.uid)) {
+        return Err(EngineError::Disabled(id.into(), GROUP_OPEN.into()));
+    }
+    Ok(())
+}
+
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
+    // The browser saves by downloading these bytes. A sheet as text or a page is an export, which
+    // a group doesn't hold up (as `file.exportCsv` and `file.exportHtml`).
+    use crate::io::FileKind;
+    if !matches!(FileKind::from_path(&format!("book.{fmt}")), Some(FileKind::Csv | FileKind::Tsv | FileKind::Html)) {
+        group_closed(s, "file.saveBytes")?;
+    }
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
