@@ -295,6 +295,8 @@ fn valid_table_name(name: &str) -> bool {
 }
 
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
+    use gridcraft_formula::{Expr, MAX_FORMULA_LEN, StructRef, same_name};
+
     let (si, ti) = find_table(s, p)?;
     let name = str_param(p, "name").ok_or_else(|| bad("table.rename", "missing `name`"))?.to_string();
     if !valid_table_name(&name) {
@@ -316,16 +318,36 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
         let shadowed_in_book = cx.wb.names.iter().any(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(&old));
         let sheet_of: std::collections::HashMap<String, usize> =
             cx.wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
-        let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
+        let too_long = std::cell::Cell::new(false);
+        let rename = |sheet: Option<usize>, e: Expr| {
             let shadow = sheet.map_or(shadowed_in_book, |i| shadowed.get(i).copied().unwrap_or(false));
-            e.map(&mut |x| match x {
-                gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
-                    st.table = name.clone();
-                    gridcraft_formula::Expr::Struct(st)
+            let mut changed = false;
+            let rewritten = map_scoped(e, &mut Vec::new(), &mut |x, bound| {
+                let is_bound = |n: &str| bound.iter().any(|b| same_name(b, n));
+                match x {
+                    Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) && st.table != name => {
+                        changed = true;
+                        st.table = name.clone();
+                        Expr::Struct(st)
+                    }
+                    Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) && !is_bound(&n) => {
+                        let captured = is_bound(&name);
+                        changed |= captured || n != name;
+                        if captured {
+                            // An explicit data-body reference still reads the table under a local of the new name.
+                            Expr::Struct(StructRef { table: name.clone(), specifiers: Vec::new(), col_start: None, col_end: None })
+                        } else {
+                            Expr::Name(name.clone())
+                        }
+                    }
+                    o => o,
                 }
-                gridcraft_formula::Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
-                o => o,
-            })
+            });
+            // The rewritten tree can calculate in memory even when its saved text cannot parse.
+            if changed && gridcraft_formula::print(&rewritten).chars().count() > MAX_FORMULA_LEN {
+                too_long.set(true);
+            }
+            rewritten
         };
         cx.wb.rewrite_references(&|host, e| rename(host.sheet, e));
         // A bare PivotTable source binds to a table before a defined name (`pivot::resolve_source`),
@@ -342,6 +364,9 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
+        if too_long.get() {
+            return Err(EngineError::Other(format!("Renaming the table would make a formula longer than {MAX_FORMULA_LEN} characters.")));
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
