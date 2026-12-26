@@ -1461,21 +1461,79 @@ impl<'a> Evaluator<'a> {
         self.model.relationships.iter().any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(table))
     }
 
-    /// Whether the filter context explicitly selects the table's virtual all-BLANK member: some
-    /// direct filter on the table admits BLANK. Unfiltered enumeration (`VALUES` over a whole
-    /// dimension) does not select it, while a `{BLANK}`/blank-admitting filter does.
-    fn selects_virtual_blank_member(&self, table: usize, filters: &FilterContext) -> bool {
-        if !self.has_virtual_blank_member(table) {
-            return false;
-        }
-        let direct = filters
-            .filters
-            .iter()
-            .any(|((filter_table, _), keys)| *filter_table == table && keys.iter().any(|key| folded_key(key) == ScalarKey::Blank));
-        let tuple = self.model.tables.get(table).is_some_and(|model_table| {
-            filters.tuples.contains_key(&table) && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
+    /// Whether the filter context selects the table's virtual all-BLANK member for `column`: a
+    /// direct filter on the column itself or on the one-side key column of an active relationship
+    /// into the table admits BLANK, and that relationship really has unmatched fact rows. An
+    /// unfiltered enumeration or a blank-admitting filter on an unrelated column does not select it.
+    fn selects_virtual_blank_member(&self, table: usize, column: usize, filters: &FilterContext) -> bool {
+        let blank_filter = |candidate: usize| {
+            filters.filters.get(&(table, candidate)).is_some_and(|keys| keys.iter().any(|key| folded_key(key) == ScalarKey::Blank))
+        };
+        let key_selected = self.model.relationships.iter().any(|relationship| {
+            !relationship.inactive
+                && self.model.table_index(&relationship.to_table) == Some(table)
+                && self.model.column_index(table, &relationship.to_column).is_some_and(blank_filter)
         });
-        direct || tuple
+        (blank_filter(column) || key_selected) && self.has_unmatched_relationship_rows(table)
+    }
+
+    /// Whether an active relationship into `table` has a fact row whose key matches no dimension
+    /// row (a BLANK key or a key absent from the one-side column): only then does the virtual
+    /// all-BLANK member actually group unmatched fact rows.
+    fn has_unmatched_relationship_rows(&self, table: usize) -> bool {
+        use std::sync::Arc;
+        type Cache = Arc<std::sync::Mutex<BTreeMap<usize, bool>>>;
+        let cache: Cache = self.memoized("unmatched_virtual_blank", || Arc::new(std::sync::Mutex::new(BTreeMap::new())), Arc::clone);
+        if let Some(exists) = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&table).copied() {
+            return exists;
+        }
+        let exists = self.model.relationships.iter().any(|relationship| {
+            if relationship.inactive || self.model.table_index(&relationship.to_table) != Some(table) {
+                return false;
+            }
+            let Some(from) = self.model.table_index(&relationship.from_table) else { return false };
+            let (Some(from_column), Some(to_column)) =
+                (self.model.column_index(from, &relationship.from_column), self.model.column_index(table, &relationship.to_column))
+            else {
+                return false;
+            };
+            let Some(dimension) = self.model.tables.get(table) else { return false };
+            let domain: BTreeSet<ScalarKey> = dimension
+                .rows
+                .iter()
+                .filter_map(|row| row.get(to_column))
+                .map(crate::value::relationship_key)
+                .filter(|key| !crate::value::is_nan_key(key))
+                .collect();
+            let Some(fact) = self.model.tables.get(from) else { return false };
+            fact.rows.iter().any(|row| match row.get(from_column) {
+                None => true,
+                Some(value) => {
+                    let key = crate::value::relationship_key(value);
+                    key == ScalarKey::Blank || (!crate::value::is_nan_key(&key) && !domain.contains(&key))
+                }
+            })
+        });
+        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(table, exists);
+        exists
+    }
+
+    /// The visible distinct values of a column for `VALUES`, `SELECTEDVALUE` and `HASONEVALUE`,
+    /// including the dimension's selected virtual BLANK member when `include_virtual_blank` is
+    /// set (`DISTINCT` excludes relationship-generated blanks).
+    pub(crate) fn visible_column_values(&self, table: usize, column: usize, filters: &FilterContext, include_virtual_blank: bool) -> Vec<Scalar> {
+        if let Some(values) = self.storage_distinct_values(table, column, filters, include_virtual_blank) {
+            return values;
+        }
+        let (source, blank_passes) = self.table_with_blank(table, filters, &mut BTreeSet::new());
+        let mut values = source.column(column);
+        if include_virtual_blank && blank_passes && self.selects_virtual_blank_member(table, column, filters) && !values.iter().any(Scalar::is_blank)
+        {
+            values.push(Scalar::Blank);
+        }
+        let mut seen = BTreeSet::new();
+        values.retain(|value| seen.insert(crate::value::distinct_key(value)));
+        values
     }
 
     /// The folded keys of every cell of one model column (a missing cell is BLANK), plus the
@@ -2201,13 +2259,7 @@ impl<'a> Evaluator<'a> {
                     Some((table, column))
                 });
                 if let Some((table, column)) = resolved {
-                    let values = match self.storage_distinct_values(table, column, &ctx.filters) {
-                        Some(values) => values,
-                        None => {
-                            let filtered = self.table(table, &ctx.filters);
-                            filtered.column(column)
-                        }
-                    };
+                    let values = self.visible_column_values(table, column, &ctx.filters, true);
                     let distinct: BTreeSet<ScalarKey> = values.iter().map(distinct_key).collect();
                     if distinct.len() == 1 {
                         return Ok(values.into_iter().next().unwrap_or(Scalar::Blank));
@@ -2526,8 +2578,9 @@ impl<'a> Evaluator<'a> {
             }
             "VALUES" | "DISTINCT" => {
                 let arg = args.first().ok_or_else(|| EvalError::new("VALUES needs a table or column"))?;
+                let include_virtual_blank = name.eq_ignore_ascii_case("VALUES");
                 if let BoundExpr::Column { table, column } = arg {
-                    if let Some(values) = self.storage_distinct_values(*table, *column, &ctx.filters) {
+                    if let Some(values) = self.storage_distinct_values(*table, *column, &ctx.filters, include_virtual_blank) {
                         let name = self
                             .model
                             .tables
@@ -2541,7 +2594,11 @@ impl<'a> Evaluator<'a> {
                     let (source, blank_passes) = self.table_with_blank(*table, &ctx.filters, &mut BTreeSet::new());
                     let name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                     let mut values: Vec<Scalar> = source.column(*column);
-                    if blank_passes && self.selects_virtual_blank_member(*table, &ctx.filters) && !values.iter().any(Scalar::is_blank) {
+                    if include_virtual_blank
+                        && blank_passes
+                        && self.selects_virtual_blank_member(*table, *column, &ctx.filters)
+                        && !values.iter().any(Scalar::is_blank)
+                    {
                         values.push(Scalar::Blank);
                     }
                     let rows = values.into_iter().map(|value| vec![value]).collect::<Vec<_>>();
@@ -2970,7 +3027,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Distinct values of one column over the filtered row set, in first-occurrence row order.
-    fn storage_distinct_values(&self, table: usize, column: usize, filters: &FilterContext) -> Option<Vec<Scalar>> {
+    fn storage_distinct_values(&self, table: usize, column: usize, filters: &FilterContext, include_virtual_blank: bool) -> Option<Vec<Scalar>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
         let filtered = self.filtered_rows_inner(table, filters, &mut BTreeSet::new());
@@ -2981,7 +3038,11 @@ impl<'a> Evaluator<'a> {
         let mut values = table_storage.distinct_values(column, &filtered.rows).ok()?;
         // A dimension's selected virtual all-BLANK member is a value of every column, exactly as
         // the direct filter reports it; iterators over the column must see it.
-        if filtered.blank_passes && self.selects_virtual_blank_member(table, filters) && !values.iter().any(Scalar::is_blank) {
+        if include_virtual_blank
+            && filtered.blank_passes
+            && self.selects_virtual_blank_member(table, column, filters)
+            && !values.iter().any(Scalar::is_blank)
+        {
             values.push(Scalar::Blank);
         }
         self.bump(|counters| &counters.distinct_values);

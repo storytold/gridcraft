@@ -894,6 +894,13 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
         }
         let mut excluded: Vec<(usize, usize)> = columns.clone();
         excluded.extend(clause.partitions.iter().copied());
+        // Partition identity distinguishes rows across partitions even though partition columns
+        // are not appended as sort keys; a related-table partition has no physical position.
+        for (table, column) in &clause.partitions {
+            if let Ok(position) = relation_position(ev, relation, *table, *column) {
+                positions.push(position);
+            }
+        }
         let mut appended: Vec<(usize, usize)> = Vec::new();
         for column in &relation.columns {
             let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };

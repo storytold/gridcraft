@@ -253,8 +253,8 @@ fn has_one_filter(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
 /// `HASONEVALUE`: reports whether the filtered column holds a single distinct value.
 fn has_one_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("HASONEVALUE needs a column"))?)?;
-    let filtered = ev.table(table, &ctx.filters);
-    let distinct: BTreeSet<ScalarKey> = filtered.column(column).iter().map(distinct_key).collect();
+    let values = ev.visible_column_values(table, column, &ctx.filters, true);
+    let distinct: BTreeSet<ScalarKey> = values.iter().map(crate::value::distinct_key).collect();
     Ok(Scalar::Boolean(distinct.len() == 1))
 }
 

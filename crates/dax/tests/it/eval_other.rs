@@ -224,6 +224,34 @@ mod inner {
     }
 
     #[test]
+    fn expression_orderby_with_partitionby_uses_partition_identity() {
+        // Rows from different partitions share their non-partition values: uniqueness must include
+        // the partition key, while duplicate rows within one partition still fail.
+        let run = |rows: Vec<Vec<Scalar>>| -> Result<usize, String> {
+            let mut model = DataModel {
+                tables: vec![ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "P".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows,
+                }],
+                relationships: Vec::new(),
+                measures: Vec::new(),
+            };
+            model.parse_formulas().expect("model parses");
+            let evaluator = Evaluator::new(&model).expect("evaluator");
+            let expr = parse_expression("INDEX(1, T, ORDERBY(T[Seq] + 0), PARTITIONBY(T[P]))").expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).map(|table| table.rows.len()).map_err(|error| error.to_string())
+        };
+        assert_eq!(run(vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(2), Scalar::Integer(1)]]), Ok(2));
+        let duplicate = run(vec![vec![Scalar::Integer(1), Scalar::Integer(1)], vec![Scalar::Integer(1), Scalar::Integer(1)]]);
+        assert!(duplicate.is_err(), "duplicate rows in one partition must remain an error: {duplicate:?}");
+    }
+
+    #[test]
     fn rank_identity_falls_back_to_singleton_filters_for_columns_missing_from_frames() {
         // The ADDCOLUMNS frame pins A[Id] only; the outer B[Code]="x" filter pins the other
         // relation column, so each row identifies one cross-join row. Without the filter fallback
