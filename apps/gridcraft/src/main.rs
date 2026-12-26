@@ -24,6 +24,8 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(not(target_os = "windows"))]
+mod gpu_limits;
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
 mod graphics;
 mod launch_profile;
@@ -746,8 +748,10 @@ fn main() -> eframe::Result<()> {
     }
     let window_builder = viewport.clone();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     let mut options = options;
+    #[cfg(not(target_os = "windows"))]
+    gpu_limits::accept_lower_limits(&mut options);
     // Intel Macs: Metal's compiler aborts on wgpu's indirect-validation shaders (see graphics.rs).
     #[cfg(target_os = "macos")]
     graphics::configure_indirect_validation(&mut options, graphics::skips_indirect_validation(true, cfg!(target_arch = "x86_64")));
