@@ -4,8 +4,9 @@ impl SheetApp {
     /// Copy or cut the selected cells to the system clipboard. Engine-only commands keep
     /// their existing internal clipboard behavior and do not write to the host clipboard.
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
-        // Only ask the engine for HTML when the host can publish it.
-        let result = match self.run_command(command, json!({"html": self.services.copy_html.is_some()})) {
+        let markdown = command == "edit.copyMarkdown";
+        // Only ask the engine for HTML when the host can publish it and the command needs it.
+        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
             Ok(result) => result,
             Err(e) => return self.alert(e),
         };
@@ -13,6 +14,11 @@ impl SheetApp {
         // The system clipboard gets this copy, so its text decides what Paste pastes.
         self.clipboard_text_at_copy = None;
         self.cut_text = (command == "edit.cut").then(|| text.replace("\r\n", "\n"));
+        if markdown {
+            // Plain Markdown replaces the prior host copy, including a pending GridCraft cut.
+            self.session.clipboard = None;
+            self.toast = Some(("Copied as Markdown".into(), crate::now_ms()));
+        }
         if let Some(html) = result.get("html").and_then(Json::as_str)
             && let Some(copy_html) = &mut self.services.copy_html
         {
@@ -60,6 +66,22 @@ impl SheetApp {
                 None => self.run_or_alert("edit.paste", json!({})),
             },
         }
+    }
+
+    /// `data.fromClipboard {delimiter?, at?}`: the text on the system clipboard, imported as
+    /// `data.fromTextCsv` imports text: into a new sheet as a table, or at the cell `at`. Without
+    /// a `delimiter` the engine picks comma, semicolon or tab by the text.
+    pub(super) fn import_clipboard_text(&mut self, p: &Json) -> Result<Json, String> {
+        let text = self.clipboard_text_to_import()?;
+        self.run_command("data.fromTextCsv", json!({"text": text, "delimiter": p.get("delimiter"), "at": p.get("at")}))
+    }
+
+    /// The text From Clipboard imports, or why there is none.
+    pub(crate) fn clipboard_text_to_import(&mut self) -> Result<String, String> {
+        if self.services.paste_text.is_none() {
+            return Err("GridCraft can't read the clipboard here. Paste the text into a cell, then use Text to Columns.".into());
+        }
+        self.system_clipboard_text().filter(|t| !t.trim().is_empty()).ok_or_else(|| "There's no text on the clipboard to import.".into())
     }
 
     /// Paste a picture from the system clipboard (a screenshot, an image copied in a browser) as

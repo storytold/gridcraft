@@ -392,9 +392,17 @@ pub(crate) fn shape_number(id: &str) -> Option<u64> {
     id.trim().trim_start_matches("_x0000_s").parse().ok()
 }
 
+// Count here so the test sees shape visits from either an index build or a scan.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VML_SHAPE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A VML shape's number: from its `id` (`_x0000_s1025`), else from `o:spid`, where producers that
 /// give the shape a named id (`id="Button 1"`) keep it.
 pub(crate) fn number_of(shape: &El) -> Option<u64> {
+    #[cfg(test)]
+    VML_SHAPE_VISITS.with(|visits| visits.set(visits.get() + 1));
     shape.attr("id").and_then(shape_number).or_else(|| shape.attr("spid").and_then(shape_number))
 }
 

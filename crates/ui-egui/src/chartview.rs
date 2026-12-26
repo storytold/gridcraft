@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use gridcraft_chart::{HAlign, Prim, VAlign};
+use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
@@ -26,6 +26,10 @@ impl gridcraft_chart::Measure for EguiMeasure<'_> {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
     }
+
+    fn pixels_per_unit(&self) -> f32 {
+        self.z * self.painter.ctx().pixels_per_point()
+    }
 }
 
 /// Paints `chart` (not necessarily on the sheet: the Recommended Charts preview) scaled to fit
@@ -39,7 +43,8 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
     let origin = rect.center() - vec2(w * z, h * z) / 2.0;
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let m = EguiMeasure { painter: p, z };
-    let prims = gridcraft_chart::render(chart, &data, w, h, &m);
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    let prims = gridcraft_chart::render_with_labels(chart, &data, w, h, &m, &labels);
     paint_prims(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z);
 }
 
@@ -254,7 +259,8 @@ fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_en
     tests::RENDERS.with(|c| c.set(c.get() + 1));
     let data = gridcraft_chart::resolve(wb, si, ch);
     let m = EguiMeasure { painter: p, z };
-    gridcraft_chart::render(ch, &data, ch.anchor.width, ch.anchor.height, &m)
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    gridcraft_chart::render_with_labels(ch, &data, ch.anchor.width, ch.anchor.height, &m, &labels)
 }
 
 /// The primitives of chart `ci` of sheet `si`: from the frame cache when the workbook, zoom and
@@ -266,7 +272,8 @@ fn chart_prims(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usiz
     };
     // A series that calls NOW or RAND, directly or through a defined name, must be evaluated
     // again on every paint.
-    if gridcraft_chart::has_volatile_series(wb, si, ch) {
+    let mut names = || app.name_volatility.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(wb);
+    if gridcraft_chart::has_volatile_series_with(wb, si, ch, &mut names) {
         return render_chart(p, z, wb, si, ch).into();
     }
     let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -330,16 +337,23 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
+        // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
+        let line_width = if sp.format.stroke_width_pt() == Some(0.0) {
+            Some(p.pixels_per_point().recip())
+        } else {
+            sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)
+        };
+        let outline = Stroke::new(line_width.unwrap_or(1.0), line);
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own).
             ShapeKind::WordArt => {}
             ShapeKind::Rectangle | ShapeKind::TextBox => {
                 p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, outline, StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
@@ -348,10 +362,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
                     })
                     .collect();
-                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(pts, fill, outline));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, outline));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -376,7 +390,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(2.0, line));
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();
                     let n = vec2(-d.y, d.x);
@@ -387,6 +401,9 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         }
         if label && !sp.text.is_empty() && !app.editing_text_box(sp.id) {
             paint_shape_text(p, wb, sp, r, geo.z);
+        }
+        if sp.rotation != 0.0 {
+            turn_painted(p, start, r.center(), sp.rotation);
         }
         done(start, r);
     }
@@ -431,11 +448,13 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     }
     // The selected object's frame and handles go over every object, and move with it on a
     // right-to-left sheet.
-    if let Some(r) = app.selected_object.and_then(|o| object_rect(geo, sh, o))
+    if let Some(o) = app.selected_object
+        && let Some(r) = object_rect(geo, sh, o)
         && r.intersects(p.clip_rect())
     {
         let start = p.add(egui::Shape::Noop);
-        selection_frame(p, r);
+        let (deg, rotates, resizes) = frame_of(sh, o);
+        crate::frame::paint(p, r, deg, rotates, resizes);
         done(start, r);
     }
     painted
@@ -543,13 +562,12 @@ pub fn slicer_click(geo: &Geo, sh: &Sheet, wb: &Workbook, si: usize, p: Pos2) ->
     None
 }
 
-fn selection_frame(p: &Painter, r: Rect) {
-    let t = Tokens::get(p.ctx());
-    p.rect_stroke(r, 0.0, Stroke::new(1.0, t.sheet_control_border), StrokeKind::Outside);
-    for h in crate::objects::Handle::ALL {
-        let c = h.pos(r);
-        p.circle_filled(c, 4.0, t.sheet_control_bg);
-        p.circle_stroke(c, 4.0, Stroke::new(1.0, t.sheet_control_border));
+/// The selected object's turn in degrees, and whether its frame shows a rotation handle and
+/// resize handles (an ink stroke shows neither).
+pub fn frame_of(sh: &Sheet, o: ObjRef) -> (f32, bool, bool) {
+    match sh.shapes.iter().find(|s| o.kind == ObjKind::Shape && s.id == o.id) {
+        Some(s) => (s.rotation, s.kind != ShapeKind::Ink, s.kind != ShapeKind::Ink),
+        None => (0.0, false, true),
     }
 }
 
@@ -650,7 +668,22 @@ pub fn selected_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option
     }
     let o = app.selected_object?;
     let r = object_rect(geo, sh, o)?;
-    crate::objects::handle_at(r, p).map(|h| (o, r, h))
+    let (deg, _, resizes) = frame_of(sh, o);
+    if !resizes {
+        return None;
+    }
+    crate::objects::handle_at(r, crate::frame::turn(p, r.center(), -deg)).map(|h| (o, r, h))
+}
+
+/// The selected object and its rect when `p` is on its rotation handle.
+pub fn selected_rotate(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Rect)> {
+    if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
+        return None;
+    }
+    let o = app.selected_object?;
+    let r = object_rect(geo, sh, o)?;
+    let (deg, rotates, _) = frame_of(sh, o);
+    (rotates && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate))).then_some((o, r))
 }
 
 /// The topmost object under `p` and its rect: form controls paint on top, so they are hit first,
@@ -686,7 +719,7 @@ pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Re
     }
     for s in sh.shapes.iter().rev() {
         let r = anchor_rect(geo, sh, &s.anchor);
-        if r.expand(3.0).contains(p) {
+        if r.expand(3.0).contains(crate::frame::turn(p, r.center(), -s.rotation)) {
             let kind = if s.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
             return Some((ObjRef::new(kind, s.id), r));
         }
@@ -698,6 +731,73 @@ pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Re
 /// width in points, so the live pen stroke and the committed ink agree at every zoom.
 pub(crate) fn ink_color(line: Color32, width_pt: f32) -> Color32 {
     if width_pt > 8.0 { line.gamma_multiply(0.45) } else { line }
+}
+
+/// Turn everything painted on `p`'s layer since `start` by `deg` clockwise about `c`.
+fn turn_painted(p: &Painter, start: egui::layers::ShapeIdx, c: Pos2, deg: f32) {
+    let end = p.add(egui::Shape::Noop).0;
+    let clip = p.clip_rect();
+    p.ctx().graphics_mut(|g| {
+        let list = g.entry(p.layer_id());
+        for i in start.0..end {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
+                // A turned shape reaches past its own box: clip it to the sheet only.
+                cs.clip_rect = clip;
+                turn_shape(&mut cs.shape, c, deg);
+            });
+        }
+    });
+}
+
+fn turn_shape(shape: &mut egui::Shape, c: Pos2, deg: f32) {
+    use egui::Shape;
+    let t = |q: &mut Pos2| *q = crate::frame::turn(*q, c, deg);
+    match shape {
+        Shape::Noop | Shape::Callback(_) | Shape::Band(_) => {}
+        Shape::Vec(v) => v.iter_mut().for_each(|s| turn_shape(s, c, deg)),
+        Shape::PaintChunk(chunk) => std::sync::Arc::make_mut(chunk).iter_mut().for_each(|clipped| turn_shape(&mut clipped.shape, c, deg)),
+        Shape::Circle(k) => t(&mut k.center),
+        Shape::Ellipse(e) => {
+            let pts = (0..64)
+                .map(|i| {
+                    let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                    crate::frame::turn(e.center + vec2(e.radius.x * a.cos(), e.radius.y * a.sin()), c, deg)
+                })
+                .collect();
+            *shape = Shape::Path(PathShape::convex_polygon(pts, e.fill, e.stroke));
+        }
+        Shape::LineSegment { points, .. } => points.iter_mut().for_each(t),
+        Shape::Path(path) => path.points.iter_mut().for_each(t),
+        Shape::Rect(r) => {
+            let pts = rounded_rect_points(r.rect, f32::from(r.corner_radius.nw)).into_iter().map(|q| crate::frame::turn(q, c, deg)).collect();
+            *shape = Shape::Path(PathShape::convex_polygon(pts, r.fill, r.stroke));
+        }
+        Shape::Text(text) => {
+            t(&mut text.pos);
+            text.angle += deg.to_radians();
+        }
+        Shape::Mesh(m) => std::sync::Arc::make_mut(m).vertices.iter_mut().for_each(|v| t(&mut v.pos)),
+        Shape::QuadraticBezier(b) => b.points.iter_mut().for_each(t),
+        Shape::CubicBezier(b) => b.points.iter_mut().for_each(t),
+    }
+}
+
+/// The outline of `r` with corners rounded by `radius`, clockwise from the top left.
+fn rounded_rect_points(r: Rect, radius: f32) -> Vec<Pos2> {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    if rad < 0.5 {
+        return vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    }
+    let corners = [
+        (pos2(r.left() + rad, r.top() + rad), 180.0_f32),
+        (pos2(r.right() - rad, r.top() + rad), 270.0),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+    ];
+    corners
+        .into_iter()
+        .flat_map(|(o, from)| (0..=8).map(move |i| (from + i as f32 * 90.0 / 8.0).to_radians()).map(move |a| o + vec2(a.cos(), a.sin()) * rad))
+        .collect()
 }
 
 #[cfg(test)]
