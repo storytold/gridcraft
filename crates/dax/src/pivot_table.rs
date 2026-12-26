@@ -566,16 +566,16 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        for ((table, column), allowed) in merged {
-            context.set(table, column, allowed);
+        for ((table, column), allowed) in &merged {
+            context.set(*table, *column, allowed.clone());
         }
         // The group values keep their own variant and case, so a date group stays a date for
         // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
         for (field, value) in self.row_fields.iter().zip(row_values) {
-            self.narrow_group_field(&mut context, field, value);
+            self.narrow_group_field(&mut context, field, value, &merged);
         }
         for (field, value) in self.column_fields.iter().zip(column_values) {
-            self.narrow_group_field(&mut context, field, value);
+            self.narrow_group_field(&mut context, field, value, &merged);
         }
         context
     }
@@ -586,19 +586,43 @@ impl<'a> Plan<'a> {
     /// whose lookup found no dimension row group there, and a slicer on that column that selects
     /// a physical row with a BLANK key admits those orphans through relationship propagation (the
     /// documented physical-BLANK-key exception). Intersecting that slicer with `{BLANK}` would
-    /// match nothing, so the slicer's filter is kept as-is; when the column has no filter the
-    /// ordinary narrowing selects the virtual BLANK member. A source-table BLANK is a physical
-    /// value and always narrows normally.
-    fn narrow_group_field(&self, context: &mut FilterContext, field: &BoundField, value: &Scalar) {
+    /// match nothing, so while the cell's filter on the column is still exactly the merged slicer
+    /// set it is narrowed to the slicer members whose physical row carries a BLANK key: only those
+    /// admit the orphans, so another selected member does not leak into the BLANK leaf. Once an
+    /// axis has already narrowed the column (the same field on rows and columns), the ordinary
+    /// intersection applies so an off-diagonal cell stays empty. A source-table BLANK is a
+    /// physical value and always narrows normally.
+    fn narrow_group_field(
+        &self,
+        context: &mut FilterContext,
+        field: &BoundField,
+        value: &Scalar,
+        slicers: &BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    ) {
+        let key = (field.field.table, field.field.column);
         if !field.hops.is_empty()
             && value.is_blank()
-            && context.filters.get(&(field.field.table, field.field.column)).is_some_and(|allowed| {
-                !allowed.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
-            })
+            && let (Some(slicer), Some(current)) = (slicers.get(&key), context.filters.get(&key))
+            && current == slicer
+            && !slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
         {
+            let narrowed: BTreeSet<ScalarKey> = slicer.iter().filter(|allowed| self.blank_key_slicer_member(field, allowed)).cloned().collect();
+            context.set(key.0, key.1, narrowed);
             return;
         }
         narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+    }
+
+    /// Whether the slicer member `allowed` of `field` selects a physical dimension row whose key on
+    /// the field table is BLANK, so that member admits the virtual BLANK member's orphans.
+    fn blank_key_slicer_member(&self, field: &BoundField, allowed: &ScalarKey) -> bool {
+        let Some(hop) = field.hops.last() else { return false };
+        let Some(table) = self.model.tables.get(field.field.table) else { return false };
+        let folded = crate::value::folded_key(allowed);
+        table.rows.iter().any(|row| {
+            row.get(field.field.column).is_some_and(|member| crate::value::folded_key(&ScalarKey::from(member)) == folded)
+                && row.get(hop.to_column).is_none_or(|key| crate::value::relationship_key(key) == ScalarKey::Blank)
+        })
     }
 
     /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column

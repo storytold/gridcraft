@@ -287,15 +287,17 @@ fn non_blank_value_candidates_restrict_the_saved_window_selection() {
         evaluator.evaluate_table(&bound).expect("evaluate")
     };
     // Each row pins one date and the saved window selection is the whole Date table, so an
-    // omitted-relation INDEX must see only the candidate date: without the candidate it would
-    // report every date row instead of 1. Both the plain and CALCULATE-wrapped forms agree.
+    // omitted-relation INDEX must see only the candidate date: with the whole selection every
+    // candidate has a second row, while the candidate-restricted relation is the one date and
+    // INDEX(2) is an empty table (MAXX is BLANK), leaving FIRST/LASTNONBLANKVALUE with no
+    // qualifying candidate. Both the plain and CALCULATE-wrapped forms agree.
     for source in [
-        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", FIRSTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date])))))",
-        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", CALCULATE(FIRSTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date]))))))",
-        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", LASTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date])))))",
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", FIRSTNONBLANKVALUE('Date'[Date], MAXX(INDEX(2, ORDERBY('Date'[Date])), 'Date'[Date])))",
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", CALCULATE(FIRSTNONBLANKVALUE('Date'[Date], MAXX(INDEX(2, ORDERBY('Date'[Date])), 'Date'[Date]))))",
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", LASTNONBLANKVALUE('Date'[Date], MAXX(INDEX(2, ORDERBY('Date'[Date])), 'Date'[Date])))",
     ] {
         let table = run(source);
-        assert!(table.rows.iter().all(|row| row[1] == Scalar::Integer(1)), "{source}: {:?}", table.rows.first());
+        assert!(table.rows.iter().all(|row| row[1].is_blank()), "{source}: {:?}", table.rows.first());
     }
 }
 

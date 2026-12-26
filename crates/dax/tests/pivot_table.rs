@@ -345,15 +345,17 @@ fn pivot_filter_selecting_a_blank_key_member_keeps_the_orphan_leaf_cell() {
     // The faithful model uses the columnar grouping path; the ragged extra table keeps the whole
     // storage unfaithful so the second render walks the model rows instead.
     for row_scan in [false, true] {
-        let mut model = base();
-        if row_scan {
-            model.tables.push(ModelTable {
-                name: "Ragged".into(),
-                columns: vec![column("A", "Int64"), column("B", "Int64")],
-                rows: vec![vec![Scalar::Integer(1)]],
-            });
-        }
-        model.parse_formulas().expect("model parses");
+        let build = |extra: Option<ModelTable>| {
+            let mut model = base();
+            if let Some(extra) = extra {
+                model.tables.push(extra);
+            }
+            model.parse_formulas().expect("model parses");
+            model
+        };
+        let ragged =
+            || ModelTable { name: "Ragged".into(), columns: vec![column("A", "Int64"), column("B", "Int64")], rows: vec![vec![Scalar::Integer(1)]] };
+        let model = build(row_scan.then(ragged));
         let table = PivotTable::new("orphan", "Total Sales")
             .with_row_fields(vec!["Product[Name]".into()])
             .with_filter(PivotFilter::new("Product[Name]", [Scalar::String("Unknown".into())]))
@@ -366,6 +368,45 @@ fn pivot_filter_selecting_a_blank_key_member_keeps_the_orphan_leaf_cell() {
         assert_eq!(
             table.rows,
             vec![vec![Scalar::Blank, Scalar::Decimal(60.0)], vec![Scalar::String("Grand Total".into()), Scalar::Decimal(60.0)]],
+            "row_scan={row_scan}"
+        );
+
+        // Selecting the BLANK-key member together with Widget keeps each leaf to its own rows:
+        // the BLANK leaf is narrowed to the blank-key member, so Widget's 10 does not leak in.
+        let model = build(row_scan.then(ragged));
+        let table = PivotTable::new("orphan", "Total Sales")
+            .with_row_fields(vec!["Product[Name]".into()])
+            .with_filter(PivotFilter::new("Product[Name]", [Scalar::String("Unknown".into()), Scalar::String("Widget".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render multi (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+
+        // The same related field on both axes intersects its two group filters: only the diagonal
+        // cells have rows, so the off-diagonal cells stay empty.
+        let model = build(row_scan.then(ragged));
+        let table = PivotTable::new("orphan", "Total Sales")
+            .with_row_fields(vec!["Product[Name]".into()])
+            .with_column_fields(vec!["Product[Name]".into()])
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render axes (row_scan={row_scan}): {error}"));
+        assert_eq!(header(&table), vec!["Product[Name]".to_string(), "(Blank)".to_string(), "Widget".to_string()], "row_scan={row_scan}");
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Blank],
+                vec![Scalar::String("Widget".into()), Scalar::Blank, Scalar::Decimal(10.0)],
+            ],
             "row_scan={row_scan}"
         );
     }

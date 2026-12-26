@@ -164,6 +164,38 @@ mod inner {
     }
 
     #[test]
+    fn rank_identity_falls_back_to_singleton_filters_for_columns_missing_from_frames() {
+        // The ADDCOLUMNS frame pins A[Id] only; the outer B[Code]="x" filter pins the other
+        // relation column, so each row identifies one cross-join row. Without the filter fallback
+        // both B values match and the differing ordering keys are ambiguous.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Code".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("x".into())], vec![Scalar::String("y".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr =
+            parse_expression("CALCULATETABLE(ADDCOLUMNS(A, \"R\", RANK(SKIP, CROSSJOIN(ALL(A), ALL(B)), ORDERBY(A[Id], B[Code]))), B[Code] = \"x\")")
+                .expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        // The full cross join ordered by Id then Code ranks (1,x)=1, (1,y)=2, (2,x)=3, (2,y)=4.
+        assert_eq!(table.rows.iter().map(|row| row[1].clone()).collect::<Vec<_>>(), vec![Scalar::Integer(1), Scalar::Integer(3)]);
+    }
+
+    #[test]
     fn rank_accepts_a_summarized_relation_across_model_origins() {
         let mut model = DataModel {
             tables: vec![

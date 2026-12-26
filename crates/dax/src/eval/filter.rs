@@ -1671,7 +1671,8 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let correlations = filter_correlations(ev, &filter_tables);
     let mut constraints = group_tuple_constraints(&base, &split.groups);
     constraints.extend(correlation_constraints(&correlations, &split.groups));
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints)?;
+    let mut work = 0usize;
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name, false, &constraints, &mut work)?;
 
     let mut columns = group_columns;
     let mut origins: Vec<Option<(usize, usize)>> = split.groups.iter().map(|column| Some(*column)).collect();
@@ -1690,7 +1691,6 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         }
     }
     let mut output_bytes = 0usize;
-    let mut work = 0usize;
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
@@ -1894,6 +1894,7 @@ fn group_domain(
     name: &str,
     auto_exist: bool,
     constraints: &[GroupConstraint],
+    work: &mut usize,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let (sources, positions) = if auto_exist {
         group_sources(groups)
@@ -1903,12 +1904,13 @@ fn group_domain(
     let mut domains: Vec<Vec<Vec<Scalar>>> = Vec::with_capacity(sources.len());
     for (table, positions) in sources.iter().zip(&positions) {
         let columns: Vec<(usize, usize)> = positions.iter().map(|&index| groups[index]).collect();
-        domains.push(distinct_group_values(ev, *table, &columns, filters)?);
-    }
-    // Any empty domain makes the product empty, even when an earlier domain would exceed the
-    // row or byte ceilings.
-    if domains.iter().any(std::vec::Vec::is_empty) {
-        return Ok(Vec::new());
+        let domain = distinct_group_values(ev, *table, &columns, filters, name, work)?;
+        // Any empty domain makes the product empty: stop before materializing the remaining
+        // sources, so no domain allocation is retained once the result is known to be empty.
+        if domain.is_empty() {
+            return Ok(Vec::new());
+        }
+        domains.push(domain);
     }
     let mut rows: Vec<Vec<Scalar>> = vec![vec![Scalar::Blank; groups.len()]];
     // The positions of the group tuple that hold a domain value so far; the rest still hold the
@@ -2132,8 +2134,13 @@ fn distinct_group_values(
     table: usize,
     columns: &[(usize, usize)],
     filters: &FilterContext,
+    name: &str,
+    work: &mut usize,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let source = ev.table(table, filters);
+    // Materializing the source and cloning its distinct group values are allocations the later
+    // candidate caps do not govern when the domain is large or another domain turns out empty.
+    charge_apply_work(work, source.rows.len(), name)?;
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
     for row in &source.rows {
@@ -2150,6 +2157,7 @@ fn distinct_group_values(
             values.push(group);
         }
     }
+    charge_apply_work(work, values.len(), name)?;
     Ok(values)
 }
 
@@ -2186,9 +2194,9 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
     let constraints = correlation_constraints(&correlations, &split.groups);
-    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints)?;
-    let mut rows = Vec::new();
     let mut work = 0usize;
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
+    let mut rows = Vec::new();
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {

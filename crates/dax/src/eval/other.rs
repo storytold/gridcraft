@@ -967,27 +967,25 @@ fn current_row_index(
                 || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == relation_table))
         }) || origins.iter().any(|&(source, column)| frame.model_columns.contains(&Some((source, column))))
     });
+    // A column's identity comes from the innermost frame that carries it; a relation column no
+    // row frame holds falls back to its singleton filter (the row context and the filter context
+    // may each pin part of the relation's identity).
+    let identity_value = |source: usize, column: usize| -> Option<Scalar> {
+        ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()).or_else(|| {
+            ctx.filters
+                .filters
+                .get(&(source, column))
+                .filter(|values| values.len() == 1)
+                .and_then(|values| values.iter().next().map(ScalarKey::to_scalar))
+        })
+    };
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
     let mut wanted: Vec<((usize, usize), Scalar)> = Vec::new();
     if match_by.is_empty() {
-        if relation_frame.is_some() {
-            // Resolve each relation column from the innermost frame that carries it: an inner
-            // mixed frame may hold only a subset of the relation's columns, while an outer row
-            // frame supplies the identity or ordering column.
-            for &(source, column) in &origins {
-                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()) {
-                    wanted.push(((source, column), value));
-                }
-            }
-        } else {
-            for &(source, column) in &origins {
-                if let Some(values) = ctx.filters.filters.get(&(source, column))
-                    && values.len() == 1
-                    && let Some(value) = values.iter().next()
-                {
-                    wanted.push(((source, column), value.to_scalar()));
-                }
+        for &(source, column) in &origins {
+            if let Some(value) = identity_value(source, column) {
+                wanted.push(((source, column), value));
             }
         }
     } else if relation_frame.is_some() {
@@ -999,12 +997,7 @@ fn current_row_index(
             if !sources.contains(&match_table) {
                 return Err(EvalError::new("MATCHBY column must belong to the relation table"));
             }
-            let value = ctx
-                .rows
-                .iter()
-                .rev()
-                .find_map(|frame| frame.get_in(match_table, column).cloned())
-                .ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+            let value = identity_value(match_table, column).ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
             if relation_model_position(ev, table, match_table, column).is_none() {
                 missing_match = true;
             }
@@ -1021,7 +1014,7 @@ fn current_row_index(
             if wanted.iter().any(|((source, existing), _)| (*source, *existing) == (partition_table, column)) {
                 continue;
             }
-            let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(partition_table, column).cloned()) else {
+            let Some(value) = identity_value(partition_table, column) else {
                 return Err(EvalError::new("PARTITIONBY column is not part of the current row"));
             };
             // A partition column the relation does not carry is ignored, as before.
@@ -1035,8 +1028,22 @@ fn current_row_index(
             // compared against its rows: identify the current row by the relation's own columns.
             wanted.clear();
             for &(source, column) in &origins {
-                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()) {
+                if let Some(value) = identity_value(source, column) {
                     wanted.push(((source, column), value));
+                }
+            }
+        } else {
+            // `MATCHBY` may name only part of the relation; the remaining columns still come from
+            // their frames, or from a singleton filter when no frame carries them.
+            for &(source, column) in &origins {
+                if wanted.iter().any(|((existing_source, existing_column), _)| (*existing_source, *existing_column) == (source, column)) {
+                    continue;
+                }
+                if let Some(values) = ctx.filters.filters.get(&(source, column))
+                    && values.len() == 1
+                    && let Some(value) = values.iter().next()
+                {
+                    wanted.push(((source, column), value.to_scalar()));
                 }
             }
         }

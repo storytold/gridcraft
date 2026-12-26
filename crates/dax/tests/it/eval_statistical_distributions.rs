@@ -241,6 +241,14 @@ mod inner {
     }
 
     #[test]
+    fn beta_inverse_keeps_the_subtraction_residual_when_bounds_are_far_apart() {
+        // The bounds are 4*2^53 + 4 apart: `hi - lo` rounds away the low 4 units, so only a
+        // compensated interpolation returns the exact 1 at z = 0.25.
+        assert_eq!(number("BETA.INV(0.25, 1, 1, -9007199254740992, 27021597764222980)"), 1.0);
+        close(number("BETA.INV(0.75, 1, 1, -9007199254740992, 27021597764222980)"), 18014398509481985.0);
+    }
+
+    #[test]
     fn beta_continued_fraction_scales_large_shapes_before_overflow() {
         // a = 0.5, b = 5e307: (a + step) * (sum + step) overflows before multiplying by x can
         // reduce it, so the series must form dimensionless ratios first.

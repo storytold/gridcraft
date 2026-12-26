@@ -220,14 +220,27 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     };
     // `lo + z * (hi - lo)` overflows for wide finite bounds; the convex form stays representable.
     // A subnormal pair rounds one product to zero, so the midpoint uses the exact `midpoint`,
-    // which rounds correctly, and probability 1 keeps the exact upper bound.
+    // which rounds correctly, and probability 1 keeps the exact upper bound. Far-apart bounds also
+    // round the subtraction itself: the compensated form adds back the subtraction, product and
+    // sum residuals, so `BETA.INV(0.25, 1, 1, -2^53, 27021597764222980)` returns its exact 1.
     let value = if z >= 1.0 {
         hi
     } else if z == 0.5 {
         lo.midpoint(hi)
     } else {
         let difference = hi - lo;
-        if difference.is_finite() { z.mul_add(difference, lo) } else { lo * (1.0 - z) + hi * z }
+        if difference.is_finite() {
+            let shifted = difference - hi;
+            let difference_rounding = (hi - (difference - shifted)) - (lo + shifted);
+            let product = z * difference;
+            let product_rounding = z.mul_add(difference, -product);
+            let sum = lo + product;
+            let split = sum - lo;
+            let sum_rounding = (lo - (sum - split)) + (product - split);
+            sum + (sum_rounding + product_rounding + z * difference_rounding)
+        } else {
+            lo * (1.0 - z) + hi * z
+        }
     };
     decimal("BETA.INV", value)
 }
