@@ -167,6 +167,40 @@ fn native_save_warns_about_an_unsupported_imported_chart_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_native_save_names_the_sheets_whose_grouped_shapes_it_leaves_out() {
+    use gridcraft_model::preserved::{Preserved, PreservedXml};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let xml = r#"<xdr:absoluteAnchor xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:pos x="0" y="0"/><xdr:ext cx="9525" cy="9525"/><xdr:grpSp/><xdr:clientData/></xdr:absoluteAnchor>"#;
+    let drawing = Preserved { elements: vec![PreservedXml { slot: "group".into(), xml: xml.into() }], ..Default::default() };
+    let mut source = Workbook::new();
+    source.sheet_mut(0).unwrap().name = "Cover".into();
+    source.sheet_mut(0).unwrap().preserved = Some(Arc::new(Preserved { drawing: Some(Box::new(drawing)), ..Default::default() }));
+    source.sheets.push(Arc::new(gridcraft_model::Sheet::new("Plain")));
+    let xlsx = gridcraft_xlsx::write_xlsx(&source).unwrap();
+
+    let mut session = crate::Session::new();
+    session.execute("file.open", json!({"name": "cover.xlsx", "base64": super::base64_encode(&xlsx)})).unwrap();
+    let saved = session.execute("file.saveBytes", json!({"format": "json"})).unwrap();
+    let warnings = saved["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let text = warnings[0].as_str().unwrap();
+    assert!(text.contains("grouped shapes") && text.contains("Cover") && !text.contains("Plain"), "{text}");
+    // An .xlsx file keeps them, so there is nothing to say.
+    assert!(session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap().get("warnings").is_none());
+
+    // The question about something an .xlsx file loses offers a native copy only without them.
+    let mut offered = |keep: bool| {
+        let wb = Arc::make_mut(&mut session.doc_mut().unwrap().wb);
+        wb.sheet_mut(1).unwrap().print.excluded = true;
+        wb.sheet_mut(0).unwrap().preserved.take_if(|_| !keep);
+        crate::cmd::file::xlsx_save_losses(&session).offers_native_alternative()
+    };
+    assert!(!offered(true) && offered(false));
+}
+
+#[test]
 fn native_save_omits_unsupported_external_chart_graph_with_warning_and_keeps_sibling() {
     use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet};
     use serde_json::json;

@@ -19,6 +19,8 @@ pub struct SaveLosses {
     omitted_charts: Vec<(u64, String)>,
     /// Omitted chart sheets whose opaque graphs contain unsupported external relationships.
     unsupported_external_charts: Vec<(u64, String)>,
+    /// Worksheets with grouped shapes kept from an .xlsx file, which the native format doesn't hold.
+    groups: Vec<(u64, String)>,
     native_alternative: bool,
 }
 
@@ -26,6 +28,7 @@ impl PartialEq for SaveLosses {
     fn eq(&self, other: &SaveLosses) -> bool {
         let worksheets = |entries: &[(u64, String)]| entries.iter().map(|(uid, _)| *uid).collect::<std::collections::BTreeSet<_>>();
         worksheets(&self.excluded) == worksheets(&other.excluded)
+            && worksheets(&self.groups) == worksheets(&other.groups)
             && self.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
                 == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
             && self.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
@@ -35,10 +38,10 @@ impl PartialEq for SaveLosses {
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
+        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty() && self.groups.is_empty()
     }
 
-    /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
+    /// Whether a native copy avoids this XLSX loss without omitting chart sheets or grouped shapes.
     pub fn offers_native_alternative(&self) -> bool {
         self.native_alternative
     }
@@ -51,7 +54,7 @@ impl SaveLosses {
             let alternative = if self.native_alternative {
                 "A GridCraft workbook (.json) keeps it."
             } else {
-                "A GridCraft workbook (.json) would keep it but would leave out chart sheets that it cannot retain."
+                "A GridCraft workbook (.json) would keep it but would leave out chart sheets or grouped shapes that it cannot retain."
             };
             messages.push(format!(
                 "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. {alternative}"
@@ -69,6 +72,12 @@ impl SaveLosses {
                 messages
                     .push(format!("The native workbook format cannot keep these chart sheets: {list}. Keep the original .xlsx file to retain them."));
             }
+        }
+        if !self.groups.is_empty() {
+            let list = sheet_list(&self.groups);
+            messages.push(format!(
+                "The native workbook format cannot keep the grouped shapes on these sheets: {list}. Keep the original .xlsx file to retain them."
+            ));
         }
         messages
     }
@@ -106,7 +115,8 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
-    let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
+    let native = native_losses(wb);
+    let native_alternative = !excluded.is_empty() && native.omitted_charts.is_empty() && native.groups.is_empty();
     SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
 }
 
@@ -116,6 +126,8 @@ fn native_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let named = |sheet: &gridcraft_model::PreservedSheet| (u64::from(sheet.sheet_id), sheet.name.clone());
     let mut losses =
         SaveLosses { omitted_charts: gridcraft_xlsx::native_chart_sheet_omissions(wb).into_iter().map(named).collect(), ..SaveLosses::default() };
+    let grouped = wb.sheets.iter().filter(|sh| sh.preserved.as_ref().is_some_and(|p| p.drawing.is_some()));
+    losses.groups = grouped.map(|sh| (sh.uid.get(), sh.name.clone())).collect();
     let native = gridcraft_xlsx::native_workbook(wb);
     if let Some(p) = native.as_ref().unwrap_or(wb).preserved.as_ref() {
         losses.omitted_charts.extend(p.native_chart_sheet_omissions().into_iter().map(named));
