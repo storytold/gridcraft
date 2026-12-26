@@ -1,7 +1,8 @@
 //! Extending the selection from the keyboard scrolls its moving end into view, not the anchor.
-//! Go To and Select over the control channel scroll the active cell into view.
+//! Go To and Select over the control channel scroll the active cell into view, and so does an edit
+//! in the cell.
 
-use egui::{Event, Key, Modifiers};
+use egui::{Event, Key, Modifiers, PointerButton};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -269,6 +270,66 @@ fn pointing_along_a_frozen_row_keeps_the_edited_cell_in_view() {
     assert_eq!(h.state().editor.as_ref().and_then(|e| e.point_cell), Some(CellRef::parse("C1").unwrap()), "the arrow moved the point");
     assert_eq!(scroll(&h).y, down);
     assert!(visible(&h, "A200"), "the edited cell stays in view");
+}
+
+/// A201, below the 200 numbers of column A, is selected but out of view.
+fn harness_away_from_the_active_cell() -> Harness {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"cell": "A201"})).unwrap();
+    h.run_steps(2);
+    assert!(!visible(&h, "A201"));
+    h
+}
+
+#[test]
+fn an_edit_in_a_cell_out_of_view_scrolls_it_into_view() {
+    type Edit = fn(&mut Harness);
+    let ways: [(&str, Edit); 3] = [
+        ("typing", |h| h.input_mut().events.push(Event::Text("x".into()))),
+        ("F2", |h| key(h, Key::F2, Modifiers::NONE)),
+        ("a function", |h| h.state_mut().run_or_alert("formulas.insertFunction", json!({"name": "MAX"}))),
+    ];
+    for (way, edit) in ways {
+        let mut h = harness_away_from_the_active_cell();
+        edit(&mut h);
+        h.run_steps(2);
+        assert!(h.state().editor.is_some() && visible(&h, "A201"), "{way}");
+    }
+}
+
+#[test]
+fn autosum_shows_its_cell_until_another_one_is_pointed_at() {
+    let mut h = harness_away_from_the_active_cell();
+    h.state_mut().run_or_alert("formulas.autoSum", json!({}));
+    h.run_steps(2);
+    assert!(visible(&h, "A201") && !visible(&h, "A1"), "the cell of =SUM(A1:A200), not the first one it adds up");
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.state().editor.as_ref().map(|e| e.text.as_str()), Some("=SUM(A2)"));
+    assert!(visible(&h, "A2"));
+}
+
+#[test]
+fn a_double_click_and_the_formula_bar_leave_the_view_where_it_is() {
+    // Row 1 is cut off at the top. If the sheet moved, a third click would land on another cell.
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = crate::support::stepped_harness(session);
+    h.state_mut().view_mut().unwrap().scroll.y = 5.0;
+    h.run_steps(2);
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let pos = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).cell_rect(sheet, CellRef::default()).center();
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for _click in 0..2 {
+        h.input_mut().events.extend([Event::PointerMoved(pos), button(true), button(false)]);
+        h.run_steps(3);
+    }
+    assert!(h.state().editor.is_some());
+    assert_eq!(scroll(&h).y, 5.0);
+    h.state_mut().cancel_edit();
+    h.state_mut().begin_edit(None, true);
+    h.run_steps(2);
+    assert_eq!(scroll(&h).y, 5.0);
 }
 
 #[test]

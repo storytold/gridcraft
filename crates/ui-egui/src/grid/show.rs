@@ -323,7 +323,9 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
         let moving = std::mem::take(&mut app.grid.reveal_moving_end);
         let cell = if moving { sel.moving_end() } else { sel.active };
         let from = app.grid.reveal_from.take();
-        let target = app.editor.as_ref().and_then(|e| e.point_cell).unwrap_or(cell);
+        // AutoSum proposes a range before anything is pointed at (no anchor yet): the cell with the
+        // formula is the one to show, however far up the range begins.
+        let target = app.editor.as_ref().filter(|e| e.point_anchor.is_some()).and_then(|e| e.point_cell).unwrap_or(cell);
         // A whole column's moving end sits on the sheet's last row (a whole row's on its last
         // column): when an extension moves it only across, the view keeps its place the other way.
         // An extension that reaches the last row itself (Ctrl+Shift+Down past the data) still
