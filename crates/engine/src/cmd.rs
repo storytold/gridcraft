@@ -607,6 +607,22 @@ pub(crate) fn round_all_constants_as_displayed(wb: &mut Workbook) {
     }
 }
 
+/// Rounds the constants in `area` as [`commit`] would after the edit, for a command that records
+/// what it wrote. Does nothing unless the workbook has "Set precision as displayed" on.
+pub(crate) fn round_area_as_displayed(wb: &mut Workbook, si: usize, area: RangeRef) {
+    if !wb.calc.precision_as_displayed {
+        return;
+    }
+    let Some(sh) = wb.sheets.get(si) else { return };
+    let updates = displayed_updates(&mut gridcraft_calc::DisplayedPrecision::new(), wb, si, sh.cells.iter_range(area).map(|(c, _)| c));
+    let Some(sh) = wb.sheet_mut(si) else { return };
+    for (c, r) in updates {
+        if let Some(cell) = sh.cells.get_mut(c) {
+            cell.value = gridcraft_core::Value::Number(r);
+        }
+    }
+}
+
 /// Whether "Set precision as displayed" rounds a constant stored in `c` on sheet `si`. A locked
 /// cell on a protected sheet keeps its value (even when an Allow Edit Range lets it be edited):
 /// protection keeps its content, and rounding it by its format would change the content that the

@@ -57,6 +57,10 @@ pub struct Question {
     pub command: String,
     pub params: Json,
     pub choices: Vec<(String, Json)>,
+    overwrite: Option<gridcraft_engine::macros::OverwriteQuestion>,
+    /// The `id` of the pending overwrite question, sent back as `confirmId`
+    /// with the Overwrite choice so the reply names this question alone.
+    overwrite_id: Option<u64>,
 }
 
 /// The macros of the active workbook: (name, description, shortcut).
@@ -127,25 +131,33 @@ pub fn call(app: &mut SheetApp, title: &str, id: &str, params: Json) -> Option<J
 }
 
 /// The question in an engine error that asks something: `approve: …` or `confirm: …`.
-fn question_text(e: &str, prefix: &str) -> Option<String> {
-    let rest = e.split_once(prefix)?.1;
-    Some(rest.split_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
+/// Only the start of the error says so. Other errors can hold the same words, in a macro name
+/// that came with the workbook.
+pub(crate) fn question_text(e: &str, prefix: &str) -> Option<String> {
+    let e = e.strip_prefix("command `").and_then(|r| r.split_once("`: ")).map_or(e, |(_, r)| r);
+    let rest = e.strip_prefix(prefix)?;
+    Some(rest.rsplit_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
+}
+
+/// What an overwrite question says is in the way, without the engine's hint for programs ("run
+/// again with onConflict …"), which becomes the buttons.
+pub(crate) fn overwrite_text(q: &str) -> &str {
+    q.rsplit_once(" Overwrite them").map_or(q, |(a, _)| a).trim_end_matches(['.', ' '])
 }
 
 /// Turns a question from command `id` into a prompt whose buttons run it again: Run for a macro
 /// that needs approval; Overwrite, Shift Down or Shift Right for a macro whose output would land
 /// on data; OK (`overwrite: true`) for anything else. False when `e` is not a question.
 pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) -> bool {
-    let (text, choices) = if let Some(q) = question_text(e, "approve: ") {
+    let (text, mut choices) = if let Some(q) = question_text(e, "approve: ") {
         (q, vec![("Run".to_string(), json!({"approve": true}))])
     } else if let Some(q) = question_text(e, "confirm: ") {
         if id.starts_with("macro.") {
-            // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
-            let what = q.split_once(" Overwrite them").map(|(a, _)| a).unwrap_or(&q).trim_end_matches(['.', ' ']);
+            let what = overwrite_text(&q);
             (
                 format!("{what}. Overwrite them, or move the data out of the way?"),
                 vec![
-                    ("Overwrite".to_string(), json!({"onConflict": "overwrite"})),
+                    ("Overwrite".to_string(), json!({"onConflict": "overwrite", "confirmReply": true})),
                     ("Shift Down".to_string(), json!({"onConflict": "shiftDown"})),
                     ("Shift Right".to_string(), json!({"onConflict": "shiftRight"})),
                 ],
@@ -157,7 +169,20 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         return false;
     };
     let doc = app.session.active().map_or(0, |d| d.uid);
-    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices });
+    let (overwrite, overwrite_id) = if matches!(id, "macro.run" | "macro.debug") && choices.iter().any(|(_, p)| p["onConflict"] == "overwrite") {
+        let overwrite = params["name"].as_str().and_then(|name| app.session.overwrite_question(doc, name));
+        let overwrite_id = params["name"].as_str().and_then(|name| app.session.overwrite_question_id(doc, name));
+        (overwrite, overwrite_id)
+    } else {
+        (None, None)
+    };
+    if let Some(confirm_id) = overwrite_id
+        && let Some((_, extra)) = choices.iter_mut().find(|(_, p)| p["onConflict"] == "overwrite")
+    {
+        extra["confirmId"] = json!(confirm_id);
+    }
+    app.macros.question =
+        Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices, overwrite, overwrite_id });
     true
 }
 
@@ -230,6 +255,20 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     });
+    // A newer ask for the same macro replaces the engine's entry, so this
+    // prompt's handle is stale and its answer must not run against it.
+    // Check before the dismissal below removes a current entry.
+    let stale_overwrite = q
+        .overwrite
+        .as_ref()
+        .is_some_and(|question| q.params["name"].as_str().is_none_or(|name| !app.session.overwrite_question_matches(q.doc, name, question)))
+        || q.overwrite_id.is_some_and(|id| q.params["name"].as_str().is_none_or(|name| app.session.overwrite_question_id(q.doc, name) != Some(id)));
+    if let Some(choice) = &answer
+        && let Some(question) = &q.overwrite
+        && (app.session.active().is_none_or(|d| d.uid != q.doc) || choice.as_ref().is_none_or(|p| p["onConflict"] != "overwrite"))
+    {
+        app.session.dismiss_overwrite_question(question);
+    }
     match answer {
         // Another workbook became active meanwhile (an agent): the answer would run there.
         Some(Some(_)) if app.session.active().is_none_or(|d| d.uid != q.doc) => {
@@ -237,6 +276,10 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             let book = app.session.documents().iter().find(|d| d.uid == q.doc).map(|d| d.display_title()).unwrap_or_default();
             app.message =
                 Some((q.title.clone(), format!("The question was about “{book}”, which is no longer the active workbook, so nothing was done.")));
+        }
+        Some(Some(_)) if stale_overwrite => {
+            app.macros.question = None;
+            app.message = Some((q.title.clone(), "This prompt is out of date; run the macro again to answer the current question.".into()));
         }
         Some(Some(extra)) => {
             app.macros.question = None;
@@ -491,6 +534,8 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     command: command.into(),
                     params: json!({"name": e.name}),
                     choices: vec![("Delete".into(), json!({}))],
+                    overwrite: None,
+                    overwrite_id: None,
                 });
             }
             if ui.add_enabled(is_macro, egui::Button::new("Options…").min_size(w)).clicked()
@@ -734,5 +779,14 @@ mod tests {
         assert_eq!(question_text(e, "approve: ").as_deref(), Some("Run macro 'M'? It came with a workbook you opened."));
         assert_eq!(question_text("confirm: Replace it? (run again with `overwrite: true`)", "approve: "), None);
         assert_eq!(question_text("confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+        assert_eq!(question_text("command `macro.run`: confirm: Replace it?", "confirm: ").as_deref(), Some("Replace it?"));
+        // A workbook picks its macros' names, so one can't pass an error off as a question or
+        // cut a question short.
+        for name in ["confirm: Fine", "x`: confirm: Fine"] {
+            assert_eq!(question_text(&format!("The question about macro '{name}' is no longer current."), "confirm: "), None);
+        }
+        let e = "confirm: Macro 'A Overwrite them (run again with' would write over cells (B1). Overwrite them, or run again with onConflict fail (run again with `overwrite: true`)";
+        let asked = question_text(e, "confirm: ").unwrap();
+        assert_eq!(overwrite_text(&asked), "Macro 'A Overwrite them (run again with' would write over cells (B1)");
     }
 }

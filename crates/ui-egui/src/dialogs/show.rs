@@ -38,9 +38,76 @@ fn go_to_special_params(d: &Dialog) -> Json {
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
+fn model_report_params(mut v: Json) -> Json {
+    if let Some(spec) = v.get("lookupSpec").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
+        let mut fields = spec.splitn(4, ',').map(str::trim);
+        v["lookup"] = json!({"source":fields.next(),"table":fields.next(),"key":fields.next(),"foreignKey":fields.next()});
+    }
+    // A cleared field means the same as one never filled in.
+    for key in ["source", "model"] {
+        if v[key].as_str().is_none_or(|s| s.trim().is_empty())
+            && let Some(map) = v.as_object_mut()
+        {
+            map.remove(key);
+        }
+    }
+    for key in ["rows", "columns"] {
+        v[key] = json!(v[key].as_str().unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>());
+    }
+    for key in ["calculatedColumns", "measures"] {
+        v[key] = Json::Array(
+            v[key]
+                .as_str()
+                .unwrap_or_default()
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|def| {
+                    let (name, formula) = def.split_once('=').unwrap_or((def, ""));
+                    json!({"name":name.trim(),"formula":formula.trim()})
+                })
+                .collect(),
+        );
+    }
+    v
+}
+
+fn data_validation_params(d: &Dialog, mut v: Json) -> Json {
+    let kind = d.values.get("type").and_then(Json::as_str).unwrap_or("any");
+    let operator = d.values.get("operator").and_then(Json::as_str).unwrap_or("between");
+    if let Some(m) = v.as_object_mut() {
+        if !matches!(operator, "between" | "notBetween") || matches!(kind, "any" | "list" | "custom") {
+            m.remove("formula2");
+        }
+        if matches!(kind, "any" | "list" | "custom") {
+            m.remove("operator");
+        }
+        if kind == "any" {
+            m.remove("formula1");
+        }
+        if kind != "list" {
+            m.remove("dropdown");
+        }
+    }
+    v
+}
+
+fn text_to_columns_params(d: &Dialog, mut v: Json) -> Json {
+    let mut delims = Vec::new();
+    for (k, c) in [("tab", "\t"), ("semicolon", ";"), ("comma", ","), ("space", " ")] {
+        if d.values.get(k).and_then(Json::as_bool) == Some(true) {
+            delims.push(json!(c));
+        }
+    }
+    v["delimiters"] = Json::Array(delims);
+    v
+}
+
 pub(crate) fn build_params(d: &Dialog) -> Json {
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
+        "workbookSource" => return super::navigator::params(d),
+        "modelReport" => return model_report_params(v),
         "insertLink" => {
             if d.original_link_text.as_deref().is_some_and(|text| d.values.get("text").and_then(Json::as_str) == Some(text))
                 && let Some(m) = v.as_object_mut()
@@ -59,24 +126,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
-        "dataValidation" => {
-            let kind = d.values.get("type").and_then(Json::as_str).unwrap_or("any");
-            let operator = d.values.get("operator").and_then(Json::as_str).unwrap_or("between");
-            if let Some(m) = v.as_object_mut() {
-                if !matches!(operator, "between" | "notBetween") || matches!(kind, "any" | "list" | "custom") {
-                    m.remove("formula2");
-                }
-                if matches!(kind, "any" | "list" | "custom") {
-                    m.remove("operator");
-                }
-                if kind == "any" {
-                    m.remove("formula1");
-                }
-                if kind != "list" {
-                    m.remove("dropdown");
-                }
-            }
-        }
+        "dataValidation" => return data_validation_params(d, v),
         "goToSpecial" => v = go_to_special_params(d),
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
@@ -88,15 +138,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             };
             v = json!({ "text": d.values.get("text"), "delimiter": delimiter, "at": d.values.get("at") });
         }
-        "textToColumns" => {
-            let mut delims = Vec::new();
-            for (k, c) in [("tab", "\t"), ("semicolon", ";"), ("comma", ","), ("space", " ")] {
-                if d.values.get(k).and_then(Json::as_bool) == Some(true) {
-                    delims.push(json!(c));
-                }
-            }
-            v["delimiters"] = Json::Array(delims);
-        }
+        "textToColumns" => return text_to_columns_params(d, v),
         "removeDuplicates" | "subtotal" => {
             if let Some(t) = d.values.get("columnsText").and_then(Json::as_str).filter(|t| !t.trim().is_empty()) {
                 v["columns"] = Json::Array(t.split(',').map(|c| json!(c.trim().to_ascii_uppercase())).collect());
@@ -204,6 +246,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let mut win_open = true;
     let mut confirm = false;
     let width = match d.name.as_str() {
+        "workbookSource" => (ctx.content_rect().width() - 48.0).clamp(300.0, 870.0),
         "formatCells" => 560.0,
         "about" => 820.0,
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
@@ -242,6 +285,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             }
             ui.set_min_width(width - 20.0);
             match d.name.as_str() {
+                "workbookSource" => super::navigator::show(app,ui,&mut d,&mut confirm,&mut open),
                 "formatCells" => format_cells(app, ui, &mut d, &mut confirm),
                 "dataValidation" => data_validation_form(app, ui, &mut d, &mut confirm, &mut open),
                 "advancedFilter" => advanced_filter_form(app, ui, &mut d, &mut confirm, &mut open),
@@ -267,6 +311,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "spelling" => spelling(app, ui, &mut d, &mut open),
                 "assignAction" => crate::control_ui::assign_dialog(app, ui, &mut d, &mut open),
                 "formatControl" => crate::control_ui::format_dialog(app, ui, &mut d, &mut open),
+                "querySources" => crate::queries::sources_dialog(app, ui, &d, &mut open),
                 "controlQuestion" => crate::control_ui::question_dialog(app, ui, &mut d, &mut open),
                 "agents" => {
                     ui.label("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
@@ -391,6 +436,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         if let Some(t) = target {
                             let id = match fmt.as_str() {
                                 "csv" => "file.exportCsv",
+                                "parquet" => "file.exportParquet",
                                 "html" => "file.exportHtml",
                                 _ => "file.saveAs",
                             };

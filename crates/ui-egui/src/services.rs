@@ -1,5 +1,6 @@
 use super::printing;
 
+type PickSource = Box<dyn Fn(&str) -> Option<String>>;
 type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
@@ -13,7 +14,11 @@ pub struct Services {
     pub printers: Option<printing::Discover>,
     /// Desktop: submit the PDF with the chosen settings on a worker.
     pub print_native: Option<printing::Submit>,
+    pub pick_source: Option<PickSource>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Desktop: select a file from an already synced or mounted library for Get Data.
+    /// This returns a filesystem path, never a remote URL or authentication token.
+    pub pick_synced_file: Option<Box<dyn Fn() -> Option<String>>>,
     /// Native picker for Data › Get Data (Text/CSV): text formats only (csv, tsv, txt, json).
     pub pick_text: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<PickSave>,

@@ -254,6 +254,34 @@ fn read_clipboard<T>(
     read(clipboard.as_mut()?).ok()
 }
 
+fn spreadsheet_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new()
+        .add_filter(
+            "Spreadsheets",
+            &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json", "jsonl", "ndjson", "xml", "parquet", "parq", "htm", "html"],
+        )
+        .add_filter("Parquet tables", &["parquet", "parq"])
+        .add_filter("JSON and XML tables", &["json", "jsonl", "ndjson", "xml"])
+        .add_filter("Workbook", &["xlsx", "xlsm"])
+        .add_filter("XLS workbook (import)", &["xls"])
+        .add_filter("XLSB workbook (data import)", &["xlsb"])
+        .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
+        .add_filter("CSV", &["csv"])
+}
+
+/// Import a single file exposed by an existing sync client or filesystem mount.
+/// GRIDCRAFT_SYNCED_LIBRARY can point directly at a synced folder.
+/// The folder is only a starting point:
+/// users can browse to a different library, and GridCraft never handles credentials.
+fn pick_synced_file() -> Option<String> {
+    let title = gridcraft_ui_egui::i18n::Language::system().tr("Choose a file from a synced or mounted folder");
+    let mut dialog = spreadsheet_dialog().set_title(title);
+    if let Some(root) = std::env::var_os("GRIDCRAFT_SYNCED_LIBRARY").map(std::path::PathBuf::from).filter(|path| path.is_absolute()) {
+        dialog = dialog.set_directory(root);
+    }
+    dialog.pick_file()?.into_os_string().into_string().ok()
+}
+
 fn services() -> Services {
     // Keep the owner alive: X11/Wayland serve clipboard data from this handle.
     let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
@@ -272,17 +300,19 @@ fn services() -> Services {
             let image = read_clipboard(&image_clipboard, |clipboard| clipboard.get_image())?;
             image::RgbaImage::from_raw(u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?, image.bytes.into_owned())
         })),
-        pick_open: Some(Box::new(|| {
-            rfd::FileDialog::new()
-                .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
-                .add_filter("Excel Workbook", &["xlsx", "xlsm"])
-                .add_filter("Excel 97-2003 Workbook (import)", &["xls"])
-                .add_filter("Excel Binary Workbook (data import)", &["xlsb"])
-                .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
-                .add_filter("CSV", &["csv"])
-                .pick_file()
-                .and_then(|p| p.to_str().map(str::to_string))
+        pick_open: Some(Box::new(|| spreadsheet_dialog().pick_file().and_then(|p| p.into_os_string().into_string().ok()))),
+        pick_source: Some(Box::new(|kind| {
+            let dialog = match kind {
+                "workbook" => rfd::FileDialog::new().add_filter("Workbooks", &["xlsx", "xls", "xlsm", "xlsb", "ods"]),
+                "csv" => rfd::FileDialog::new().add_filter("Text and CSV", &["csv", "txt", "tsv", "tab"]),
+                "json" => rfd::FileDialog::new().add_filter("JSON", &["json", "jsonl", "ndjson"]),
+                "xml" => rfd::FileDialog::new().add_filter("XML", &["xml"]),
+                "parquet" => rfd::FileDialog::new().add_filter("Parquet", &["parquet", "parq"]),
+                _ => spreadsheet_dialog(),
+            };
+            dialog.pick_file()?.into_os_string().into_string().ok()
         })),
+        pick_synced_file: Some(Box::new(pick_synced_file)),
         pick_text: Some(Box::new(|| {
             rfd::FileDialog::new()
                 .add_filter("Text files", &["csv", "tsv", "txt", "json"])
@@ -299,10 +329,11 @@ fn services() -> Services {
         pick_save: Some(Box::new(|suggested: &str| {
             let path = std::path::Path::new(suggested);
             let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
-            // The suggested name's type (an export asks for .pdf, .csv or .html) comes first.
-            const TYPES: [(&str, &str); 5] = [
+            // The suggested name's type (an export asks for .pdf, .csv, .parquet or .html) comes first.
+            const TYPES: [(&str, &str); 6] = [
                 ("Excel Workbook (.xlsx)", "xlsx"),
                 ("CSV UTF-8 (.csv)", "csv"),
+                ("Parquet (active sheet values only)", "parquet"),
                 ("Web Page (.html)", "html"),
                 ("PDF (.pdf)", "pdf"),
                 ("GridCraft Workbook (.json)", "json"),

@@ -7,7 +7,33 @@ use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
+mod json_table;
+#[cfg(test)]
+mod parquet;
 mod sylk;
+mod xml_table;
+
+/// Native workbooks have a required sheets field. Keep malformed workbooks on
+/// the native reader's error path, and never save table imports over their source.
+pub(crate) fn json_data(kind: Option<FileKind>, bytes: &[u8]) -> bool {
+    if kind == Some(FileKind::JsonLines) {
+        return true;
+    }
+    if kind != Some(FileKind::Json) || bytes.len() > json_table::MAX_DOCUMENT_BYTES {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct Native {
+        #[serde(rename = "sheets")]
+        _sheets: serde::de::IgnoredAny,
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'[') => true,
+        Some(b'{') => serde_json::from_slice::<Native>(bytes).is_err(),
+        _ => false,
+    }
+}
 
 /// The function library's answers to what the XLSX and XLS readers and the XLSX writer need to know about functions
 /// (which names are built in, which parameters take a single value).
@@ -24,9 +50,12 @@ pub enum FileKind {
     Xls,
     Xlsb,
     Ods,
+    Parquet,
     Csv,
     Tsv,
     Json,
+    JsonLines,
+    XmlTable,
     Html,
     /// SYLK symbolic link text (import only).
     Sylk,
@@ -44,6 +73,9 @@ impl FileKind {
             "tsv" | "tab" | "txt" => FileKind::Tsv,
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
             "html" | "htm" => FileKind::Html,
+            "jsonl" | "ndjson" => FileKind::JsonLines,
+            "xml" => FileKind::XmlTable,
+            "parquet" | "parq" => FileKind::Parquet,
             "slk" => FileKind::Sylk,
             _ => return None,
         })
@@ -71,6 +103,17 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     open_bytes_with_password(name, bytes, None)
 }
 
+/// Opens an owned input buffer. Parquet transfers the allocation directly to its decoder;
+/// other formats retain the same parsing, password and row-fitting behavior as borrowed input.
+pub fn open_owned_bytes_with_password(name: &str, bytes: Vec<u8>, password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    if gridcraft_parquet::is_parquet(&bytes) {
+        let (mut wb, report) = gridcraft_parquet::read_owned(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+        rename_first_sheet(&mut wb, name);
+        return Ok((wb, report.warnings));
+    }
+    open_bytes_with(name, &bytes, password, csv_as_text)
+}
+
 /// [`open_bytes`], first decrypting a password-protected workbook with `password`. Errors never
 /// quote the password.
 pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>) -> Result<(Workbook, Vec<String>)> {
@@ -81,9 +124,34 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    open_bytes_flags(name, bytes, password, ReadAs { csv_as_text, ..Default::default() })
+}
+
+/// [`open_bytes`] reading saved cell values only: XLSX cached results inside
+/// dynamic-array ranges are kept as plain values, because the caller imports
+/// them and never recalculates the source. Dates in delimited text become serials of `dates`, and
+/// its fields split at `delimiter`, or where the file name and text suggest without one.
+pub fn open_bytes_values_only(name: &str, bytes: &[u8], dates: gridcraft_core::DateSystem, delimiter: Option<u8>) -> Result<(Workbook, Vec<String>)> {
+    open_bytes_flags(name, bytes, None, ReadAs { values_only: true, dates, delimiter, ..Default::default() })
+}
+
+/// How a file's content becomes cells.
+#[derive(Clone, Copy, Default)]
+struct ReadAs {
+    csv_as_text: bool,
+    values_only: bool,
+    /// The date system for dates in delimited text, which has none of its own.
+    dates: gridcraft_core::DateSystem,
+    /// Where delimited text splits, when the caller chose it.
+    delimiter: Option<u8>,
+}
+
+fn open_bytes_flags(name: &str, bytes: &[u8], password: Option<&str>, read: ReadAs) -> Result<(Workbook, Vec<String>)> {
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
-        let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
-        fit_imported_rows(&mut wb);
+        let (mut wb, warnings) = open_plain(name, bytes, read)?;
+        if !gridcraft_parquet::is_parquet(bytes) {
+            fit_imported_rows(&mut wb);
+        }
         return Ok((wb, warnings));
     }
     // A scheme no password opens is said straight away, rather than after asking for one.
@@ -96,7 +164,7 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
+    let (mut wb, mut warnings) = open_plain(name, &plain, read)?;
     fit_imported_rows(&mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
@@ -145,8 +213,8 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
 /// Parses bytes that aren't encrypted, then takes the workbook's macros, and the button actions
 /// xlsx has no place for, out of their hidden names, and adopts the Python cells they hold (see
 /// [`adopt_python`]) within the limits of [`enforce_python_limits`].
-fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
-    let (mut wb, mut warnings) = read_plain(name, bytes, csv_as_text)?;
+fn open_plain(name: &str, bytes: &[u8], read: ReadAs) -> Result<(Workbook, Vec<String>)> {
+    let (mut wb, mut warnings) = read_plain(name, bytes, read)?;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
@@ -314,9 +382,17 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 }
 
 /// Parses bytes that aren't encrypted, as they are.
-fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+fn read_plain(name: &str, bytes: &[u8], read: ReadAs) -> Result<(Workbook, Vec<String>)> {
+    let ReadAs { csv_as_text, values_only, dates: date_system, delimiter } = read;
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
+    if gridcraft_parquet::is_parquet(bytes)
+        || (kind == Some(FileKind::Parquet) && matches!(sniffed, gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown))
+    {
+        let (mut wb, report) = gridcraft_parquet::read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+        rename_first_sheet(&mut wb, name);
+        return Ok((wb, report.warnings));
+    }
     if sniffed == gridcraft_xlsx::Format::Xls {
         let (wb, report) =
             gridcraft_xlsx::read_xls_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
@@ -344,14 +420,27 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
         // Google Sheets' export wrapper is read as the formula inside when GridCraft calculates it (#2871).
-        let (wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
-            .map_err(|e| {
-                EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
-                    (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
-                    _ => format!("We can't open '{name}': {e}"),
-                })
-            })?;
+        let (wb, report) = gridcraft_xlsx::read_xlsx_with(
+            bytes,
+            gridcraft_xlsx::ReadOptions {
+                functions: XLSX_FUNCTIONS,
+                known_function: Some(&gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool),
+                values_only,
+            },
+        )
+        .map_err(|e| {
+            EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
+                (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
+                _ => format!("We can't open '{name}': {e}"),
+            })
+        })?;
         return Ok((wb, report.warnings));
+    }
+    if kind == Some(FileKind::XmlTable) {
+        return xml_table::read(bytes);
+    }
+    if json_data(kind, bytes) {
+        return json_table::read(bytes, kind == Some(FileKind::JsonLines));
     }
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
         return read;
@@ -395,7 +484,8 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
+            let opts =
+                gridcraft_xlsx::CsvOptions { delimiter: delimiter.unwrap_or(b'\t'), parse_values: !csv_as_text, date_system, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
@@ -403,7 +493,8 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
+            let opts =
+                gridcraft_xlsx::CsvOptions { delimiter: delimiter.unwrap_or(0), parse_values: !csv_as_text, date_system, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
@@ -591,7 +682,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json, .parquet or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -624,6 +715,12 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        FileKind::XmlTable => Err(EngineError::Other("XML tables are supported for import only. Save as .xlsx.".into())),
+        FileKind::JsonLines => Err(EngineError::Other("JSON Lines is supported for import only. Save as .xlsx.".into())),
+        FileKind::Parquet => wb
+            .sheet(sheet)
+            .ok_or_else(|| EngineError::Other("No active sheet to export".into()))
+            .and_then(|sh| gridcraft_parquet::write(sh).map_err(|e| EngineError::Other(e.to_string()))),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }

@@ -134,11 +134,19 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                     if ui.button("Export as PDF…").clicked() {
                         app.run_or_alert("file.exportPdf", json!({}));
                     }
-                    for (label, fmt) in
-                        [("Save a Copy as Excel Workbook (.xlsx)…", "xlsx"), ("Export as CSV…", "csv"), ("Export as Web Page (.html)…", "html")]
-                    {
-                        if ui.button(label).clicked() {
-                            app.open_dialog("saveCopy", json!({"format": fmt}));
+                    for (label, fmt) in [
+                        ("Save a Copy as Workbook (.xlsx)…", "xlsx"),
+                        ("Export as CSV…", "csv"),
+                        ("Export as Web Page (.html)…", "html"),
+                        ("Export as Parquet…", "parquet"),
+                    ] {
+                        if ui.button(app.ui.language.tr(label)).clicked() {
+                            if fmt == "parquet" {
+                                // Also downloads in the browser, where the copy dialog can't write.
+                                crate::backstage::export_as(app, fmt, json!({}));
+                            } else {
+                                app.open_dialog("saveCopy", json!({"format": fmt}));
+                            }
                         }
                     }
                 });
