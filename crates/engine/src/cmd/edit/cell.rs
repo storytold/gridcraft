@@ -20,12 +20,15 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 /// format). Inherits the destination's cell, row or column style, including its number
 /// format, before parsing. Errors when the formula can't be parsed.
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
-    let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    let mut style: StyleId = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+    let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
+    if fmt_is_text || !input.starts_with('=') {
+        style = crate::links::typed_style(wb, sheet, at, None);
+    }
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
         return Ok(if c.is_blank() { None } else { Some(c) });
     }
-    let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text {
         return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None }));
     }
@@ -45,6 +48,7 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         let body = input.strip_prefix('=').unwrap_or(input);
         let expr = wb.name_call_case(parse_typed_formula(body)?);
         check_arg_counts(&expr)?;
+        style = crate::links::typed_style(wb, sheet, at, Some(&expr));
         let mut cell = Cell::formula(Formula::from_expr(expr));
         cell.style = style;
         // Formulas whose result is a date/time get a format from functions like TODAY().
@@ -83,7 +87,6 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     {
         parsed.value = Value::Number(n / 100.0);
     }
-    let mut style = style;
     if let Some(code) = parsed.format
         && wb.styles.get(style).num_fmt.as_str() == "General"
     {
@@ -157,9 +160,9 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
                     return Err(EngineError::Other("That selection is too large to fill.".into()));
                 }
-                let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
+                let mut by_style: std::collections::HashMap<_, Option<Cell>> = std::collections::HashMap::new();
                 for c in range.iter() {
-                    let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                    let style = cx.wb.sheet(sheet).map(|sh| crate::links::typed_over(sh, c));
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
@@ -193,12 +196,12 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // The array takes the whole range: other cells in it lose their contents. Walk the
             // cells the sheet holds rather than every address, so a whole-column array clears
             // all of its area, and mark each cleared cell so formulas reading it recalculate.
-            let cleared: Vec<(CellRef, StyleId)> =
-                sh.cells.iter_range(range).filter(|(c, x)| *c != range.start && x.has_content()).map(|(c, x)| (c, x.style)).collect();
-            for &(c, style) in &cleared {
-                sh.set_cell(c, Cell { style, ..Cell::default() });
+            let cleared: Vec<CellRef> = sh.cells.iter_range(range).filter(|(c, x)| *c != range.start && x.has_content()).map(|(c, _)| c).collect();
+            for &c in &cleared {
+                let style = crate::links::typed_style(&mut cx.wb, sheet, c, None);
+                cx.sheet_mut(sheet)?.set_cell(c, Cell { style, ..Cell::default() });
             }
-            sh.set_cell(range.start, cell);
+            cx.sheet_mut(sheet)?.set_cell(range.start, cell);
             cx.touch(sheet, range.start);
             // The array's results land in every cell of the range, stored or not, so readers of
             // an empty result cell need the touch too. A huge range marks only the cells it held.
@@ -207,7 +210,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     cx.touch(sheet, c);
                 }
             } else {
-                for (c, _) in cleared {
+                for c in cleared {
                     cx.touch(sheet, c);
                 }
             }
@@ -296,15 +299,12 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                     Json::Number(n) => Some(Cell {
                         value: Value::number(n.as_f64().unwrap_or(0.0)),
                         formula: None,
-                        style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
+                        style: crate::links::typed_style(&mut cx.wb, sheet, at, None),
                         py: None,
                     }),
-                    Json::Bool(b) => Some(Cell {
-                        value: Value::Bool(*b),
-                        formula: None,
-                        style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
-                        py: None,
-                    }),
+                    Json::Bool(b) => {
+                        Some(Cell { value: Value::Bool(*b), formula: None, style: crate::links::typed_style(&mut cx.wb, sheet, at, None), py: None })
+                    }
                     // Text as given: no date or number reading, and a leading `'` is part of the
                     // text rather than the marker that makes it text. A formula is still a
                     // formula, which is what the ticket asks for and what `=` means in a cell.
@@ -315,7 +315,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                             // `""` would leave cells `COUNTA` counts. The cell keeps its formatting.
                             input_to_cell("", sheet, at, &mut cx.wb)?
                         } else {
-                            let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+                            let mut style = crate::links::typed_style(&mut cx.wb, sheet, at, None);
                             // Line breaks still turn on Wrap Text, as typed input does.
                             if text.contains('\n') && !cx.wb.styles.get(style).align.wrap {
                                 style = cx.wb.styles.derive(style, |s| s.align.wrap = true);
@@ -374,8 +374,8 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         cx.entry = true;
         // Each cell gets what typing the input there gives: the automatic number format where
         // it's General, its own format otherwise, text where it's Text. That depends only on
-        // the cell's style, so the input is parsed once per style.
-        let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
+        // the cell's style and on whether it was a link, so the input is parsed once for each.
+        let mut by_style: std::collections::HashMap<_, Option<Cell>> = std::collections::HashMap::new();
         for r in &ranges {
             if r.count() > 2_000_000 {
                 return Err(bad("range.fill", "range too large"));
@@ -385,7 +385,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 if skip.contains(&at.row) {
                     continue;
                 }
-                let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+                let style = cx.wb.sheet(sheet).map(|sh| crate::links::typed_over(sh, at));
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
