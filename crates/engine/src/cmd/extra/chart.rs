@@ -1,6 +1,6 @@
 use super::{
     CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
-    f64_param, json, split_sheet, str_param, u32_param,
+    f64_param, json, split_sheet, str_param, target_sheet, u32_param,
 };
 
 fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
@@ -313,9 +313,9 @@ pub(super) fn set_values_range(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn move_chart(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
-    let target = match p.get("sheet").and_then(Json::as_str) {
-        Some(n) => Some(s.doc()?.wb.sheet_index(n).ok_or_else(|| bad("chart.move", "no such sheet"))?),
-        None => None,
+    let target = match p.get("sheet") {
+        None | Some(Json::Null) => None,
+        Some(_) => Some(target_sheet(s, p)?),
     };
     let at = cell_param_on(s, p, "at", target.unwrap_or(si))?;
     edit(s, |cx| {
