@@ -124,12 +124,14 @@ fn replacement_checks_the_actual_displaced_entry() {
     let old = entry(&dir, report).unwrap().unwrap();
     dir.create_dir("stage").unwrap();
     let stage = dir.open_dir("stage").unwrap();
-    stage.write("output", b"pdf").unwrap();
-    let file = same_file::Handle::from_file(stage.open("output").unwrap().into_std()).unwrap();
+    // Use the production staging handle. A read-open would conflict with
+    // the exclusive replacement open performed by ReplaceFile on Windows.
+    let file = super::atomic_write(&stage, OsStr::new("output"), b"pdf", dir.metadata(report)).unwrap();
     // A workbook takes the public name after the final preflight.
     dir.rename(report, &dir, "previous").unwrap();
     dir.write(report, b"workbook").unwrap();
-    assert!(replace(&dir, report, &stage, &old, &file, "stage").is_err());
+    let error = replace(&dir, report, &stage, &old, &file, "stage").unwrap_err();
+    assert_eq!(error.to_string(), "The destination changed during publication");
     assert_eq!(dir.read(report).unwrap(), b"workbook");
     assert_eq!(stage.read("output").unwrap(), b"pdf");
     dir.rename("previous", &dir, report).unwrap();
