@@ -11,8 +11,8 @@ use gridcraft_model::{
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cell_param_on, cmd, edit, has_doc, ok, parse_lines, split_sheet,
-    str_param, target_range, target_ranges, target_sheet,
+    CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cell_param_on, cmd, edit, has_doc, list_param, ok, parse_lines,
+    split_sheet, str_param, target_range, target_ranges, target_sheet,
 };
 use crate::outline;
 use crate::selection::current_region;

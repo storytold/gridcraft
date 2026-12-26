@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CommandSpec, EngineError, Result, Session, always, anchor_mode_name, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc,
-    ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
+    list_param, ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
 };
 
 mod cells;
