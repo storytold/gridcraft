@@ -10,7 +10,7 @@ use gridcraft_model::Sheet;
 use super::make_zip;
 use crate::package::{normalize, resolve, split_dir};
 use crate::xml;
-use crate::{read_xlsx, write_xlsx};
+use crate::{XlsxKind, read_xlsx, write_xlsx, write_xlsx_as};
 
 const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const NS_MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -2551,4 +2551,133 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         assert!(wb.preserved.as_deref().unwrap().parts.iter().any(|p| p.name == "docProps/custom.xml"));
         assert!(craft_gridcraft_format::write(&wb).is_err());
     }
+}
+
+const MACRO_PROJECT: &[u8] = b"\xD0\xCF\x11\xE0 invented macro project";
+
+/// A digital signature of the macro project: relationship id and type, part, content type, bytes.
+type Signature = (String, String, String, String, Vec<u8>);
+
+/// One signature of each kind. The kind is the last segment of the type, whose namespace is
+/// invented here, one per kind, and has to come back as it was.
+fn signatures() -> Vec<Signature> {
+    [("sig2", "2006", "vbaProjectSignature"), ("rId1", "2014", "vbaProjectSignatureAgile"), ("rId3", "2020/07", "vbaProjectSignatureV3")]
+        .map(|(id, year, kind)| {
+            (
+                id.to_string(),
+                format!("http://schemas.example.com/{year}/relationships/{kind}"),
+                format!("xl/{kind}.bin"),
+                format!("application/vnd.ms-office.{kind}"),
+                [b"\x30\x82\x00\xFF ", kind.as_bytes()].concat(),
+            )
+        })
+        .to_vec()
+}
+
+/// A workbook with a macro project, these signature parts and this relationships part of the project.
+/// Its `<fileVersion>` is other content that is kept, as nearly every file has some.
+fn macro_package(strict: bool, signatures: &[Signature], project_rels: Option<&str>) -> Vec<u8> {
+    let overrides: String = signatures.iter().map(|(_, _, part, ct, _)| format!(r#"<Override PartName="/{part}" ContentType="{ct}"/>"#)).collect();
+    let types = format!(
+        r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="bin" ContentType="{}"/>{overrides}</Types>"#,
+        crate::write::CT_VBA
+    );
+    let root =
+        if strict { super::ROOT_RELS.replace(NS_R, "http://purl.oclc.org/ooxml/officeDocument/relationships") } else { super::ROOT_RELS.into() };
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><fileVersion appName="xl"/><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "vbaProject", "vbaProject.bin")]);
+    let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/></worksheet>"#);
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/vbaProject.bin", MACRO_PROJECT),
+    ];
+    files.extend(signatures.iter().map(|(_, _, part, _, data)| (part.as_str(), data.as_slice())));
+    files.extend(project_rels.map(|r| ("xl/_rels/vbaProject.bin.rels", r.as_bytes())));
+    make_zip(&files)
+}
+
+/// The relationships part of the macro project that points at `signatures`.
+fn signature_rels(signatures: &[Signature]) -> String {
+    let items: Vec<(&str, &str, &str)> =
+        signatures.iter().map(|(id, ty, part, _, _)| (id.as_str(), ty.as_str(), part.trim_start_matches("xl/"))).collect();
+    rels(&items)
+}
+
+/// The signatures the written macro project refers to.
+fn written_signatures(u: &Unpacked) -> Vec<Signature> {
+    let types = xml::parse(u.text("[Content_Types].xml").as_bytes()).unwrap();
+    let content_type = |part: &str| {
+        let own = types.kids("Override").find(|o| normalize(o.attr("PartName").unwrap()) == normalize(part));
+        own.and_then(|o| o.attr("ContentType")).unwrap_or_default().to_string()
+    };
+    u.rels("xl/vbaProject.bin")
+        .into_iter()
+        .map(|(id, ty, part, _)| {
+            let (ct, data) = (content_type(&part), u.parts[&part].clone());
+            (id, ty, part, ct, data)
+        })
+        .collect()
+}
+
+#[test]
+fn a_macro_project_keeps_its_signatures_on_save() {
+    let signatures = signatures();
+    for strict in [false, true] {
+        let (wb, rep) = read_xlsx(&macro_package(strict, &signatures, Some(&signature_rels(&signatures)))).unwrap();
+        assert!(!rep.warnings.iter().any(|w| w.contains("signature")), "{:?}", rep.warnings);
+        for kind in [XlsxKind::MacroWorkbook, XlsxKind::MacroTemplate] {
+            let first = write_xlsx_as(&wb, kind).unwrap();
+            let u = Unpacked::new(&first);
+            u.assert_valid();
+            assert_eq!(u.parts["xl/vbaProject.bin"], MACRO_PROJECT);
+            assert_eq!(written_signatures(&u), signatures, "{kind:?}, strict {strict}");
+            let second = write_xlsx_as(&read_xlsx(&first).unwrap().0, kind).unwrap();
+            assert_eq!(written_signatures(&Unpacked::new(&second)), signatures, "after a second round trip");
+        }
+        // Without the project its signatures have nothing to sign.
+        for kind in [XlsxKind::Workbook, XlsxKind::Template] {
+            let u = Unpacked::new(&write_xlsx_as(&wb, kind).unwrap());
+            u.assert_valid();
+            assert!(!u.parts.keys().any(|part| part.contains("vba")), "{kind:?}: {:?}", u.parts.keys());
+            assert!(!u.text("[Content_Types].xml").contains("vba"));
+        }
+    }
+}
+
+#[test]
+fn a_macro_signature_that_cannot_be_kept_is_reported_and_leaves_the_rest() {
+    let [missing, kept, _] = <[Signature; 3]>::try_from(signatures()).unwrap();
+    let project_rels = signature_rels(&[missing, kept.clone()])
+        .replace("</Relationships>", r#"<Relationship Id="x" Type="urn:example/other" Target="workbook.xml"/></Relationships>"#);
+    let damaged = "<Relationships";
+    for (project_rels, warnings, left) in [
+        (project_rels.as_str(), ["vbaProjectSignature.bin is missing", "other than digital signatures"], vec![kept.clone()]),
+        (damaged, ["any digital signature is lost", "could not be read"], vec![]),
+    ] {
+        let (wb, rep) = read_xlsx(&macro_package(false, std::slice::from_ref(&kept), Some(project_rels))).unwrap();
+        for expected in warnings {
+            assert!(rep.warnings.iter().any(|w| w.contains(expected)), "{expected}: {:?}", rep.warnings);
+        }
+        // In a warning about macros the app takes this word to mean that the macros are gone.
+        assert!(!rep.warnings.iter().any(|w| w.contains("dropped")), "{:?}", rep.warnings);
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.assert_valid();
+        assert_eq!(u.parts["xl/vbaProject.bin"], MACRO_PROJECT);
+        assert_eq!(written_signatures(&u), left);
+    }
+}
+
+#[test]
+fn an_unsigned_macro_project_gets_no_relationships() {
+    let (wb, rep) = read_xlsx(&macro_package(false, &[], None)).unwrap();
+    assert!(!rep.warnings.iter().any(|w| w.contains("signature")), "{:?}", rep.warnings);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    assert_eq!(u.parts["xl/vbaProject.bin"], MACRO_PROJECT);
+    assert!(!u.parts.contains_key("xl/_rels/vbaProject.bin.rels"));
 }
