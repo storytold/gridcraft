@@ -200,20 +200,20 @@ pub fn labels_for_file_values(wb: &mut Workbook) {
                 continue;
             }
             let Ok(src) = read_source(wb, &pt.source, si) else { continue };
-            // The label of each number value in a source column that isn't a date, keyed by the
-            // text the file reader gives the value, in the format `fmt` the items show in. In a
-            // column that also holds text, a value whose text is one of those texts is left alone:
-            // the file's text can't tell the two apart.
+            // The label of each number value that isn't a date item, keyed by the text the file
+            // reader gives the value, in the format `fmt` the items show in. A number in a
+            // date-formatted cell is a date item (a file keeps it as a date, which the reader
+            // gives as its date), decided cell by cell: a column can hold both. In a column that
+            // also holds text, a value whose text is one of those texts is left alone: the file's
+            // text can't tell the two apart.
             let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
-                let source_is_date = src.formats.get(col).is_some_and(|code| crate::display::parsed(code).is_date());
-                if src.dates.get(col).copied().unwrap_or(false) || source_is_date {
-                    return HashMap::new();
-                }
+                let date_cells = src.date_cells(wb, col);
                 let texts: HashSet<&str> = src.rows.iter().filter_map(|r| r.get(col).and_then(Value::as_text)).collect();
                 src.rows
                     .iter()
-                    .filter_map(|r| match r.get(col) {
-                        Some(v @ Value::Number(n)) => Some((number_to_text(*n), item_label(wb, v, PivotDateGroup::None, fmt))),
+                    .zip(&date_cells)
+                    .filter_map(|(r, &date_cell)| match r.get(col) {
+                        Some(v @ Value::Number(n)) if !date_cell => Some((number_to_text(*n), item_label(wb, v, PivotDateGroup::None, fmt))),
                         _ => None,
                     })
                     .filter(|(text, _)| !texts.contains(text.as_str()))

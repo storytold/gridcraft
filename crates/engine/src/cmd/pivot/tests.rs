@@ -2589,6 +2589,37 @@ fn formatted_number_filters_keep_their_items_through_xlsx() {
 }
 
 #[test]
+fn a_number_filter_in_a_column_with_date_cells_keeps_its_item() {
+    // 46350 in a `yyyy` cell shows 2026, and 2026 in a General cell shows 1905 (the column's
+    // format). A file may keep that General number as `<n v="2026"/>`: reopened, the filter on
+    // 1905 must not become the 2026 that 46350 shows.
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let mut s = pivot_with_filter(
+        json!([["Year", "Region", "Amount"], [46350, "East", 100], [2026, "West", 200], [5, "North", 400]]),
+        "yyyy",
+        "A2",
+        "Year",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Year", "selected": ["1905"]})).unwrap();
+    let gt = find_row(&s, "Grand Total").unwrap();
+    assert_eq!(val(&s, &CellRef::new(gt, 5).a1()), Value::Number(200.0));
+    let (wb, _) = reopen_patched_part(&s, "xl/pivotCache/pivotCacheDefinition1.xml", |x| {
+        assert!(x.contains("<d v=\"1905-07-18T00:00:00\"/>"), "{x}");
+        x.replace("<d v=\"1905-07-18T00:00:00\"/>", "<n v=\"2026\"/>")
+    });
+    let pt = wb.sheet(0).unwrap().pivots[0].clone();
+    let out = crate::pivot::compute(&wb, &pt, 0).unwrap();
+    let total = out
+        .grid
+        .iter()
+        .find(|line| line.first().is_some_and(|c| c.value.display() == "Grand Total"))
+        .and_then(|line| line.get(1))
+        .map(|c| c.value.clone());
+    assert_eq!(total, Some(Value::Number(200.0)));
+}
+
+#[test]
 fn text_items_that_look_like_numbers_or_dates_stay_text() {
     let d1900 = gridcraft_core::DateSystem::D1900;
     let set_text = |s: &mut Session, row: u32, t: &str| {
