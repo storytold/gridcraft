@@ -147,6 +147,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(src_index).cloned() } else { None };
         if cut_move {
+            // Notes are checked here: a locked cell without contents could lose its note otherwise.
+            for c in live_source.iter().flat_map(|sh| sh.comments.keys()).filter(|c| src.contains(**c)) {
+                cx.require_cell_editable(src_index, *c)?;
+            }
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(src_index)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
