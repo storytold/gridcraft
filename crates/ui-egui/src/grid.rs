@@ -31,6 +31,7 @@ pub use active_row::active_row_band;
 mod cell_paint;
 mod cursor;
 pub(crate) mod editor;
+pub(crate) mod eyedropper;
 mod geo;
 mod interact;
 mod keyboard;
@@ -416,6 +417,8 @@ pub struct GridState {
     /// (logical position).
     pub placing: Option<gridcraft_engine::model::ControlKind>,
     pub place_start: Option<Pos2>,
+    /// The color the next click on a cell picks (Fill Color and Font Color › Eyedropper).
+    pub eyedropper: Option<eyedropper::Eyedropper>,
     /// The horizontal scrollbar's track in the sheet tab bar (hit-testing for tests).
     pub hscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).

@@ -205,8 +205,8 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
     let t = Tokens::get(&ctx);
     let (button, corner_visible) = button_rect(geo, sh, sel);
     let open = app.grid.quick_analysis.open.is_some();
-    // While the mouse is down (selecting, filling) the button stays out of the way.
-    let busy = app.grid.drag != Drag::None || ctx.input(|i| i.pointer.any_down());
+    // While the mouse is down (selecting, filling) or the eyedropper picks, the button stays out of the way.
+    let busy = app.grid.drag != Drag::None || app.grid.eyedropper.is_some() || ctx.input(|i| i.pointer.any_down());
     let lang = crate::i18n::current(&ctx);
     // Right after a fill-handle drag the Auto Fill Options button sits at the same corner; it wins
     // until that fill is no longer current (Ctrl+Q still opens the popup).
