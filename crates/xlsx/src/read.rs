@@ -63,6 +63,10 @@ pub struct Ctx<'a> {
     pub(crate) google_sheets_fallbacks: crate::fmla::GoogleSheetsFallbacks,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
+    /// Drawing pictures already read, by normalized part name. The writer stores a picture used
+    /// in several places once, so it is read, charged to the package budget and kept in memory
+    /// once as well (#3817).
+    pub pictures: std::collections::HashMap<String, Arc<Vec<u8>>>,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
@@ -459,6 +463,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         known_function,
         google_sheets_fallbacks: Default::default(),
         python: Default::default(),
+        pictures: Default::default(),
         chart_parts: vec![],
         cells: 0,
     };
