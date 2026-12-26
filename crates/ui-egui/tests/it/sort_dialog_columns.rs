@@ -93,7 +93,7 @@ fn add_level_keeps_adding_levels_when_every_column_is_used() {
 fn toolbar_fits_without_overlap_in_every_language() {
     use gridcraft_ui_egui::i18n::Language;
     let languages = Language::offered().into_iter().filter(|l| !matches!(l, Language::Ja | Language::Ko | Language::Zh | Language::Vi));
-    for language in languages.filter(|l| crate::support::indian_script_drawable(*l)) {
+    for language in languages.filter(|l| crate::support::shared_script_drawable(*l)) {
         let mut app = crate::common::app(sales());
         app.ui.language = language;
         let mut h = crate::support::app_harness(app, 4);
