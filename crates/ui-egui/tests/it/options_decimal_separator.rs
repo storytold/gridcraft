@@ -34,10 +34,20 @@ fn options_numeric_fields_share_the_interface_decimal_separator() {
         let width_label = language.tr("Default column width for new workbooks (pixels)");
         let change_label = language.tr("Maximum Change:");
 
+        assert_eq!(displayed(&mut h, change_label), "0,001", "{language:?}: Maximum Change shows the interface decimal separator");
+
         type_input(&mut h, width_label, "112,5");
         type_input(&mut h, change_label, "112,5");
         assert_eq!(h.state().session.prefs.default_column_width, 112.5, "{language:?}: width accepts the comma");
         assert_eq!(h.state().session.active().unwrap().wb.calc.max_change, 112.5, "{language:?}: Maximum Change accepts the comma");
+        assert_eq!(displayed(&mut h, width_label), "112,5", "{language:?}: width displays the committed comma");
+        assert_eq!(displayed(&mut h, change_label), "112,5", "{language:?}: Maximum Change displays the committed comma");
+
+        type_input(&mut h, width_label, "1,125");
+        type_input(&mut h, change_label, "1,125");
+        assert_eq!(h.state().session.prefs.default_column_width, 1.125, "{language:?}: width round-trips a comma decimal");
+        assert_eq!(h.state().session.active().unwrap().wb.calc.max_change, 1.125, "{language:?}: Maximum Change round-trips a comma decimal");
+        assert_eq!(displayed(&mut h, change_label), "1,125", "{language:?}: Maximum Change displays a round-tripped comma decimal");
 
         type_input(&mut h, width_label, "90.5");
         type_input(&mut h, change_label, "90.5");
@@ -54,6 +64,12 @@ fn options_numeric_fields_share_the_interface_decimal_separator() {
         assert!(h.state().message.is_some(), "{language:?}: Maximum Change reports the grouping dot");
         dismiss_message(&mut h);
     }
+}
+
+fn displayed(h: &mut crate::common::Harness, label: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, label).value().unwrap_or_default()
 }
 
 fn type_input(h: &mut crate::common::Harness, label: &str, input: &str) {
