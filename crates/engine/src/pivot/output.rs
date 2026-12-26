@@ -480,6 +480,83 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     s
 }
 
+/// A report cell in a custom style from the file: the style's whole-table format, then the format
+/// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
+/// doesn't set stays plain; the report filters take no whole-table format. The
+/// layout's alignment, indent and number format are kept.
+pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid: Style) -> Style {
+    if rk == RowKind::Placeholder {
+        return laid;
+    }
+    let mut s = Style::default();
+    let part = match rk {
+        RowKind::Filter if col == 0 => Some("pageFieldLabels"),
+        RowKind::Filter => Some("pageFieldValues"),
+        RowKind::Header => Some("headerRow"),
+        RowKind::Item(true) => Some("firstRowSubheading"),
+        RowKind::Subtotal => Some("firstSubtotalRow"),
+        RowKind::Grand => Some("totalRow"),
+        _ => None,
+    };
+    let whole = (rk != RowKind::Filter).then_some("wholeTable");
+    for e in whole.into_iter().chain(part).filter_map(|k| cs.part(k)) {
+        lay_over(&mut s, e);
+    }
+    Style { align: laid.align, num_fmt: laid.num_fmt, ..s }
+}
+
+/// The parts of a custom style that a report paints.
+const CUSTOM_PARTS: [&str; 7] =
+    ["wholeTable", "headerRow", "totalRow", "firstRowSubheading", "firstSubtotalRow", "pageFieldLabels", "pageFieldValues"];
+
+/// The formats a report paints with, from the custom PivotTable style it names: one per part,
+/// whatever the style's size in the file.
+pub(super) struct CustomParts(Vec<(&'static str, Style)>);
+
+impl CustomParts {
+    /// The parts of the workbook's custom PivotTable style `name`, if it has one.
+    pub(super) fn of(wb: &gridcraft_model::Workbook, name: &str) -> Option<Self> {
+        let all = &wb.custom_table_styles;
+        let style = all.pivot_style(name)?;
+        Some(Self(CUSTOM_PARTS.iter().filter_map(|k| Some((*k, all.element(style, k)?.clone()))).collect()))
+    }
+
+    fn part(&self, kind: &str) -> Option<&Style> {
+        self.0.iter().find(|(k, _)| *k == kind).map(|(_, s)| s)
+    }
+}
+
+/// Puts what the differential format `e` states over `s`: its fill, font colour and borders when
+/// set, and bold, italic, strike and underline when set or stated off.
+fn lay_over(s: &mut Style, e: &Style) {
+    if e.fill.pattern != gridcraft_model::PatternType::None {
+        s.fill = e.fill;
+    }
+    if e.font.color != Color::Auto {
+        s.font.color = e.font.color;
+    }
+    let st = &e.dxf_stated;
+    if e.font.bold || st.bold {
+        s.font.bold = e.font.bold;
+    }
+    if e.font.italic || st.italic {
+        s.font.italic = e.font.italic;
+    }
+    if e.font.strike || st.strike {
+        s.font.strike = e.font.strike;
+    }
+    if e.font.underline != gridcraft_model::Underline::None || st.underline {
+        s.font.underline = e.font.underline;
+    }
+    let b = &mut s.borders;
+    for (dst, src) in [(&mut b.left, e.borders.left), (&mut b.right, e.borders.right), (&mut b.top, e.borders.top), (&mut b.bottom, e.borders.bottom)]
+    {
+        if !src.is_none() {
+            *dst = src;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
