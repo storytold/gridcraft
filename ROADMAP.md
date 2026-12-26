@@ -1,6 +1,5 @@
 # GridCraft roadmap
 
-> **PR update:** 2026-11-14 · Integrate draggable print boundaries with main c0ee120a; preserve header resizing, safe file replacement and current page-order behavior.
 **Stage: alpha** · next: beta, ~25 points of "ready for real work" and ~160–240 h away
 
 > **Last reviewed:** 2026-11-15 · **Last updated:** 2026-12-10 · **Change:** minor (performance: formulas using most defined names no longer recalculate on every edit; earlier: Polish formula language; earlier: File › Print › Settings: Print Selection; earlier: XLSX password to modify is kept and enforced; earlier: IRR's Newton solver checks its scaled residual before accepting a small step; earlier: XLSX keeps PivotTables on a data connection, the Data Model or another workbook on save; earlier: a selected chart outlines its names, categories and values in Excel's colours, and dragging the values outline's corner changes the chart's data, #4389, #4390; earlier: performance: formula entry and XLSX save win back time lost since 23829d8c (#2654), 465 → 420 ms and 540 → 488 ms on the 100k-row benchmark; Sandbox refuses fcntl's asynchronous notification and the socket ioctls that notify another process on Linux (#3846); CI provisions pinned fonts for coverage tests; the oversized pivot-cache warning's test names the part limit; readiness estimates unchanged) · **Target:** Microsoft Excel (Microsoft 365)
@@ -325,11 +324,6 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 | 2026-10-26 | minor | Progress log: Arabic PDF text |
 | 2026-10-26 | minor | Progress log: Arabic bidi display and editing |
 | 2026-10-26 | minor | Progress log: Arabic font fallback |
-| 2026-10-29 | trivial | Integrate draggable print-area borders and page breaks with main 2ff75179; retain the updated grid reference flow, boundary cache, cursor priority and drag-threshold regressions. |
-| 2026-10-26 | trivial | A stationary boundary click never snaps narrow cells, including held and same-frame clicks; frame and drag preview use the active theme palette. |
-| 2026-10-26 | trivial | Integrate draggable page boundaries and resize-cursor priority with main f6b0cec6. |
-| 2026-10-25 | trivial | Integrate Page Break Preview boundary dragging with current main, preserving newer behavior and progress history. |
-| 2026-10-21 | minor | Page Break Preview: draggable print-area frame and internal page breaks, cell snapping, cancellation and one-step undo; outward moves fit the preceding band by reducing print scale |
 | 2026-10-26 | minor | Progress log: `cargo xtask bench` |
 | 2026-10-25 | minor | Progress log: AutoSum over a selected row, and a selection's empty last row and column |
 | 2026-10-24 | minor | Macro interface on the Automate tab; progress log row |
@@ -345,6 +339,7 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 | 2026-10-22 | minor | Progress log: drafts stay in their workbook, Switch Windows, macOS Quit asks to save |
 | 2026-10-21 | minor | Progress log: searchable data validation lists |
 | 2026-10-21 | minor | Page Setup paper sizes: JIS B4/B5/B6 (ISO by name), Japanese postcards and envelopes, A6; PDF page size follows, XLSX round-trips |
+| 2026-10-21 | minor | Page Break Preview: drag print-area borders and page breaks to cell edges. Escape cancels, clicks leave settings unchanged and completed drags support undo. |
 | 2026-10-20 | minor | Dutch (nl) listed under other shipped languages; progress log row |
 | 2026-10-19 | minor | Progress log: long flat operator chains (#916) |
 | 2026-10-19 | trivial | Progress log: desktop theme portal read timeout |
@@ -407,13 +402,6 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 
 - 2026-11-02 — PR #1886 retains Region-aware DATEVALUE/TIMEVALUE, per-launch overrides and grouped rollback while incorporating the #3048 regional data updates.
 
-Page Break Preview boundary dragging is integrated with current main, retaining PivotTable field and Show Details caches.
-
-The generated parity checklist keeps LF endings on Windows checkouts so the byte-for-byte CI check remains portable.
-
-2026-10-25: Page Break Preview keeps its resize cursor on outer and internal boundaries, while hovering or dragging in either sheet direction; cancelling returns ordinary cells to the cell cursor.
-
-Integrate draggable page boundaries and resize-cursor priority with main f6b0cec6.
 
 ## Contribution #2739 — scoped notes
 
