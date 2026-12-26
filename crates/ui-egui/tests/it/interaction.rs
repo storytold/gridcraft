@@ -772,6 +772,142 @@ fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx()
     }
 }
 
+/// #5659: changing borders in Format Cells on a multi-cell selection updates only the borders the
+/// user chose and keeps every selected cell's fill, font, alignment, number format and other edges.
+#[test]
+fn format_cells_border_change_preserves_other_formatting_across_selection() {
+    use gridcraft_engine::model::{BorderStyle, Color, Fill, HAlign};
+
+    let mut h = harness(blank());
+    {
+        let app = h.state_mut();
+        app.run("range.setValues", json!({"range": "A1:E3", "values": [[null, null, "Text", null, null], ["text", null, "text", "text", "text"], [200, null, null, null, null]]})).unwrap();
+        app.run("home.borders", json!({"range": "A1:E3", "preset": "all", "style": "thin"})).unwrap();
+        // Active cell A1 is plain and left-aligned; other cells carry fills, fonts, colours, alignment and number format.
+        app.run("home.alignLeft", json!({"range": "A1"})).unwrap();
+        app.run("home.fillColor", json!({"range": "A2:A3", "color": "#FFFF00"})).unwrap();
+        app.run("home.numberFormat", json!({"range": "A3", "code": "0.00"})).unwrap();
+        app.run("home.alignRight", json!({"range": "A3"})).unwrap();
+        app.run("home.fillColor", json!({"range": "C1:E1", "color": "#92D050"})).unwrap();
+        app.run("home.bold", json!({"range": "C1", "on": true})).unwrap();
+        app.run("home.fontSize", json!({"range": "C1", "size": 16})).unwrap();
+        app.run("home.bold", json!({"range": "C2:E2", "on": true})).unwrap();
+        app.run("home.fontColor", json!({"range": "D2", "color": "#0070C0"})).unwrap();
+        app.run("home.fontColor", json!({"range": "E2", "color": "#C00000"})).unwrap();
+        app.run("home.borders", json!({"range": "E2", "preset": "diagonalDown", "style": "thin"})).unwrap();
+        app.run("selection.set", json!({"range": "A1:E3"})).unwrap();
+        app.open_dialog("formatCells", json!({}));
+    }
+    h.run_steps(3);
+    h.get_by_label("Border").click();
+    h.run_steps(2);
+    for label in ["Top thick", "Bottom thick", "Left thick", "Right thick"] {
+        h.get_by_label(label).click();
+        h.run_steps(1);
+    }
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let wb = &h.state().session.active().unwrap().wb;
+    let sh = wb.active().unwrap();
+    let style_at = |a1: &str| wb.styles.get(sh.style_id(CellRef::parse(a1).unwrap())).clone();
+
+    for cell in ["A1", "A2", "A3", "C1", "D2", "E2"] {
+        let b = style_at(cell).borders;
+        assert_eq!(
+            (b.top.style, b.bottom.style, b.left.style, b.right.style),
+            (BorderStyle::Thick, BorderStyle::Thick, BorderStyle::Thick, BorderStyle::Thick),
+            "{cell} borders should be thick"
+        );
+    }
+    assert_eq!(style_at("A2").fill, Fill::solid(Color::Rgb(0xFFFF00)), "A2 yellow fill kept");
+    assert_eq!(style_at("A3").fill, Fill::solid(Color::Rgb(0xFFFF00)), "A3 yellow fill kept");
+    assert_eq!(style_at("A3").num_fmt.as_str(), "0.00", "A3 number format kept");
+    assert_eq!(style_at("A3").align.h, HAlign::Right, "A3 alignment kept");
+    assert_eq!(style_at("C1").fill, Fill::solid(Color::Rgb(0x92D050)), "C1 green fill kept");
+    assert!(style_at("C1").font.bold && (style_at("C1").font.size - 16.0).abs() < 0.01, "C1 bold 16pt kept");
+    assert_eq!(style_at("D2").font.color, Color::Rgb(0x0070C0), "D2 blue font kept");
+    assert!(style_at("D2").font.bold, "D2 bold kept");
+    assert_eq!(style_at("E2").font.color, Color::Rgb(0xC00000), "E2 red font kept");
+    assert_eq!(style_at("E2").borders.diag_down.style, BorderStyle::Thin, "E2 diagonal border kept");
+}
+
+/// An explicit choice in Format Cells still applies across the selection even when it matches the
+/// active cell's existing value, while an untouched OK (even after visiting Alignment) changes nothing.
+#[test]
+fn format_cells_explicit_choice_matching_active_cell_applies_without_clobbering_other_tabs() {
+    use gridcraft_engine::model::{Color, Fill, HAlign};
+
+    let mut h = harness(blank());
+    {
+        let app = h.state_mut();
+        app.run("range.setValues", json!({"range": "A1:B1", "values": [[1, 2]]})).unwrap();
+        app.run("home.fillColor", json!({"range": "B1", "color": "#FFFF00"})).unwrap();
+        app.run("home.bold", json!({"range": "B1", "on": true})).unwrap();
+        app.run("home.numberFormat", json!({"range": "B1", "code": "0.00"})).unwrap();
+        app.run("home.alignRight", json!({"range": "B1"})).unwrap();
+        app.run("home.orientation", json!({"range": "B1", "angle": "vertical"})).unwrap();
+        app.run("selection.set", json!({"range": "A1:B1"})).unwrap();
+        // Visiting Alignment and pressing OK without editing anything leaves B1 (including vertical rotation 255) intact.
+        app.open_dialog("formatCells", json!({"tab": "Alignment"}));
+    }
+    h.run_steps(3);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    {
+        let wb = &h.state().session.active().unwrap().wb;
+        let b1 = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("B1").unwrap()));
+        assert_eq!(b1.fill, Fill::solid(Color::Rgb(0xFFFF00)));
+        assert_eq!(b1.align.rotation, 255, "vertical rotation preserved when slider untouched");
+    }
+
+    // Explicitly clicking "No Color" clears B1's yellow fill even though active cell A1 already has no fill,
+    // while keeping B1's bold, number format, alignment and vertical rotation.
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(3);
+    h.get_by_label("No Color").click();
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    let wb = &h.state().session.active().unwrap().wb;
+    let b1 = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("B1").unwrap()));
+    assert_eq!(b1.fill, Fill::default(), "explicit No Color cleared B1 fill");
+    assert!(b1.font.bold, "B1 bold kept");
+    assert_eq!(b1.num_fmt.as_str(), "0.00", "B1 number format kept");
+    assert_eq!(b1.align.h, HAlign::Right, "B1 alignment kept");
+    assert_eq!(b1.align.rotation, 255, "B1 vertical rotation kept");
+}
+
+/// A programmatic `ui.dialog.set` write to Format Cells' `style` field is still submitted when OK is pressed.
+#[test]
+fn format_cells_dialog_set_style_is_submitted_on_ok() {
+    let mut h = harness(blank());
+    {
+        let app = h.state_mut();
+        app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+        app.open_dialog("formatCells", json!({}));
+    }
+    h.run_steps(2);
+    let mut style = h.state().dialog.as_ref().unwrap().values["style"].clone();
+    style["num_fmt"] = json!("0.00");
+    let ctx = h.ctx.clone();
+    let gridcraft_ui_egui::control::Outcome::Done(reply) =
+        gridcraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field": "style", "value": style}))
+    else {
+        panic!("expected ui.dialog.set response");
+    };
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let wb = &h.state().session.active().unwrap().wb;
+    let a1 = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("A1").unwrap()));
+    assert_eq!(a1.num_fmt.as_str(), "0.00", "ui.dialog.set style edit applied on OK");
+}
+
 #[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
