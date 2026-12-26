@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Protect Sheet…",
             ["Review", "Protect"],
             None,
-            "{password?, formatCells?, formatColumns?, formatRows?, insertRows?, insertColumns?, deleteRows?, deleteColumns?, sort?, autofilter?}",
+            "{password?, formatCells?, formatColumns?, formatRows?, insertHyperlinks?, insertRows?, insertColumns?, deleteRows?, deleteColumns?, sort?, autofilter?, selectLockedCells?, selectUnlockedCells?, editObjects?, editScenarios?}",
             has_doc,
             protect_sheet
         ),
@@ -127,6 +127,7 @@ fn convert_notes(s: &mut Session, _: &Json) -> Result<Json> {
             for c in cx.sheet_mut(*i)?.comments.values_mut().filter(|c| !c.threaded) {
                 c.threaded = true;
                 c.visible = false;
+                c.preserved_note_text = None;
                 n += 1;
             }
         }
@@ -155,12 +156,15 @@ fn protect_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         format_cells: b("formatCells"),
         format_columns: b("formatColumns"),
         format_rows: b("formatRows"),
+        insert_hyperlinks: b("insertHyperlinks"),
         insert_columns: b("insertColumns"),
         insert_rows: b("insertRows"),
         delete_columns: b("deleteColumns"),
         delete_rows: b("deleteRows"),
         sort: b("sort"),
         autofilter: b("autofilter"),
+        edit_objects: bool_param(p, "editObjects").unwrap_or_else(|| current.as_ref().is_some_and(|c| c.edit_objects)),
+        edit_scenarios: bool_param(p, "editScenarios").unwrap_or_else(|| current.as_ref().is_some_and(|c| c.edit_scenarios)),
     };
     let d = s.doc()?;
     let what = d.wb.sheet(sheet).map(|sh| sh.name.clone()).unwrap_or_default();

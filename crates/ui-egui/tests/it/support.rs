@@ -49,3 +49,10 @@ pub fn frames(h: &mut Harness, n: usize) {
         h.step();
     }
 }
+
+/// Whether the harness has a face for an Indian interface language; true for every other language.
+/// It never uses the host's fonts, and the pinned craft-fonts may lack a script's face even when
+/// they are loaded.
+pub fn indian_script_drawable(language: gridcraft_ui_egui::i18n::Language) -> bool {
+    !gridcraft_ui_egui::i18n::Language::INDIAN.contains(&language) || gridcraft_ui_egui::theme::craft_fonts_cover(language.name())
+}

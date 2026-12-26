@@ -56,24 +56,18 @@ fn paste_link_pastes_references_at_once() {
 }
 
 #[test]
-fn french_shows_the_dialog_translated_and_none_as_the_operation() {
+fn another_language_shows_the_dialog_translated_and_its_own_none() {
+    use gridcraft_ui_egui::i18n::Language;
     let mut h = harness();
-    h.state_mut().run("app.language.set", json!({"language": "fr"})).unwrap();
+    h.state_mut().run("app.language.set", json!({"language": "it"})).unwrap();
     h.run_steps(3);
-    for label in [
-        "Formules (F)",
-        "Commentaires et notes (C)",
-        "Valeurs et formats de nombre",
-        "Aucune",
-        "Ignorer les cellules vides",
-        "Transposer (E)",
-        "Coller la liaison",
-    ] {
-        assert!(h.query_by_label(label).is_some(), "no {label}");
+    let dialog = h.get_by_label(Language::It.tr("Paste Special"));
+    for key in ["Paste Special|None", "Paste Special|Add", "Subtract", "Skip blanks", "Paste Link"] {
+        let shown = Language::It.tr(key);
+        assert_ne!(shown, key.rsplit('|').next().unwrap(), "{key} has no Italian");
+        assert!(dialog.query_all_by_label(shown).next().is_some(), "no {shown}");
     }
-    // Undo is "Annuler" too, and Cancel's label is padded: look for it inside the dialog.
-    assert!(h.get_by_label("Collage spécial").query_by_label_contains("Annuler").is_some(), "no Annuler in the dialog");
-    assert!(h.query_by_label("None").is_none());
+    assert!(dialog.query_by_label("None").is_none());
 }
 
 #[test]

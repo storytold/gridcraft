@@ -253,49 +253,53 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let summary_below = sh.summary_below;
-    // When the grouping field is itself summarised its total cells can't hold the captions, so,
-    // as Excel does, a caption column goes in front of the list and the list moves one right.
-    let (label_col, cols, end_col) = if cols.contains(&group_col) {
-        let at = RangeRef::cols(r.start.col, r.start.col).a1();
-        s.execute("home.insertColumns", json!({"sheet": sheet, "cols": at}))?;
-        let shifted = cols.iter().map(|&c| if c >= r.start.col { c.saturating_add(1) } else { c }).collect::<Vec<u32>>();
-        (r.start.col, shifted, r.end.col.saturating_add(1).min(gridcraft_core::MAX_COLS - 1))
-    } else {
-        (group_col, cols, r.end.col)
-    };
-    // The totals go below each group, so the outline puts summary rows below their detail (the
-    // Subtotal dialog's "Summary below data"), in the same undo step.
-    if !summary_below {
-        s.execute("data.outlineSettings", json!({"sheet": sheet, "summaryBelow": true}))?;
-    }
-    // Insert a total row after each group, bottom-up so indices stay valid.
-    let mut inserted = 0;
-    for (g0, g1, name) in groups.iter().rev() {
-        s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", g1 + 2, g1 + 2)}))?;
-        let row = g1 + 1;
-        let lbl = CellRef::new(row, label_col).a1();
-        s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("{name} {label}")}))?;
-        for c in &cols {
-            let range = RangeRef::new(CellRef::new(*g0, *c), CellRef::new(*g1, *c)).a1();
-            s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(row, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
+    // The steps run in one undo group: a step that fails part way (the grand total past the last
+    // row, say) restores the sheet, so nothing is left changed that the journal doesn't hold.
+    s.grouped("Subtotal", |s| {
+        // When the grouping field is itself summarised its total cells can't hold the captions, so,
+        // as Excel does, a caption column goes in front of the list and the list moves one right.
+        let (label_col, cols, end_col) = if cols.contains(&group_col) {
+            let at = RangeRef::cols(r.start.col, r.start.col).a1();
+            s.execute("home.insertColumns", json!({"sheet": sheet, "cols": at}))?;
+            let shifted = cols.iter().map(|&c| if c >= r.start.col { c.saturating_add(1) } else { c }).collect::<Vec<u32>>();
+            (r.start.col, shifted, r.end.col.saturating_add(1).min(gridcraft_core::MAX_COLS - 1))
+        } else {
+            (group_col, cols, r.end.col)
+        };
+        // The totals go below each group, so the outline puts summary rows below their detail (the
+        // Subtotal dialog's "Summary below data"), in the same undo step.
+        if !summary_below {
+            s.execute("data.outlineSettings", json!({"sheet": sheet, "summaryBelow": true}))?;
         }
-        s.execute(
-            "home.bold",
-            json!({"sheet": sheet, "range": RangeRef::new(CellRef::new(row, r.start.col), CellRef::new(row, end_col)).a1(), "on": true}),
-        )?;
-        s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", g0 + 1, g1 + 1)}))?;
-        inserted += 1;
-    }
-    let last = r.end.row + inserted + 1;
-    let lbl = CellRef::new(last, label_col).a1();
-    s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
-    s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
-    for c in &cols {
-        let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
-        s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(last, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
-    }
-    // One outer group over every data and subtotal row, summarised by the grand total, as in
-    // Excel: outline level 1 then shows only the grand total, and level 2 the subtotals.
-    s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", first + 1, last)}))?;
-    Ok(json!({"groups": inserted}))
+        // Insert a total row after each group, bottom-up so indices stay valid.
+        let mut inserted = 0;
+        for (g0, g1, name) in groups.iter().rev() {
+            s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", g1 + 2, g1 + 2)}))?;
+            let row = g1 + 1;
+            let lbl = CellRef::new(row, label_col).a1();
+            s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("{name} {label}")}))?;
+            for c in &cols {
+                let range = RangeRef::new(CellRef::new(*g0, *c), CellRef::new(*g1, *c)).a1();
+                s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(row, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
+            }
+            s.execute(
+                "home.bold",
+                json!({"sheet": sheet, "range": RangeRef::new(CellRef::new(row, r.start.col), CellRef::new(row, end_col)).a1(), "on": true}),
+            )?;
+            s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", g0 + 1, g1 + 1)}))?;
+            inserted += 1;
+        }
+        let last = r.end.row + inserted + 1;
+        let lbl = CellRef::new(last, label_col).a1();
+        s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
+        s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
+        for c in &cols {
+            let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
+            s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(last, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
+        }
+        // One outer group over every data and subtotal row, summarised by the grand total, as in
+        // Excel: outline level 1 then shows only the grand total, and level 2 the subtotals.
+        s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", first + 1, last)}))?;
+        Ok(json!({"groups": inserted}))
+    })
 }

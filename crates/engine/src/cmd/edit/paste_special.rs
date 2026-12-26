@@ -1,4 +1,4 @@
-use super::clipboard::What;
+use super::clipboard::{What, update_pasted_hyperlink};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -106,12 +106,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let src_wb = clip.wb.clone();
     let Some(src_sheet) = src_wb.sheet(clip.sheet) else { return Err(EngineError::Other("The copied sheet no longer exists.".into())) };
-    // The source sheet's name now: a cut whose sheet was renamed after it moves its cells,
-    // rules and the references to them on the sheet as it is named, not as the clipboard saw it.
-    let src_sheet_name = match s.doc()?.wb.sheet(clip.sheet) {
-        Some(live) if clip.cut && same_doc => live.name.clone(),
-        _ => src_sheet.name.clone(),
-    };
+    // Tabs moved, inserted or deleted since the copy change the source's index, so a cut takes its
+    // cells from, and a link names, the sheet found by identity, never whatever sits at the old
+    // index (#3867).
+    let live_src = if same_doc { clip.live_sheet(&s.doc()?.wb) } else { None };
+    if cut_move && live_src.is_none() {
+        return Err(EngineError::Other("The cut cells' sheet no longer exists.".into()));
+    }
+    let src_index = live_src.unwrap_or(clip.sheet);
+    let src_sheet_name = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i).map(|sh| sh.name.clone())).unwrap_or_else(|| src_sheet.name.clone());
     // A cut moves its block as it is, as Excel's does: it can't be transposed, tiled over a
     // larger selection or pasted skipping blanks (the move's references, rules and arrays follow
     // the whole block unturned, and its rules replace the destination's under every cell).
@@ -120,10 +123,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
+    // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a
+    // paste with an operation keep them, as they keep the cell's format.
+    let replace_notes = what == What::All && !link && op == "none";
+    let unlocked = s.doc()?.unlocked_ranges.clone();
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
-        cx.entry = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
+        let writes_content = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
+        cx.entry = writes_content;
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
         let mut style_map = std::collections::HashMap::new();
@@ -137,10 +145,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut moved_pictures = std::collections::BTreeMap::new();
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
-        let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
+        let live_source = if cut_move { cx.wb.sheet(src_index).cloned() } else { None };
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
-            let source = cx.sheet_mut(clip.sheet)?;
+            let source = cx.sheet_mut(src_index)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
             let taken = source.take_cells(src);
             // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
@@ -151,7 +159,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             source.hyperlinks.retain(|c, _| !src.contains(*c));
             source.merges.retain(|m| !src.contains_range(m));
             for (c, _) in &taken {
-                cx.touch(clip.sheet, *c);
+                cx.touch(src_index, *c);
             }
             moved_formulas = taken.into_iter().collect();
         }
@@ -173,10 +181,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-            let held =
-                cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
-                    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                });
+            let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                // A cell holding only a note or hyperlink joins the visit only when the paste
+                // replaces those; otherwise a blank source would write into it (an operation
+                // turns empty plus empty into 0).
+                let notes = replace_notes.then(|| sh.comments.keys().chain(sh.hyperlinks.keys())).into_iter().flatten();
+                sh.cells
+                    .iter_range(pasted)
+                    .map(|(c, _)| c)
+                    .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(notes.copied().filter(|c| pasted.contains(*c)))
+            });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
                 let local = (dr % h, dc % w);
@@ -233,7 +248,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         if cut_move {
                             // A moved formula still reads cells on its original sheet. Qualify
                             // those references before the workbook-wide move adjustment below.
-                            let e = if dest_sheet != clip.sheet {
+                            let e = if dest_sheet != src_index {
                                 e.map(&mut |x| match x {
                                     gridcraft_formula::Expr::Ref(mut r) if r.sheet == gridcraft_formula::SheetSel::Current => {
                                         r.sheet = gridcraft_formula::SheetSel::Named(src_sheet_name.clone());
@@ -261,7 +276,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     };
                     let moved_py = |cell: &Cell| -> Result<Option<std::sync::Arc<gridcraft_model::PyCode>>> {
                         let Some(py) = cell.py.clone() else { return Ok(None) };
-                        if !cut_move || dest_sheet == clip.sheet {
+                        if !cut_move || dest_sheet == src_index {
                             return Ok(Some(py));
                         }
                         let qualified = gridcraft_model::python::rewrite_xl(&py.code, |reference| {
@@ -284,7 +299,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         }))
                     };
                     if link {
-                        let sheet_prefix = if dest_sheet == clip.sheet && same_doc {
+                        let sheet_prefix = if live_src == Some(dest_sheet) {
                             String::new()
                         } else {
                             format!("{}!", gridcraft_formula::quote_sheet(&src_sheet_name))
@@ -384,28 +399,46 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
-                    match what {
-                        What::Comments => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                if notes_locked {
-                                    return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
-                                }
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
+                    let hyperlink = if what == What::All { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
+                    let src_note = src_sheet.comments.get(&sc).cloned();
+                    // The protection check after the edit compares cell contents only, so removing
+                    // a locked cell's note or link is refused here, as Clear does.
+                    if replace_notes
+                        && let Some(sh) = cx.wb.sheet(dest_sheet)
+                        && sh.is_protected()
+                        && ((src_note.is_none() && sh.comments.contains_key(&dest)) || (hyperlink.is_none() && sh.hyperlinks.contains_key(&dest)))
+                        && cx.wb.styles.get(sh.style_id(dest)).protection.locked
+                        && let Some(m) = super::locked_cell_error(sh, dest, &unlocked)
+                    {
+                        return Err(EngineError::Other(m));
+                    }
+                    if hyperlink.is_some() || writes_content {
+                        let inherits_style = !matches!(what, What::All | What::AllExceptBorders);
+                        update_pasted_hyperlink(cx, dest_sheet, dest, hyperlink.clone(), Some(&mut new), inherits_style)?;
+                    }
+                    if what == What::Comments && notes_locked && src_note.is_some() {
+                        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+                    }
+                    let sh = cx.sheet_mut(dest_sheet)?;
+                    if replace_notes && hyperlink.is_none() {
+                        sh.hyperlinks.remove(&dest);
+                    }
+                    if matches!(what, What::All | What::Comments) {
+                        match src_note {
+                            Some(comment) => {
+                                sh.comments.insert(dest, comment);
                             }
+                            None if replace_notes => {
+                                sh.comments.remove(&dest);
+                            }
+                            None => {}
                         }
-                        What::All => {
-                            if let Some(cm) = src_sheet.comments.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.comments.insert(dest, cm);
-                            }
-                            if let Some(h) = src_sheet.hyperlinks.get(&sc).cloned() {
-                                cx.sheet_mut(dest_sheet)?.hyperlinks.insert(dest, h);
-                            }
-                            cx.sheet_mut(dest_sheet)?.set_cell(dest, new);
-                        }
-                        _ => cx.sheet_mut(dest_sheet)?.set_cell(dest, new),
+                    }
+                    if what != What::Comments {
+                        sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {
-                        cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
+                        sh.cell_pictures.insert(dest, picture);
                     }
                     cx.touch(dest_sheet, dest);
                 }
@@ -451,9 +484,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some(live) = &live_source {
-            move_cut_rules(cx, live, (clip.sheet, dest_sheet), src, at)?;
+            move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
-            let e = if dest_sheet == clip.sheet {
+            let e = if dest_sheet == src_index {
                 gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
             } else {
                 gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.clone(), to_row: at.row, to_col: at.col }
