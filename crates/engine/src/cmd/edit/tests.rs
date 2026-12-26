@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn regex_find_and_replace_are_opt_in_and_keep_capture_boundaries() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [["Été 12"], ["été 34"], ["literal.*"]]})).unwrap();
+    let find = |s: &mut Session, p: Json| s.execute("edit.find", p);
+    assert!(find(&mut s, json!({"what": "^été", "all": true})).is_err());
+    assert_eq!(find(&mut s, json!({"what": "^été", "regex": true, "all": true})).unwrap()["count"], 2);
+    assert!(find(&mut s, json!({"what": "été", "regex": true, "matchCase": true, "wholeCell": true, "all": true})).is_err());
+    let r =
+        s.execute("edit.replace", json!({"what": "(?P<word>été) ([0-9]+)", "with": "${2}: ${word} $$", "regex": true, "wholeCell": true})).unwrap();
+    assert_eq!(r["replaced"], 2);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "12: Été $");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "34: été $");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "Été 12");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "été 34");
+}
+
+#[test]
+fn regex_replace_rejects_invalid_and_oversized_results_without_editing() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "ab"})).unwrap();
+    for (what, with) in [("[", "x".to_string()), ("(.)", "${1}".repeat(32_768))] {
+        assert!(s.execute("edit.replace", json!({"what": what, "with": with, "regex": true})).is_err());
+        assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "ab");
+    }
+    s.execute("edit.replace", json!({"what": "(?=a)", "with": "!", "regex": true})).expect_err("lookaround is unsupported");
+    s.execute("edit.replace", json!({"what": "^|$", "with": "!", "regex": true})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "!ab!");
+}
+
+#[test]
+fn regex_replace_checks_utf16_limit_and_rolls_back() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let text = "a😀".repeat(gridcraft_core::MAX_TEXT_CHARS / 6 + 1);
+    s.execute("range.setValues", json!({"range": "A1:A2", "values": [["a"], [text.clone()]]})).unwrap();
+    let err = s.execute("edit.replace", json!({"what": "^(.+)$", "with": "$1$1", "regex": true})).expect_err("UTF-16 limit");
+    assert!(err.to_string().contains("too long"));
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "a");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], text);
+}
+
+#[test]
+fn regex_replacement_keeps_unclosed_references_literal() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "pear"})).unwrap();
+    s.execute("edit.replace", json!({"regex": true, "what": "(pear)", "with": "${missing ${also $1"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "${missing ${also pear");
+}
+
+#[test]
 fn go_to_special_filters_constants_and_formulas_by_value_type() {
     let mut s = Session::new();
     s.new_workbook();

@@ -29,6 +29,11 @@ use fill::{auto_fill, fill_dir, fill_series, flash_fill};
 use find::replace_ci;
 pub(crate) use find::wildcard;
 use find::{find, replace};
+
+/// Validate the same expression and options used by Find and Replace.
+pub fn validate_find_regex(what: &str, case: bool, whole: bool) -> std::result::Result<(), String> {
+    find::regex_pattern(what, case, whole, true).map(|_| ()).map_err(|e| e.to_string())
+}
 pub(super) use go_to::go_to;
 pub use go_to::go_to_names;
 use go_to::go_to_special;
@@ -145,13 +150,13 @@ pub fn specs() -> Vec<CommandSpec> {
             fill_series
         ),
         cmd!("edit.flashFill", "Flash Fill", ["Home", "Editing", "Fill"], Some("Ctrl+E"), "{range?}", has_doc, flash_fill),
-        cmd!(noundo "edit.find", "Find…", ["Home", "Editing", "Find & Select"], Some("Cmd+F"), "{what, matchCase?, wholeCell?, lookIn?: formulas|values, byColumns?, all?: bool, within?: sheet|workbook|selection} (selection: only the selected cells; Find Next keeps them selected and moves the active cell)", has_doc, find),
+        cmd!(noundo "edit.find", "Find…", ["Home", "Editing", "Find & Select"], Some("Cmd+F"), "{what, regex?: bool, matchCase?, wholeCell?, lookIn?: formulas|values, byColumns?, all?: bool, within?: sheet|workbook|selection} (regex opts into regular expressions; selection: only the selected cells; Find Next keeps them selected and moves the active cell)", has_doc, find),
         cmd!(
             "edit.replace",
             "Replace…",
             ["Home", "Editing", "Find & Select"],
             Some("Ctrl+H"),
-            "{what, with, matchCase?, wholeCell?, all?: true, within?: sheet|workbook|selection} → {replaced, skipped?} (in a Python cell the code is edited; skipped counts Python cells whose code would no longer fit)",
+            "{what, with, regex?: bool, matchCase?, wholeCell?, all?: true, within?: sheet|workbook|selection} → {replaced, skipped?} (regex enables regular expressions and $name or ${name} capture references; in a Python cell the code is edited; skipped counts Python cells whose code would no longer fit)",
             has_doc,
             replace
         ),

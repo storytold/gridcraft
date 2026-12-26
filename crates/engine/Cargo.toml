@@ -20,6 +20,8 @@ serde_json = { workspace = true }
 web-time = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+regex = { workspace = true }
+regex-syntax = "0.8"
 gridcraft-xlsx = { workspace = true }
 craft-csv = { workspace = true }
 craft-html = { workspace = true }
