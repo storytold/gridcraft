@@ -832,6 +832,56 @@ fn paste_special_operations_keep_text_errors_and_formulas() {
 }
 
 #[test]
+fn pasted_column_widths_bring_nothing_but_the_widths() {
+    let columns = |s: &Session, cols: std::ops::Range<u32>| -> Vec<(f32, bool, u8)> {
+        let wb = &s.doc().unwrap().wb;
+        let sh = wb.active().unwrap();
+        let line = |c| sh.cols.get(&c).copied().unwrap_or_default();
+        cols.map(|c| (sh.col_width(c), wb.styles.get(line(c).style.unwrap_or_default()).font.bold, line(c).outline)).collect()
+    };
+    let mut s = Session::new();
+    s.new_workbook();
+    let steps = |s: &mut Session, steps: &[(&str, Json)]| {
+        for (id, p) in steps {
+            s.execute(id, p.clone()).unwrap();
+        }
+    };
+    // A is narrow, plain and grouped; B and C have the standard width. D and E are wide and bold.
+    steps(
+        &mut s,
+        &[
+            ("home.columnWidth", json!({"cols": "A:A", "width": 30})),
+            ("data.group", json!({"cols": "A:A"})),
+            ("home.columnWidth", json!({"cols": "D:E", "width": 300})),
+            ("home.bold", json!({"range": "D:E"})),
+            ("edit.copy", json!({"range": "A1:C2"})),
+            ("edit.pasteSpecial", json!({"what": "columnWidths", "at": "D1"})),
+        ],
+    );
+    assert_eq!(columns(&s, 3..6), [(30.0, true, 0), (64.0, true, 0), (64.0, false, 0)]);
+    let stored: Vec<u32> = s.doc().unwrap().wb.active().unwrap().cols.keys().copied().collect();
+    assert_eq!(stored, [0, 3, 4], "F is still a column without settings of its own");
+    // The copied rows land in the columns, which take the last copied column's width.
+    s.execute("home.columnWidth", json!({"cols": "D:E", "width": 300})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "columnWidths", "transpose": true, "at": "D1"})).unwrap();
+    assert_eq!(columns(&s, 3..5), [(64.0, true, 0); 2]);
+
+    // Another workbook numbers its formats differently and can have another standard width.
+    s.execute("edit.copy", json!({"range": "D1:F1"})).unwrap();
+    s.new_workbook();
+    steps(
+        &mut s,
+        &[
+            ("home.defaultWidth", json!({"width": 100})),
+            ("home.italic", json!({"range": "H1"})),
+            ("edit.pasteSpecial", json!({"what": "columnWidths", "at": "A1"})),
+        ],
+    );
+    assert_eq!(columns(&s, 0..4), [(64.0, false, 0), (64.0, false, 0), (64.0, false, 0), (100.0, false, 0)]);
+    assert!(s.doc().unwrap().wb.active().unwrap().cols.values().all(|c| c.style.is_none()));
+}
+
+#[test]
 fn cut_paste_that_overflows_the_grid_moves_nothing() {
     // #997: the source was emptied first and the cells that fell off the grid were skipped.
     let mut s = Session::new();
