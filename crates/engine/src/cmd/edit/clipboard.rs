@@ -56,7 +56,14 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         }
         packed
     };
-    let text = crate::display::range_text(&wb, sheet, range);
+    let mut text = crate::display::range_text(&wb, sheet, range);
+    // One cell is often pasted into a field of another program, where the line break that ends a
+    // row would become a part of the value. An empty cell keeps it, so that the copy still puts
+    // something on the clipboard. (Rows hidden by hand aren't in the text.)
+    let one_row = wb.sheet(sheet).is_some_and(|sh| (range.start.row..=range.end.row).filter(|&row| !sh.is_row_hidden(row)).nth(1).is_none());
+    if one_row && range.width() == 1 && text.len() > 1 {
+        text.pop();
+    }
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
@@ -572,7 +579,8 @@ pub(crate) fn parse_tsv(text: &str) -> Vec<Vec<String>> {
             }
         }
     }
-    if !field.is_empty() || !row.is_empty() {
+    // A field that is there can be empty: `""`.
+    if !field.is_empty() || !row.is_empty() || !at_start {
         row.push(field);
         rows.push(row);
     }
