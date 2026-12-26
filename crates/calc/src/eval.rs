@@ -249,6 +249,14 @@ pub trait Host {
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
     }
+    /// A block's array from a read of the same block earlier in this pass, when reading it again
+    /// gives the same values. `None` leaves the read to [`Host::range_values`].
+    fn cached_range_array(&mut self, _sheet: usize, _range: RangeRef) -> Option<Arc<Array>> {
+        None
+    }
+    /// Offers a block's array to [`Host::cached_range_array`] once it is built. A host remembers
+    /// it only while the values in the block cannot change again in this pass.
+    fn keep_range_array(&mut self, _sheet: usize, _range: RangeRef, _array: &Arc<Array>) {}
     /// Finds the smallest rectangle covering the non-empty cells of a block without reading its
     /// full grid. The outer `None` leaves the read to `range_values`. `Some(None)` means all blank.
     fn range_nonempty_bounds(&mut self, _sheet: usize, _range: RangeRef) -> Option<Option<RangeRef>> {
@@ -561,8 +569,15 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
+        if let Some(array) = self.host.cached_range_array(a.sheet, range) {
+            return Value::Array(array);
+        }
         let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        let Some(array) = Array::new(h, w, data).map(Arc::new) else {
+            return Value::Error(CellError::Value);
+        };
+        self.host.keep_range_array(a.sheet, range, &array);
+        Value::Array(array)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's

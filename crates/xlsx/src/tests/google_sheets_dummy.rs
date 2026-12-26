@@ -122,6 +122,20 @@ fn google_sheets_fallback_warning_counts_cells_and_limits_examples() {
 }
 
 #[test]
+fn google_sheets_warning_survives_partial_wrapper_unwrapping() {
+    let bytes = super::minimal(
+        r#"<sheetData><row r="1"><c r="A1"><f>IFERROR(__xludf.DUMMYFUNCTION("B1*2"),7)+IFERROR(__xludf.DUMMYFUNCTION("GOOGLETRANSLATE(B1)"),7)</f><v>14</v></c></row></sheetData>"#,
+        &[],
+        "",
+        "",
+    );
+    let (wb, report) = read_xlsx_with(&bytes, &crate::fmla::test_known_function).unwrap();
+    let message = report.warnings.iter().find(|message| message.starts_with(crate::GOOGLE_SHEETS_ADVISORY_PREFIX)).unwrap();
+    assert!(message.contains("Affected cells (1 total): Data!A1."), "{message}");
+    assert!(formula(&wb, "A1").text.contains("DUMMYFUNCTION"));
+}
+
+#[test]
 fn google_sheets_warning_finds_functions_after_the_cell_example_limit() {
     let rows: String =
         ["SUM(", "SUM(", "SUM(", "SUM(", "Query(B1)", "QUERY(B1)", "SPLIT(B1)", "GOOGLETRANSLATE(B1)", "GOOGLEFINANCE(B1)", "IMPORTRANGE(B1)"]

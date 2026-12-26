@@ -296,7 +296,8 @@ pub fn print_r1c1(e: &Expr, at: CellRef) -> String {
 
 /// Prints an expression in another syntax.
 pub fn print_with(e: &Expr, d: &dyn Dialect) -> String {
-    let mut s = String::new();
+    // Most printed formulas land inside this; growing from empty would reallocate several times.
+    let mut s = String::with_capacity(64);
     write_expr(&mut s, e, d);
     s
 }
@@ -312,7 +313,11 @@ fn write_list<'e>(s: &mut String, items: impl IntoIterator<Item = &'e Expr>, sep
 
 fn write_text(s: &mut String, t: &str) {
     s.push('"');
-    s.push_str(&t.replace('"', "\"\""));
+    if t.contains('"') {
+        s.push_str(&t.replace('"', "\"\""));
+    } else {
+        s.push_str(t);
+    }
     s.push('"');
 }
 
