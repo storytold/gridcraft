@@ -638,9 +638,10 @@ fn language_switch_renders_the_ribbon_and_persists() {
     // A minimal CI image has egui's bundled faces but no Japanese/Korean/Chinese face. Those
     // catalogs are exercised when the pinned craft-fonts input is present; skipping them here is
     // the documented no-font gap, not a missing-glyph or accessibility opt-out.
-    let languages: Vec<Language> = Language::ALL
+    let languages: Vec<Language> = Language::offered()
         .into_iter()
         .filter(|l| gridcraft_ui_egui::theme::craft_fonts_loaded() || !matches!(l, Language::Ja | Language::Ko | Language::Zh | Language::ZhHant))
+        .filter(|l| crate::support::indian_script_drawable(*l))
         .collect();
     for language in languages {
         h.state_mut().run("app.language.set", json!({"language": language.code()})).unwrap();
@@ -1620,6 +1621,37 @@ fn accounting_currency_option_validates_and_persists() {
     let doc = h.state().session.active().unwrap();
     let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
     assert!(text.contains("€ 1,234.50"), "{text:?}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn regional_format_setting_can_override_and_restore_system() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::core::{Region, region::EN_US};
+    static SYSTEM: Region = Region { decimal: ',', group: '.', ..EN_US };
+    let mut s = blank();
+    s.set_system_region(&SYSTEM);
+    let mut h = harness(s);
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    let change = |h: &mut egui_kittest::Harness<'_, SheetApp>, choice: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Regional format").click();
+        h.run_steps(3);
+        h.get_by_label(choice).click();
+        h.run_steps(3);
+    };
+    change(&mut h, &format!("{} (en-US)", EN_US.name));
+    assert_eq!(h.state().session.prefs.region, "en-US");
+    assert_eq!(h.state().session.region().decimal, '.');
+    let mut restarted = Session::new();
+    let saved = serde_json::to_value(&h.state().session.prefs).unwrap();
+    restarted.prefs = serde_json::from_value(saved).unwrap();
+    restarted.set_system_region(&SYSTEM);
+    assert_eq!(restarted.region().decimal, '.');
+    change(&mut h, "System");
+    assert_eq!(h.state().session.prefs.region, "auto");
+    assert_eq!(h.state().session.region().decimal, ',');
+    assert_eq!(h.state().ui.language, Language::En);
 }
 
 #[test]

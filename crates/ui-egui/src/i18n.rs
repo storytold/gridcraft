@@ -24,6 +24,7 @@ mod pt;
 mod pt_functions;
 mod ro;
 mod ru;
+mod shared;
 mod sr;
 mod tr;
 mod uk;
@@ -58,10 +59,20 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+    Hi,
+    Bn,
+    Mr,
+    Te,
+    Ta,
+    Gu,
+    Kn,
+    Ml,
+    Or,
+    Pa,
 }
 
 impl Language {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -82,13 +93,37 @@ impl Language {
         Self::Nl,
         Self::Ro,
         Self::Tr,
+        Self::Hi,
+        Self::Bn,
+        Self::Mr,
+        Self::Te,
+        Self::Ta,
+        Self::Gu,
+        Self::Kn,
+        Self::Ml,
+        Self::Or,
+        Self::Pa,
     ];
 
-    /// Every language in the order the switcher lists them: English first (the source language),
+    /// The languages of India. Their translations are in craft-i18n only (see `shared`).
+    pub const INDIAN: [Self; 10] = [Self::Hi, Self::Bn, Self::Mr, Self::Te, Self::Ta, Self::Gu, Self::Kn, Self::Ml, Self::Or, Self::Pa];
+
+    /// The languages this build has translations for: all of them, except that one translated only
+    /// in craft-i18n needs its catalog embedded.
+    pub fn offered() -> Vec<Self> {
+        Self::ALL.into_iter().filter(|l| l.is_offered()).collect()
+    }
+
+    fn is_offered(self) -> bool {
+        !Self::INDIAN.contains(&self) || shared::has(self)
+    }
+
+    /// Every offered language in the order the switcher lists them: English first (the source language),
     /// then the rest by their own name with accents folded, so Čeština sits under C. Names in
-    /// other scripts follow the Latin ones in code point order: Cyrillic, then the CJK languages.
+    /// other scripts follow the Latin ones in code point order: Cyrillic, the Indian
+    /// scripts, then the CJK languages.
     pub fn for_picker() -> Vec<Self> {
-        let mut rest: Vec<Self> = Self::ALL.into_iter().filter(|l| *l != Self::En).collect();
+        let mut rest: Vec<Self> = Self::offered().into_iter().filter(|l| *l != Self::En).collect();
         rest.sort_by_cached_key(|l| name_sort_key(l.name()));
         std::iter::once(Self::En).chain(rest).collect()
     }
@@ -116,6 +151,16 @@ impl Language {
             Self::Vi => "Tiếng Việt",
             Self::Nl => "Nederlands",
             Self::Ro => "Română",
+            Self::Hi => "हिन्दी",
+            Self::Bn => "বাংলা",
+            Self::Mr => "मराठी",
+            Self::Te => "తెలుగు",
+            Self::Ta => "தமிழ்",
+            Self::Gu => "ગુજરાતી",
+            Self::Kn => "ಕನ್ನಡ",
+            Self::Ml => "മലയാളം",
+            Self::Or => "ଓଡ଼ିଆ",
+            Self::Pa => "ਪੰਜਾਬੀ",
         }
     }
 
@@ -142,6 +187,16 @@ impl Language {
             Self::Vi => "vi",
             Self::Nl => "nl",
             Self::Ro => "ro",
+            Self::Hi => "hi",
+            Self::Bn => "bn",
+            Self::Mr => "mr",
+            Self::Te => "te",
+            Self::Ta => "ta",
+            Self::Gu => "gu",
+            Self::Kn => "kn",
+            Self::Ml => "ml",
+            Self::Or => "or",
+            Self::Pa => "pa",
         }
     }
 
@@ -152,7 +207,7 @@ impl Language {
     /// Every code `app.language.set` takes, quoted and joined (`"en"|"es"|…`), for command docs
     /// and errors.
     pub fn code_list(separator: &str) -> String {
-        Self::ALL.iter().map(|l| format!("\"{}\"", l.code())).collect::<Vec<_>>().join(separator)
+        Self::offered().iter().map(|l| format!("\"{}\"", l.code())).collect::<Vec<_>>().join(separator)
     }
 
     /// Resolves a locale tag; an explicit Chinese script takes precedence over its region.
@@ -192,20 +247,69 @@ impl Language {
             "vi" => Some(Self::Vi),
             "nl" => Some(Self::Nl),
             "ro" => Some(Self::Ro),
-            _ => None,
+            "hi" => Some(Self::Hi),
+            "bn" => Some(Self::Bn),
+            "mr" => Some(Self::Mr),
+            "te" => Some(Self::Te),
+            "ta" => Some(Self::Ta),
+            "gu" => Some(Self::Gu),
+            "kn" => Some(Self::Kn),
+            "ml" => Some(Self::Ml),
+            "or" => Some(Self::Or),
+            _ => is_gurmukhi_punjabi(tag).then_some(Self::Pa),
         }
     }
 
-    /// The system's preferred interface language, best effort; English when it is unknown or
-    /// unsupported. Used as the first-run default while nothing is saved.
+    /// The system's preferred interface language, best effort; English when it is unknown,
+    /// unsupported or not in this build. Used as the first-run default while nothing is saved.
     pub fn system() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            sys_locale::get_locale().and_then(|tag| Self::from_tag(&tag)).unwrap_or(Self::En)
+            sys_locale::get_locale().and_then(|tag| Self::from_tag(&tag)).filter(|l| l.is_offered()).unwrap_or(Self::En)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            web_sys::window().and_then(|window| window.navigator().language()).and_then(|tag| Self::from_tag(&tag)).unwrap_or(Self::En)
+            web_sys::window()
+                .and_then(|window| window.navigator().language())
+                .and_then(|tag| Self::from_tag(&tag))
+                .filter(|l| l.is_offered())
+                .unwrap_or(Self::En)
+        }
+    }
+
+    /// Decimal separator for numeric UI fields, independent of formula syntax.
+    pub const fn ui_decimal_separator(self) -> char {
+        match self {
+            Self::En
+            | Self::Zh
+            | Self::ZhHant
+            | Self::Ja
+            | Self::Ko
+            | Self::Hi
+            | Self::Bn
+            | Self::Mr
+            | Self::Te
+            | Self::Ta
+            | Self::Gu
+            | Self::Kn
+            | Self::Ml
+            | Self::Or
+            | Self::Pa => '.',
+            Self::Es
+            | Self::El
+            | Self::Ru
+            | Self::PtBr
+            | Self::De
+            | Self::Cs
+            | Self::Fr
+            | Self::Sr
+            | Self::Tr
+            | Self::Pl
+            | Self::It
+            | Self::Uk
+            | Self::Vi
+            | Self::Nl
+            | Self::Ro => ',',
         }
     }
 
@@ -217,7 +321,8 @@ impl Language {
         }
     }
 
-    /// Translates an interface label; untranslated labels fall back to English.
+    /// Translates an interface label: GridCraft's own catalog, then the shared craft-i18n one, then
+    /// English.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
     /// "Orientation") is keyed `context|label`: English shows only the part after the `|`.
@@ -229,17 +334,33 @@ impl Language {
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
-        self.translated(&format!("Tab|{tab}")).unwrap_or_else(|| self.tr(tab))
+        self.own(&format!("Tab|{tab}")).or_else(|| self.own(tab)).or_else(|| shared::translate(self, "Tab", tab)).unwrap_or(tab)
     }
 
-    /// The catalog entry for `text`, if this language has one.
-    fn translated(self, text: &str) -> Option<&'static str> {
+    /// The translation of `text` in GridCraft's own catalog or else the shared one, if there is one.
+    fn translated(self, text: &str) -> Option<&str> {
+        self.own(text).or_else(|| {
+            let (context, label) = text.rsplit_once('|').unwrap_or(("", text));
+            shared::translate(self, context, label)
+        })
+    }
+
+    /// Whether `text` may show in English: a catalog kept only in craft-i18n can be partial. Tests
+    /// that require a translation skip these; a row that is there gets every check.
+    #[cfg(test)]
+    pub(crate) fn may_lack(self, text: &str) -> bool {
+        Self::INDIAN.contains(&self) && self.translated(text).is_none()
+    }
+
+    /// The entry for `text` in GridCraft's own catalog, if this language has one.
+    fn own(self, text: &str) -> Option<&'static str> {
         #[cfg(test)]
         if let Some(t) = TEST_CATALOG.with(|c| c.borrow().iter().find(|(k, _)| *k == text).map(|(_, v)| *v)) {
             return Some(t);
         }
         match self {
             Self::En => None,
+            Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
             Self::Es => es::translate(text),
             Self::El => el::translate(text),
             Self::Ja => ja::translate(text),
@@ -296,6 +417,33 @@ impl Language {
             Self::PtBr => Some((pt_functions::DESCRIPTIONS, pt_functions::ARGUMENTS)),
             _ => None,
         }
+    }
+}
+
+/// Whether `tag` asks for Punjabi in Gurmukhi, the script of craft-i18n's `pa` catalog. Punjabi in Pakistan
+/// (`PK`, `586`) is written in Shahmukhi (Arabic script) unless the tag names Gurmukhi
+/// (`pa-Guru-PK`), and a tag naming any other script (`pa-Arab`, `pa-Latn-IN`) is not the catalog's.
+/// A POSIX locale's encoding is dropped and its modifier names a script too (`@arab`, ICU's
+/// `@script=arab`), except `@euro`, a currency. Subtags after a singleton (`-x-`, `-u-`) are
+/// extensions or private use.
+fn is_gurmukhi_punjabi(tag: &str) -> bool {
+    let tag = tag.trim().to_ascii_lowercase();
+    let (locale, modifier) = tag.split_once('@').unwrap_or((&tag, ""));
+    let locale = locale.split_once('.').map_or(locale, |(locale, _)| locale);
+    let mut subtags = locale.split(['-', '_']).take_while(|part| part.len() != 1);
+    if subtags.next() != Some("pa") {
+        return false;
+    }
+    let (mut scripts, others): (Vec<&str>, Vec<&str>) = subtags.partition(|part| part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()));
+    if modifier.contains('=') {
+        scripts.extend(modifier.split(';').filter_map(|keyword| keyword.strip_prefix("script=")));
+    } else if !matches!(modifier, "" | "euro") {
+        scripts.push(modifier);
+    }
+    if scripts.is_empty() {
+        !others.iter().any(|part| matches!(*part, "pk" | "586"))
+    } else {
+        scripts.iter().all(|s| matches!(*s, "guru" | "gurmukhi"))
     }
 }
 
@@ -452,6 +600,36 @@ fn name_sort_key(name: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Decimal separator for numeric UI fields matches each supported language's locale.
+    #[test]
+    fn ui_decimal_separator_matches_supported_languages() {
+        for language in [Language::En, Language::Zh, Language::ZhHant, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
+            assert_eq!(language.ui_decimal_separator(), '.');
+        }
+
+        let comma_languages = [
+            Language::Es,
+            Language::El,
+            Language::Ru,
+            Language::PtBr,
+            Language::De,
+            Language::Cs,
+            Language::Fr,
+            Language::Sr,
+            Language::Tr,
+            Language::Pl,
+            Language::It,
+            Language::Uk,
+            Language::Vi,
+            Language::Nl,
+            Language::Ro,
+        ];
+
+        for language in comma_languages {
+            assert_eq!(language.ui_decimal_separator(), ',');
+        }
+    }
+
     #[test]
     /// Chinese script selection and persisted preferences must distinguish Hant from legacy Hans.
     fn traditional_chinese_tags_keep_scripts_and_saved_preferences_separate() {
@@ -490,7 +668,7 @@ mod tests {
     #[test]
     fn file_exit_is_translated_in_every_catalog() {
         assert_eq!(Language::En.tr("Exit"), "Exit");
-        for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+        for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack("Exit")) {
             let label = language.tr("Exit");
             assert_ne!(label, "Exit", "{} falls back to English for Exit", language.code());
             assert_ne!(label, language.tr("Close"), "{} uses the workbook Close label for Exit", language.code());
@@ -501,13 +679,13 @@ mod tests {
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).
     #[test]
     fn every_catalog_has_distinct_diagram_and_decorative_text() {
-        for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+        for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
             let code = language.code();
             let diagram = language.translated("Diagram");
-            assert!(diagram.is_some(), "{code}: Diagram");
-            assert!(language.translated("Decorative Text").is_some(), "{code}: Decorative Text");
+            assert!(diagram.is_some() || language.may_lack("Diagram"), "{code}: Diagram");
+            assert!(language.translated("Decorative Text").is_some() || language.may_lack("Decorative Text"), "{code}: Decorative Text");
             for chart in ["Chart", "Charts"] {
-                if let Some(chart_text) = language.translated(chart) {
+                if let (Some(_), Some(chart_text)) = (diagram, language.translated(chart)) {
                     assert_ne!(diagram, Some(chart_text), "{code}: Diagram equals {chart}");
                 }
             }
@@ -525,7 +703,7 @@ mod tests {
     /// Help tables are sorted and unique: lookups binary-search them.
     #[test]
     fn function_help_tables_are_sorted_and_unique() {
-        for language in Language::ALL {
+        for language in Language::offered() {
             let Some((description_table, argument_table)) = language.function_help() else { continue };
             for table in [description_table, argument_table] {
                 assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0), "{language:?} function help is not sorted and unique");
@@ -542,7 +720,7 @@ mod tests {
         for (english, _) in ja::CORE {
             assert_eq!(Language::En.tr(english), label(english));
         }
-        for language in Language::ALL {
+        for language in Language::offered() {
             assert_eq!(language.tr("Sheet1!A1"), "Sheet1!A1");
             assert_eq!(language.tr("Not in any catalog|Untranslated"), "Untranslated");
         }
@@ -569,7 +747,7 @@ mod tests {
     fn translations_keep_the_shape_of_their_english() {
         let placeholders =
             |s: &str| s.split('{').skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_string())).collect::<Vec<_>>();
-        for language in Language::ALL {
+        for language in Language::offered() {
             for (english, _) in ja::CORE {
                 let label = english.rsplit_once('|').map_or(*english, |(_, label)| label);
                 let text = language.tr(english);
@@ -587,10 +765,10 @@ mod tests {
     #[test]
     fn accessible_control_names_are_translated_in_every_catalog() {
         for key in ["Name Box", "Cell Editor", "Font Size", "Sheet Name", "Text Box"] {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let shown = language.tr(key);
                 assert!(!shown.contains('\n'), "{}: {key:?} is not a single-line label: {shown:?}", language.code());
-                if language != Language::En {
+                if language != Language::En && !language.may_lack(key) {
                     assert_ne!(shown, key, "{} falls back to English for {key:?}", language.code());
                 }
             }
@@ -603,7 +781,7 @@ mod tests {
     fn trend_fill_labels_are_translated_in_every_catalog() {
         for key in ["Linear Trend", "Growth Trend"] {
             assert_eq!(Language::En.tr(key), key);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
                 let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
@@ -617,10 +795,10 @@ mod tests {
     #[test]
     fn the_cut_short_list_note_is_translated_in_every_catalog() {
         let key = crate::grid::editor::LIST_MORE_NOTE;
-        for language in Language::ALL {
+        for language in Language::offered() {
             let shown = language.tr(key);
             assert!(!shown.contains('\n'), "{}: {key:?} is not a single line: {shown:?}", language.code());
-            if language != Language::En {
+            if language != Language::En && !language.may_lack(key) {
                 assert_ne!(shown, key, "{} falls back to English for {key:?}", language.code());
             }
         }
@@ -656,7 +834,7 @@ mod tests {
         for key in keys {
             let english = key.rsplit_once('|').map_or(key, |(_, label)| label);
             assert_eq!(Language::En.tr(key), english);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
                 let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('|'), "{code}: bad translation of {key:?}: {shown:?}");
@@ -685,11 +863,22 @@ mod tests {
         ];
         for key in keys {
             assert_eq!(Language::En.tr(key), key);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En && !l.may_lack(key)) {
                 let code = language.code();
                 let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
                 assert!(!shown.trim().is_empty() && !shown.contains('\n'), "{code}: bad translation of {key:?}: {shown:?}");
                 assert_ne!(shown, key, "{code}: the row for {key:?} is still English");
+            }
+        }
+    }
+
+    /// The Page Setup test covers GridCraft's own catalogs; a craft-i18n one may lack these labels,
+    /// but a row that is there is not English.
+    #[test]
+    fn indian_page_order_rows_are_translated() {
+        for label in ["Page order", "Down, then over", "Over, then down"] {
+            for language in Language::INDIAN.into_iter().filter(|l| !l.may_lack(label)) {
+                assert_ne!(language.tr(label), label, "{} leaves {label:?} in English", language.code());
             }
         }
     }
@@ -747,7 +936,7 @@ mod tests {
             "Ran macro “{name}” ({steps} step)",
             "Ran macro “{name}” ({steps} steps)",
         ] {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
@@ -763,7 +952,7 @@ mod tests {
         // keyed one too, so the dialog option doesn't fall back to English.
         for (keyed, plain) in [("Paste Special|Add", "Add"), ("Text to Columns|Comma", "Comma")] {
             assert_eq!(Language::En.tr(keyed), plain);
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let shown = language.tr(keyed);
                 assert!(!shown.contains('|'), "{} shows a context prefix for {keyed}: {shown}", language.code());
                 if language.tr(plain) != plain {
@@ -779,7 +968,7 @@ mod tests {
         // value shows it on screen (File › Options read "Options|Général" in French).
         let keys = ja::CORE.iter().map(|(english, _)| *english).chain(["Options|General", "Options|Save", "Sheet Options|View"]);
         for english in keys {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let shown = language.tr(english);
                 assert!(!shown.contains('|'), "{} shows a context prefix for {english}: {shown}", language.code());
             }
@@ -858,7 +1047,76 @@ mod tests {
         assert_eq!(Language::from_tag("ro-RO"), Some(Language::Ro));
         assert_eq!(Language::from_tag("ro_MD.UTF-8"), Some(Language::Ro));
         assert_eq!(Language::parse("ro"), Some(Language::Ro));
+        assert_eq!(Language::from_tag("hi-IN"), Some(Language::Hi));
+        assert_eq!(Language::from_tag("bn_BD.UTF-8"), Some(Language::Bn));
+        assert_eq!(Language::from_tag("mr-IN"), Some(Language::Mr));
+        assert_eq!(Language::from_tag("te_IN.UTF-8"), Some(Language::Te));
+        assert_eq!(Language::from_tag("ta-LK"), Some(Language::Ta));
+        assert_eq!(Language::from_tag("gu-IN"), Some(Language::Gu));
+        assert_eq!(Language::from_tag("kn_IN.UTF-8"), Some(Language::Kn));
+        assert_eq!(Language::from_tag("ml-IN"), Some(Language::Ml));
+        assert_eq!(Language::from_tag("or-IN"), Some(Language::Or));
     }
+
+    #[test]
+    fn punjabi_tags_select_gurmukhi_only() {
+        for tag in [
+            "pa",
+            "PA-in",
+            "pa-IN",
+            "pa-Guru",
+            "pa-Guru-IN",
+            "pa-Guru-PK",
+            "pa.UTF-8",
+            "pa_IN.UTF-8",
+            "pa_IN.UTF-8@euro",
+            "pa_PK@guru",
+            "pa_PK@gurmukhi",
+            "pa_PK@script=guru;calendar=gregorian",
+            "pa_IN@calendar=gregorian",
+            "pa-IN-x-arab",
+        ] {
+            assert_eq!(Language::from_tag(tag), Some(Language::Pa), "{tag}");
+        }
+        for tag in [
+            "pa-Arab",
+            "pa-Arab-PK",
+            "pa-Aran-IN",
+            "pa-Latn-IN",
+            "pa-Guru-Arab-PK",
+            "pa-PK",
+            "pa_PK.UTF-8@euro",
+            "pa-586",
+            "pa-PK-x-guru",
+            "pa_IN@arab",
+            "pa_IN.UTF-8@arab",
+            "pa_IN@latin",
+            "pa_IN@shahmukhi",
+            "pa-Guru-IN@arab",
+            "pa@script=arab",
+            "pa_IN@calendar=gregorian;script=arab",
+        ] {
+            assert_eq!(Language::from_tag(tag), None, "{tag}");
+        }
+        assert_eq!(Language::from_tag("pap-CW"), None, "Papiamento is another language");
+    }
+
+    /// These labels quote text the user can type, and what reads it knows only the English words.
+    #[test]
+    fn indian_catalogs_keep_the_words_the_user_types() {
+        for (label, typed) in [
+            ("Scope (Workbook or sheet name):", "Workbook"),
+            ("Seasonality (auto, 0 for none, or a season length):", "auto"),
+            ("e.g. lookup, average, date", "lookup, average, date"),
+            ("Type a command, e.g. freeze, chart, bold…", "freeze, chart, bold"),
+        ] {
+            for language in Language::INDIAN {
+                let Some(shown) = language.translated(label) else { continue };
+                assert!(shown.contains(typed), "{language:?}: {shown:?} does not name {typed:?}");
+            }
+        }
+    }
+
     #[test]
     fn an_unset_language_preference_is_english_until_the_app_applies_the_system_one() {
         // Deserializing never reads the host locale (tests stay deterministic); the desktop app
@@ -871,7 +1129,7 @@ mod tests {
     #[test]
     fn language_commands_switch_and_persist() {
         let mut app = crate::SheetApp::new(gridcraft_engine::Session::default(), Default::default());
-        for language in Language::ALL {
+        for language in Language::offered() {
             app.run("app.language.set", serde_json::json!({"language": language.code()})).unwrap();
             assert_eq!(app.ui.language, language);
             let restored: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
@@ -881,7 +1139,7 @@ mod tests {
         assert_eq!(app.ui.language, Language::Ja, "`code` is an alias for `language`");
         assert!(app.run("app.language.set", serde_json::json!({})).is_err(), "no language is an error, not a dialog");
         let unknown = app.run("app.language.set", serde_json::json!({"language": "xx"})).unwrap_err().to_string();
-        for l in Language::ALL {
+        for l in Language::offered() {
             assert!(unknown.contains(&format!("\"{}\"", l.code())), "the error lists {:?}: {unknown}", l.code());
         }
         app.run("app.language.english", serde_json::json!({})).unwrap();
@@ -895,7 +1153,7 @@ mod tests {
     fn picker_lists_english_first_then_names_alphabetically() {
         let order = Language::for_picker();
         assert_eq!(order.first(), Some(&Language::En));
-        assert_eq!(order.len(), Language::ALL.len());
+        assert_eq!(order.len(), Language::offered().len());
         let keys: Vec<String> = order[1..].iter().map(|l| name_sort_key(l.name())).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         assert_eq!(name_sort_key("Čeština"), "cestina");
