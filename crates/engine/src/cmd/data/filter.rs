@@ -189,10 +189,9 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         values.retain(|v| !v.trim().is_empty());
         Some(FilterCriterion::Values { values, blanks, identities })
     } else if let Some(c) = p.get("custom") {
-        let a =
-            (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
-        let b =
-            c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
+        let value = |k: &str| c.get(k).map(crate::cmd::edit::json_to_input).unwrap_or_default();
+        let a = comparison(c.get("op").and_then(Json::as_str).unwrap_or("="), value("value"));
+        let b = c.get("op2").and_then(Json::as_str).map(|o| comparison(o, value("value2")));
         Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
     } else if let Some(t) = p.get("top") {
         Some(FilterCriterion::Top10 {
@@ -225,8 +224,23 @@ fn filter_case_key(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
+/// A custom comparison as Excel keeps it: "contains x" is `=*x*`, which an XLSX file can hold.
+fn comparison(op: &str, crit: String) -> (String, String) {
+    let (op, before, after) = match op {
+        "beginsWith" => ("=", "", "*"),
+        "endsWith" => ("=", "*", ""),
+        "contains" => ("=", "*", "*"),
+        "notContains" => ("<>", "*", "*"),
+        _ => return (op.to_string(), crit),
+    };
+    // A `~` at the end is itself, not an escape for the `*` put after it.
+    let lone = crit.chars().rev().take_while(|c| *c == '~').count() % 2 == 1;
+    let tilde = if lone { "~" } else { "" };
+    (op.to_string(), format!("{before}{crit}{tilde}{after}"))
+}
+
 /// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)?
-fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
+pub(super) fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
     let num = gridcraft_core::parse::parse_number_text(crit);
     let cmp = match (v.as_f64(), num) {
         (Some(a), Some(b)) => a.partial_cmp(&b),
@@ -257,10 +271,11 @@ fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
         "<" => cmp == Some(Ordering::Less),
         ">=" => matches!(cmp, Some(Ordering::Greater | Ordering::Equal)),
         "<=" => matches!(cmp, Some(Ordering::Less | Ordering::Equal)),
-        "beginsWith" => text.to_lowercase().starts_with(&crit.to_lowercase()),
-        "endsWith" => text.to_lowercase().ends_with(&crit.to_lowercase()),
-        "contains" => text.to_lowercase().contains(&crit.to_lowercase()),
-        "notContains" => !text.to_lowercase().contains(&crit.to_lowercase()),
+        // As workbooks saved in GridCraft's own format before this can have it.
+        "beginsWith" | "endsWith" | "contains" | "notContains" => {
+            let (op, crit) = comparison(op, crit.to_string());
+            custom_ok(v, text, &op, &crit)
+        }
         _ => true,
     }
 }

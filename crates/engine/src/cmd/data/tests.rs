@@ -963,3 +963,45 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+/// The text filters take `*` and `?`, and mean the same once the file is saved and opened again.
+#[test]
+fn text_filters_take_wildcards_and_survive_an_xlsx_round_trip() {
+    let cases = [
+        ("contains", "b*d", vec!["abcd", "bird"]),
+        ("contains", "r", vec!["bird", "car", "rare"]),
+        ("beginsWith", "?a", vec!["car", "rare"]),
+        ("beginsWith", "ca", vec!["car"]),
+        ("endsWith", "r?", vec!["bird", "rare"]),
+        ("notContains", "?r", vec!["abcd", "50%~", "a*b"]),
+        ("contains", "~*", vec!["a*b"]),
+        ("endsWith", "~", vec!["50%~"]),
+        ("beginsWith", "50%~", vec!["50%~"]),
+    ];
+    for (op, value, expected) in cases {
+        let mut s = Session::new();
+        s.new_workbook();
+        let words = [["word"], ["abcd"], ["bird"], ["car"], ["rare"], ["50%~"], ["a*b"]];
+        s.execute("range.setValues", json!({"range": "A1", "values": words})).unwrap();
+        s.execute("data.filter", json!({"range": "A1:A7"})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "custom": {"op": op, "value": value}})).unwrap();
+        let shown = |s: &Session| {
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            let rows = (1..7).filter(|r| !sh.rows.get(r).is_some_and(|l| l.hidden));
+            rows.map(|r| sh.input_text(CellRef::new(r, 0))).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&s), expected, "{op} {value}");
+        let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "words.xlsx").unwrap();
+        let mut back = Session::new();
+        back.execute("file.open", json!({"name": "words.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+        back.execute("data.reapply", json!({})).unwrap();
+        assert_eq!(shown(&back), expected, "{op} {value}, reopened");
+    }
+}
+
+#[test]
+fn a_text_filter_stored_by_name_still_filters() {
+    for (op, expected) in [("contains", true), ("beginsWith", false), ("endsWith", true), ("notContains", false)] {
+        assert_eq!(filter::custom_ok(&Value::text("Unit 5"), "Unit 5", op, "?5"), expected, "{op}");
+    }
+}
