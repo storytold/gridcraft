@@ -114,6 +114,28 @@ pub(crate) fn keep_view_modes(d: &mut crate::DocState, now: &Workbook) {
     }
 }
 
+/// Keeps each custom view on its sheet, which it holds as a place among the tabs, when an edit
+/// adds, moves or deletes sheets. The views of a deleted sheet go with it.
+pub(crate) fn move_custom_views(before: &Workbook, after: &mut Workbook) {
+    if before.sheets.iter().map(|sh| sh.uid.get()).eq(after.sheets.iter().map(|sh| sh.uid.get())) {
+        return;
+    }
+    let old = stash_map(after, VIEWS_NAME);
+    let mut views = old.clone();
+    let Some(list) = views.as_object_mut() else { return };
+    list.retain(|_, view| {
+        let Some(sheet) = view["sheet"].as_u64().and_then(|i| before.sheets.get(i as usize)) else { return true };
+        let place = after.sheets.iter().position(|sh| sh.uid.get() == sheet.uid.get());
+        if let Some(i) = place {
+            view["sheet"] = json!(i);
+        }
+        place.is_some()
+    });
+    if views != old {
+        stash_set(after, VIEWS_NAME, &views);
+    }
+}
+
 pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let mut views = stash_map(&d.wb, VIEWS_NAME);
