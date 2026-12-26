@@ -16,8 +16,9 @@ use crate::MathError;
 const DEFAULT_SIZE_PT: f32 = 11.0;
 
 /// Stands for a group brace inside a text argument while craft-math reads the source: its reader
-/// keeps the braces of `\text{a{b}c}` as characters, which Office would show. A noncharacter, so
-/// no text holds it.
+/// keeps the braces of `\text{a{b}c}` as characters, which Office would show. A noncharacter, and
+/// a literal one in the source is refused below: the post-parse `retain` that drops these
+/// markers would drop an original too, and the source must be saved as text instead.
 const GROUP_MARK: char = '\u{FDD0}';
 
 /// The commands whose argument craft-math reads as text.
@@ -33,6 +34,9 @@ pub fn to_omml(latex: &str, size_pt: f32, ink: Option<[u8; 3]>) -> Result<String
     // group. Beyond its limit it silently drops the rest, so keep the source as text.
     let max_groups = (craft_math::math::MAX_DEPTH - 1) / 2;
     crate::check_caps_at_depth(latex, crate::MAX_DEPTH.min(max_groups))?;
+    if latex.contains(GROUP_MARK) {
+        return Err(MathError::new("A noncharacter can't be saved as an Office equation.", None));
+    }
     crate::guarded(|| {
         crate::parse(latex)?;
         let marked = mark_text_groups(latex)?;
@@ -170,6 +174,15 @@ mod tests {
         }
         let e = to_omml(r"\text{if $x>0$}", 11.0, None).unwrap_err();
         assert!(e.message.contains("inside text"), "{e:?}");
+    }
+
+    #[test]
+    fn a_literal_group_mark_in_the_source_falls_back_instead_of_being_dropped() {
+        // The post-parse retain drops every GROUP_MARK, generated or original, so a literal
+        // noncharacter in pasted source must refuse the equation and keep the source as text.
+        let e = to_omml("\\text{a\u{FDD0}b}", 11.0, None).unwrap_err();
+        assert!(e.message.contains("noncharacter"), "{e:?}");
+        assert!(to_omml("x+\u{FDD0}", 11.0, None).is_err());
     }
 
     #[test]
