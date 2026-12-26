@@ -656,6 +656,55 @@ fn entry_and_text_paste_use_inherited_formats_and_cell_overrides() {
 }
 
 #[test]
+fn a_range_on_another_sheet_than_the_named_one_is_refused() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["one", 1], ["more", 2]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["two", 3], ["also", 4]]})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let refused = |s: &mut Session, command: &str, params: serde_json::Value| {
+        let e = s.execute(command, params.clone()).expect_err(command).to_string();
+        assert!(e.contains("names a sheet other than `sheet`"), "{command} {params}: {e}");
+    };
+    for command in [
+        "home.bold",
+        "edit.clearContents",
+        "home.deleteCells",
+        "edit.fillDown",
+        "edit.cut",
+        "home.mergeCenter",
+        "insert.table",
+        "insert.chart",
+        "sheet.read",
+        "data.sort",
+        "data.removeDuplicates",
+        "pageLayout.printArea",
+    ] {
+        refused(&mut s, command, json!({"sheet": "Sheet1", "range": "Two!A1:B2"}));
+    }
+    // By number, in a `cell`, and with a prefix that names no sheet.
+    refused(&mut s, "home.bold", json!({"sheet": 0, "range": "Two!A1"}));
+    refused(&mut s, "home.bold", json!({"sheet": "Sheet1", "cell": "Two!A1"}));
+    refused(&mut s, "home.bold", json!({"sheet": "Two", "range": "Three!A1"}));
+    // Null is no range, and the selection is on the active sheet.
+    for command in ["data.sortAscending", "data.removeDuplicates"] {
+        let e = s.execute(command, json!({"sheet": "Sheet1", "range": null})).expect_err(command).to_string();
+        assert!(e.contains("missing `range`"), "{command}: {e}");
+    }
+    assert_eq!(*s.doc().unwrap().wb, *before);
+    // The same sheet named twice, in any way that finds it, or only by the prefix.
+    for (sheet, range) in [(json!("two"), "Two!A1"), (json!("Two"), "'TWO'!A2"), (json!(1), "Two!B1"), (json!(null), "Two!B2")] {
+        s.execute("home.bold", json!({"sheet": sheet, "range": range, "on": true})).unwrap();
+    }
+    let wb = &s.doc().unwrap().wb;
+    let bold = |sheet: usize| {
+        let sh = wb.sheet(sheet).unwrap();
+        gridcraft_core::RangeRef::parse("A1:B2").unwrap().iter().filter(|c| wb.styles.get(sh.style_id(*c)).font.bold).count()
+    };
+    assert_eq!((bold(0), bold(1)), (0, 4));
+}
+
+#[test]
 fn enter_values_and_formulas() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();

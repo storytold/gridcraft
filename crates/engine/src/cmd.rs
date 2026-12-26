@@ -323,6 +323,22 @@ pub(crate) fn target_range(s: &Session, p: &Json) -> Result<RangeRef> {
 /// The sheet a call names (`sheet` param or a `Sheet!` prefix on `range`), else the active one.
 pub(crate) fn target_sheet(s: &Session, p: &Json) -> Result<usize> {
     let d = s.doc()?;
+    // A call that names two sheets is refused: `sheet` counts below, and the range's cells there
+    // are others than the ones it names.
+    if let Some((key, t)) = ["range", "cell"].into_iter().find_map(|key| Some((key, str_param(p, key)?)))
+        && let (Some(name), _) = split_sheet(t)
+    {
+        let named = d.wb.sheet_index(&name);
+        let same = match p.get("sheet") {
+            Some(Json::String(n)) => d.wb.sheet_index(n) == named,
+            // Not an index: such a number names no sheet at all.
+            Some(Json::Number(n)) => n.as_u64().is_none_or(|i| named.is_some_and(|k| k as u64 == i)),
+            _ => true,
+        };
+        if !same {
+            return Err(bad(key, format!("`{t}` names a sheet other than `sheet`")));
+        }
+    }
     if let Some(v) = p.get("sheet") {
         if let Some(i) = v.as_u64() {
             return if (i as usize) < d.wb.sheets.len() { Ok(i as usize) } else { Err(bad("sheet", "no such sheet")) };

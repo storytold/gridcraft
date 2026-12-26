@@ -1,6 +1,6 @@
 use super::{
     Anchor, AnchorMode, Arc, Cell, CellRef, Comment, EngineError, Formula, Hyperlink, Json, LineInfo, Ordering, RangeRef, Result, Session, Sheet,
-    Value, bad, bool_param, col_param, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param, target_sheet,
+    Value, bad, bool_param, col_param, data_range, edit, guess_header, json, ok, sort_compare, str_param, target_sheet,
 };
 
 #[derive(Clone)]
@@ -16,13 +16,7 @@ struct SortKey {
 fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
-    if let Some(t) = str_param(p, "range")
-        && let (Some(name), _) = split_sheet(t)
-        && d.wb.sheet_index(&name) != Some(sheet)
-    {
-        return Err(bad("data.sort", format!("`{t}` names a sheet other than `sheet`")));
-    }
-    if sheet != d.wb.active_sheet() && p.get("range").is_none() {
+    if sheet != d.wb.active_sheet() && p.get("range").is_none_or(Json::is_null) {
         return Err(bad("data.sort", "missing `range`: the selection is on the active sheet"));
     }
     Ok((sheet, data_range(s, p)?))

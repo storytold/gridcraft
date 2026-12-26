@@ -5,8 +5,8 @@ use gridcraft_model::{Orientation, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, split_sheet,
-    str_param, target_range, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, str_param,
+    target_range, target_sheet, u32_param,
 };
 
 /// Register view, application-region and page-layout commands with their undo and query behavior.
@@ -499,13 +499,6 @@ fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let si = target_sheet(s, p)?;
     let wb = &s.doc()?.wb;
-    // The shared resolver gives an explicit sheet precedence. Require agreement before editing.
-    if explicit_sheet.is_some()
-        && let Some((Some(name), _)) = range.map(split_sheet)
-        && wb.sheet_index(&name) != Some(si)
-    {
-        return Err(bad(CMD, format!("range names sheet `{name}`, which does not match `sheet`")));
-    }
     if !clear && range.is_none() && si != wb.active_sheet() {
         return Err(bad(CMD, "`range` is required when setting the print area of an inactive sheet"));
     }
