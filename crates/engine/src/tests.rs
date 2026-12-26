@@ -11160,3 +11160,24 @@ fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
     assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
 }
+
+/// A new workbook in the pt-BR region.
+fn pt_br() -> Session {
+    let mut s = s();
+    s.set_region("pt-BR").unwrap();
+    s
+}
+
+#[test]
+fn autofill_extends_the_region_month_and_day_names() {
+    let mut s = pt_br();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["janeiro", "seg", "dez"]]})).unwrap();
+    s.execute("edit.autoFill", json!({"source": "A1:C1", "target": "A1:C3"})).unwrap();
+    assert_eq!([v(&s, "A2"), v(&s, "A3")], [Value::text("fevereiro"), Value::text("março")]);
+    assert_eq!([v(&s, "B2"), v(&s, "B3")], [Value::text("ter"), Value::text("qua")]);
+    assert_eq!([v(&s, "C2"), v(&s, "C3")], [Value::text("jan"), Value::text("fev")]);
+    // The English names still extend in pt-BR.
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Monday"]]})).unwrap();
+    s.execute("edit.autoFill", json!({"source": "D1", "target": "D1:D2"})).unwrap();
+    assert_eq!(v(&s, "D2"), Value::text("Tuesday"));
+}
