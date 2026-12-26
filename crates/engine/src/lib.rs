@@ -116,8 +116,8 @@ struct OpenGroup {
     /// The number of the last journal entry when the group began: a rollback takes out the entries
     /// journaled since on its document, so a replay doesn't run discarded edits.
     journaled: u64,
-    /// The clipboard when the group began: a rollback takes back a copy made of the document since.
-    clipboard: Option<Clipboard>,
+    /// Which copy the clipboard held when the group began: a rollback empties it of a later one.
+    copied: Option<CopySource>,
 }
 
 /// Where a journal entry was made.
@@ -164,6 +164,18 @@ pub struct Clipboard {
     pub areas: Vec<RangeRef>,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
+}
+
+/// What a [`Clipboard`] was copied from: the snapshot (by identity), sheet, range and cut.
+type CopySource = (std::sync::Weak<Workbook>, usize, RangeRef, bool);
+
+impl Clipboard {
+    fn source(&self) -> CopySource {
+        (Arc::downgrade(&self.wb), self.sheet, self.range, self.cut)
+    }
+    fn is_from(&self, (wb, sheet, range, cut): &CopySource) -> bool {
+        std::ptr::eq(wb.as_ptr(), Arc::as_ptr(&self.wb)) && (self.sheet, self.range, self.cut) == (*sheet, *range, *cut)
+    }
 }
 
 /// Whether a document's active content (macros) may run without asking the person first. There
@@ -622,8 +634,6 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
-    /// The workbook whose command cleared the clipboard, while it is empty for that reason.
-    clipboard_cleared_on: Option<u64>,
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,
@@ -1049,8 +1059,12 @@ impl Session {
                 rec.attach_ran(ran);
             }
         }
-        // The rollback took its group's entries out of the journal, so its end has none to end.
-        let rolls_back = id == "history.endGroup" && params.get("rollback").and_then(Json::as_bool) == Some(true);
+        // The rollback took its group's entries out of the journal, so there is none to end or stop.
+        let rolls_back = match id {
+            "history.endGroup" => params.get("rollback").and_then(Json::as_bool) == Some(true),
+            "automate.stopAction" => result.as_ref().is_ok_and(|r| r.get("stopped") == Some(&Json::Bool(true))),
+            _ => false,
+        };
         if journals && self.journal_paused == 0 && !rolls_back {
             // A command that opened, closed or switched workbooks reaches past the one it ran on,
             // and rolling back a group there doesn't undo that: it belongs to no workbook. Nor does
@@ -1111,7 +1125,6 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
-        let had_clipboard = self.clipboard.is_some();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.region_frames.push(before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone())));
@@ -1202,11 +1215,6 @@ impl Session {
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
-        if self.clipboard.is_some() {
-            self.clipboard_cleared_on = None;
-        } else if had_clipboard {
-            self.clipboard_cleared_on = doc_uid;
-        }
         self.record_and_journal(id, &params, &result, (journals, records_script), (place, requests_before), before.as_ref());
         // Recently Used follows every journaled command that succeeded, at any depth: the steps a
         // script or another command runs enter formulas as well.
@@ -1339,7 +1347,7 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             journaled: self.journal_seq,
-            clipboard: self.clipboard.clone(),
+            copied: self.clipboard.as_ref().map(Clipboard::source),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1461,11 +1469,10 @@ impl Session {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
         self.cut_journal(g.journaled, g.doc);
-        // What the group's commands did to the clipboard goes with their journal entries. A copy made
-        // in the group also holds cells that were rolled back:
-        // a later paste would leave content no replay can make.
-        if self.clipboard.as_ref().map_or(self.clipboard_cleared_on, |c| Some(c.doc_uid)) == Some(g.doc) {
-            self.clipboard = g.clipboard;
+        // A copy of the workbook made in the group holds cells that were rolled back, and its journal
+        // entry is gone: pasting it later would leave content no replay can make.
+        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc && !g.copied.as_ref().is_some_and(|source| c.is_from(source))) {
+            self.clipboard = None;
         }
         Ok(())
     }

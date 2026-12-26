@@ -322,40 +322,45 @@ fn a_rollback_keeps_the_region_in_the_journal_and_the_recording() {
 }
 
 #[test]
-fn a_rollback_takes_back_a_copy_made_in_the_group() {
+fn a_rollback_empties_the_clipboard_only_of_a_copy_made_in_the_group() {
     let mut s = workbook();
     s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
     s.execute("edit.copy", json!({"range": "A1"})).unwrap();
     let g = begin(&mut s, "");
     s.execute("cell.set", json!({"cell": "A2", "input": "dropped"})).unwrap();
-    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
     roll_back(&mut s, &g);
     s.execute("edit.paste", json!({"at": "B1"})).unwrap();
-    assert_eq!(value(&mut s, "B1"), "before", "the earlier copy is back");
+    assert_eq!(value(&mut s, "B1"), "before", "an earlier copy stays");
     assert_eq!(value(&mut replay(&s), "B1"), "before");
+
+    let g = begin(&mut s, "");
+    s.execute("cell.set", json!({"cell": "A2", "input": "dropped"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    roll_back(&mut s, &g);
+    assert!(s.execute("edit.paste", json!({"at": "B2"})).is_err(), "the copied cell was discarded");
+    replay(&s);
 }
 
 #[test]
-fn a_rollback_gives_back_a_clipboard_its_commands_cleared() {
+fn a_replay_does_not_stop_another_workbooks_group() {
     let mut s = workbook();
-    s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
-    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
-    let g = begin(&mut s, "");
-    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
-    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
-    assert!(s.clipboard.is_none(), "moving the cut cells empties the clipboard");
-    roll_back(&mut s, &g);
-    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
-    assert_eq!(value(&mut s, "B1"), "before");
-    assert_eq!(value(&mut replay(&s), "B1"), "before");
-
-    // Cleared from another workbook, it stays so.
-    let g = begin(&mut s, "");
+    let stopped = s.active().unwrap().uid;
+    begin(&mut s, "");
     s.execute("file.new", json!({})).unwrap();
-    s.execute("edit.clearClipboard", json!({})).unwrap();
-    s.execute("window.activate", json!({"index": 0})).unwrap();
-    roll_back(&mut s, &g);
-    assert!(s.clipboard.is_none());
+    let kept = begin(&mut s, "Kept");
+    s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    let guard = s.enter_target(gridcraft_engine::Target::Doc(stopped)).unwrap();
+    assert_eq!(s.execute("automate.stopAction", json!({})).unwrap()["stopped"], json!(true));
+    s.leave_target(guard);
+    end(&mut s, &kept);
+    assert_eq!(value(&mut replay(&s), "A1"), "kept");
+}
+
+#[test]
+fn open_groups_are_limited() {
+    let mut s = workbook();
+    let opened = (0..1000).take_while(|_| s.execute("history.beginGroup", json!({})).is_ok()).count();
+    assert!(opened < 1000, "each open group keeps a snapshot");
 }
 
 #[test]
@@ -365,8 +370,14 @@ fn a_given_group_id_must_be_new() {
     assert_eq!(given, json!(7));
     assert!(s.execute("history.beginGroup", json!({"group": 7})).is_err());
     end(&mut s, &given);
-    assert!(s.execute("history.beginGroup", json!({"group": u64::MAX})).is_err(), "no id would be left for the next group");
-    assert_eq!(begin(&mut s, ""), json!(8));
+    let next = begin(&mut s, "");
+    assert_eq!(next, json!(8));
+    end(&mut s, &next);
+    // The last id there is: the next begin is refused rather than given one a replay can't use.
+    assert!(s.execute("history.beginGroup", json!({"group": 1u64 << 53})).is_err());
+    let last = s.execute("history.beginGroup", json!({"group": (1u64 << 53) - 1})).unwrap()["group"].clone();
+    end(&mut s, &last);
+    assert!(s.execute("history.beginGroup", json!({})).is_err());
 }
 
 /// The journal is what the control protocol returns, to run again in another session.
