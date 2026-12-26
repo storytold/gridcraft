@@ -1078,8 +1078,33 @@ fn error_checking(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"errors": out, "circular": circ}))
 }
 
+/// The session's fetcher for Evaluate Formula. The whole formula is evaluated first, and only that
+/// reaches the fetcher, once per URL; the steps replay what it got (`replay`). A step is evaluated on
+/// its own, so it can be one that the formula skips, such as the untaken branch of an IF: that one
+/// must not make a request.
+#[derive(Debug)]
+struct OncePerUrl {
+    replay: std::sync::atomic::AtomicBool,
+    web: std::sync::Arc<dyn gridcraft_calc::WebFetcher>,
+    got: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+}
+
+impl gridcraft_calc::WebFetcher for OncePerUrl {
+    fn get(&self, request: &gridcraft_calc::WebRequest<'_>) -> Option<String> {
+        // One command previews one document, so the URL is all that differs between requests.
+        let mut got = self.got.lock().unwrap_or_else(|e| e.into_inner());
+        if self.replay.load(std::sync::atomic::Ordering::Relaxed) {
+            return got.get(request.url).cloned().flatten();
+        }
+        got.entry(request.url.to_string()).or_insert_with(|| self.web.get(request)).clone()
+    }
+}
+
 fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
+    let once = s.web_fetcher.clone().map(|web| std::sync::Arc::new(OncePerUrl { replay: Default::default(), web, got: Default::default() }));
+    let web = once.clone().map(|w| w as std::sync::Arc<dyn gridcraft_calc::WebFetcher>);
     let d = s.doc()?;
+    let origin = d.web_origin(d.trust);
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let sheet = d.wb.active_sheet();
     let text = match str_param(p, "formula") {
@@ -1103,17 +1128,16 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
             nodes.push(e);
         }
     });
+    let result = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, &expr, true, web.clone(), &origin);
+    if let Some(once) = &once {
+        once.replay.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     for e in nodes.into_iter().rev().take(200) {
         // The snap to zero belongs to a formula's root: the root step is the result, an inner one is not.
         // The root is the one node that is `expr` itself (compared by address, not walked again).
-        let v = if std::ptr::eq(e, &expr) {
-            gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, e)
-        } else {
-            gridcraft_calc::recalc::evaluate_inner_expr(&d.wb, sheet, at, e)
-        };
+        let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, sheet, at, e, std::ptr::eq(e, &expr), web.clone(), &origin);
         steps.push(json!({"expression": gridcraft_formula::print(e), "value": crate::cmd::inspect::value_json(&v)}));
     }
-    let result = gridcraft_calc::recalc::evaluate_expr(&d.wb, sheet, at, &expr);
     Ok(json!({"formula": format!("={text}"), "steps": steps, "result": crate::cmd::inspect::value_json(&result)}))
 }
 
@@ -1121,12 +1145,13 @@ fn evaluate_formula(s: &mut Session, p: &Json) -> Result<Json> {
 /// doesn't parse, or calls a function with the wrong number of arguments) is an error that says
 /// why, not `#NAME?`; an unknown function name still evaluates to `#NAME?`, as in Excel.
 fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
+    let web = s.web_fetcher.clone();
     let d = s.doc()?;
     let f = str_param(p, "formula").ok_or_else(|| bad("formulas.evaluate", "missing `formula`"))?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let expr = crate::cmd::edit::parse_typed_formula(f.strip_prefix('=').unwrap_or(f))?;
     crate::cmd::edit::check_arg_counts(&expr)?;
-    let v = gridcraft_calc::recalc::evaluate_expr(&d.wb, d.wb.active_sheet(), at, &expr);
+    let v = gridcraft_calc::recalc::evaluate_expr_fetching(&d.wb, d.wb.active_sheet(), at, &expr, true, web, &d.web_origin(d.trust));
     Ok(crate::cmd::inspect::value_json(&v))
 }
 

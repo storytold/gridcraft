@@ -41,6 +41,15 @@ use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
 
+/// Which dynamic formulas a dirty-set walk adds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dynamic {
+    /// Those that can read cells no graph edge names ([`Calc::recalc_cells`]).
+    Reading,
+    /// All of them, as every edit does.
+    All,
+}
+
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
 pub struct Calc {
@@ -51,6 +60,15 @@ pub struct Calc {
     /// Cells whose formulas have errors from cycles.
     pub circular: Vec<Key>,
     pub last_recalc_cells: usize,
+    /// Answers WEBSERVICE; without one it is `#VALUE!`.
+    web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    /// The workbook this calculates, as the fetcher is told of it.
+    web_origin: gridcraft_functions::WebOrigin,
+    /// [`Calc::recalc_all`] has run.
+    full_pass: bool,
+    /// While a [`Calc::recalc_cells`] pass runs: the dynamic formulas that can read cells no graph
+    /// edge names. Its walks, spill rounds included, add no other dynamic formula.
+    reading: Option<HashSet<Key>>,
     /// Which anchors held a spill when the current calculation started (see [`Standing`]).
     standing: Standing,
     /// The cells whose value is `#SPILL!`, kept so that finding the formulas an emptied cell or a
@@ -174,6 +192,10 @@ impl Default for Calc {
             fixed_now: None,
             circular: vec![],
             last_recalc_cells: 0,
+            web: None,
+            web_origin: Default::default(),
+            full_pass: false,
+            reading: None,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
             name_areas: 0,
@@ -283,6 +305,23 @@ impl Calc {
             return n;
         }
         now_serial()
+    }
+
+    /// Installs (or with `None` removes) what answers WEBSERVICE. Cells already calculated keep
+    /// their values until they next recalculate.
+    pub fn set_web_fetcher(&mut self, fetcher: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>) {
+        self.web = fetcher;
+    }
+
+    /// What the fetcher is told of the workbook. Unset, it is told nothing is known.
+    pub fn set_web_origin(&mut self, origin: gridcraft_functions::WebOrigin) {
+        self.web_origin = origin;
+    }
+
+    /// Whether [`Calc::recalc_all`] has run: false for a `Calc` that only [`Calc::rebuild`] built
+    /// the graph for, whose workbook still holds the values its file saved.
+    pub fn has_calculated_all(&self) -> bool {
+        self.full_pass
     }
 
     /// Rebuilds the graph from scratch.
@@ -412,6 +451,7 @@ impl Calc {
     }
 
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+        self.full_pass = true;
         self.rebuild(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
@@ -665,9 +705,57 @@ impl Calc {
         }
     }
 
+    /// For opening a workbook (WEBSERVICE requests made here give [`WebReason::Open`]
+    /// (gridcraft_functions::WebReason::Open) as their reason).
+    ///
+    /// Recalculates `cells`, whose formulas and graph entries are as they were, and the formulas
+    /// that depend on them. Of the dynamic formulas that every edit recalculates it takes only
+    /// those that can read a cell no graph edge names (INDIRECT, OFFSET, names that resolve late),
+    /// since one of them may read what changed; formulas whose only dynamic part is a clock or
+    /// random function (`=RAND()`, `=NOW()+A1`) have static edges for everything they read, so
+    /// they stay out and nothing unrelated moves, also through the rounds a spill needs. In manual
+    /// calculation the first round evaluates only the cells themselves; as after a manual edit, a
+    /// result that spills (or frees a spill) still brings the formulas reading those cells.
+    pub fn recalc_cells(&mut self, wb: &mut Workbook, cells: &[Key]) {
+        let own: Vec<Key> = cells.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
+        self.reading = Some(self.dynamic_readers(wb));
+        let dirty = if wb.calc.mode == CalcMode::Manual { own } else { self.closure(wb, &own, &[], Dynamic::Reading) };
+        self.run_and_resolve(wb, dirty, false, None);
+        self.reading = None;
+    }
+
+    /// The dynamic formulas that may read cells no graph edge names. Clock and random functions
+    /// mark a formula dynamic but read no cell, and iterative calculation marks one for the sake of
+    /// loops; without those two rules a formula is still dynamic only if something else makes it so
+    /// (INDIRECT, OFFSET, a name that resolves late). Every formula is resolved again as
+    /// [`Calc::rebuild`] resolves them, in its order, with one name cache and the definitions as
+    /// written, so a formula that is dynamic because the build's budgets ran out stays so.
+    fn dynamic_readers(&self, wb: &Workbook) -> HashSet<Key> {
+        let mut readers = HashSet::default();
+        if self.graph.dynamic.is_empty() {
+            return readers;
+        }
+        let mut names = NameCache::default();
+        names.reads_only = true;
+        for (si, sheet) in wb.sheets.iter().enumerate() {
+            for (c, cell) in sheet.cells.iter() {
+                let reads = cell.formula.as_deref().and_then(|f| f.with_expr(|e| precedents_with(wb, si, e, &mut names).1));
+                if reads == Some(true) && self.graph.dynamic.contains(&(si, c)) {
+                    readers.insert((si, c));
+                }
+            }
+        }
+        readers
+    }
+
     /// The formulas to recalculate after `seeds` and every cell of `areas` changed: the seeds
     /// that are formulas, and everything that reads them, directly or through other formulas.
     fn dirty_closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
+        self.closure(wb, seeds, areas, if self.reading.is_some() { Dynamic::Reading } else { Dynamic::All })
+    }
+
+    /// [`Calc::dirty_closure`], and with `dynamic` the dynamic formulas it names and what reads them too.
+    fn closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)], dynamic: Dynamic) -> Vec<Key> {
         let mut seen: HashSet<Key> = HashSet::default();
         let mut queue: VecDeque<Key> = VecDeque::new();
         // Each range-index entry is listed once in the whole walk: many changed cells under one
@@ -704,7 +792,7 @@ impl Calc {
             }
         }
         for k in &self.graph.dynamic {
-            if seen.insert(*k) {
+            if (dynamic == Dynamic::All || self.reading.as_ref().is_some_and(|r| r.contains(k))) && seen.insert(*k) {
                 queue.push_back(*k);
             }
         }
@@ -773,6 +861,12 @@ impl Calc {
                     host.saved_formulas = Some(&self.saved_formulas);
                     host.retained = retained.as_deref_mut();
                 }
+                host.web = self.web.clone();
+                host.web_origin = self.web_origin.clone();
+                // `reading` is set only by `recalc_cells`, the pass that runs as a workbook opens.
+                if self.reading.is_some() {
+                    host.web_reason = gridcraft_functions::WebReason::Open;
+                }
                 host.standing = Some(&self.standing);
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
@@ -803,7 +897,7 @@ impl Calc {
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
                 dynamic_again = false;
-                spill_changes.extend(self.graph.dynamic.iter().copied());
+                spill_changes.extend(self.graph.dynamic.iter().copied().filter(|k| self.reading.as_ref().is_none_or(|r| r.contains(k))));
             }
             if full {
                 // Everything was already evaluated once; spill dependents need another pass.
@@ -1002,20 +1096,47 @@ pub fn evaluate(wb: &Workbook, sheet: usize, at: CellRef, formula: &str) -> Valu
 }
 
 pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, true)
+    evaluate_expr_at(wb, sheet, at, expr, true, None)
+}
+
+/// [`evaluate_expr`] (`root`) or [`evaluate_inner_expr`] with `web` answering WEBSERVICE as a
+/// [`WebReason::Preview`](gridcraft_functions::WebReason::Preview) from the workbook `origin`, for
+/// the previews that must show what the cell would.
+pub fn evaluate_expr_fetching(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    expr: &Expr,
+    root: bool,
+    web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    origin: &gridcraft_functions::WebOrigin,
+) -> Value {
+    evaluate_expr_at(wb, sheet, at, expr, root, web.map(|web| (web, origin.clone())))
 }
 
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
 /// snap to zero applies at a formula's root only, so an inner `A1-B1` keeps its IEEE residue.
 pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {
-    evaluate_expr_at(wb, sheet, at, expr, false)
+    evaluate_expr_at(wb, sheet, at, expr, false, None)
 }
 
-fn evaluate_expr_at(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, root: bool) -> Value {
+fn evaluate_expr_at(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    expr: &Expr,
+    root: bool,
+    web: Option<(std::sync::Arc<dyn gridcraft_functions::WebFetcher>, gridcraft_functions::WebOrigin)>,
+) -> Value {
     let exprs = HashMap::default();
     let mut rng = 0x1234_5678_9ABC_DEF0u64;
     let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
     host.one_shot = true;
+    if let Some((web, origin)) = web {
+        host.web = Some(web);
+        host.web_origin = origin;
+        host.web_reason = gridcraft_functions::WebReason::Preview;
+    }
     let mut ev = Evaluator::new(&mut host, sheet, at);
     if root { ev.value_root(expr) } else { ev.value(expr) }
 }

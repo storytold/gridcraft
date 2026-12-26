@@ -4,6 +4,19 @@ use super::{
     target_sheet,
 };
 
+/// A paste tells a WEBSERVICE fetcher the lower trust before the document has it. When the paste
+/// is over, however it ends (done, refused or unwinding), the fetcher is told the document's own
+/// trust again, so no later calculation reports the trust of content that never arrived.
+struct OriginRestore<'a>(&'a mut Session);
+
+impl Drop for OriginRestore<'_> {
+    fn drop(&mut self) {
+        if let Some(d) = self.0.active_mut() {
+            d.calc.set_web_origin(d.web_origin(d.trust));
+        }
+    }
+}
+
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
@@ -127,6 +140,20 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     // paste with an operation keep them, as they keep the cell's format.
     let replace_notes = what == What::All && !link && op == "none";
     let unlocked = s.doc()?.unlocked_ranges.clone();
+    // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
+    // formats (cell styles and merged areas, no conditional formats), column widths and notes
+    // carry nothing active. A linked paste writes a formula into every cell whatever `what` says,
+    // except for column widths and notes, which write no cells at all.
+    let passive =
+        matches!(what, What::ColumnWidths | What::Comments) || (!link && matches!(what, What::Formats | What::Values | What::ValuesAndNumberFormats));
+    // The paste recalculates before the document's trust is lowered below: a WEBSERVICE fetcher is
+    // already told the lower one.
+    let restore = OriginRestore(s);
+    let s = &mut *restore.0;
+    if !same_doc && !passive {
+        let d = s.doc_mut()?;
+        d.calc.set_web_origin(d.web_origin(d.trust.receive(clip.trust)));
+    }
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -498,12 +525,6 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         Ok(())
     })?;
-    // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
-    // formats (cell styles and merged areas, no conditional formats), column widths and notes
-    // carry nothing active. A linked paste writes a formula into every cell whatever `what` says,
-    // except for column widths and notes, which write no cells at all.
-    let passive =
-        matches!(what, What::ColumnWidths | What::Comments) || (!link && matches!(what, What::Formats | What::Values | What::ValuesAndNumberFormats));
     if !same_doc && !passive {
         let d = s.doc_mut()?;
         d.trust = d.trust.receive(clip.trust);
@@ -834,4 +855,43 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
         at.a1(),
         gridcraft_model::python::MAX_FORMULA_CHARS
     )))
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::OriginRestore;
+    use crate::calc::{WebFetcher, WebRequest};
+    use crate::{Session, Trust};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct Told(Mutex<Vec<bool>>);
+
+    impl WebFetcher for Told {
+        fn get(&self, request: &WebRequest<'_>) -> Option<String> {
+            self.0.lock().unwrap().push(request.origin.trusted);
+            None
+        }
+    }
+
+    #[test]
+    fn an_unwinding_paste_gives_the_calculator_its_origin_back() {
+        let told = Arc::new(Told::default());
+        let mut s = Session::new();
+        s.set_web_fetcher(Some(told.clone()));
+        s.execute("file.new", serde_json::json!({})).unwrap();
+        s.execute("cell.set", serde_json::json!({"cell": "A1", "value": "=WEBSERVICE(\"https://api.test/x\")"})).unwrap();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let restore = OriginRestore(&mut s);
+            let d = restore.0.active_mut().unwrap();
+            d.calc.set_web_origin(d.web_origin(Trust::FromFile));
+            std::panic::resume_unwind(Box::new(()));
+        }));
+        assert!(unwound.is_err());
+        told.0.lock().unwrap().clear();
+        let d = s.active_mut().unwrap();
+        let mut wb = (*d.wb).clone();
+        d.calc.recalc_all(&mut wb);
+        assert_eq!(*told.0.lock().unwrap(), [true]);
+    }
 }
