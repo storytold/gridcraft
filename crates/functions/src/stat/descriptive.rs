@@ -11,12 +11,40 @@ pub(super) fn mean(x: &[f64]) -> R<f64> {
     Ok(x.iter().sum::<f64>() / x.len() as f64)
 }
 
-pub(super) fn devsq(x: &[f64]) -> f64 {
+/// `a - b`, and what its rounding lost.
+pub(super) fn difference(a: f64, b: f64) -> (f64, f64) {
+    let d = a - b;
+    let back = d - a;
+    (d, (a - (d - back)) - (b + back))
+}
+
+/// What the mean `m` of `x` lost by rounding. It is rounded at the size of the data, which under a
+/// large common offset is coarse next to the deviations from it (#4285). Their own mean, which
+/// should be 0, is that error.
+pub(super) fn mean_error(x: &[f64], m: f64) -> f64 {
+    // Beside a much larger value `m` is lost itself, and a small deviation in the sum, so what the
+    // subtractions and the additions lose counts too.
+    let (sum, lost) = x.iter().map(|v| difference(*v, m)).fold((0.0, 0.0), |(sum, lost), (d, l)| {
+        let (sum, rest) = difference(sum, -d);
+        (sum, lost + (l + rest))
+    });
+    let error = (sum + lost) / x.len() as f64;
+    // The sum can overflow where the deviations themselves fit.
+    if error.is_finite() { error } else { 0.0 }
+}
+
+/// Deviations of `x` from its mean `m`, without the rounding error of `m`.
+fn deviations(x: &[f64], m: f64) -> impl Iterator<Item = f64> {
+    let error = mean_error(x, m);
+    x.iter().map(move |v| (v - m) - error)
+}
+
+pub(crate) fn devsq(x: &[f64]) -> f64 {
     if x.is_empty() {
         return 0.0;
     }
     let m = x.iter().sum::<f64>() / x.len() as f64;
-    x.iter().map(|v| (v - m) * (v - m)).sum()
+    deviations(x, m).map(|d| d * d).sum()
 }
 
 pub(super) fn var_s(x: &[f64]) -> R<f64> {
@@ -265,10 +293,10 @@ pub(super) fn moments(x: &[f64], y: &[f64]) -> R<(f64, f64, f64, f64, f64)> {
     let mut sxy = 0.0;
     let mut sxx = 0.0;
     let mut syy = 0.0;
-    for (a, b) in x.iter().zip(y) {
-        sxy += (a - mx) * (b - my);
-        sxx += (a - mx) * (a - mx);
-        syy += (b - my) * (b - my);
+    for (dx, dy) in deviations(x, mx).zip(deviations(y, my)) {
+        sxy += dx * dy;
+        sxx += dx * dx;
+        syy += dy * dy;
     }
     Ok((sxy, sxx, syy, mx, my))
 }
@@ -452,7 +480,7 @@ pub(super) fn kurt(v: &[f64]) -> R<f64> {
     if s == 0.0 {
         return Err(CellError::Div0);
     }
-    let sum4: f64 = v.iter().map(|x| ((x - m) / s).powi(4)).sum();
+    let sum4: f64 = deviations(v, m).map(|d| (d / s).powi(4)).sum();
     Ok(n * (n + 1.0) / ((n - 1.0) * (n - 2.0) * (n - 3.0)) * sum4 - 3.0 * (n - 1.0).powi(2) / ((n - 2.0) * (n - 3.0)))
 }
 
@@ -466,7 +494,7 @@ pub(super) fn skew(v: &[f64]) -> R<f64> {
     if s == 0.0 {
         return Err(CellError::Div0);
     }
-    let sum3: f64 = v.iter().map(|x| ((x - m) / s).powi(3)).sum();
+    let sum3: f64 = deviations(v, m).map(|d| (d / s).powi(3)).sum();
     Ok(n / ((n - 1.0) * (n - 2.0)) * sum3)
 }
 
@@ -476,7 +504,7 @@ pub(super) fn skew_p(v: &[f64]) -> R<f64> {
     if s == 0.0 {
         return Err(CellError::Div0);
     }
-    Ok(v.iter().map(|x| ((x - m) / s).powi(3)).sum::<f64>() / v.len() as f64)
+    Ok(deviations(v, m).map(|d| (d / s).powi(3)).sum::<f64>() / v.len() as f64)
 }
 
 pub(super) fn geomean(v: &[f64]) -> R<f64> {
@@ -501,7 +529,7 @@ pub(super) fn avedev(v: &[f64]) -> R<f64> {
         return Err(CellError::Num);
     }
     let m = mean(v)?;
-    Ok(v.iter().map(|x| (x - m).abs()).sum::<f64>() / v.len() as f64)
+    Ok(deviations(v, m).map(f64::abs).sum::<f64>() / v.len() as f64)
 }
 
 pub(super) fn frequency(a: &[Arg], _: C) -> R<Value> {
