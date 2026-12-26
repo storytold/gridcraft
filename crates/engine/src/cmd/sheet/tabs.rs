@@ -156,12 +156,12 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     fix(t);
                 }
             }
-            sh.tables.clear(); // table names must be unique
+            let tables = crate::cmd::insert::table::own_copied_tables(&cx.wb, i, &mut sh);
             sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
-            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len();
+            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.tables.len() + sh.slicers.len() + sh.controls.len();
             let ids = cx.wb.free_object_ids(count);
             if ids.len() < count {
                 return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
@@ -171,6 +171,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             sh.charts.iter_mut().for_each(|o| o.id = fresh());
             sh.images.iter_mut().for_each(|o| o.id = fresh());
             sh.shapes.iter_mut().for_each(|o| o.id = fresh());
+            sh.tables.iter_mut().for_each(|o| o.id = fresh());
             sh.slicers.iter_mut().for_each(|o| o.id = fresh());
             sh.controls.iter_mut().for_each(|o| o.id = fresh());
             let at = to.min(n);
@@ -198,6 +199,12 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             names.extend(copies);
             drop(names);
             cx.wb.sheets.insert(at, Arc::new(sh));
+            if !tables.is_empty() {
+                // What the copy holds reads its own tables; the other sheets keep the originals.
+                let retarget = |e| crate::cmd::insert::table::retarget(e, &tables);
+                cx.wb.rewrite_references(&|host, e| if host.sheet == Some(at) { retarget(e) } else { e });
+                crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| if host == copy { retarget(e) } else { e })?;
+            }
             cx.wb.set_active_sheet(at);
         } else {
             let sh = cx.wb.sheets.remove(i);
