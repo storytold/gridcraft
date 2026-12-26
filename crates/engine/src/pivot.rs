@@ -186,6 +186,79 @@ fn resolve_inner(
 const FIELD_NAME_ERR: &str =
     "The PivotTable field name is not valid. To create a PivotTable, you must use data that is organized as a list with labeled columns.";
 
+/// A file keeps a number field's filter selections and collapsed items as the items' values
+/// (`1000`), and the report matches items by the label their format shows (`1` under `0,`). Each
+/// such value that a source record holds is turned into that record's label here, when a file is
+/// opened, so a label another value shows (`1000`, for 1000000) can't take its place on refresh.
+pub fn labels_for_file_values(wb: &mut Workbook) {
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheets.get(si) else { continue };
+        let mut relabelled = Vec::new();
+        for (pi, pt) in sh.pivots.iter().enumerate() {
+            let fields = || pt.rows.iter().chain(&pt.columns);
+            if pt.filters.iter().all(|f| f.selected.is_none()) && fields().all(|f| f.collapsed_items.is_empty()) {
+                continue;
+            }
+            let Ok(src) = read_source(wb, &pt.source, si) else { continue };
+            // The label of each number value that isn't a date item, keyed by the text the file
+            // reader gives the value, in the format `fmt` the items show in. A number in a
+            // date-formatted cell is a date item (a file keeps it as a date, which the reader
+            // gives as its date), decided cell by cell: a column can hold both. In a column that
+            // also holds text, a value whose text is one of those texts is left alone: the file's
+            // text can't tell the two apart.
+            let labels_of = |col: usize, fmt: &str| -> HashMap<String, String> {
+                let date_cells = src.date_cells(wb, col);
+                let texts: HashSet<&str> = src.rows.iter().filter_map(|r| r.get(col).and_then(Value::as_text)).collect();
+                src.rows
+                    .iter()
+                    .zip(&date_cells)
+                    .filter_map(|(r, &date_cell)| match r.get(col) {
+                        Some(v @ Value::Number(n)) if !date_cell => Some((number_to_text(*n), item_label(wb, v, PivotDateGroup::None, fmt))),
+                        _ => None,
+                    })
+                    .filter(|(text, _)| !texts.contains(text.as_str()))
+                    .collect()
+            };
+            let relabel = |items: &mut [String], labels: &HashMap<String, String>| {
+                for item in items {
+                    if let Some(label) = labels.get(item.as_str()) {
+                        item.clone_from(label);
+                    }
+                }
+            };
+            let source_fmt = |col: usize| src.formats.get(col).cloned().unwrap_or_else(|| "General".into());
+            let mut next = pt.clone();
+            for f in &mut next.filters {
+                let grouped = fields().any(|a| a.source_col.eq_ignore_ascii_case(&f.source_col) && a.date_group != PivotDateGroup::None);
+                if let (Some(sel), Some(col), false) = (f.selected.as_mut(), src.col(&f.source_col), grouped) {
+                    relabel(sel, &labels_of(col, &source_fmt(col)));
+                }
+            }
+            for f in next.rows.iter_mut().chain(next.columns.iter_mut()) {
+                if f.collapsed_items.is_empty() || f.date_group != PivotDateGroup::None {
+                    continue;
+                }
+                if let Some(col) = src.col(&f.source_col) {
+                    let fmt = f.number_format.clone().unwrap_or_else(|| source_fmt(col));
+                    relabel(&mut f.collapsed_items, &labels_of(col, &fmt));
+                }
+            }
+            if next != *pt {
+                relabelled.push((pi, next));
+            }
+        }
+        if relabelled.is_empty() {
+            continue;
+        }
+        let Some(sh) = wb.sheet_mut(si) else { continue };
+        for (pi, next) in relabelled {
+            if let Some(pt) = sh.pivots.get_mut(pi) {
+                *pt = next;
+            }
+        }
+    }
+}
+
 /// Reads the source list.
 pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<Source, String> {
     let (si, r) = resolve_source(wb, text, default_sheet)?;
@@ -198,7 +271,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     // that thousands of equal headers don't take cubic time.
     let mut taken: HashSet<String> = HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    let mut formats = Vec::new();
+    let mut formats: Vec<Option<String>> = Vec::new();
     for c in r.start.col..=r.end.col {
         // Excel names the field by the header as it is, spaces included.
         let h = crate::display::cell_text(wb, sh, CellRef::new(r.start.row, c));
@@ -215,12 +288,7 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
         next_suffix.insert(key, k);
         taken.insert(n.to_ascii_lowercase());
         headers.push(n);
-        let fmt = if r.end.row > r.start.row {
-            wb.styles.get(sh.style_id(CellRef::new(r.start.row + 1, c))).num_fmt.as_str().to_string()
-        } else {
-            "General".into()
-        };
-        formats.push(fmt);
+        formats.push(None);
     }
     let w = headers.len();
     let mut rows = Vec::new();
@@ -235,6 +303,11 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
             }
             for (i, v) in rec.iter().enumerate() {
                 if !v.is_empty() {
+                    if let Some(slot) = formats.get_mut(i)
+                        && slot.is_none()
+                    {
+                        *slot = Some(wb.styles.get(sh.style_id(CellRef::new(row, r.start.col + i as u32))).num_fmt.as_str().to_string());
+                    }
                     if let Some(a) = any.get_mut(i) {
                         *a = true;
                     }
@@ -249,6 +322,19 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
             rows.push(rec);
         }
     }
+    let formats: Vec<String> = formats
+        .into_iter()
+        .enumerate()
+        .map(|(i, fmt)| {
+            fmt.unwrap_or_else(|| {
+                if r.end.row > r.start.row {
+                    wb.styles.get(sh.style_id(CellRef::new(r.start.row + 1, r.start.col + i as u32))).num_fmt.as_str().to_string()
+                } else {
+                    "General".into()
+                }
+            })
+        })
+        .collect();
     for (n, a) in numeric.iter_mut().zip(any.iter()) {
         *n = *n && *a;
     }

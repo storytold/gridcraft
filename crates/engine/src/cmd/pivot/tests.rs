@@ -2388,6 +2388,323 @@ fn a_rename_cannot_disconnect_a_pivottable_from_its_named_source() {
     assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
 }
 
+fn pivot_with_filter(rows: serde_json::Value, fmt: &str, fmt_range: &str, filter_col: &str, sys: gridcraft_core::DateSystem) -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).date_system = sys;
+    let last_row = rows.as_array().unwrap().len();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("home.numberFormat", json!({"range": fmt_range, "format": fmt})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": format!("Sheet1!$A$1:$C${last_row}"), "destination": "Sheet1!E3", "rows": ["Region"], "values": ["Amount"], "filters": [filter_col]}),
+    )
+    .unwrap();
+    s
+}
+
+fn assert_filter_and_round_trip(s: &Session, expected_label: &str, expected_total: f64) {
+    assert_eq!(text(s, "F1"), expected_label);
+    let gt = find_row(s, "Grand Total").unwrap();
+    assert_eq!(val(s, &CellRef::new(gt, 5).a1()), Value::Number(expected_total));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "pivot.xlsx").unwrap();
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&back, "F1"), expected_label);
+    let gt = find_row(&back, "Grand Total").unwrap();
+    assert_eq!(val(&back, &CellRef::new(gt, 5).a1()), Value::Number(expected_total));
+}
+
+#[test]
+fn date_page_filter_matches_formatted_dates_and_survives_xlsx_round_trip() {
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let d1904 = gridcraft_core::DateSystem::D1904;
+
+    // #4754: serial, ISO `<d>`, and formatted selections all display as dates and survive save/reopen.
+    let rows = json!([["Date", "Region", "Amount"], [46350, "East", 100], [46351, "West", 200], [46350, "East", 50]]);
+    for (fmt, label) in [("yyyy-mm-dd", "2026-11-24"), ("m/d/yyyy", "11/24/2026")] {
+        let mut s = pivot_with_filter(rows.clone(), fmt, "A2:A4", "Date", d1900);
+        for item in ["46350", "2026-11-24", label] {
+            s.execute("pivot.filter", json!({"field": "Date", "selected": [item]})).unwrap();
+            assert_eq!(text(&s, "F1"), label);
+            let gt = find_row(&s, "Grand Total").unwrap();
+            assert_eq!(val(&s, &CellRef::new(gt, 5).a1()), Value::Number(150.0));
+        }
+        assert_filter_and_round_trip(&s, label, 150.0);
+    }
+
+    // Ambiguous DMY, year-only `yyyy`, minute-rounded datetime, long date, and 1904 workbook.
+    let apr3 = gridcraft_core::date::serial_from_ymd(d1900, 2026, 4, 3).unwrap();
+    let mar4 = gridcraft_core::date::serial_from_ymd(d1900, 2026, 3, 4).unwrap();
+    let d1904_a = gridcraft_core::date::serial_from_ymd(d1904, 2026, 11, 24).unwrap();
+    let d1904_b = gridcraft_core::date::serial_from_ymd(d1904, 2026, 11, 25).unwrap();
+    for (fmt, sys, v1, v2, sel, label, total) in [
+        ("dd/mm/yyyy", d1900, apr3, mar4, "03/04/2026", "03/04/2026", 100.0),
+        ("yyyy", d1900, 46350.0, 2026.0, "2026", "2026", 100.0),
+        ("[Red]yyyy", d1900, 46350.0, 2026.0, "2026", "2026", 100.0),
+        ("dd/mm/yyyy hh:mm", d1900, apr3 + 0.5 + 30.0 / 86_400.0, mar4 + 0.5, "03/04/2026 12:00", "03/04/2026 12:00", 100.0),
+        ("dddd, mmmm d, yyyy", d1900, 46350.0, 46351.0, "Tuesday, November 24, 2026", "Tuesday, November 24, 2026", 100.0),
+        ("m/d/yyyy", d1904, d1904_a, d1904_b, "2026-11-24", "11/24/2026", 100.0),
+    ] {
+        let mut s = pivot_with_filter(json!([["Date", "Region", "Amount"], [v1, "East", 100], [v2, "West", 999]]), fmt, "A2:A3", "Date", sys);
+        s.execute("pivot.filter", json!({"field": "Date", "selected": [sel]})).unwrap();
+        assert_filter_and_round_trip(&s, label, total);
+        if fmt.ends_with("yyyy") && !fmt.contains('/') && !fmt.contains(',') {
+            // A stale year caption must not turn into serial 2026 after the 2026 row is replaced,
+            // whatever colour or locale tag the year-only format has.
+            s.execute("cell.set", json!({"cell": "A2", "input": "46000"})).unwrap();
+            s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+            assert_eq!(text(&s, "F1"), "2026");
+            assert!(find_row(&s, "West").is_none());
+        }
+    }
+
+    // Blank General-formatted first cell + sub-second datetime format.
+    let t_half = 46350.5 + 0.5 / 86400.0;
+    let mut sb = pivot_with_filter(
+        json!([["Date", "Region", "Amount"], [null, "Blank", 5], [46350.5, "Whole", 100], [t_half, "Half", 250]]),
+        "hh:mm:ss.000",
+        "A3:A4",
+        "Date",
+        d1900,
+    );
+    sb.execute("pivot.filter", json!({"field": "Date", "selected": ["2026-11-24 12:00:00.500"]})).unwrap();
+    assert_eq!(text(&sb, "F1"), "12:00:00.500");
+    let gt = find_row(&sb, "Grand Total").unwrap();
+    assert_eq!(val(&sb, &CellRef::new(gt, 5).a1()), Value::Number(250.0));
+
+    // Non-date formatted numeric filters keep their selection through `save_bytes` round-trip,
+    // and a refresh of the reopened file keeps the rows and the caption: the file holds the
+    // item's value, the report shows the label its format gives.
+    for (fmt, price, other, sel, expected, caption, total) in [
+        ("$#,##0.00", json!(12), json!(25), "12", vec!["12"], "$12.00", 100.0),
+        ("$#,##0.00", json!(12), json!(25), "$12.00", vec!["12"], "$12.00", 100.0),
+        ("0", json!(1), json!(1.2), "1", vec!["1", "1.2"], "1", 300.0),
+        ("$#,##0.00", json!(12), json!("12"), "12", vec!["12"], "$12.00", 300.0),
+        ("#,##0,", json!(1000), json!(1), "1", vec!["1000"], "1", 100.0),
+    ] {
+        let mut sc = pivot_with_filter(
+            json!([["Price", "Region", "Amount"], [price, "East", 100], [other, "West", 200], [50, "North", 400]]),
+            fmt,
+            "A2:A4",
+            "Price",
+            d1900,
+        );
+        sc.execute("pivot.filter", json!({"field": "Price", "selected": [sel]})).unwrap();
+        let bytes = crate::io::save_bytes(&sc.doc().unwrap().wb, "num.xlsx").unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().pivots[0].filters[0].selected, Some(expected.into_iter().map(String::from).collect()), "{fmt} {sel}");
+        assert_filter_and_round_trip(&sc, caption, total);
+    }
+}
+
+#[test]
+fn formatted_number_filters_keep_their_items_through_xlsx() {
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let saved = |s: &Session| {
+        let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "num.xlsx").unwrap();
+        gridcraft_xlsx::read_xlsx(&bytes).unwrap().0
+    };
+    // Under `0,` the file keeps the selection as the item's value (1000); reopened, the filter
+    // keeps the 1000 row, not the 1000000 row whose label is "1000".
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1000, "East", 100], [1, "West", 200], [1000000, "North", 400]]),
+        "0,",
+        "A2:A4",
+        "Price",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1"]})).unwrap();
+    assert_filter_and_round_trip(&s, "1", 100.0);
+
+    // The same in a column that also holds text.
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1000, "East", 100], [1, "West", 200], [1000000, "North", 400], ["n/a", "South", 800]]),
+        "0,",
+        "A2:A5",
+        "Price",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1"]})).unwrap();
+    assert_filter_and_round_trip(&s, "1", 100.0);
+
+    // A text item that looks like a number is not one: once `0012` is gone, the filter still asks
+    // for it rather than taking the text item `12`, in the report and in the file.
+    let mut s = pivot_with_filter(json!([["Id", "Region", "Amount"], ["a", "East", 100], ["b", "West", 200]]), "General", "A2:A3", "Id", d1900);
+    let set_text = |s: &mut Session, row: u32, t: &str| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(row, 0), Value::text(t));
+    };
+    set_text(&mut s, 1, "0012");
+    set_text(&mut s, 2, "12");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Id", "selected": ["0012"]})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    set_text(&mut s, 1, "0099");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    assert!(find_row(&s, "Grand Total").is_none_or(|gt| val(&s, &CellRef::new(gt, 5).a1()) != Value::Number(200.0)));
+    let alone = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap().0;
+    for wb in [alone, saved(&s)] {
+        assert_ne!(wb.sheet(0).unwrap().pivots[0].filters[0].selected, Some(vec!["12".to_string()]));
+    }
+
+    // Under `0`, 1.2 and 1.4 both show "1": the report filters both, and so does the file.
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1.2, "East", 100], [1.4, "West", 200], [2.2, "North", 400]]),
+        "0",
+        "A2:A4",
+        "Price",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1.2"]})).unwrap();
+    let mut in_file = saved(&s).sheet(0).unwrap().pivots[0].filters[0].selected.clone().unwrap();
+    in_file.sort();
+    assert_eq!(in_file, ["1.2", "1.4"]);
+    assert_filter_and_round_trip(&s, "1", 300.0);
+
+    // A collapsed item of a field shown in its own format (General over a `0` source): the file
+    // collapses the items the report collapses, not every item the source format shows alike.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Price", "Region", "Amount"], [1, "East", 100], [1.2, "West", 200], [1, "North", 400]]}),
+    )
+    .unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A4", "format": "0"})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sheet1!$A$1:$C$4", "destination": "Sheet1!E3", "rows": ["Price", "Region"], "values": ["Amount"]}),
+    )
+    .unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().pivots[0].rows[0];
+        f.number_format = Some("General".into());
+        f.collapsed_items = vec!["1".into()];
+    }
+    assert_eq!(saved(&s).sheet(0).unwrap().pivots[0].rows[0].collapsed_items, ["1"]);
+
+    // A field shown as a year over a General source: 2026 shows as 1905, and 46350 as 2026. The
+    // collapsed 1905 comes back from the file as the value 2026, and must not become the 2026
+    // that 46350 shows.
+    s.execute("range.setValues", json!({"range": "A2", "values": [[2026], [46350], [2026]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A4", "format": "General"})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let f = &mut wb.sheet_mut(0).unwrap().pivots[0].rows[0];
+        f.number_format = Some("yyyy".into());
+        f.collapsed_items = vec!["1905".into()];
+    }
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "pivot.xlsx").unwrap();
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "pivot.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(back.doc().unwrap().wb.sheet(0).unwrap().pivots[0].rows[0].collapsed_items, ["1905"]);
+
+    // A date-only selection on a date-and-time format matches no noon item, written by the
+    // engine or by the xlsx writer alone.
+    let mut s = pivot_with_filter(
+        json!([["Date", "Region", "Amount"], [45306.5, "East", 100], [45307, "West", 200]]),
+        "m/d/yyyy h:mm",
+        "A2:A3",
+        "Date",
+        d1900,
+    );
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().pivots[0].filters[0].selected = Some(vec!["2024-01-15".into()]);
+    }
+    let alone = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap().0;
+    assert_eq!(alone.sheet(0).unwrap().pivots[0].filters[0].selected, saved(&s).sheet(0).unwrap().pivots[0].filters[0].selected);
+}
+
+#[test]
+fn a_number_filter_in_a_column_with_date_cells_keeps_its_item() {
+    // 46350 in a `yyyy` cell shows 2026, and 2026 in a General cell shows 1905 (the column's
+    // format). A file may keep that General number as `<n v="2026"/>`: reopened, the filter on
+    // 1905 must not become the 2026 that 46350 shows.
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let mut s = pivot_with_filter(
+        json!([["Year", "Region", "Amount"], [46350, "East", 100], [2026, "West", 200], [5, "North", 400]]),
+        "yyyy",
+        "A2",
+        "Year",
+        d1900,
+    );
+    s.execute("pivot.filter", json!({"field": "Year", "selected": ["1905"]})).unwrap();
+    let gt = find_row(&s, "Grand Total").unwrap();
+    assert_eq!(val(&s, &CellRef::new(gt, 5).a1()), Value::Number(200.0));
+    let (wb, _) = reopen_patched_part(&s, "xl/pivotCache/pivotCacheDefinition1.xml", |x| {
+        assert!(x.contains("<d v=\"1905-07-18T00:00:00\"/>"), "{x}");
+        x.replace("<d v=\"1905-07-18T00:00:00\"/>", "<n v=\"2026\"/>")
+    });
+    let pt = wb.sheet(0).unwrap().pivots[0].clone();
+    let out = crate::pivot::compute(&wb, &pt, 0).unwrap();
+    let total = out
+        .grid
+        .iter()
+        .find(|line| line.first().is_some_and(|c| c.value.display() == "Grand Total"))
+        .and_then(|line| line.get(1))
+        .map(|c| c.value.clone());
+    assert_eq!(total, Some(Value::Number(200.0)));
+}
+
+#[test]
+fn text_items_that_look_like_numbers_or_dates_stay_text() {
+    let d1900 = gridcraft_core::DateSystem::D1900;
+    let set_text = |s: &mut Session, row: u32, t: &str| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(row, 0), Value::text(t));
+    };
+    let total = |s: &Session| find_row(s, "Grand Total").map(|gt| val(s, &CellRef::new(gt, 5).a1()));
+    // A filter on the text `0012` whose item is gone doesn't take the number 12, in the report or
+    // in the file.
+    let mut s = pivot_with_filter(json!([["Id", "Region", "Amount"], ["a", "East", 100], [12, "West", 200]]), "General", "A2:A3", "Id", d1900);
+    set_text(&mut s, 1, "0012");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Id", "selected": ["0012"]})).unwrap();
+    set_text(&mut s, 1, "0099");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "0012");
+    assert_ne!(total(&s), Some(Value::Number(200.0)));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "ids.xlsx").unwrap();
+    let in_file = gridcraft_xlsx::read_xlsx(&bytes).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone();
+    assert_ne!(in_file, Some(vec!["12".to_string()]));
+
+    // Under a date format, a filter on the text `2026-11-24` whose item is gone doesn't take the
+    // text `11/24/2026`.
+    let mut s = pivot_with_filter(json!([["Day", "Region", "Amount"], ["a", "East", 100], ["b", "West", 200]]), "m/d/yyyy", "A2:A3", "Day", d1900);
+    set_text(&mut s, 1, "2026-11-24");
+    set_text(&mut s, 2, "11/24/2026");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Day", "selected": ["2026-11-24"]})).unwrap();
+    set_text(&mut s, 1, "gone");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&s, "F1"), "2026-11-24");
+    assert_ne!(total(&s), Some(Value::Number(200.0)));
+
+    // Under `0`, the number 1.2 and the text `1` both show `1`: the report filters both, and so
+    // does the file (a third item keeps the selection from being every item, #5346).
+    let mut s = pivot_with_filter(
+        json!([["Price", "Region", "Amount"], [1.2, "East", 100], ["a", "West", 200], [5, "North", 400]]),
+        "0",
+        "A2:A4",
+        "Price",
+        d1900,
+    );
+    set_text(&mut s, 2, "1");
+    s.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Price", "selected": ["1.2"]})).unwrap();
+    assert_eq!(total(&s), Some(Value::Number(300.0)));
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "mixed.xlsx").unwrap();
+    let mut in_file = gridcraft_xlsx::read_xlsx(&bytes).unwrap().0.sheet(0).unwrap().pivots[0].filters[0].selected.clone().unwrap();
+    in_file.sort();
+    assert_eq!(in_file, ["1", "1.2"]);
+}
+
 /// #3738: renaming the source worksheet keeps a range-backed PivotTable working, before and after
 /// an XLSX round trip.
 #[test]
