@@ -131,7 +131,19 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcr
             None
         }
     });
-    let rect = geo.mirror_rect(crate::chartview::anchor_rect(geo, sh, &shape.anchor).shrink(4.0).intersect(geo.cells));
+    // A box anchored in frozen rows or columns is painted at this projection only in the frozen
+    // pane once that axis scrolls, so the editor stops at the freeze line there.
+    let split = egui::pos2(geo.cells.left() + geo.frozen_w, geo.cells.top() + geo.frozen_h);
+    let (frozen_col, frozen_row) = (shape.anchor.cell.col < geo.fc, shape.anchor.cell.row < geo.fr);
+    let pane_clip = Rect::from_min_max(
+        egui::pos2(if frozen_col { geo.cells.left() } else { split.x }, if frozen_row { geo.cells.top() } else { split.y }),
+        egui::pos2(
+            if frozen_col && geo.scroll.x > 0.0 { split.x } else { geo.cells.right() },
+            if frozen_row && geo.scroll.y > 0.0 { split.y } else { geo.cells.bottom() },
+        ),
+    )
+    .intersect(geo.cells);
+    let rect = geo.mirror_rect(crate::chartview::anchor_rect(geo, sh, &shape.anchor).shrink(4.0).intersect(pane_clip));
     if !rect.is_positive() {
         ed.rect = None;
         app.text_box_editor = Some(ed);
