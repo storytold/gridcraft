@@ -210,7 +210,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                         keytip(app, ui, sequence, egui::pos2(item.rect.right() - 10.0, item.rect.center().y));
                     }
                     if item.clicked() {
-                        act(app, "home.borders", json!({"preset": preset}));
+                        app.choose_border(json!({"preset": preset}));
                     }
                 }
                 ui.separator();
