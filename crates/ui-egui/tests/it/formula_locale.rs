@@ -3,7 +3,7 @@ use gridcraft_engine::{
     Session,
     core::{CellError, CellRef, Value},
 };
-use gridcraft_ui_egui::{SheetApp, UiState, i18n::Language};
+use gridcraft_ui_egui::{DecimalSeparator, SheetApp, UiState, i18n::Language};
 use serde_json::json;
 
 fn app() -> SheetApp {
@@ -26,10 +26,12 @@ fn language_controls_entry_display_persistence_and_xlsx_roundtrip() {
     let mut app = app();
     assert!(!enter(&mut app, "=SUM(1;2)"));
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     assert!(enter(&mut app, "=SI(VERDADERO;SUMA(1,5;2,25);0)"));
     assert_eq!(formula(&app), "IF(TRUE,SUM(1.5,2.25),0)");
     let saved = app.run("file.save", json!({"format":"xlsx"})).unwrap();
     app.run("file.open", json!({"name":"locale.xlsx", "base64":saved["base64"]})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     app.begin_edit(None, true);
     assert_eq!(app.editor.as_ref().unwrap().text, "=SI(VERDADERO;SUMA(1,5;2,25);0)");
     assert!(app.commit_edit(0, 0, false, false));
@@ -37,6 +39,7 @@ fn language_controls_entry_display_persistence_and_xlsx_roundtrip() {
     let state: UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
     assert_eq!(state.language, Language::Es);
     app.run("app.language.set", json!({"language":"en"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Dot;
     app.begin_edit(None, false);
     assert_eq!(app.editor.as_ref().unwrap().text, "=IF(TRUE,SUM(1.5,2.25),0)");
 }
@@ -45,6 +48,7 @@ fn language_controls_entry_display_persistence_and_xlsx_roundtrip() {
 fn language_does_not_change_api_syntax_or_an_edit_already_in_progress() {
     let mut app = app();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     assert!(app.run("cell.set", json!({"cell":"A1","input":"=SUM(1,2)"})).is_ok());
     assert!(app.run("cell.set", json!({"cell":"A2","input":"=SUMA(1;2)"})).is_err());
     app.begin_edit(Some("=SUMA(1,5;2)".into()), false);
@@ -58,6 +62,7 @@ fn defined_and_local_names_survive_localized_editing() {
     let mut app = app();
     app.run("formulas.defineName", json!({"name":"FALSO", "refersTo":"=7"})).unwrap();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     assert!(enter(&mut app, "=LET(SUMA;LAMBDA(x;x+1);SUMA(2))+FALSO"));
     let original = formula(&app);
     app.begin_edit(None, false);
@@ -71,6 +76,7 @@ fn defined_and_local_names_survive_localized_editing() {
 fn localized_argument_hints_ignore_decimal_commas_arrays_and_nested_calls() {
     let mut app = app();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     for (text, expected) in [("=SI(1,5;SUMA(2;3);", 2), ("=SUMA({1,5\\2;3\\4};", 1), ("=SUMA(Table1[[a],[b]];", 1)] {
         app.begin_edit(Some(text.into()), false);
         assert_eq!(app.editor.as_ref().unwrap().current_function().unwrap().1, expected);
@@ -82,6 +88,7 @@ fn localized_argument_hints_ignore_decimal_commas_arrays_and_nested_calls() {
 fn localized_autocomplete_is_rendered_and_inserts_the_selected_name() {
     let mut app = app();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {
             let ctx = ui.ctx().clone();
@@ -117,6 +124,7 @@ fn localized_autocomplete_is_rendered_and_inserts_the_selected_name() {
     }
     h.state_mut().cancel_edit();
     h.state_mut().run("app.language.set", json!({"language":"en"})).unwrap();
+    h.state_mut().ui.decimal_separator = DecimalSeparator::Dot;
     h.state_mut().begin_edit(Some("=SU".into()), true);
     h.run_steps(4);
     h.input_mut().events.push(egui::Event::Text("M".into()));
@@ -129,6 +137,7 @@ fn localized_autocomplete_is_rendered_and_inserts_the_selected_name() {
 fn locale_preserves_text_cells_and_existing_entry_conveniences() {
     let mut app = app();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     assert!(enter(&mut app, "=SUMA(1,5;2"));
     assert_eq!(formula(&app), "SUM(1.5,2)");
     assert!(enter(&mut app, "-1,5"));
@@ -154,6 +163,7 @@ fn empty_cell_autosum_places_caret_inside_parentheses() {
 fn canonical_engine_templates_enter_the_selected_formula_language() {
     let mut app = app();
     app.run("app.language.set", json!({"language":"es"})).unwrap();
+    app.ui.decimal_separator = DecimalSeparator::Comma;
     app.run("formulas.insertFunction", json!({"name":"SUM"})).unwrap();
     assert_eq!(app.editor.as_ref().unwrap().text, "=SUMA(");
     app.cancel_edit();

@@ -240,6 +240,8 @@ impl SheetApp {
         }
         // The language the widgets translate with this frame (see `i18n::current`).
         i18n::set_current(&ctx, self.ui.language);
+        // The decimal separator the formula display uses this frame (see `i18n::current_decimal_separator`).
+        i18n::set_current_decimal_separator(&ctx, self.ui.decimal_separator);
         let t = theme::Tokens::get(&ctx);
         // A host can turn the File tab off while Backstage is already open: close it.
         if !self.chrome.file_tab {

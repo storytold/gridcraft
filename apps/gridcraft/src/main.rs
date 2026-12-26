@@ -198,16 +198,17 @@ fn load_prefs(app: &mut SheetApp) {
     }
     // First run (or a ui.json without a usable language): follow the desktop's language.
     app.ui.language = gridcraft_ui_egui::i18n::Language::system();
+    app.ui.decimal_separator = gridcraft_ui_egui::DecimalSeparator::default_for(app.ui.language);
     // ...and its light or dark appearance (#239), until a theme is chosen and saved in ui.json.
     app.ui.system_theme = true;
     let Some(dir) = config_dir() else { return };
     if let Ok(b) = std::fs::read(dir.join("ui.json"))
-        && let Ok(ui) = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&b)
+        && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&b)
+        && let Ok(ui) = serde_json::from_value::<gridcraft_ui_egui::UiState>(json.clone())
     {
-        let saved = serde_json::from_slice(&b).ok().and_then(|v| gridcraft_ui_egui::i18n::saved_language(&v));
-        let language = saved.unwrap_or(app.ui.language);
-        app.ui = ui.at_startup();
-        app.ui.language = language;
+        let language = gridcraft_ui_egui::i18n::saved_language(&json).unwrap_or(app.ui.language);
+        let separator_saved = gridcraft_ui_egui::i18n::saved_decimal_separator(&json);
+        app.ui = ui.at_startup_with_language(language, separator_saved);
     }
     if let Ok(b) = std::fs::read(dir.join("prefs.json"))
         && let Ok(p) = serde_json::from_slice::<gridcraft_engine::Prefs>(&b)
