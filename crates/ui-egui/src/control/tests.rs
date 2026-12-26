@@ -1528,6 +1528,9 @@ mod agent_autosave {
             app.show_window(other);
             if other_draft == "same cell" {
                 app.begin_edit(Some("person".into()), false);
+            } else if other_draft == "none" {
+                // The person's own change to the other workbook stays theirs.
+                app.run("cell.set", json!({"cell": "A1", "input": "person"})).unwrap();
             }
             poll_agents(&mut app, &ctx);
             app.show_window(window);
@@ -1609,7 +1612,8 @@ mod agent_autosave {
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let roots = |folder: &std::path::Path| AutomationRoots::new(Some(folder), Some(folder)).unwrap().unwrap();
-        for (asking, saves) in [(&other, false), (&one, true)] {
+        let (one_roots, other_roots) = (roots(&one), roots(&other));
+        for (asking, saves) in [(&other_roots, false), (&one_roots, true)] {
             let mut app = test_app();
             let path = one.join("book.xlsx");
             app.run("file.saveAs", json!({"path": path})).unwrap();
@@ -1617,9 +1621,9 @@ mod agent_autosave {
             app.ui.autosave = true;
             app.run("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
             let d = app.session.active().unwrap();
-            app.agent_changed.insert(d.uid, crate::AgentChange { roots: roots(&one), saves: d.saves });
-            confine(Some(&roots(asking)), || app.run("file.close", json!({}))).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asking from {}", asking.display());
+            app.agent_changed.insert(d.uid, crate::AgentChange { roots: one_roots.clone(), saves: d.saves });
+            confine(Some(asking), || app.run("file.close", json!({}))).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "saves: {saves}");
             assert_eq!(app.session.documents().is_empty(), saves);
         }
     }

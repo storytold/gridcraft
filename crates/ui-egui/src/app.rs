@@ -853,6 +853,26 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// Closing a workbook closes its other windows: with a cell being typed in one, it asks.
+    fn closing_asks_while_another_window_of_the_workbook_has_a_draft() {
+        let (mut app, path) = autosaving_app("other-window");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+        let first = app.session.active_window().unwrap();
+        app.begin_edit(Some("typing".into()), false);
+        let uid = app.session.active().unwrap().uid;
+        app.session.execute("view.newWindow", serde_json::json!({})).unwrap();
+        app.follow_active_window();
+        assert_ne!(app.session.active_window(), Some(first));
+        assert!(app.has_draft_in_another_window(uid));
+        app.run("file.close", serde_json::json!({"document": true})).unwrap();
+        assert_eq!(app.session.documents().len(), 1);
+        assert!(!path.exists());
+        app.show_window(first);
+        assert!(app.editor.as_ref().is_some_and(|e| e.text == "typing"), "the draft is still there");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     /// A request to show the Save Changes dialog shows it: only closing saves and closes.
     fn showing_the_save_changes_dialog_closes_nothing() {
         let (mut app, path) = autosaving_app("dialog-only");

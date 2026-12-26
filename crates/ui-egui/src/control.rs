@@ -723,11 +723,12 @@ fn note_agent_change(app: &mut SheetApp, uid: u64, roots: &crate::AgentRoots) {
     app.agent_changed.insert(uid, crate::AgentChange { roots, saves });
 }
 
-/// The folders a save of changes made under both may write: none when they differ, since neither
-/// agent's folders answer for the other's changes. The person's own Save is left.
+/// The folders a save of changes made under both may write: none unless they are the same grant,
+/// since neither agent's folders answer for the other's changes. (The same path opened again may
+/// be another folder by now.) The person's own Save is left.
 #[cfg(not(target_arch = "wasm32"))]
 fn common_roots(a: &crate::AgentRoots, b: &crate::AgentRoots) -> crate::AgentRoots {
-    if a.write_root() == b.write_root() { a.clone() } else { gridcraft_engine::file_access::AutomationRoots::none() }
+    if std::sync::Arc::ptr_eq(a, b) { a.clone() } else { gridcraft_engine::file_access::AutomationRoots::none() }
 }
 
 /// The cell or text box being edited in the current window, if any.

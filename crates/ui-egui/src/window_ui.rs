@@ -178,6 +178,12 @@ impl SheetApp {
         }
     }
 
+    /// Whether a window of workbook `uid` other than the current one has a cell or text box open.
+    pub(crate) fn has_draft_in_another_window(&self, uid: u64) -> bool {
+        let open = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some_and(|w| w.doc_uid == uid));
+        open.into_iter().any(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some())
+    }
+
     /// The drafts left open in the other windows.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn parked_drafts(&self) -> impl Iterator<Item = crate::OpenDraft> + '_ {

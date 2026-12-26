@@ -241,7 +241,7 @@ impl SheetApp {
             && let Some(roots) = gridcraft_engine::file_access::current()
         {
             return roots.outside(path, gridcraft_engine::file_access::Access::Write)
-                || self.agent_roots(d).is_some_and(|by| by.write_root() != roots.write_root());
+                || self.agent_roots(d).is_some_and(|by| !std::sync::Arc::ptr_eq(by, &roots));
         }
         false
     }
@@ -416,6 +416,12 @@ impl SheetApp {
         // A draft just committed may be an agent's: its save stays within that agent's folders.
         #[cfg(not(target_arch = "wasm32"))]
         crate::control::attribute_agent_changes(self);
+        // Closing takes the workbook's other windows along: a cell or text box still being edited in
+        // one would be lost unsaid.
+        let uid = self.session.active().map(|d| d.uid);
+        if uid.is_some_and(|uid| self.has_draft_in_another_window(uid)) {
+            return false;
+        }
         // What AutoSave's batches wait for is asked about.
         if self.autosave_hold().is_some() || self.autosave_waits_for_pass() {
             return false;
@@ -465,7 +471,11 @@ const AUTOSAVE_RECHECK_MS: f64 = 1_000.0;
 /// link itself, not the file it leads to.
 fn same_file(a: &str, b: &str) -> bool {
     use std::path::Path;
-    let entry = |p: &str| Some((std::fs::canonicalize(Path::new(p).parent()?).ok()?, Path::new(p).file_name()?.to_owned()));
+    let entry = |p: &str| {
+        // A bare name is in the current folder.
+        let dir = Path::new(p).parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some((std::fs::canonicalize(dir).ok()?, Path::new(p).file_name()?.to_owned()))
+    };
     let is_link = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     if a == b || entry(a).is_some_and(|a| entry(b) == Some(a)) {
         return true;
