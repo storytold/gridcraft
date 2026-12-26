@@ -238,7 +238,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         }
                         continue;
                     }
-                    let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
+                    // An empty cell without a record shows the format of its row or column.
+                    let empty = |sh: &gridcraft_model::Sheet| Cell { style: sh.style_id(dest), ..Cell::default() };
+                    let old = cx.wb.sheet(dest_sheet).map(|sh| sh.cell(dest).cloned().unwrap_or_else(|| empty(sh))).unwrap_or_default();
                     let old_picture = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell_pictures.get(&dest)).cloned();
                     let mut new_picture = old_picture.clone();
                     let mut new = old.clone();
@@ -434,7 +436,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             None => {}
                         }
                     }
-                    if what != What::Comments {
+                    // Pasted without formats, an empty cell that stays as it is needs no record.
+                    let formats = matches!(what, What::All | What::AllExceptBorders | What::Formats);
+                    let untouched = !formats && !new.has_content() && new.style == old.style && sh.cell(dest).is_none() && new_picture.is_none();
+                    if what != What::Comments && untouched {
+                        sh.cell_pictures.remove(&dest);
+                    } else if what != What::Comments {
                         sh.set_cell(dest, new);
                     }
                     if let Some(picture) = new_picture {

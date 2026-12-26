@@ -1453,3 +1453,66 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+/// An empty cell of a formatted column or row shows that format, and what is pasted or filled into
+/// it without formats takes it, as a typed value does. Whether the cell is locked is part of it (#5785).
+#[test]
+fn values_pasted_into_a_formatted_column_or_row_take_its_format() -> Result<()> {
+    for (line, source, both) in [("D:D", "C8", "C8:D8"), ("8:8", "D9", "D8:D9")] {
+        for (command, params, number_format) in [
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "values"}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "formulas"}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "valuesAndNumberFormats"}), "0%"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "formulasAndNumberFormats"}), "0%"),
+            ("edit.pasteSpecial", json!({"at": "D8", "link": true}), "0.00"),
+            ("edit.pasteSpecial", json!({"at": "D8", "what": "values", "operation": "add"}), "0.00"),
+            ("edit.autoFill", json!({"source": source, "target": both, "mode": "values"}), "0.00"),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("home.numberFormat", json!({"range": line, "format": "0.00"}))?;
+            s.execute("home.bold", json!({"range": line}))?;
+            s.execute("home.lockCell", json!({"range": line}))?;
+            s.execute("cell.set", json!({"cell": source, "input": "7"}))?;
+            s.execute("home.numberFormat", json!({"range": source, "format": "0%"}))?;
+            s.execute("edit.copy", json!({"range": source}))?;
+            s.execute(command, params.clone())?;
+            let wb = &s.doc()?.wb;
+            let (sh, at) = (wb.sheet(0).ok_or(EngineError::NoDocument)?, CellRef::new(7, 3));
+            let style = wb.styles.get(sh.style_id(at));
+            assert_eq!(
+                (sh.value(at), style.num_fmt.as_str(), style.font.bold, style.protection.locked),
+                (Value::Number(7.0), number_format, true, false),
+                "{line}: {command} {params}"
+            );
+        }
+    }
+    // An empty cell that stays empty shows that format by itself. A record of it at the end of the
+    // sheet would keep rows from being inserted.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.bold", json!({"range": "D:D"}))?;
+    s.execute("home.bold", json!({"range": "C8"}))?;
+    s.execute("edit.copy", json!({"range": "C8"}))?;
+    s.execute("edit.pasteSpecial", json!({"at": "D1048576", "what": "values"}))?;
+    s.execute("edit.autoFill", json!({"source": "D1048574", "target": "D1048574:D1048576", "mode": "values"}))?;
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 1);
+    s.execute("home.insertRows", json!({"rows": "2:2"}))?;
+    // Pasted with its format, it has that format itself, also where the column has the same.
+    s.execute("edit.copy", json!({"range": "C9"}))?;
+    s.execute("edit.paste", json!({"at": "D5"}))?;
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cells.len(), 2);
+    // A picture that a file holds without a cell is replaced as well, and nothing else is stored.
+    // Pasted elsewhere, it gets a cell.
+    let picture = gridcraft_model::CellPicture { data: vec![0], mime: "image/png".into(), alt: "".into() };
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?;
+    sh.cell_pictures.insert(CellRef::new(5, 3), std::sync::Arc::new(picture));
+    for (from, to, cells) in [("D6", "D7", 3), ("C9", "D6", 3)] {
+        s.execute("edit.copy", json!({"range": from}))?;
+        s.execute("edit.pasteSpecial", json!({"at": to, "what": "values"}))?;
+        let sh = s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?;
+        assert_eq!((sh.cells.len(), sh.cell_pictures.contains_key(&CellRef::new(6, 3))), (cells, true), "{from} to {to}");
+    }
+    assert_eq!(s.doc()?.wb.sheet(0).ok_or(EngineError::NoDocument)?.cell_pictures.len(), 1);
+    Ok(())
+}

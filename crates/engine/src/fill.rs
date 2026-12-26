@@ -296,7 +296,7 @@ pub fn fill_except(
                 | FillMode::Dates(_)
                 | FillMode::LinearTrend
                 | FillMode::GrowthTrend => {
-                    let style = if mode == FillMode::ValuesOnly { sh.cell(*t).map(|c| c.style).unwrap_or_default() } else { cell.style };
+                    let style = if mode == FillMode::ValuesOnly { sh.style_id(*t) } else { cell.style };
                     if let Some(f) = &cell.formula {
                         if let Some(e) = f.expr() {
                             let shifted = gridcraft_formula::adjust::shift_relative(e, t.row as i64 - sc.row as i64, t.col as i64 - sc.col as i64);
@@ -317,7 +317,9 @@ pub fn fill_except(
             if let Some(picture) = sh.cell_pictures.get(&sc) {
                 pictures.push((*t, picture.clone()));
             }
-            writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
+            // Filled without formats, an empty cell that stays empty needs no record.
+            let untouched = mode == FillMode::ValuesOnly && !cell.has_content() && sh.cell(*t).is_none();
+            writes.push((*t, if untouched || cell.is_blank() { None } else { Some(cell) }));
         }
     }
     let sh = cx.sheet_mut(sheet)?;
