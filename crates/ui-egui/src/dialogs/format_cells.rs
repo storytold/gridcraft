@@ -254,9 +254,21 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
 fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
     // These effects have no controls in this dialog. Keep each selected cell's values.
     if let Some(font) = style.get_mut("font").and_then(serde_json::Value::as_object_mut) {
-        for effect in ["shadow", "condense", "extend"] {
+        for effect in ["outline", "shadow", "condense", "extend"] {
             font.remove(effect);
         }
     }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_patch_drops_effects_without_controls() {
+        let style = json!({"font": {"bold": true, "outline": true, "shadow": true, "condense": true, "extend": true}});
+        let patch = dialog_style_patch(style);
+        assert_eq!(patch["font"], json!({"bold": true}));
+    }
 }
