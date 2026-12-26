@@ -604,7 +604,9 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut category_levels = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let values = nums(wb, sheet, &s.values, limit);
-        let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
+        let explicit_name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty());
+        let default_name = explicit_name.is_none();
+        let name = explicit_name.unwrap_or_else(|| format!("Series{}", i + 1));
         let color = s
             .color
             .as_ref()
@@ -642,6 +644,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         trend_left = trend_left.saturating_sub(trendlines.len());
         series.push(SeriesData {
             name,
+            default_name,
             values,
             x,
             sizes,
