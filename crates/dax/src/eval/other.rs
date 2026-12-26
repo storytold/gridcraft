@@ -1033,10 +1033,14 @@ fn current_row_index(
                 }
             }
         } else {
-            // `MATCHBY` may name only part of the relation; the remaining columns still come from
-            // their frames, or from a singleton filter when no frame carries them.
+            // `MATCHBY` may name only part of the relation: a remaining column no row frame
+            // carries falls back to its singleton filter, while a frame's own value keeps
+            // precedence (an outer filter on a frame column must not join the identity).
             for &(source, column) in &origins {
                 if wanted.iter().any(|((existing_source, existing_column), _)| (*existing_source, *existing_column) == (source, column)) {
+                    continue;
+                }
+                if ctx.rows.iter().any(|frame| frame.get_in(source, column).is_some()) {
                     continue;
                 }
                 if let Some(values) = ctx.filters.filters.get(&(source, column))

@@ -164,6 +164,29 @@ mod inner {
     }
 
     #[test]
+    fn rank_row_frame_columns_take_precedence_over_singleton_filters() {
+        // The outer Amount=10 filter is not part of the current-row identity: the ADDCOLUMNS
+        // frame already carries each row's own Amount, and MATCHBY names Quantity. Adding the
+        // filter for a frame column leaves four rows unmatched instead of ranking all five.
+        let ranks = eval_table(
+            "CALCULATETABLE(ADDCOLUMNS(ALL(Sales), \"R\", RANK(SKIP, ALL(Sales), ORDERBY(Sales[Amount]), MATCHBY(Sales[Quantity]))), Sales[Amount] = 10)",
+        )
+        .expect("rank");
+        assert_eq!(
+            ranks.rows.iter().map(|row| row[6].clone()).collect::<Vec<_>>(),
+            vec![Scalar::Integer(1), Scalar::Integer(4), Scalar::Integer(2), Scalar::Integer(5), Scalar::Integer(2)]
+        );
+        let numbers = eval_table(
+            "CALCULATETABLE(ADDCOLUMNS(ALL(Sales), \"N\", ROWNUMBER(ALL(Sales), ORDERBY(Sales[Amount]), MATCHBY(Sales[Quantity]))), Sales[Amount] = 10)",
+        )
+        .expect("rownumber");
+        assert_eq!(
+            numbers.rows.iter().map(|row| row[6].clone()).collect::<Vec<_>>(),
+            vec![Scalar::Integer(1), Scalar::Integer(4), Scalar::Integer(2), Scalar::Integer(5), Scalar::Integer(3)]
+        );
+    }
+
+    #[test]
     fn rank_identity_falls_back_to_singleton_filters_for_columns_missing_from_frames() {
         // The ADDCOLUMNS frame pins A[Id] only; the outer B[Code]="x" filter pins the other
         // relation column, so each row identifies one cross-join row. Without the filter fallback

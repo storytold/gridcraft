@@ -432,6 +432,93 @@ fn pivot_filter_selecting_a_blank_key_member_keeps_the_orphan_leaf_cell() {
 }
 
 #[test]
+fn blank_leaf_and_axes_use_dimension_row_identity_when_a_label_is_duplicated() {
+    // "Widget" names both the physical BLANK-key row and the keyed row 1: the BLANK leaf must
+    // keep only the orphans admitted through the BLANK-key row (20 + 40), never the 10 joined
+    // to the keyed row that shares the label.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "Item".into(),
+                columns: vec![column("ItemKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Blank, Scalar::String("Widget".into())], vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ItemKey".into(),
+                to_table: "Item".into(),
+                to_column: "ItemKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        let model = build(row_scan);
+        let table = PivotTable::new("dup", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+        let table = PivotTable::new("dup", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_column_fields(vec!["Item[Name]".into()])
+            .with_filter(PivotFilter::new("Item[Name]", [Scalar::String("Widget".into())]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render axes (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Blank],
+                vec![Scalar::String("Widget".into()), Scalar::Blank, Scalar::Decimal(10.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn invalid_fields_are_reported_not_panicked() {
     let unknown_table = PivotTable::new("p", "Total Sales").with_source_table("Missing").render(&model()).expect_err("unknown table");
     assert!(matches!(unknown_table, PivotTableError::UnknownTable(_)), "{unknown_table:?}");

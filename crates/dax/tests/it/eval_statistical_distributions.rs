@@ -246,6 +246,9 @@ mod inner {
         // compensated interpolation returns the exact 1 at z = 0.25.
         assert_eq!(number("BETA.INV(0.25, 1, 1, -9007199254740992, 27021597764222980)"), 1.0);
         close(number("BETA.INV(0.75, 1, 1, -9007199254740992, 27021597764222980)"), 18014398509481985.0);
+        // A subnormal interval width keeps fused rounding: the exact 1.5-ulp midpoint rounds to the
+        // even upper bound instead of collapsing to the lower one.
+        assert_eq!(number("BETA.INV(0.25, 1, 1, 5e-324, 1.5e-323)"), number("1e-323"));
     }
 
     #[test]

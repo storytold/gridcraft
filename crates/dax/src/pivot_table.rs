@@ -344,6 +344,13 @@ struct Plan<'a> {
     row_fields: Vec<BoundField>,
     column_fields: Vec<BoundField>,
     filters: Vec<(BoundField, BTreeSet<ScalarKey>)>,
+    /// The pivot's slicer filters merged per column, the same intersection [`Self::filter_context`]
+    /// applies to every cell.
+    merged_slicers: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field, the folded label values of its dimension rows mapped to the
+    /// non-BLANK relationship keys of those rows: a cell narrows to that key set so only the rows
+    /// whose joined dimension row carries the group's label belongs to it. Built once per render.
+    related_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>>,
 }
 
 impl<'a> Plan<'a> {
@@ -395,8 +402,25 @@ impl<'a> Plan<'a> {
             filters.push((bound, allowed));
         }
 
+        let mut merged_slicers: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        for (field, allowed) in &filters {
+            let key = (field.field.table, field.field.column);
+            match merged_slicers.get_mut(&key) {
+                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
+                None => {
+                    merged_slicers.insert(key, allowed.clone());
+                }
+            }
+        }
+        let mut related_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>> = BTreeMap::new();
+        for field in row_fields.iter().chain(&column_fields) {
+            let key = (field.field.table, field.field.column);
+            if !field.hops.is_empty() {
+                related_key_sets.entry(key).or_insert_with(|| field_key_sets(model, field));
+            }
+        }
         let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
-        Ok(Plan { model, evaluator, pivot, table, measures, row_fields, column_fields, filters })
+        Ok(Plan { model, evaluator, pivot, table, measures, row_fields, column_fields, filters, merged_slicers, related_key_sets })
     }
 
     fn render(&self) -> Result<TableValue, PivotTableError> {
@@ -556,83 +580,78 @@ impl<'a> Plan<'a> {
         let mut context = FilterContext::default();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
-        let mut merged: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
-        for (field, allowed) in &self.filters {
-            let key = (field.field.table, field.field.column);
-            match merged.get_mut(&key) {
-                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
-                None => {
-                    merged.insert(key, allowed.clone());
-                }
-            }
-        }
-        for ((table, column), allowed) in &merged {
+        for ((table, column), allowed) in &self.merged_slicers {
             context.set(*table, *column, allowed.clone());
         }
         // The group values keep their own variant and case, so a date group stays a date for
-        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
-        // The columns an earlier group field already restricted to their BLANK-key slicer members.
-        let mut blank_leaf: BTreeSet<(usize, usize)> = BTreeSet::new();
+        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`. A related field on
+        // both axes narrows one column twice: the same group keeps one filter and any other pair
+        // leaves the cell empty.
+        let mut narrowed: BTreeMap<(usize, usize), ScalarKey> = BTreeMap::new();
         for (field, value) in self.row_fields.iter().zip(row_values) {
-            self.narrow_group_field(&mut context, field, value, &merged, &mut blank_leaf);
+            self.narrow_group_field(&mut context, field, value, &mut narrowed);
         }
         for (field, value) in self.column_fields.iter().zip(column_values) {
-            self.narrow_group_field(&mut context, field, value, &merged, &mut blank_leaf);
+            self.narrow_group_field(&mut context, field, value, &mut narrowed);
         }
         context
     }
 
     /// Narrows the cell context to one group field's displayed value.
     ///
-    /// A related field's BLANK group is its dimension's virtual BLANK member: the source rows
-    /// whose lookup found no dimension row group there, and a slicer on that column that selects
-    /// a physical row with a BLANK key admits those orphans through relationship propagation (the
-    /// documented physical-BLANK-key exception). Intersecting that slicer with `{BLANK}` would
-    /// match nothing, so while the cell's filter on the column is still exactly the merged slicer
-    /// set it is narrowed to the slicer members whose physical row carries a BLANK key: only those
-    /// admit the orphans, so another selected member does not leak into the BLANK leaf. Once an
-    /// axis has already narrowed the column (the same field on rows and columns), the ordinary
-    /// intersection applies so an off-diagonal cell stays empty. The BLANK group of the other
-    /// axis on a column already narrowed to its BLANK-key members (`blank_leaf`) is the same group,
-    /// so it keeps that restriction instead of intersecting it with `{BLANK}` and emptying the
-    /// diagonal cell. A source-table BLANK is a physical value and always narrows normally.
+    /// A source-table field narrows its own column and intersects with any earlier axis filter.
+    /// A related field narrows by the group's *row identity* on the related table: its label
+    /// filter is narrowed as before, and its relationship key column is narrowed to the keys of
+    /// the physical rows carrying that label, so a physical BLANK-key row sharing the label
+    /// cannot admit orphans into a non-BLANK cell. The BLANK group is the dimension's virtual
+    /// BLANK member: its orphan source rows are admitted by relationship propagation only when a
+    /// selected physical row has a BLANK key (the documented physical-BLANK-key exception).
+    /// Intersecting the slicer with `{BLANK}` would match nothing, so while the column still
+    /// carries the merged slicer (which lacks BLANK) the slicer's label set is kept and the key
+    /// column is restricted to `{BLANK}`: only the BLANK-key rows remain selected, so facts
+    /// joined to a keyed row that shares the label stay out of the BLANK leaf. The same group on
+    /// the second axis keeps the first axis's filter; a different value on the same related
+    /// column intersects to an empty cell.
     fn narrow_group_field(
         &self,
         context: &mut FilterContext,
         field: &BoundField,
         value: &Scalar,
-        slicers: &BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
-        blank_leaf: &mut BTreeSet<(usize, usize)>,
+        narrowed: &mut BTreeMap<(usize, usize), ScalarKey>,
     ) {
         let key = (field.field.table, field.field.column);
-        if !field.hops.is_empty()
-            && value.is_blank()
-            && let Some(slicer) = slicers.get(&key)
-            && !slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
-        {
-            if blank_leaf.contains(&key) {
-                return;
+        let folded = crate::value::folded_key(&ScalarKey::from(value));
+        let hop = field.hops.last();
+        if let Some(hop) = hop {
+            match narrowed.get(&key) {
+                Some(existing) if *existing == folded => return,
+                Some(_) => {
+                    // Two group values on one related column cannot share a source row.
+                    context.set(key.0, key.1, std::iter::empty());
+                    return;
+                }
+                None => {
+                    narrowed.insert(key, folded.clone());
+                }
             }
-            if context.filters.get(&key) == Some(slicer) {
-                let narrowed: BTreeSet<ScalarKey> = slicer.iter().filter(|allowed| self.blank_key_slicer_member(field, allowed)).cloned().collect();
-                context.set(key.0, key.1, narrowed);
-                blank_leaf.insert(key);
-                return;
+            if hop.to_column != field.field.column {
+                if value.is_blank() {
+                    if self.merged_slicers.get(&key).is_some_and(|slicer| {
+                        !slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
+                    }) {
+                        let blank: BTreeSet<ScalarKey> = std::iter::once(ScalarKey::Blank).collect();
+                        narrow_key_column(context, field.field.table, hop.to_column, &blank);
+                        return;
+                    }
+                } else {
+                    narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+                    let keys = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)).cloned().unwrap_or_default();
+                    narrow_key_column(context, field.field.table, hop.to_column, &keys);
+                    return;
+                }
             }
         }
         narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
-    }
-
-    /// Whether the slicer member `allowed` of `field` selects a physical dimension row whose key on
-    /// the field table is BLANK, so that member admits the virtual BLANK member's orphans.
-    fn blank_key_slicer_member(&self, field: &BoundField, allowed: &ScalarKey) -> bool {
-        let Some(hop) = field.hops.last() else { return false };
-        let Some(table) = self.model.tables.get(field.field.table) else { return false };
-        let folded = crate::value::folded_key(allowed);
-        table.rows.iter().any(|row| {
-            row.get(field.field.column).is_some_and(|member| crate::value::folded_key(&ScalarKey::from(member)) == folded)
-                && row.get(hop.to_column).is_none_or(|key| crate::value::relationship_key(key) == ScalarKey::Blank)
-        })
     }
 
     /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column
@@ -1138,6 +1157,35 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
 /// Key indexes for the model-row grouping path, one per distinct hop: `(to_table, to_column)` to
 /// the lowest row id carrying each key.
 type HopKeyLookups = BTreeMap<(usize, usize), BTreeMap<ScalarKey, usize>>;
+
+/// Intersects the filter on `(table, column)` with `keys`, keeping the existing spellings when the
+/// column is already filtered.
+fn narrow_key_column(context: &mut FilterContext, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) {
+    let merged = match context.filters.get(&(table, column)) {
+        Some(existing) => crate::value::fold_intersect(existing, keys),
+        None => keys.clone(),
+    };
+    context.set(table, column, merged);
+}
+
+/// For `field`'s dimension table rows, maps each folded label value to the non-BLANK relationship
+/// keys of the rows carrying that label. A cell for a non-BLANK group narrows the related key
+/// column to that set, so a physical BLANK-key row sharing the label cannot admit orphans there.
+fn field_key_sets(model: &DataModel, field: &BoundField) -> BTreeMap<ScalarKey, BTreeSet<ScalarKey>> {
+    let mut sets: BTreeMap<ScalarKey, BTreeSet<ScalarKey>> = BTreeMap::new();
+    let Some(hop) = field.hops.last() else { return sets };
+    let Some(table) = model.tables.get(field.field.table) else { return sets };
+    for row in &table.rows {
+        let Some(member) = row.get(field.field.column) else { continue };
+        let Some(key) = row.get(hop.to_column) else { continue };
+        let relationship = crate::value::relationship_key(key);
+        if relationship == ScalarKey::Blank || crate::value::is_nan_key(&relationship) {
+            continue;
+        }
+        sets.entry(crate::value::folded_key(&ScalarKey::from(member))).or_default().insert(ScalarKey::from(key));
+    }
+    sets
+}
 
 /// Builds a [`HopKeyLookups`] entry for every hop of `fields`.
 ///

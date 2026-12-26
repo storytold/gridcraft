@@ -229,7 +229,13 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         lo.midpoint(hi)
     } else {
         let difference = hi - lo;
-        if difference.is_finite() {
+        if !difference.is_finite() {
+            lo * (1.0 - z) + hi * z
+        } else if difference.abs() < f64::MIN_POSITIVE {
+            // A subnormal width cannot represent the product's rounding residual at all: keep the
+            // single fused rounding so `5e-324 + 0.25 * (1.5e-323 - 5e-324)` rounds to 1e-323.
+            z.mul_add(difference, lo)
+        } else {
             let shifted = difference - hi;
             let difference_rounding = (hi - (difference - shifted)) - (lo + shifted);
             let product = z * difference;
@@ -238,8 +244,6 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             let split = sum - lo;
             let sum_rounding = (lo - (sum - split)) + (product - split);
             sum + (sum_rounding + product_rounding + z * difference_rounding)
-        } else {
-            lo * (1.0 - z) + hi * z
         }
     };
     decimal("BETA.INV", value)

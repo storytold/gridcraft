@@ -1669,6 +1669,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
+    let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let mut constraints = group_tuple_constraints(&base, &split.groups);
     constraints.extend(correlation_constraints(&correlations, &split.groups));
     let mut work = 0usize;
@@ -1696,8 +1697,10 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        for correlation in &correlations {
-            correlation.restrict_group(&split.groups, group, &mut filters)?;
+        for (correlation, index) in correlations.iter().zip(&correlation_indexes) {
+            let matching = correlation.matching(index, group);
+            charge_apply_work(&mut work, matching.len(), name)?;
+            correlation.restrict_matching(index, &matching, &mut filters)?;
         }
 
         if table_mode {
@@ -2137,11 +2140,9 @@ fn distinct_group_values(
     name: &str,
     work: &mut usize,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
+    // The materialized source is transient and already bounded by the model; what a later empty
+    // domain or candidate cap does not govern is the retained clone of every distinct group tuple.
     let source = ev.table(table, filters);
-    // The filtered model table is not charged against the candidate allowance: the model already
-    // holds those rows, and a source with few distinct values is a normal large-model query. The
-    // allocation this adds is the distinct values cloned below, which the charge after the scan
-    // bounds; the expansion's own counters bound the combinations built from them.
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
     for row in &source.rows {
@@ -2194,6 +2195,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // holds only the tuples the table holds, and a group restricts the remaining filter columns to
     // the values from the rows that match it.
     let correlations = filter_correlations(ev, &filter_tables);
+    let correlation_indexes: Vec<CorrelationIndex> = correlations.iter().map(|correlation| correlation.index(&split.groups)).collect();
     let constraints = correlation_constraints(&correlations, &split.groups);
     let mut work = 0usize;
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints, &mut work)?;
@@ -2203,8 +2205,10 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
-        for correlation in &correlations {
-            correlation.restrict_group(&split.groups, group, &mut filters)?;
+        for (correlation, index) in correlations.iter().zip(&correlation_indexes) {
+            let matching = correlation.matching(index, group);
+            charge_apply_work(&mut work, matching.len(), "FILTERCLUSTER")?;
+            correlation.restrict_matching(index, &matching, &mut filters)?;
         }
         if !join_scans(ev, &scans, ctx, &filters, window_selection.as_ref(), &mut work)?.rows.is_empty() {
             rows.push(group.clone());
@@ -2375,30 +2379,63 @@ struct FilterCorrelation {
     rows: Vec<Vec<Scalar>>,
 }
 
+/// A correlation indexed by the group columns it carries: each surviving group looks up only the
+/// tuples that can match it, so the original filter-table rows are walked once per call instead
+/// of once per group.
+struct CorrelationIndex {
+    /// `(correlation column index, group position)` of every correlation column that is a group
+    /// column, in correlation column order.
+    group_columns: Vec<(usize, usize)>,
+    /// The correlation columns the groups do not pin, kept together per source table.
+    by_table: Vec<(usize, Vec<(usize, usize)>)>,
+    /// Folded group values of each correlation row.
+    by_key: BTreeMap<Vec<ScalarKey>, Vec<usize>>,
+}
+
 impl FilterCorrelation {
-    /// Whether `row` agrees with the group on every column of the correlation that is also a
-    /// group-by column.
-    fn row_matches(&self, groups: &[(usize, usize)], group: &[Scalar], row: &[Scalar]) -> bool {
-        self.columns.iter().zip(row).all(|((table, column), value)| {
-            let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) else { return true };
-            group.get(position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
-        })
+    fn index(&self, groups: &[(usize, usize)]) -> CorrelationIndex {
+        let mut group_columns = Vec::new();
+        let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (index, (table, column)) in self.columns.iter().enumerate() {
+            if let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) {
+                group_columns.push((index, position));
+            } else {
+                by_table.entry(*table).or_default().push((index, *column));
+            }
+        }
+        let mut by_key: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
+        for (row_index, row) in self.rows.iter().enumerate() {
+            let mut key = Vec::with_capacity(group_columns.len());
+            for &(column, _) in &group_columns {
+                let Some(value) = row.get(column) else {
+                    key.clear();
+                    break;
+                };
+                key.push(folded_key(&ScalarKey::from(value)));
+            }
+            if key.len() == group_columns.len() {
+                by_key.entry(key).or_default().push(row_index);
+            }
+        }
+        CorrelationIndex { group_columns, by_table: by_table.into_iter().collect(), by_key }
+    }
+
+    /// The correlation tuples agreeing with `group` on the columns the correlation carries.
+    fn matching<'a>(&'a self, index: &CorrelationIndex, group: &[Scalar]) -> Vec<&'a Vec<Scalar>> {
+        let mut key = Vec::with_capacity(index.group_columns.len());
+        for &(_, position) in &index.group_columns {
+            let Some(value) = group.get(position) else { return Vec::new() };
+            key.push(folded_key(&ScalarKey::from(value)));
+        }
+        index.by_key.get(&key).map(|rows| rows.iter().map(|&row| &self.rows[row]).collect()).unwrap_or_default()
     }
 
     /// Restricts the filters on columns the group does not pin to the values the matching tuples
     /// hold, intersecting with the filters already installed so separate filter tables still AND.
     /// Several remaining columns of one table stay together as one tuple filter, so a pair the
     /// matching rows never held is not admitted.
-    fn restrict_group(&self, groups: &[(usize, usize)], group: &[Scalar], filters: &mut FilterContext) -> Result<(), EvalError> {
-        let matching: Vec<&Vec<Scalar>> = self.rows.iter().filter(|row| self.row_matches(groups, group, row)).collect();
-        let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        for (index, (table, column)) in self.columns.iter().enumerate() {
-            if groups.iter().any(|candidate| candidate == &(*table, *column)) {
-                continue;
-            }
-            by_table.entry(*table).or_default().push((index, *column));
-        }
-        for (table, columns) in by_table {
+    fn restrict_matching(&self, index: &CorrelationIndex, matching: &[&Vec<Scalar>], filters: &mut FilterContext) -> Result<(), EvalError> {
+        for (table, columns) in &index.by_table {
             if columns.len() > 1 {
                 let model_columns: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
                 let rows: Vec<Vec<ScalarKey>> = matching
@@ -2406,7 +2443,7 @@ impl FilterCorrelation {
                     .map(|row| columns.iter().filter_map(|(index, _)| row.get(*index)).map(distinct_key).collect())
                     .filter(|row: &Vec<ScalarKey>| row.len() == columns.len())
                     .collect();
-                filters.push_tuples(table, model_columns, rows.into_iter())?;
+                filters.push_tuples(*table, model_columns, rows.into_iter())?;
             } else if let Some((index, column)) = columns.first() {
                 // Keep the raw variant of the first matching row so a direct column read rebuilds
                 // the original scalar (`column_value`); matching folds both sides under the model
@@ -2418,7 +2455,7 @@ impl FilterCorrelation {
                         values.insert(key);
                     }
                 }
-                let key = (table, *column);
+                let key = (*table, *column);
                 // Keep the narrowed raw representatives: `existing` may hold several spellings of
                 // one folded value, while `values` already holds one key per folded value, which
                 // a direct column read requires.

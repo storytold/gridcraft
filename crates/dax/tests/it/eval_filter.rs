@@ -2919,6 +2919,43 @@ mod inner {
     }
 
     #[test]
+    fn apply_correlations_charge_the_tuples_each_group_restricts() {
+        // The 40,000-row multi-source filter table is indexed by X[K]; 40 X values and 250 Y
+        // values form 10,000 groups, and each group restricts its filter columns from the 1,000
+        // correlation tuples carrying its X value: 10M tuples of restriction work.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "X".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=40).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "Y".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=250).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "Z".into(),
+                    columns: vec![ModelColumn { name: "L".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "GROUPCROSSAPPLY(X[K], Y[K], \
+            TREATAS(SELECTCOLUMNS(GENERATESERIES(1, 40000), \"K\", MOD([Value], 40) + 1, \"L\", 1), X[K], Z[L]), \"Mark\", 1)";
+        let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+        match evaluator.evaluate_table(&bound).map(|table| table.rows.len()) {
+            Err(error) => assert!(error.to_string().contains("too large"), "{error}"),
+            Ok(count) => panic!("the correlation restriction work must exceed the allowance, returned {count} rows"),
+        }
+    }
+
+    #[test]
     fn apply_scans_charge_repeated_work_across_groups() {
         // 5000 groups x a 1000-row scan is 5M rows of materialization and join-index work even
         // though no output row survives: the work allowance must reject it in both apply callers.
