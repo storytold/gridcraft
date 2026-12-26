@@ -492,14 +492,16 @@ fn hosted_save_of_a_decrypted_workbook_asks_the_host_where_it_goes() {
     choose(&mut h, "Save");
     assert_eq!(page(&h), Some("saveAs"));
     click(&mut h, "Download (.xlsx)");
-    assert_eq!(*files.lock().unwrap(), [true, true]);
+    // Nor is one a caller asks for as ordinary.
+    h.state_mut().open_dialog("saveAs", json!({"saveAs": false}));
+    assert_eq!(*files.lock().unwrap(), [true, true, true]);
 
     // A workbook that was never protected keeps its ordinary Save.
     h.state_mut().run("file.new", json!({})).unwrap();
     h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     crate::support::frames(&mut h, 3);
-    assert_eq!(*files.lock().unwrap(), [true, true, false]);
+    assert_eq!(*files.lock().unwrap(), [true, true, true, false]);
 }
 
 #[test]

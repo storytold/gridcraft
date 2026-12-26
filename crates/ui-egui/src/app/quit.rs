@@ -205,6 +205,9 @@ impl SheetApp {
                     // Noted now, on the workbook these bytes are: by the time the host answers, or
                     // even by the end of the frame, it can be edited or another one can be in front.
                     (Some(save), _) if format == "xlsx" => {
+                        // The copy of a workbook opened with its password isn't encrypted, so its
+                        // host must ask where it goes, whatever the caller asked for.
+                        let save_as = save_as || self.session.active().is_some_and(|d| d.decrypted);
                         if let Some(handed) = save(name, &bytes, save_as)
                             && let Some(doc) = self.session.active_mut()
                         {
