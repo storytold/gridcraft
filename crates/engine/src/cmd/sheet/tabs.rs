@@ -155,6 +155,13 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 if let Some(t) = ch.source.as_mut() {
                     fix(t);
                 }
+                // The PivotTables the sheet holds are on the copy too, each with its PivotCharts. One
+                // that is only kept as file content isn't.
+                if let Some(link) = ch.pivot.as_mut()
+                    && let Some(pv) = sh.pivots.iter().find(|pv| crate::pivot::links_to(link, &base, &pv.name))
+                {
+                    *link = crate::pivot::chart_link(&copy, &pv.name);
+                }
             }
             sh.tables.clear(); // table names must be unique
             sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
