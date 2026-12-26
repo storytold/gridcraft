@@ -99,7 +99,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             Some(_) => {}
         }
     }
-    // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
+    // Date and time functions must use the session region on the first opening-time recalc.
     wb.region = s.region();
     wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but

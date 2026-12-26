@@ -207,6 +207,15 @@ pub fn starts_formula(input: &str) -> bool {
             && !input.strip_prefix('+').is_some_and(|time| time.contains(':') && parse_number_text(time).is_some()))
 }
 
+/// Text consumed by a date-serial argument: numeric serials retain canonical en-US coercion,
+/// while date/time text uses the workbook's region. Explicit English month names remain
+/// valid for old formulas. Invalid regional numeric dates never fall back to MDY.
+/// Surrounding whitespace is accepted for numeric forms, but not for date/time strings.
+pub fn parse_date_argument_text_in(s: &str, sys: DateSystem, region: &Region) -> Option<f64> {
+    let trimmed = s.trim();
+    parse_numeric_regions(trimmed, sys, &EN_US, (trimmed == s).then_some(region)).map(|(n, _)| n)
+}
+
 /// Text that Excel's "Number Stored as Text" check flags: it would be a number if typed (signs,
 /// thousands separators, currency, percent, exponent, a parenthesised negative). Dates, times and
 /// fractions kept as text are not flagged, as in Excel.
@@ -222,6 +231,11 @@ pub fn number_stored_as_text(s: &str) -> Option<f64> {
 
 /// Parse regional numeric text, rejecting signed or nested accounting parentheses.
 fn parse_numeric(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'static str>)> {
+    parse_numeric_regions(t, sys, r, Some(r))
+}
+
+/// Parse numbers in `r` and date/time text in `date_region` when supplied.
+fn parse_numeric_regions(t: &str, sys: DateSystem, r: &Region, date_region: Option<&Region>) -> Option<(f64, Option<&'static str>)> {
     // Parenthesised negatives: (100) = -100, and the accounting forms `$(100)` and `(5)%`.
     if let Some(inner) = parenthesized(t) {
         // Excel reads no sign and no nested parentheses inside: `(-5)`, `($-5)`, `((5))`.
@@ -231,11 +245,6 @@ fn parse_numeric(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'
         let parsed = parse_plain(&inner, r).or_else(|| parse_fraction(&inner, r).map(|n| (n, Some("# ?/?"))));
         return parsed.map(|(n, f)| (-n, f));
     }
-    parse_unparenthesised(t, sys, r)
-}
-
-/// Try regional numbers, mixed fractions and date/time text without accounting parentheses.
-fn parse_unparenthesised(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'static str>)> {
     if t.is_empty() {
         return None;
     }
@@ -245,10 +254,12 @@ fn parse_unparenthesised(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, O
     if let Some(res) = parse_fraction(t, r) {
         return Some((res, Some("# ?/?")));
     }
-    if let Some(res) = parse_datetime(t, sys, r) {
-        return Some(res);
-    }
-    None
+    let region = date_region?;
+    // Implicit coercion historically understood English month names. Look up only the
+    // name in the canonical region as a last resort, never the order of numeric dates.
+    // Typed input uses one region for both parts and keeps its original vocabulary.
+    let month_fallback = (region.tag != r.tag).then_some(r);
+    parse_datetime(t, sys, region, month_fallback)
 }
 
 /// The number inside accounting parentheses, as plain text: `(5)` gives `5`. A dollar sign may
@@ -495,7 +506,7 @@ fn is_connector(w: &str, r: &Region) -> bool {
 }
 
 /// Read regional numeric or named-month dates into a workbook-system serial and canonical format.
-fn parse_date(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, &'static str)> {
+fn parse_date(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&Region>) -> Option<(f64, &'static str)> {
     let t = t.trim().trim_end_matches(',');
     let num = |s: &str| {
         let s = s.trim();
@@ -504,7 +515,7 @@ fn parse_date(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, &'static str
         }
         s.parse::<i64>().ok()
     };
-    let month_name = |s: &str| r.month_from_name(s);
+    let month_name = |s: &str| r.month_from_name(s).or_else(|| month_fallback?.month_from_name(s));
     let seps: &[char] = &['/', '-', '.'];
     let parts: Vec<&str> = t.split(seps).collect();
     if parts.len() == 3 {
@@ -598,7 +609,7 @@ pub fn current_year() -> i64 {
 }
 
 /// Read regional dates, times or bounded date/time tails without quadratic prefix retries.
-fn parse_datetime(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'static str>)> {
+fn parse_datetime(t: &str, sys: DateSystem, r: &Region, month_fallback: Option<&Region>) -> Option<(f64, Option<&'static str>)> {
     if let Some((tf, secs, ampm)) = parse_time(t, r) {
         let f = match (secs, ampm) {
             // 24 hours or more: elapsed hours, so 25:00 shows as 25:00:00, not 1:00.
@@ -610,7 +621,7 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&
         };
         return Some((tf, Some(f)));
     }
-    if let Some((d, f)) = parse_date(t, sys, r) {
+    if let Some((d, f)) = parse_date(t, sys, r, month_fallback) {
         return Some((d, Some(f)));
     }
     // date + time: split at the last space(s) before a time-looking tail. Only splits where the
@@ -623,7 +634,7 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&
         if b.len() > 36 || !time_start || !b.contains(r.time_sep) {
             continue;
         }
-        if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys, r)), parse_time(b, r)) {
+        if let (Some((d, _)), Some((tf, _, _))) = (t.get(..i).and_then(|a| parse_date(a, sys, r, month_fallback)), parse_time(b, r)) {
             return Some((d + tf, Some("m/d/yyyy h:mm")));
         }
     }
@@ -633,6 +644,42 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the month name can come from English. Time symbols and date order still come from the workbook.
+    #[test]
+    fn implicit_date_english_months_keep_regional_time_and_order() {
+        let region = crate::region::find("it-IT").unwrap();
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            let parse = |s| parse_date_argument_text_in(s, sys, region);
+            let local = parse("31-gen-2026 10:30:15,75").unwrap();
+            assert_eq!(parse("31-JAN-2026 10:30:15,75"), Some(local));
+            assert_eq!(parse("31 February 2026"), None);
+            assert_eq!(parse("01/31/2026"), None);
+            assert_eq!(parse("02/01/2026"), serial_from_ymd(sys, 2026, 1, 2));
+            assert_eq!(parse_input_in("31-Jan-2026", sys, region).value, Value::text("31-Jan-2026"));
+        }
+    }
+
+    /// Implicit date arguments reject padded dates without changing numeric or typed-cell parsing.
+    #[test]
+    fn implicit_date_text_rejects_outer_whitespace_only_for_dates() {
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            for tag in ["en-US", "it-IT"] {
+                let region = crate::region::find(tag).unwrap();
+                let day = if tag == "en-US" { 2 } else { 1 };
+                let month = if tag == "en-US" { 1 } else { 2 };
+                let serial = serial_from_ymd(sys, 2026, month, day).unwrap();
+                assert_eq!(parse_date_argument_text_in("01/02/2026", sys, region), Some(serial));
+                for input in [" 01/02/2026", "01/02/2026 ", "   01/02/2026  ", " 01/02/2026 10:30 "] {
+                    assert_eq!(parse_date_argument_text_in(input, sys, region), None, "{tag}: {input:?}");
+                }
+                for (input, expected) in [(" 45000 ", 45000.0), (" 1,234.5 ", 1234.5), (" 50% ", 0.5), (" 1 1/2 ", 1.5), (" $(5) ", -5.0)] {
+                    assert_eq!(parse_date_argument_text_in(input, sys, region), Some(expected), "{tag}: {input:?}");
+                }
+                assert_eq!(parse_input_in(" 01/02/2026 ", sys, region).value, Value::number(serial));
+            }
+        }
+    }
 
     fn p(s: &str) -> Parsed {
         parse_input(s, DateSystem::D1900)

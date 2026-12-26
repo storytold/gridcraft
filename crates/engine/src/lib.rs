@@ -774,7 +774,7 @@ impl Session {
         self.apply_region();
     }
     /// Applies the effective region to every open document after startup or preference changes.
-    /// DATEVALUE and TIMEVALUE recalculate; input commands remain canonical en-US.
+    /// Date/time formula text recalculates; input commands remain canonical en-US.
     pub fn apply_region(&mut self) {
         let region = self.region();
         for doc in &mut self.docs {

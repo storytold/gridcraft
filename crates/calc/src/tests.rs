@@ -2419,6 +2419,54 @@ fn trimrange() {
     assert_eq!(t.get("K3"), Value::Error(CellError::Value));
 }
 
+/// A cell storing an array is blank for a trim when its top-left leaf is, whichever way the
+/// bounds are found: constants use the stored cells, a calculated formula the read values.
+#[test]
+fn trims_see_one_scalar_leaf_per_cell() {
+    use gridcraft_core::Array;
+
+    let nest = |leaf: Value| Value::from(Array::scalar(Array::row(vec![leaf, Value::Number(9.0)]).into()));
+    let mut t = T::new();
+    let stored =
+        [("A1", nest(Value::Empty)), ("E2", nest(Value::Empty)), ("G1", nest(Value::Number(0.0))), ("H1", nest(Value::Error(CellError::Div0)))];
+    for (at, value) in stored {
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::value(value));
+        t.calc.cells_changed(&mut t.wb, &[(0, c(at))]);
+    }
+    t.set("A2", "7");
+    t.set("E1", "=3+4");
+    t.set("G2", "7");
+    let cases = [
+        ("J1", "=ROWS(TRIMRANGE(A1:A2))", 1.0),
+        ("J2", "=COLUMNS(TRIMRANGE(TRANSPOSE(A1:A2)))", 1.0),
+        ("J3", "=ROWS(A1.:.A2)", 1.0),
+        ("J4", "=ROWS(A1.:A2)", 1.0),
+        ("J5", "=ROWS(A1:.A2)", 2.0),
+        ("J6", "=ROWS(TRIMRANGE(A1:A2,0,0))", 2.0),
+        ("J7", "=SUM(TRIMRANGE(A1:A2))", 7.0),
+        ("J8", "=ROWS(TRIMRANGE(E1:E2))", 1.0),
+        ("J9", "=COLUMNS(TRIMRANGE(TRANSPOSE(E1:E2)))", 1.0),
+        ("J10", "=ROWS(E1:.E2)", 1.0),
+        ("J11", "=ROWS(E1.:E2)", 2.0),
+        // Zero is a value.
+        ("J12", "=ROWS(TRIMRANGE(G1:G2))", 2.0),
+    ];
+    for (at, f, _) in cases {
+        t.set(at, f);
+    }
+    for (at, f, want) in cases {
+        assert_eq!(t.num(at), want, "{f}");
+    }
+    // Nothing but a nested blank, and a nested error that stays in the block.
+    t.set("K1", "=TRIMRANGE(A1)");
+    assert_eq!(t.get("K1"), Value::Error(CellError::Calc));
+    t.set("K2", "=SUM(TRIMRANGE(H1:H2))");
+    assert_eq!(t.get("K2"), Value::Error(CellError::Div0));
+    // A full pass also calculates E1, so its range goes through the read values.
+    assert_eq!(full_recalc_differences(&t), Vec::<String>::new());
+    assert!(matches!(t.get("A1"), Value::Array(_)));
+}
+
 /// `formula` in AB1 over a small mixed sheet. The ranges in the cases below are cut from it:
 ///
 /// ```text

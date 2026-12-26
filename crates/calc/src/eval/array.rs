@@ -43,9 +43,10 @@ impl Acc {
     }
 
     /// Takes a value found inside a reference: only numbers count. `Err` is an error value that
-    /// ends `SUM` and `AVERAGE`; `COUNT` skips errors.
+    /// ends `SUM` and `AVERAGE`; `COUNT` skips errors. An array stored in a JSON cell counts once,
+    /// as its top-left scalar.
     pub(super) fn add_cell(&mut self, kind: Agg, v: &Value) -> Result<(), CellError> {
-        match v {
+        match v.scalar_leaf() {
             Value::Number(n) => {
                 self.add(*n);
                 self.count = self.count.saturating_add(1);

@@ -273,6 +273,15 @@ impl Value {
         }
     }
 
+    /// The scalar stored at the top left, following nested arrays in JSON cells at every level.
+    pub fn scalar_leaf(&self) -> &Value {
+        let mut value = self;
+        while let Value::Array(array) = value {
+            value = array.data.first().unwrap_or(&Value::Empty);
+        }
+        value
+    }
+
     /// Coercion to a number as arithmetic does it: empty = 0, TRUE = 1, numeric text parses
     /// (including dates, times, percentages and currency), other text = `#VALUE!`.
     pub fn to_number(&self) -> Result<f64, CellError> {

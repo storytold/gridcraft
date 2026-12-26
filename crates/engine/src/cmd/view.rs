@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Region",
             [],
             None,
-            "{region?: string} — sets the display and date-text region by tag or \"auto\" (host default); recalculates open workbooks without changing their dirty state. Refresh PivotTables separately. Machine input stays canonical; independent of interface language and not saved in XLSX. Without a region reports the current one → {region, name, decimal, group, dateOrder, shortDate, longDate, available: [tags]}",
+            "{region?: string} — sets the region for display and date/time formula text by tag or \"auto\" (host default); recalculates open workbooks without changing their dirty state. Refresh PivotTables separately. Machine input stays canonical; independent of interface language and not saved in XLSX. Without a region reports the current one → {region, name, decimal, group, dateOrder, shortDate, longDate, available: [tags]}",
             always,
             region
         ),
