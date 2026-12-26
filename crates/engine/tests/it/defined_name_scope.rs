@@ -87,3 +87,110 @@ fn named_formulas_keep_sheet_scope_and_relative_references() {
         assert_value(&s, sheet, cell, after);
     }
 }
+
+fn definition<'a>(s: &'a Session, name: &str) -> &'a str {
+    &s.doc().unwrap().wb.names.iter().find(|n| n.name == name).unwrap().formula
+}
+
+#[test]
+fn inserting_rows_keeps_the_callers_row_through_redo_and_xlsx_reopen() {
+    let mut s = Session::new();
+    s.new_workbook();
+    define(&mut s, "CurrentAmount", "=Sheet1!$A1", "Workbook");
+    define(&mut s, "FirstAmount", "=Sheet1!$A$1", "Workbook");
+    for (input, output, amount) in [("A1", "B1", "10"), ("A2", "B2", "20")] {
+        set(&mut s, input, amount);
+        set(&mut s, output, "=CurrentAmount*2");
+    }
+    let check = |s: &Session, cells: [&str; 2], first: &str| {
+        assert_value(s, "Sheet1", cells[0], 20.0);
+        assert_value(s, "Sheet1", cells[1], 40.0);
+        assert_eq!(definition(s, "CurrentAmount"), "Sheet1!$A1");
+        assert_eq!(definition(s, "FirstAmount"), first);
+    };
+    check(&s, ["B1", "B2"], "Sheet1!$A$1");
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    check(&s, ["B2", "B3"], "Sheet1!$A$2");
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&s, ["B1", "B2"], "Sheet1!$A$1");
+    s.execute("edit.redo", json!({})).unwrap();
+    check(&s, ["B2", "B3"], "Sheet1!$A$2");
+
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (mut reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    gridcraft_calc::Calc::new().recalc_all(&mut reopened);
+    for (cell, amount) in [("B2", 20.0), ("B3", 40.0)] {
+        assert_eq!(reopened.sheet(0).unwrap().value(CellRef::parse(cell).unwrap()), Value::Number(amount));
+    }
+}
+
+#[test]
+fn inserting_columns_keeps_the_callers_column_and_follows_a_moved_absolute_row() {
+    let mut s = Session::new();
+    s.new_workbook();
+    define(&mut s, "TopAmount", "=Sheet1!A$1", "Workbook");
+    set(&mut s, "A1", "10");
+    set(&mut s, "B1", "20");
+    set(&mut s, "A2", "=TopAmount*2");
+    set(&mut s, "B2", "=TopAmount*2");
+    s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
+    assert_value(&s, "Sheet1", "B2", 20.0);
+    assert_value(&s, "Sheet1", "C2", 40.0);
+    assert_eq!(definition(&s, "TopAmount"), "Sheet1!A$1");
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(definition(&s, "TopAmount"), "Sheet1!A$2");
+    set(&mut s, "C2", "30");
+    assert_value(&s, "Sheet1", "C3", 60.0);
+}
+
+#[test]
+fn inserting_on_the_scope_sheet_moves_only_a_names_absolute_coordinates() {
+    let mut s = Session::new();
+    s.new_workbook();
+    define(&mut s, "LocalTotal", "=$A1+$A$1", "Sheet1");
+    set(&mut s, "A1", "10");
+    set(&mut s, "A2", "20");
+    set(&mut s, "B2", "=LocalTotal");
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(definition(&s, "LocalTotal"), "$A1+$A$1");
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(definition(&s, "LocalTotal"), "$A1+$A$2");
+    assert_value(&s, "Sheet1", "B3", 30.0);
+}
+
+#[test]
+fn inserting_a_column_preserves_a_wrapped_offset_to_the_left() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range": "B1"})).unwrap();
+    define(&mut s, "LeftAmount", "=Sheet1!A1", "Workbook");
+    set(&mut s, "A1", "42");
+    set(&mut s, "B1", "=LeftAmount");
+    assert_eq!(definition(&s, "LeftAmount"), "Sheet1!XFD1");
+    s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
+    assert_eq!(definition(&s, "LeftAmount"), "Sheet1!XFD1");
+    assert_value(&s, "Sheet1", "C1", 42.0);
+}
+
+#[test]
+fn inserting_lines_preserves_offsets_at_either_end_of_named_ranges() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let cases = [
+        ("BoxRange", "=Sheet1!$A1:B$3", "Sheet1!$B1:B$5"),
+        ("ReverseRange", "=Sheet1!B$3:$A1", "Sheet1!B$5:$B1"),
+        ("RowSpan", "=Sheet1!2:$3", "Sheet1!2:$5"),
+        ("ColumnSpan", "=Sheet1!$A:C", "Sheet1!$B:C"),
+        ("FixedSpan", "=Sheet1!$A$1:$C$3", "Sheet1!$B$1:$D$5"),
+    ];
+    for (name, before, _) in cases {
+        define(&mut s, name, before, "Workbook");
+    }
+    s.execute("home.insertRows", json!({"rows": "2:3"})).unwrap();
+    s.execute("home.insertColumns", json!({"cols": "A:A"})).unwrap();
+    for (name, _, after) in cases {
+        assert_eq!(definition(&s, name), after, "{name}");
+    }
+}

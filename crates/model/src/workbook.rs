@@ -641,6 +641,8 @@ pub struct RefHost<'a> {
     /// scope sheet, where they are read), or [`NAME_HOST`] for a workbook-level defined name
     /// (read on whichever sheet uses it).
     pub name: &'a str,
+    /// Relative coordinates in a defined name are offsets, including in sheet-scoped names.
+    pub defined_name: bool,
 }
 
 /// [`RefHost::name`] for a workbook-level defined name: `[` and `]` can't be in a sheet's name, so
@@ -696,7 +698,7 @@ impl Workbook {
         let sheet_names: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
         for n in self.names_mut().iter_mut() {
             let name = n.scope.and_then(|i| sheet_names.get(i)).map_or(NAME_HOST, String::as_str);
-            let host = RefHost { sheet: n.scope, name };
+            let host = RefHost { sheet: n.scope, name, defined_name: true };
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
@@ -721,7 +723,7 @@ impl Workbook {
             // Worked out on the shared sheet; a list is copied only when something in it
             // changes, and a sheet nothing changes on stays shared with undo snapshots.
             let sh: &Sheet = shared;
-            let host = RefHost { sheet: Some(si), name: &sh.name };
+            let host = RefHost { sheet: Some(si), name: &sh.name, defined_name: false };
             let f = |e: Expr| f(host, e);
             let changes = |t: &str| rewrite_with(&mut t.to_string(), &f, gridcraft_formula::parse);
             let cells: Vec<(gridcraft_core::CellRef, Formula)> = sh
