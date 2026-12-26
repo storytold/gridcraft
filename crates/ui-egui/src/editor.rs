@@ -1,7 +1,9 @@
 //! In-cell / formula-bar editing state: point mode, reference colouring, function
 //! autocomplete and argument hints.
 
+use crate::suggestions::{self, Source, Suggestion};
 use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::model::Workbook;
 
 /// How many distinct reference colours a formula cycles through (`Tokens::ref_colors`).
 pub const REF_COLOR_COUNT: usize = 8;
@@ -47,7 +49,7 @@ pub struct EditState {
     pub point_cell: Option<CellRef>,
     /// The fixed range anchor and its sheet while pointing with the mouse or keyboard.
     pub point_anchor: Option<(usize, CellRef)>,
-    pub autocomplete: Vec<String>,
+    pub autocomplete: Vec<Suggestion>,
     pub ac_index: usize,
     pub request_focus: bool,
     /// The text changed programmatically: push `caret` into the widget on the next frame.
@@ -382,37 +384,30 @@ impl EditState {
         }
     }
 
-    /// Updates function autocomplete for the word before the caret.
-    pub fn update_autocomplete(&mut self, names: &[String]) {
+    /// Updates the suggestions for the unfinished name before the caret: `functions`, and the
+    /// tables of `workbook`.
+    pub fn update_autocomplete(&mut self, functions: &[String], workbook: Option<&Workbook>) {
+        if self.autocomplete.is_empty() {
+            self.ac_index = 0;
+        }
         self.autocomplete.clear();
-        if self.python || !self.is_formula() {
+        if !self.is_formula() {
             return;
         }
-        let before = self.text.get(..self.byte_caret()).unwrap_or("");
-        let word: String =
-            before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect::<String>().chars().rev().collect();
-        if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return;
-        }
-        let u = word.to_ascii_uppercase();
-        // Not after a column letter of a reference like A1 (digits follow) – fine either way.
-        self.autocomplete = names.iter().filter(|n| n.starts_with(&u)).take(12).cloned().collect();
-        if self.autocomplete.len() == 1 && self.autocomplete[0] == u {
-            self.autocomplete.clear();
-        }
+        let (before, after) = self.text.split_at(self.byte_caret());
+        let source = Source { functions, workbook, sheet: self.sheet, cell: self.cell, locale: self.locale };
+        self.autocomplete = suggestions::suggestions(before, after, source);
         self.ac_index = self.ac_index.min(self.autocomplete.len().saturating_sub(1));
     }
 
-    /// Accepts the highlighted autocomplete entry: replaces the word and adds `(`.
+    /// Accepts the highlighted suggestion: it replaces the unfinished name before the caret.
     pub fn accept_autocomplete(&mut self) -> bool {
-        let Some(name) = self.autocomplete.get(self.ac_index).cloned() else { return false };
-        let caret_b = self.byte_caret();
-        let before = self.text.get(..caret_b).unwrap_or("");
-        let wlen: usize = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').map(char::len_utf8).sum();
-        let start = caret_b - wlen;
-        let (Some(a), Some(b)) = (self.text.get(..start), self.text.get(caret_b..)) else { return false };
-        self.text = format!("{a}{name}({b}");
-        self.caret = self.text.get(..start + name.len() + 1).map(|s| s.chars().count()).unwrap_or(0);
+        let Some(suggestion) = self.autocomplete.get(self.ac_index) else { return false };
+        let (before, after) = self.text.split_at(self.byte_caret());
+        let Some(kept) = suggestions::replaced_from(before, suggestion.kind).and_then(|start| before.get(..start)) else { return false };
+        let up_to_caret = format!("{kept}{}", suggestion.insert);
+        self.caret = up_to_caret.chars().count();
+        self.text = up_to_caret + suggestion.rest_of(after);
         self.autocomplete.clear();
         self.caret_to_end = false;
         self.sync_caret = true;
@@ -693,7 +688,7 @@ mod tests {
         let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=OldName+1".into(), false, false);
         e.sync_caret = false;
         (e.anchor, e.caret) = (8, 1);
-        e.autocomplete = vec!["SUM".into()];
+        e.autocomplete = vec![Suggestion::function("SUM")];
         e.insert_at_caret("Sales");
         assert_eq!((e.text.as_str(), e.caret, e.anchor), ("=Sales+1", 6, 6));
         assert!(e.autocomplete.is_empty(), "the earlier function suggestion is gone");
@@ -707,7 +702,7 @@ mod tests {
     fn autocomplete_and_hints() {
         let names: Vec<String> = ["SUM", "SUMIF", "SUMPRODUCT", "AVERAGE"].iter().map(|s| s.to_string()).collect();
         let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=su".into(), true, false);
-        e.update_autocomplete(&names);
+        e.update_autocomplete(&names, None);
         assert_eq!(e.autocomplete.len(), 3);
         assert!(e.accept_autocomplete());
         assert_eq!(e.text, "=SUM(");

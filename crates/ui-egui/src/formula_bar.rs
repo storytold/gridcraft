@@ -12,6 +12,7 @@ use crate::SheetApp;
 use crate::code_editor::{self, FieldOptions, Lang};
 use crate::editor::formula_refs;
 use crate::icons::{self, Icon};
+use crate::suggestions::{Suggestion, SuggestionKind};
 use crate::theme::{self, Tokens};
 
 /// Lines the formula bar (and the in-cell editor) grows to before it scrolls.
@@ -750,7 +751,12 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         && !dialog_open
         && let Some(r) = output.cursor_range
     {
-        ed.caret = r.primary.index.into();
+        let caret = r.primary.index.into();
+        if ed.caret != caret && !resp.changed() {
+            // The suggestions were for the name at the old place.
+            ed.autocomplete.clear();
+        }
+        ed.caret = caret;
         ed.anchor = r.secondary.index.into();
     }
     if resp.changed() {
@@ -777,7 +783,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
                 app.session.active().map(|d| crate::formula_locale::completion_name(name, ed.locale, &d.wb, ed.sheet)).unwrap_or(name).to_string()
             })
             .collect();
-        ed.update_autocomplete(&names);
+        ed.update_autocomplete(&names, app.session.active().map(|d| &*d.wb));
         app.session.mode = if ed.can_point() {
             gridcraft_engine::Mode::Point
         } else if ed.enter_mode {
@@ -1408,6 +1414,65 @@ struct EditorSuggestion<'a> {
     mine: bool,
 }
 
+/// How many suggestions the list shows at once; Up and Down scroll it.
+const SUGGESTION_ROWS: usize = 12;
+
+/// The suggestions up to at least the highlighted one, with its description. A click accepts one.
+fn show_suggestion_list(ui: &mut egui::Ui, ed: &mut crate::editor::EditState, language: crate::i18n::Language) {
+    let description = ed.autocomplete.get(ed.ac_index).and_then(|s| suggestion_description(s, ed.locale, language));
+    let first = (ed.ac_index + 1).saturating_sub(SUGGESTION_ROWS);
+    let mut pick = None;
+    for (i, suggestion) in ed.autocomplete.iter().enumerate().skip(first).take(SUGGESTION_ROWS) {
+        let row = suggestion_row(ui, suggestion, i == ed.ac_index);
+        if row.clicked() {
+            pick = Some(i);
+        }
+        if i == ed.ac_index
+            && let Some(description) = &description
+        {
+            row.on_hover_text(description.clone());
+        }
+    }
+    if let Some(description) = description {
+        ui.separator();
+        ui.add(egui::Label::new(egui::RichText::new(description).small()).wrap());
+    }
+    if let Some(i) = pick {
+        ed.ac_index = i;
+        ed.accept_autocomplete();
+        ed.request_focus = true;
+    }
+}
+
+/// What stands below the list for the highlighted entry: what a function does, or the whole name
+/// when the list shortens it.
+fn suggestion_description(s: &Suggestion, locale: gridcraft_engine::formula::FormulaLocale, language: crate::i18n::Language) -> Option<String> {
+    match s.kind {
+        SuggestionKind::Function => crate::formula_locale::description(&s.name, locale, language),
+        SuggestionKind::Table | SuggestionKind::TablePart => (list_name(&s.name) != s.name).then(|| s.name.clone()),
+    }
+}
+
+/// A table heading may be long and hold line breaks: the list shows its start on one line.
+fn list_name(name: &str) -> String {
+    const MOST: usize = 40;
+    let start: String = name.chars().take(MOST).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if name.chars().nth(MOST).is_some() { start + "…" } else { start }
+}
+
+/// One suggestion: `ƒ` before a function, a table icon before a table and its parts.
+fn suggestion_row(ui: &mut egui::Ui, suggestion: &Suggestion, selected: bool) -> egui::Response {
+    let is_function = suggestion.kind == SuggestionKind::Function;
+    let name = list_name(&suggestion.name);
+    let label = if is_function { format!("ƒ  {name}") } else { format!("     {name}") };
+    let row = ui.add(egui::Button::selectable(selected, egui::RichText::new(label).font(theme::ui_font(12.5))).min_size(vec2(220.0, 20.0)));
+    if !is_function {
+        let icon = egui::Rect::from_center_size(row.rect.left_center() + vec2(10.0, 0.0), egui::Vec2::splat(12.0));
+        icons::paint(ui.painter(), icon, Icon::Table, ui.visuals().text_color());
+    }
+    row
+}
+
 fn show_editor_suggestions(ui: &mut egui::Ui, suggestion: EditorSuggestion<'_>) {
     let EditorSuggestion { app, id, resp, ed, galley, tokens: t, mine } = suggestion;
     // Column AutoComplete: the rest of the suggested entry, shown selected after the caret.
@@ -1436,29 +1501,7 @@ fn show_editor_suggestions(ui: &mut egui::Ui, suggestion: EditorSuggestion<'_>) 
         egui::Area::new(id.with("ac")).fixed_pos(below).constrain_to(bounds).order(egui::Order::Tooltip).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
                 if !ed.autocomplete.is_empty() {
-                    let mut pick = None;
-                    for (i, n) in ed.autocomplete.iter().enumerate() {
-                        let sel = i == ed.ac_index;
-                        let r = ui.add(
-                            egui::Button::selectable(sel, egui::RichText::new(format!("ƒ  {n}")).font(theme::ui_font(12.5)))
-                                .min_size(vec2(220.0, 20.0)),
-                        );
-                        if r.clicked() {
-                            pick = Some(i);
-                        }
-                        if sel && let Some(desc) = crate::formula_locale::description(n, ed.locale, language) {
-                            r.on_hover_text(desc);
-                        }
-                    }
-                    if let Some(desc) = ed.autocomplete.get(ed.ac_index).and_then(|n| crate::formula_locale::description(n, ed.locale, language)) {
-                        ui.separator();
-                        ui.add(egui::Label::new(egui::RichText::new(desc).small()).wrap());
-                    }
-                    if let Some(i) = pick {
-                        ed.ac_index = i;
-                        ed.accept_autocomplete();
-                        ed.request_focus = true;
-                    }
+                    show_suggestion_list(ui, ed, language);
                 } else if let Some((name, arg)) = ed.current_function()
                     && let Some(sig) = crate::formula_locale::signature(&name, ed.locale, language)
                 {
