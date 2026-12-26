@@ -500,6 +500,47 @@ fn securities() {
     close_tol(ev("YIELD", vec![d(2008, 2, 15), d(2008, 6, 15), n(0.05), n(pv), n(100.0), n(2.0)]), 0.04, 1e-9);
 }
 
+/// The days left in the coupon period are its length less the accrued days (E - A) on every basis
+/// (#4053). Here A = 15 and E = 180, 182.5 or 181. The expected values are the sums of the
+/// discounted cash flows, worked out separately from this code.
+#[test]
+fn bond_days_to_the_next_coupon_complete_the_period() {
+    let args = |rest: &[f64]| [d(2023, 1, 15), d(2025, 6, 30), n(0.05)].into_iter().chain(rest.iter().map(|x| n(*x))).collect::<Vec<_>>();
+    for (basis, price, duration) in [
+        (2.0, 102.31744688190659, 2.3409306343441374),
+        (3.0, 102.31798311836087, 2.3415014105998453),
+        // Actual/actual measures E in actual days too, so it always added up.
+        (1.0, 102.31766314776357, 2.3411608369224064),
+    ] {
+        close_tol(ev("PRICE", args(&[0.04, 100.0, 2.0, basis])), price, 1e-12);
+        close_tol(ev("DURATION", args(&[0.04, 2.0, basis])), duration, 1e-12);
+        close_tol(ev("MDURATION", args(&[0.04, 2.0, basis])), duration / 1.02, 1e-12);
+        close_tol(ev("YIELD", args(&[price, 100.0, 2.0, basis])), 0.04, 1e-12);
+    }
+    close_tol(ev("YIELD", args(&[100.0, 100.0, 2.0, 2.0])), 0.04998972580626006, 1e-12);
+}
+
+/// The half-year from 1 March to 1 September has 184 actual days but counts as 180 or 182.5, so
+/// its last days accrue a whole coupon or more before the coupon date (#4053).
+#[test]
+fn bond_settling_late_in_a_long_coupon_period_stays_continuous() {
+    let sept_1 = serial_from_ymd(DateSystem::D1900, 2025, 9, 1).unwrap();
+    for basis in [2.0, 3.0] {
+        let price = |settle: f64, mat: &Arg| number(ev("PRICE", vec![n(settle), mat.clone(), n(0.05), n(0.04), n(100.0), n(2.0), n(basis)]));
+        for left in 1..=6 {
+            let settle = sept_1 - left as f64;
+            for mat in [n(sept_1), d(2026, 9, 1)] {
+                let p = price(settle, &mat);
+                close_tol(ev("YIELD", vec![n(settle), mat.clone(), n(0.05), n(p), n(100.0), n(2.0), n(basis)]), 0.04, 1e-9);
+                assert!(number(ev("DURATION", vec![n(settle), mat, n(0.05), n(0.04), n(2.0), n(basis)])) > 0.0, "{left} days, basis {basis}");
+            }
+            // With coupons still to come, a day moves the price by less than a day's coupon.
+            let step = price(settle, &d(2026, 9, 1)) - price(settle - 1.0, &d(2026, 9, 1));
+            assert!(step.abs() < 5.0 / 365.0, "{left} days, basis {basis}: {step}");
+        }
+    }
+}
+
 /// Under US 30/360 the settlement-to-maturity interval is the issue-to-maturity count less the
 /// issue-to-settlement count, so a 30th-to-31st span still counts one day (issue #4093).
 #[test]
