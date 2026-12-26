@@ -117,19 +117,15 @@ struct OpenGroup {
     /// journaled since on its document, so a replay doesn't run discarded edits.
     journaled: u64,
     /// Which copy the clipboard held when the group began: a rollback empties it of a later one.
-    copied: Option<CopySource>,
+    copied: Option<u64>,
 }
 
-/// What a [`Clipboard`] was copied from: the snapshot (by identity), sheet, range (as trimmed
-/// and as selected) and cut.
-type CopySource = (std::sync::Weak<Workbook>, usize, [RangeRef; 2], bool);
+static NEXT_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Clipboard {
-    fn source(&self) -> CopySource {
-        (Arc::downgrade(&self.wb), self.sheet, [self.range, self.selected], self.cut)
-    }
-    fn is_from(&self, (wb, sheet, range, cut): &CopySource) -> bool {
-        std::ptr::eq(wb.as_ptr(), Arc::as_ptr(&self.wb)) && (self.sheet, [self.range, self.selected], self.cut) == (*sheet, *range, *cut)
+    /// A new copy's [`Clipboard::id`].
+    pub(crate) fn next_id() -> u64 {
+        NEXT_COPY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -175,6 +171,8 @@ pub struct Clipboard {
     /// A multi-area copy: the areas as selected (for the marquee). `wb` then holds them slid
     /// together into one block at `range`. Empty for a single-range copy.
     pub areas: Vec<RangeRef>,
+    /// Tells this copy from any other, also of the same cells ([`Clipboard::next_id`]).
+    pub id: u64,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }
@@ -1060,10 +1058,11 @@ impl Session {
                 rec.attach_ran(ran);
             }
         }
-        // The rollback took its group's entries out of the journal, so there is none to end or stop.
+        // The rollback took its group's entries out of the journal, so there is none to end. A Stop
+        // Action that stopped nothing must not stop a group when replayed either.
         let rolls_back = match id {
             "history.endGroup" => params.get("rollback").and_then(Json::as_bool) == Some(true),
-            "automate.stopAction" => result.as_ref().is_ok_and(|r| r.get("stopped") == Some(&Json::Bool(true))),
+            "automate.stopAction" => true,
             _ => false,
         };
         if journals && self.journal_paused == 0 && !rolls_back {
@@ -1348,7 +1347,7 @@ impl Session {
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
             journaled: self.journal_seq,
-            copied: self.clipboard.as_ref().map(Clipboard::source),
+            copied: self.clipboard.as_ref().map(|c| c.id),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1472,7 +1471,7 @@ impl Session {
         self.cut_journal(g.journaled, g.doc);
         // A copy of the workbook made in the group holds cells that were rolled back, and its journal
         // entry is gone: pasting it later would leave content no replay can make.
-        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc && !g.copied.as_ref().is_some_and(|source| c.is_from(source))) {
+        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc && g.copied != Some(c.id)) {
             self.clipboard = None;
         }
         Ok(())

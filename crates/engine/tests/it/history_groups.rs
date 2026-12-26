@@ -340,11 +340,10 @@ fn a_rollback_empties_the_clipboard_only_of_a_copy_made_in_the_group() {
     assert!(s.execute("edit.paste", json!({"at": "B2"})).is_err(), "the copied cell was discarded");
     replay(&s);
 
-    // The same cells copied as a whole column before, and as one cell in the group.
-    s.execute("cell.set", json!({"cell": "D1", "input": "x"})).unwrap();
-    s.execute("edit.copy", json!({"range": "D:D"})).unwrap();
+    // Also of the same cells again: another copy may have come between the two.
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
     let g = begin(&mut s, "");
-    s.execute("edit.copy", json!({"range": "D1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
     roll_back(&mut s, &g);
     assert!(s.clipboard.is_none());
 }
@@ -357,9 +356,11 @@ fn a_replay_does_not_stop_another_workbooks_group() {
     s.execute("file.new", json!({})).unwrap();
     let kept = begin(&mut s, "Kept");
     s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
-    let guard = s.enter_target(gridcraft_engine::Target::Doc(stopped)).unwrap();
-    assert_eq!(s.execute("automate.stopAction", json!({})).unwrap()["stopped"], json!(true));
-    s.leave_target(guard);
+    for stops in [true, false] {
+        let guard = s.enter_target(gridcraft_engine::Target::Doc(stopped)).unwrap();
+        assert_eq!(s.execute("automate.stopAction", json!({})).unwrap()["stopped"], json!(stops));
+        s.leave_target(guard);
+    }
     end(&mut s, &kept);
     assert_eq!(value(&mut replay(&s), "A1"), "kept");
 }
