@@ -1294,6 +1294,7 @@ mod tests {
         s.execute("home.formatCells", json!({"range": "A1:B1", "style": {"align": {"h": "Distributed"}}})).unwrap();
         s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"justifyLastLine": true}}})).unwrap();
         let (off, on) = (inspect(&mut s, "A1"), inspect(&mut s, "B1"));
+        assert_eq!((&off["align"]["justify_last_line"], &on["align"]["justify_last_line"]), (&json!(false), &json!(true)));
         // A style that doesn't say leaves it on.
         s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "Distributed"}}})).unwrap();
         assert_eq!(inspect(&mut s, "B1"), on);
