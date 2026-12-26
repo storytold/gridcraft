@@ -470,6 +470,35 @@ fn group_by_columns_for_a_block_of_cells() {
     assert!(sh.rows.values().all(|l| l.outline == 0));
 }
 
+/// Lines inserted inside a group join it; lines inserted at either end of it don't.
+#[test]
+fn lines_inserted_inside_a_group_join_it() {
+    for (by, insert, lines) in
+        [("rows", "home.insertRows", ["2:4", "3:3", "2:2", "8:8"]), ("cols", "home.insertColumns", ["B:D", "C:C", "B:B", "H:H"])]
+    {
+        let mut s = Session::new();
+        s.new_workbook();
+        let [outer, inner, before, after] = lines;
+        for group in [outer, inner] {
+            s.execute("data.group", json!({by: group})).unwrap();
+        }
+        let levels = |s: &Session| {
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            let map = if by == "rows" { &sh.rows } else { &sh.cols };
+            (0..9).map(|i| map.get(&i).map_or(0, |l| l.outline)).collect::<Vec<_>>()
+        };
+        assert_eq!(levels(&s), [0, 1, 2, 1, 0, 0, 0, 0, 0], "{by}");
+        // Between the outer group's second line and the inner group: two lines, in the outer only.
+        let at = if by == "rows" { "3:4" } else { "C:D" };
+        s.execute(insert, json!({by: at})).unwrap();
+        assert_eq!(levels(&s), [0, 1, 1, 1, 2, 1, 0, 0, 0], "{by}");
+        s.execute(insert, json!({by: before})).unwrap();
+        assert_eq!(levels(&s), [0, 0, 1, 1, 1, 2, 1, 0, 0], "{by}: before the group");
+        s.execute(insert, json!({by: after})).unwrap();
+        assert_eq!(levels(&s), [0, 0, 1, 1, 1, 2, 1, 0, 0], "{by}: after the group");
+    }
+}
+
 #[test]
 fn group_shortcuts_are_the_windows_ones() {
     let sc = |id: &str| specs().into_iter().find(|c| c.id == id).and_then(|c| c.shortcut);
