@@ -1,6 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::Blob;
-use super::font_fallback::{load_fallback, load_preferred_arabic};
+#[cfg(not(target_arch = "wasm32"))]
+use super::font_fallback::FALLBACK_KEYS;
+use super::font_fallback::{FallbackScripts, load_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
@@ -130,17 +132,48 @@ pub fn cell_family(name: &str, bold: bool, italic: bool) -> FontFamily {
 pub fn cell_text_width(ctx: &egui::Context, text: &str, font: &gridcraft_engine::model::Font, exact: bool) -> f32 {
     let family = cell_family(&font.name, font.bold, font.italic);
     let id = FontId::new(font.size * 96.0 / 72.0, family);
-    ctx.fonts_mut(|f| {
-        f.families().contains(&id.family).then(|| {
-            if exact {
-                f.layout_no_wrap(text.to_owned(), id, Color32::PLACEHOLDER).size().x
-            } else {
-                // Half a point covers the galley's rounding of its width up to the pixel grid.
-                text.chars().map(|c| f.glyph_width(&id, c)).sum::<f32>() + 0.5
-            }
-        })
+    ctx.fonts_mut(|f| measure_in_fonts(f, text, id, exact))
+        .unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold))
+}
+
+/// Measures `text` in `f` with `id` using the same exact/quick rules as [`cell_text_width`].
+pub(crate) fn measure_in_fonts(f: &mut egui::epaint::text::FontsView<'_>, text: &str, id: FontId, exact: bool) -> Option<f32> {
+    f.families().contains(&id.family).then(|| {
+        if exact {
+            f.layout_no_wrap(text.to_owned(), id, Color32::PLACEHOLDER).size().x
+        } else {
+            // Half a point covers the galley's rounding of its width up to the pixel grid.
+            text.chars().map(|c| f.glyph_width(&id, c)).sum::<f32>() + 0.5
+        }
     })
-    .unwrap_or_else(|| gridcraft_engine::cmd::format::approx_text_width(text, font.size, font.bold))
+}
+
+/// Replaces the system fallback faces in `fonts` with those required for `scripts` (plus the UI
+/// symbol faces), preserving role/workbook/bundled faces ahead of them and `craft-*` faces behind
+/// them. Used when AutoFit measures an unloaded script mid-pass before egui can swap its active
+/// font set.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn add_fallback_scripts(fonts: &mut FontDefinitions, han: HanOrder, scripts: FallbackScripts) {
+    for key in FALLBACK_KEYS {
+        fonts.font_data.remove(*key);
+    }
+    for chain in fonts.families.values_mut() {
+        chain.retain(|k| !FALLBACK_KEYS.contains(&k.as_str()));
+    }
+    let mut fallback = if scripts.contains(FallbackScripts::ARABIC) { load_preferred_arabic(fonts) } else { Vec::new() };
+    fallback.extend(load_fallback(fonts, han, scripts));
+    if !fallback.is_empty() {
+        for chain in fonts.families.values_mut() {
+            let mut at = chain.iter().position(|k| k.starts_with("craft-")).unwrap_or(chain.len());
+            for key in &fallback {
+                if !chain.contains(key) {
+                    chain.insert(at, key.clone());
+                    at += 1;
+                }
+            }
+        }
+    }
+    drop_unparseable_fonts(fonts);
 }
 
 /// Whether epaint can open face `index` of this font file and it maps characters to glyphs.
@@ -494,18 +527,24 @@ pub fn font_definitions_for_language(language: crate::i18n::Language) -> FontDef
 /// machine see the same font set. Craft-fonts remains a pinned build input rather than a repository
 /// asset; without it only egui's bundled faces are available, which is the documented no-font mode.
 pub fn pinned_font_definitions() -> FontDefinitions {
-    font_definitions_impl(crate::i18n::Language::En, Vec::new(), false)
+    font_definitions_impl(crate::i18n::Language::En, Vec::new(), false, FallbackScripts::EMPTY)
 }
 
 /// [`font_definitions_for_language`] that also binds the workbook fonts in `used` that are
 /// installed, so cells set in them render with them; the rest fall back to the roles. The bound
 /// families are recorded in [`crate::fonts`] so [`cell_family`] only names a family egui has.
 pub fn font_definitions_with(language: crate::i18n::Language, used: &[String]) -> FontDefinitions {
+    font_definitions_with_scripts(language, used, FallbackScripts::of_language(language))
+}
+
+/// [`font_definitions_with`] loading only the system non-Latin script fallbacks in `scripts`
+/// (plus the UI symbol faces).
+pub fn font_definitions_with_scripts(language: crate::i18n::Language, used: &[String], scripts: FallbackScripts) -> FontDefinitions {
     let installed = crate::fonts::installed_among(used).into_iter().map(|family| {
         let faces = crate::fonts::faces_of(&family);
         (family, faces)
     });
-    font_definitions_impl(language, installed.collect(), true)
+    font_definitions_impl(language, installed.collect(), true, scripts)
 }
 
 /// Builds the role font chains, script fallbacks, installed workbook fonts and optional craft-font faces, drops unparseable data and records which families were bound.
@@ -513,6 +552,7 @@ pub(super) fn font_definitions_impl(
     language: crate::i18n::Language,
     installed: Vec<(String, Vec<crate::fonts::Face>)>,
     system: bool,
+    scripts: FallbackScripts,
 ) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let base_prop: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -521,8 +561,8 @@ pub(super) fn font_definitions_impl(
     // The non-Latin fallback faces have to sit at the end of each chain: a Latin font owns Latin,
     // and epaint picks the first face that has the glyph, so they only catch their own scripts.
     let fallback = if system {
-        let mut fallback = load_preferred_arabic(&mut fonts);
-        fallback.extend(load_fallback(&mut fonts, HanOrder::of(language)));
+        let mut fallback = if scripts.contains(FallbackScripts::ARABIC) { load_preferred_arabic(&mut fonts) } else { Vec::new() };
+        fallback.extend(load_fallback(&mut fonts, HanOrder::of(language), scripts));
         fallback
     } else {
         Vec::new()
