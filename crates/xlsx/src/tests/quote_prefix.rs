@@ -66,7 +66,7 @@ fn text_that_would_be_read_as_something_else_keeps_its_apostrophe() {
 /// text is marked when either the workbook's region or en-US would read it as something else.
 #[test]
 fn numbers_and_dates_of_the_workbooks_region_keep_their_apostrophe_too() {
-    let texts = ["1,5", "05.12.2026", "Mar 4, 2026", "1.5", "Unit 1,5"];
+    let texts = ["1,5", "05.12.2026", "Mar 4, 2026", "1.5", "Unit 1,5", "10:30:15,1234"];
     let marked = |region: &str| {
         let mut wb = Workbook::new();
         wb.region = gridcraft_core::region::find(region).unwrap();
@@ -75,6 +75,6 @@ fn numbers_and_dates_of_the_workbooks_region_keep_their_apostrophe_too() {
         }
         prefixed(&write_xlsx(&wb).unwrap())
     };
-    assert_eq!(marked("de-DE"), [true, true, true, true, false]);
-    assert_eq!(marked("en-US"), [false, true, true, true, false]);
+    assert_eq!(marked("de-DE"), [true, true, true, true, false, true]);
+    assert_eq!(marked("en-US"), [false, true, true, true, false, false]);
 }
