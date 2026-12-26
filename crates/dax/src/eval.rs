@@ -959,9 +959,16 @@ impl<'a> Evaluator<'a> {
                 // limit next to the other parked states; otherwise the original state is
                 // reinserted unchanged and no other measure's maps are released for it.
                 let others: usize = map.values().map(|parked| parked.state.weight()).sum();
-                let fits = |weight: usize| weight <= MAX_PARKED_SCRATCH_ENTRIES && others.saturating_add(weight) <= MAX_PARKED_SCRATCH_ENTRIES;
-                if fits(original.state.weight_with_restored(&classified)) {
+                let restored_weight = original.state.weight_with_restored(&classified);
+                let fits = restored_weight <= MAX_PARKED_SCRATCH_ENTRIES && others.saturating_add(restored_weight) <= MAX_PARKED_SCRATCH_ENTRIES;
+                if fits {
                     original.state.restore_classifications(&classified);
+                } else if restored_weight > MAX_PARKED_SCRATCH_ENTRIES {
+                    // The state plus its classification exceeds the parking limit even with
+                    // nothing else parked: keep those hierarchies walk-only so a later cell
+                    // answers them with the bounded per-row walk instead of spending the shared
+                    // reconstruction allowance reclassifying them again.
+                    original.state.walk_only_reclassified(&classified);
                 }
                 map.insert(name.to_string(), original);
             }
@@ -999,8 +1006,16 @@ impl<'a> Evaluator<'a> {
             }
             if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
                 state.clear_cycles();
-                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES && state.map_count() > 1 {
-                    state.drop_maps();
+                if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
+                    if state.map_count() > 1 {
+                        state.drop_maps();
+                    } else {
+                        // The maps alone fill the parking limit, so no classification can be
+                        // kept beside them: later cells answer those hierarchies with the
+                        // bounded per-row walk instead of spending the shared reconstruction
+                        // allowance reclassifying work that parking drops again.
+                        state.walk_only_dropped_cycles();
+                    }
                 }
             }
         }

@@ -84,10 +84,11 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         if let Some(cycles) = guard.cycles.get(&columns) {
             Some(Arc::clone(cycles))
-        } else if guard.cycles_dropped.contains(&columns) && guard.reconstruction_budget == 0 {
-            // The map is still cached and the classification allowance is spent: let the per-row
-            // chain walk below detect a cycle without reclassifying the whole hierarchy, and
-            // record only the nodes it proves to reach one.
+        } else if guard.walk_only.contains(&columns) || (guard.cycles_dropped.contains(&columns) && guard.reconstruction_budget == 0) {
+            // The map is still cached and the classification cannot be recomputed (the allowance
+            // is spent, or the hierarchy's map fills the parking limit so no classification can be
+            // kept beside it): let the per-row chain walk below detect a cycle without
+            // reclassifying the whole hierarchy, and record only the nodes it proves to reach one.
             None
         } else {
             if guard.cycles_dropped.contains(&columns) {
@@ -181,6 +182,10 @@ pub(crate) struct ParentScratchCache {
     /// Retained parent maps whose cycle classification was dropped by parking; the next lookup
     /// must charge a reconstruction before recomputing the classification.
     cycles_dropped: BTreeSet<ParentKey>,
+    /// Dropped classifications whose hierarchy map fills the parking limit: a later cell answers
+    /// them with the per-row walk instead of charging the render-wide reconstruction allowance
+    /// for a classification that parking drops again.
+    walk_only: BTreeSet<ParentKey>,
     /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
     /// refusal is returned again instead of rebuilding the rejected map on every row.
     refused: BTreeSet<ParentKey>,
@@ -220,6 +225,7 @@ pub(crate) struct ParentScratchState {
     dropped: BTreeSet<ParentKey>,
     cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
     cycles_dropped: BTreeSet<ParentKey>,
+    walk_only: BTreeSet<ParentKey>,
 }
 
 impl ParentScratchState {
@@ -260,9 +266,19 @@ impl ParentScratchState {
     }
 
     /// The weight this state would have after `restore_classifications` with the same input.
+    ///
+    /// Restoring a classification replaces the partial one the exhausted-allowance walk may have
+    /// recorded for that key, so the replaced entries are subtracted instead of counted twice.
     pub(crate) fn weight_with_restored(&self, classified: &BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>) -> usize {
-        let added: usize = classified.iter().filter(|(key, _)| self.cycles_dropped.contains(key)).map(|(_, cycles)| cycles.len()).sum();
-        self.weight().saturating_add(added)
+        let mut weight = self.weight();
+        for (key, cycles) in classified {
+            if !self.cycles_dropped.contains(key) {
+                continue;
+            }
+            let replaced = self.cycles.get(key).map_or(0, |existing| existing.len());
+            weight = weight.saturating_sub(replaced).saturating_add(cycles.len());
+        }
+        weight
     }
 
     /// Restores the dropped classifications that a later cell holds again, so the render-wide
@@ -272,10 +288,29 @@ impl ParentScratchState {
         for (key, cycles) in classified {
             if self.cycles_dropped.remove(key) {
                 self.cycles.insert(*key, Arc::clone(cycles));
+                self.walk_only.remove(key);
                 restored = true;
             }
         }
         restored
+    }
+
+    /// Marks every dropped classification as walk-only: the state's maps alone exceed the parking
+    /// limit, so a later cell can never keep a classification beside them and the per-row walk
+    /// answers those hierarchies instead of the render-wide reconstruction allowance.
+    pub(crate) fn walk_only_dropped_cycles(&mut self) {
+        self.walk_only.extend(self.cycles_dropped.iter().copied());
+    }
+
+    /// Marks the dropped classifications a later cell reclassified as walk-only: the state plus
+    /// the restoration exceeds the parking limit even with nothing else parked, so the
+    /// restoration check would drop them again on every cell.
+    pub(crate) fn walk_only_reclassified(&mut self, classified: &BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>) {
+        for key in classified.keys() {
+            if self.cycles_dropped.contains(key) {
+                self.walk_only.insert(*key);
+            }
+        }
     }
 
     /// Drops cycle classifications while keeping the hierarchy maps and refusal memory they index.
@@ -330,6 +365,7 @@ impl ParentScratchCache {
             dropped: std::mem::take(&mut self.dropped),
             cycles: std::mem::take(&mut self.cycles),
             cycles_dropped: std::mem::take(&mut self.cycles_dropped),
+            walk_only: std::mem::take(&mut self.walk_only),
         }
     }
 
@@ -341,6 +377,7 @@ impl ParentScratchCache {
         self.dropped = state.dropped;
         self.cycles = state.cycles;
         self.cycles_dropped = state.cycles_dropped;
+        self.walk_only = state.walk_only;
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
@@ -474,6 +511,7 @@ fn parent_map_for(
             // Rebuilding the map already charges this hierarchy; its cycle classification is
             // rebuilt once as part of the same reconstruction and must not consume a second unit.
             guard.cycles_dropped.remove(&key);
+            guard.walk_only.remove(&key);
         }
         guard.builds = guard.builds.saturating_add(1);
     }
@@ -1031,6 +1069,78 @@ mod tests {
         let mut restored = state.clone();
         assert!(restored.restore_classifications(&classified));
         assert_eq!(restored.weight(), state.weight_with_restored(&classified));
+    }
+
+    #[test]
+    fn the_weight_with_restored_subtracts_the_classification_it_replaces() {
+        let key = (0, 0, 1);
+        let state = dropped_state_for(key);
+        // A partial classification the exhausted-allowance walk recorded coexists with the marker.
+        let mut partial = state.clone();
+        partial.cycles.insert(key, Arc::new(BTreeSet::from([ScalarKey::Integer(1)])));
+        let full = Arc::new(BTreeSet::from([ScalarKey::Integer(1), ScalarKey::Integer(2)]));
+        let classified = BTreeMap::from([(key, full)]);
+        assert_eq!(partial.weight_with_restored(&classified), partial.weight() + 1);
+        let mut restored = partial.clone();
+        assert!(restored.restore_classifications(&classified));
+        assert_eq!(restored.weight(), partial.weight_with_restored(&classified));
+    }
+
+    #[test]
+    fn a_walk_only_hierarchy_does_not_spend_the_reconstruction_allowance() {
+        let row = |id: i64, parent: Scalar| vec![Scalar::Integer(id), parent];
+        let model = crate::model::DataModel {
+            tables: vec![crate::model::ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                    crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+                ],
+                rows: vec![row(1, Scalar::Integer(2)), row(2, Scalar::Integer(1))],
+            }],
+            ..crate::model::DataModel::default()
+        };
+        let ev = Evaluator::new(&model).expect("evaluator");
+        let key = (0, 0, 1);
+        let scratch = ev.parent_scratch_for_thread();
+        {
+            let mut state = ParentScratchState::default();
+            state.cycles_dropped.insert(key);
+            state.walk_only_dropped_cycles();
+            let mut guard = scratch.lock().expect("scratch lock");
+            guard.put_state(state);
+            guard.arm_reconstruction(2);
+        }
+        let args = [BoundExpr::Column { table: 0, column: 0 }, BoundExpr::Column { table: 0, column: 1 }];
+        let run = |id: i64| {
+            let frame = RowFrame {
+                lineage: Some(0),
+                names: vec!["Id".into(), "Parent".into()],
+                values: model.tables[0].rows[id as usize - 1].clone(),
+                model_columns: vec![Some((0, 0)), Some((0, 1))],
+                position: None,
+                table_rows: None,
+                table_fingerprint: None,
+                source_axis: None,
+            };
+            let mut ctx = Context {
+                filters: FilterContext::default(),
+                rows: vec![frame],
+                vars: Vec::new(),
+                grouping_scope: None,
+                window_filters: None,
+                depth: 0,
+            };
+            path(&ev, "PATH", &args, &mut ctx)
+        };
+        for id in [1, 2] {
+            let error = run(id).expect_err("the ring is reported");
+            assert_eq!(error.message, format!("PATH hierarchy has a cycle at `{id}`"));
+        }
+        let guard = scratch.lock().expect("scratch lock");
+        assert_eq!(guard.reconstructions, 0, "the walk-only hierarchy spends no allowance");
+        assert_eq!(guard.reconstruction_budget, 2, "the allowance is untouched");
+        assert!(guard.walk_only.contains(&key), "the hierarchy stays walk-only");
     }
 
     #[test]
