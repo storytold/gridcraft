@@ -1160,6 +1160,41 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
     filter_choices(wb, sheet, col).into_iter().map(|c| (c.label, c.checked)).collect()
 }
 
+/// The filter menu's search text as [`filter_search_matches`] compares it: trimmed, ignoring case.
+/// Two searches with the same key match the same labels.
+pub fn filter_search_key(query: &str) -> String {
+    let query = query.trim();
+    if query.contains(['*', '?']) { query.chars().map(fold_char).collect() } else { query.to_lowercase() }
+}
+
+/// Lowercases to exactly one character, so a pattern's `?` takes one character of the label: a letter
+/// whose lowercase is longer (`İ`) stays as it is.
+fn fold_char(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some('ς'), None) => 'σ',
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+/// Whether a filter menu choice's label matches the menu's search text, ignoring case.
+///
+/// The text may match anywhere in the label. When it holds `*` (any run of characters) or
+/// `?` (any one character) it is a pattern, in which `~` makes the next character literal.
+pub fn filter_search_matches(label: &str, query: &str) -> bool {
+    let key = filter_search_key(query);
+    if key.contains(['*', '?']) {
+        // An unpaired `~` at the end would escape the `*` added after it.
+        let trailing_tildes = key.chars().rev().take_while(|&c| c == '~').count();
+        let pattern = if trailing_tildes % 2 == 1 { &key[..key.len() - 1] } else { key.as_str() };
+        let label: String = label.chars().map(fold_char).collect();
+        crate::cmd::edit::wildcard(&label, &format!("*{pattern}*"))
+    } else {
+        label.to_lowercase().contains(&key)
+    }
+}
+
 #[cfg(test)]
 mod unicode_filter_tests {
     use super::*;
@@ -1434,5 +1469,25 @@ mod unicode_filter_tests {
         assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
         assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
+    }
+
+    #[test]
+    fn a_filter_search_pattern_matches_anywhere_in_the_label() {
+        assert!(filter_search_matches("web-PROD-014", "prod-01?"));
+        assert!(!filter_search_matches("web-PROD-024", "prod-01?"));
+    }
+
+    #[test]
+    fn an_unpaired_tilde_ending_a_filter_search_pattern_is_dropped() {
+        assert!(filter_search_matches("xab", "*a~"));
+        assert!(!filter_search_matches("xab", "*a~~"), "an escaped `~` is literal");
+    }
+
+    #[test]
+    fn a_filter_search_pattern_compares_one_letter_at_a_time() {
+        // Lowercasing whole text turns a word-final `Σ` into `ς`, and `İ` into two characters.
+        assert!(filter_search_matches("ΟΣΑ", "ΟΣ?"));
+        assert!(filter_search_matches("AİB", "a?b"));
+        assert!(filter_search_matches("AİB", "aİ*"));
     }
 }
