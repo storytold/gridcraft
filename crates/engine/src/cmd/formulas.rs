@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Calculation Options",
             ["Formulas", "Calculation"],
             None,
-            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001), precisionAsDisplayed?: bool (Set precision as displayed: numbers are stored as their format shows them; turning it on rounds every number constant permanently)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
+            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001), precisionAsDisplayed?: bool (Set precision as displayed: numbers are stored as their format shows them; turning it on rounds every number constant permanently), recalculateBeforeSave?: bool (Recalculate before saving, on by default: in manual mode a save, a Save As, file.saveBytes and the CSV and web page exports recalculate the workbook first, except while a macro debug run holds it)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
             has_doc,
             calc_options
         ),
@@ -1145,6 +1145,13 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         Some("automatic" | "Automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
+    // Checked before anything changes: a value that isn't true or false is refused, not ignored.
+    let before_save = match p.get("recalculateBeforeSave").filter(|v| !v.is_null()) {
+        Some(v) => {
+            Some(v.as_bool().ok_or_else(|| bad("formulas.calculationOptions", format!("`recalculateBeforeSave` must be true or false, not {v}")))?)
+        }
+        None => None,
+    };
     edit(s, |cx| {
         let before = cx.wb.calc.clone();
         if let Some(m) = mode {
@@ -1158,6 +1165,9 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(v) = f64_param(p, "maxChange") {
             cx.wb.calc.set_max_change(v);
+        }
+        if let Some(v) = before_save {
+            cx.wb.calc.recalculate_before_save = v;
         }
         let precision = bool_param(p, "precisionAsDisplayed");
         if let Some(v) = precision {
@@ -1188,6 +1198,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
             "iterative": c.iterative,
             "maxIterations": c.max_iterations,
             "maxChange": c.max_change,
+            "recalculateBeforeSave": c.recalculate_before_save,
             "precisionAsDisplayed": c.precision_as_displayed,
         }))
     })

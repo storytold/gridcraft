@@ -33,6 +33,7 @@ mod pivot_header_spaces;
 mod pivot_unknown_func;
 mod pivotchart_link;
 mod range_fill_formats;
+mod recalculate_before_save;
 mod recently_used;
 mod region_dates;
 mod region_loading;
