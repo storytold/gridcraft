@@ -764,16 +764,49 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
 }
 
 fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
-    // The table edge yields to the selection's fill handle and border, as in hover.
-    if !input.primary_clicked || input.on_handle(p) || input.on_current_border(p) {
+    if !input.primary_clicked || input.on_handle(p) {
         return false;
     }
     let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };
-    let range = match input.selection.ranges.as_slice() {
-        [current] if *current == data || *current == whole => whole,
-        _ => data,
+    let corner = super::tables::table_corner_edge(input.geo, input.sheet, p);
+    let shift = input.modifiers.shift;
+    let table = input.sheet.tables.iter().find(|t| t.range.contains(whole.start));
+    let Some(table) = table else { return false };
+    let table_data = table.data_range().unwrap_or(table.range);
+    let repeat = super::tables::table_edge_repeat(app, table_data, table.range);
+    if shift && !repeat {
+        return false;
+    }
+    if input.on_current_border(p) && !(corner && !shift || repeat && shift) {
+        return false;
+    }
+    let sel = &input.selection;
+    let mut active = None;
+    let range = if corner && !shift {
+        if sel.ranges.as_slice() == [table_data] { table.range } else { table_data }
+    } else if shift && repeat {
+        let current = sel.current();
+        let anchor = sel.anchor.col;
+        if anchor < current.start.col || anchor > current.end.col {
+            return false;
+        }
+        let rows = current.start.row..=current.end.row;
+        let range = RangeRef::new(CellRef::new(*rows.start(), anchor.min(whole.start.col)), CellRef::new(*rows.end(), anchor.max(whole.start.col)));
+        active = Some(if range.contains(sel.active) { sel.active } else { sel.anchor });
+        range
+    } else {
+        let range = match sel.ranges.as_slice() {
+            [current] if *current == data || *current == whole => whole,
+            _ => data,
+        };
+        active = Some(range.start);
+        range
     };
-    if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
+    let active = active.unwrap_or(range.start);
+    if app.session.run("selection.set", json!({"range": range.a1(), "active": active.a1()})).is_ok() {
+        if shift && let Some(d) = app.session.active_mut() {
+            d.selection.anchor = sel.anchor;
+        }
         // The edge click selects an exact range, even when a table has only one data row.
         format_painter_apply(app, true);
     }

@@ -94,6 +94,11 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     let on_object = hit.is_some();
     // A corner of the selected chart's values outline resizes the chart's data, where no object covers it.
     let data_handle = if idle && !on_object { crate::chartview::chart_data_handle(app, geo, sh, p).map(|(.., h)| h) } else { None };
+    let table_special = column_selection_edge(app, ctx, geo, sh, p).is_some_and(|(_, whole)| {
+        let table = sh.tables.iter().find(|t| t.range.contains(whole.start));
+        (!mods.shift && super::tables::table_corner_edge(geo, sh, p))
+            || (mods.shift && table.is_some_and(|t| super::tables::table_edge_repeat(app, t.data_range().unwrap_or(t.range), t.range)))
+    });
     let on_rotate = idle && crate::chartview::selected_rotate(app, geo, sh, p).is_some();
     if on_rotate {
         ctx.set_cursor_icon(CursorIcon::Crosshair);
@@ -113,10 +118,24 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         if app.grid.drag == Drag::None && !pointer.any_down() {
             resp.clone().on_hover_text_at_pointer("Drag to fill cells. Drag from inside a cell to select a range.");
         }
+    } else if in_cells && !on_handle && table_special && app.editor.is_none() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p))
+    {
+        if super::tables::table_corner_edge(geo, sh, p) && !mods.shift {
+            paint_table_corner_cursor(ctx, geo.mirror_pos(p));
+        } else {
+            paint_table_column_cursor(ctx, geo.mirror_pos(p));
+        }
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
-    } else if column_selection_edge(app, ctx, geo, sh, p).is_some() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p)) {
-        paint_table_column_cursor(ctx, geo.mirror_pos(p));
+    } else if column_selection_edge(app, ctx, geo, sh, p).is_some()
+        && (!mods.shift || table_special)
+        && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p))
+    {
+        if super::tables::table_corner_edge(geo, sh, p) && !mods.shift {
+            paint_table_corner_cursor(ctx, geo.mirror_pos(p));
+        } else {
+            paint_table_column_cursor(ctx, geo.mirror_pos(p));
+        }
     } else if in_cells {
         ctx.set_cursor_icon(CursorIcon::Cell);
     } else if in_col_header {
@@ -144,6 +163,17 @@ fn paint_table_column_cursor(ctx: &egui::Context, at: Pos2) {
     painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(5.0, tokens.grid_bg));
     painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(3.0, tokens.cell_text));
     painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
+}
+
+fn paint_table_corner_cursor(ctx: &egui::Context, at: Pos2) {
+    ctx.set_cursor_icon(CursorIcon::None);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gridcraft.table_corner_cursor")));
+    let tokens = crate::theme::Tokens::get(ctx);
+    let offset = |x, y| at + vec2(x, y);
+    let line = [offset(-12.0, -12.0), offset(-5.0, -5.0)];
+    painter.line_segment(line, Stroke::new(5.0, tokens.grid_bg));
+    painter.line_segment(line, Stroke::new(3.0, tokens.cell_text));
+    painter.add(egui::Shape::convex_polygon(vec![at, offset(-8.0, -4.0), offset(-4.0, -8.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
 }
 
 /// The resize cursor over a column or row header edge. Just past a hidden column or row, Excel
