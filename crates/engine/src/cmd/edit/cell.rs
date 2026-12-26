@@ -126,6 +126,24 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
     }
 }
 
+/// Typing over an automatic link keeps the link but makes it the user's own: a later paste must
+/// not delete or retarget it (#5523). Typing the address itself, or clearing the cell, leaves it
+/// automatic, as pasting does. A locked cell on a protected sheet refuses the change.
+fn keep_typed_over_link(cx: &mut crate::cmd::Ctx<'_>, sheet: usize, at: CellRef, cell: Option<&Cell>) -> Result<()> {
+    let Some(c) = cell.filter(|c| c.has_content()) else { return Ok(()) };
+    let takes_over = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&at)).is_some_and(|link| {
+        link.auto_pasted
+            && !(c.formula.is_none() && c.py.is_none() && matches!(&c.value, Value::Text(label) if label.as_ref() == link.target.as_str()))
+    });
+    if takes_over {
+        cx.require_cell_editable(sheet, at)?;
+        if let Some(link) = cx.sheet_mut(sheet)?.hyperlinks.get_mut(&at) {
+            link.auto_pasted = false;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {
@@ -168,6 +186,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                             filled
                         }
                     };
+                    keep_typed_over_link(cx, sheet, c, filled.as_ref())?;
                     let sh = cx.sheet_mut(sheet)?;
                     match filled {
                         Some(f) => {
@@ -189,6 +208,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(f) = cell.formula.as_mut() {
                 std::sync::Arc::make_mut(f).array = Some(range);
             }
+            keep_typed_over_link(cx, sheet, range.start, Some(&cell))?;
             let sh = cx.sheet_mut(sheet)?;
             // The array takes the whole range: other cells in it lose their contents. Walk the
             // cells the sheet holds rather than every address, so a whole-column array clears
@@ -214,6 +234,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             return Ok(Json::Null);
         }
         let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        keep_typed_over_link(cx, sheet, at, cell.as_ref())?;
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -338,6 +359,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         converted.push((at, input.clone()));
                     }
                 }
+                keep_typed_over_link(cx, sheet, at, cell.as_ref())?;
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
                     Some(c) => sh.set_cell(at, c),
@@ -401,6 +423,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                     let shifted = gridcraft_formula::adjust::shift_relative(e, at.row as i64 - origin.row as i64, at.col as i64 - origin.col as i64);
                     cell.formula = Some(std::sync::Arc::new(Formula::from_expr(shifted)));
                 }
+                keep_typed_over_link(cx, sheet, at, Some(&cell))?;
                 let sh = cx.sheet_mut(sheet)?;
                 sh.set_cell(at, cell);
                 crate::cmd::data::grow_autofilter(sh, at);

@@ -182,6 +182,46 @@ fn replacing_a_pasted_address_drops_its_link_but_keeps_descriptive_links() {
 }
 
 #[test]
+fn typing_over_an_automatic_link_makes_it_explicit() {
+    let mut s = s();
+    let address = "https://example.com/report";
+    let at = CellRef::parse("A1").unwrap();
+    let link = |s: &Session| crate::links::cell_link(&s.doc().unwrap().wb, 0, at);
+    s.execute("edit.paste", json!({"at": "A1", "text": address})).unwrap();
+    assert!(link(&s).unwrap().auto_pasted);
+    s.execute("cell.set", json!({"cell": "A1", "input": "Q3 report"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Q3 report"));
+    assert!(!link(&s).unwrap().auto_pasted);
+    s.execute("edit.paste", json!({"at": "A1", "text": "Other text"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("Other text"));
+    assert_eq!(link(&s).unwrap().target, address);
+
+    // Ctrl+Enter (range.fill) is typing too.
+    let b1 = CellRef::parse("B1").unwrap();
+    s.execute("edit.paste", json!({"at": "B1", "text": address})).unwrap();
+    s.execute("range.fill", json!({"range": "B1", "input": "Q3 report"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B1", "text": "Other text"})).unwrap();
+    assert_eq!(crate::links::cell_link(&s.doc().unwrap().wb, 0, b1).unwrap().target, address);
+}
+
+#[test]
+fn a_locked_cell_keeps_its_link_automatic_on_a_protected_sheet() {
+    let mut s = s();
+    let at = CellRef::parse("A1").unwrap();
+    s.execute("edit.paste", json!({"at": "A1", "text": "https://example.com/report"})).unwrap();
+    // A label under an automatic link, as a workbook saved with that state holds it.
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let style = sh.style_id(at);
+    sh.set_cell(at, gridcraft_model::Cell { value: Value::text("Q3 report"), style, ..Default::default() });
+    s.execute("review.protectSheet", json!({})).unwrap();
+
+    // Writing the same label changes no content, but it must not change the link either.
+    let result = s.execute("range.setValues", json!({"range": "A1", "values": [["Q3 report"]]}));
+    assert!(result.unwrap_err().to_string().contains(crate::cmd::PROTECTED));
+    assert!(crate::links::cell_link(&s.doc().unwrap().wb, 0, at).unwrap().auto_pasted);
+}
+
+#[test]
 fn internal_paste_clears_stale_automatic_hyperlinks_and_keeps_other_links() {
     let mut s = s();
     let address = "https://example.com/report";
