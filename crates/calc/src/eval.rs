@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
 use gridcraft_formula::{BinOp, Expr, Reference, SheetSel, StructItem, StructRef, UnOp};
 use gridcraft_functions::{Arg, Ctx};
-use gridcraft_model::Workbook;
+use gridcraft_model::{PivotLookup, Workbook};
 
 mod array;
 mod call;
@@ -235,6 +235,10 @@ pub(crate) fn stack_position() -> usize {
 /// What the evaluator needs from its surroundings.
 pub trait Host {
     fn workbook(&self) -> &Workbook;
+    /// Read a pivot's report index, building it on first use if it matches the stored report.
+    fn pivot_lookup(&mut self, sheet: usize, pivot: usize) -> Option<&PivotLookup> {
+        crate::pivotdata::lookup(self.workbook(), sheet, pivot)
+    }
     /// The current value of a cell (evaluating it first if it is dirty).
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value;
     fn now_serial(&self) -> f64;
