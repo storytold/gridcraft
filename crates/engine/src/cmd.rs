@@ -709,7 +709,7 @@ pub(crate) fn locked_cell_error(sh: &gridcraft_model::Sheet, c: CellRef, unlocke
 /// formula cell, while the array stays (Excel: "You can't change part of an array."). The array
 /// would show its value there while the file kept the new content. Cells shifted by row and
 /// column edits aren't edits of their content, so structural commits aren't checked.
-fn check_arrays(old: &Workbook, new: &Workbook) -> Result<()> {
+pub(crate) fn check_arrays(old: &Workbook, new: &Workbook) -> Result<()> {
     for sh in &old.sheets {
         if sh.spill.is_empty() {
             continue;

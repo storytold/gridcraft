@@ -3,7 +3,7 @@ use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
     data_target, edit, json,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- filter
 
@@ -780,6 +780,70 @@ pub(crate) fn grow_autofilter(sh: &mut Sheet, at: CellRef) {
 pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     let Some(af) = wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()) else { return };
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
+}
+
+/// Returns the hidden rows in `range` (excluding its header row) that are excluded by `criteria`.
+/// Rows that pass `criteria` (such as manually hidden rows inside the filter range) are omitted.
+pub(crate) fn rows_hidden_by_criteria(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)]) -> Vec<u32> {
+    if criteria.is_empty() {
+        return Vec::new();
+    }
+    let Some(sh) = wb.sheet(sheet) else { return Vec::new() };
+    let prepared = PreparedFilter::new(wb, sh, range, criteria);
+    (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row)
+        .filter(|&row| sh.is_row_hidden(row) && !prepared.row_passes(wb, sh, row, false))
+        .collect()
+}
+
+/// Returns the hidden data rows of `table` excluded by its own `filter` criteria, omitting rows
+/// that pass the filter (such as manually hidden rows inside the table).
+pub(crate) fn rows_hidden_by_table_filter(wb: &Workbook, sheet: usize, table: &gridcraft_model::Table) -> Vec<u32> {
+    let Some(range) = table_filter_range(table) else { return Vec::new() };
+    rows_hidden_by_criteria(wb, sheet, range, &table.filter)
+}
+
+/// Reveals `rows` that were hidden by a removed or cleared filter, while keeping rows excluded
+/// by any remaining active worksheet AutoFilter or filtered table hidden.
+pub(crate) fn restore_filter_rows(wb: &mut Workbook, sheet: usize, rows: &[u32]) {
+    if rows.is_empty() {
+        return;
+    }
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let mut excluded = HashSet::new();
+    for (range, criteria) in collect_sheet_filters(sh) {
+        let prepared = PreparedFilter::new(wb, sh, range, &criteria);
+        for &row in rows {
+            if row > prepared.range.start.row && row <= prepared.range.end.row && !prepared.row_passes(wb, sh, row, false) {
+                excluded.insert(row);
+            }
+        }
+    }
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for &row in rows {
+        if !excluded.contains(&row)
+            && let Some(info) = sh.rows.get_mut(&row)
+        {
+            info.hidden = false;
+        }
+    }
+}
+
+/// Clears the worksheet AutoFilter on `sheet` if it intersects `range`, revealing only the rows
+/// excluded by its criteria (evaluated against `before_wb`, prior to any pasted cell edits) while
+/// preserving manually hidden rows and rows hidden by other filtered tables.
+pub(crate) fn clear_overlapping_autofilter(wb: &mut Workbook, before_wb: &Workbook, sheet: usize, range: RangeRef) {
+    let hidden: Vec<u32> = {
+        let Some(sh) = wb.sheet(sheet) else { return };
+        let Some(af) = sh.autofilter.as_ref() else { return };
+        if !af.range.intersects(&range) {
+            return;
+        }
+        rows_hidden_by_criteria(before_wb, sheet, af.range, &af.criteria)
+    };
+    if let Some(sh) = wb.sheet_mut(sheet) {
+        sh.autofilter = None;
+    }
+    restore_filter_rows(wb, sheet, &hidden);
 }
 
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.

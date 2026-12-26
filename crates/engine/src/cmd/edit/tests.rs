@@ -1453,3 +1453,426 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn copy_and_paste_whole_table_creates_new_table() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E5"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.tables.len(), 2, "pasting a copied table should create a second table");
+    let orig = sh.tables.iter().find(|t| t.range == RangeRef::parse("B5:C7").unwrap()).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("E5:F7").unwrap()).unwrap();
+    assert_eq!(orig.name, "Sales");
+    assert_ne!(copy.name, orig.name, "copied table must get a unique name");
+    assert_ne!(copy.id, orig.id, "copied table must get a unique id");
+    assert_eq!(copy.style, orig.style);
+    assert_eq!(copy.filter_button, orig.filter_button);
+    assert_eq!(copy.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Item", "Amount"]);
+
+    // Paste Values does not create a table object.
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "H5"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables.len(), 2);
+}
+
+#[test]
+fn cut_and_paste_whole_table_moves_table_and_clears_source() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SUM(Sales[Amount])"})).unwrap();
+    let orig_id = s.doc().unwrap().wb.sheet(0).unwrap().tables[0].id;
+
+    s.execute("edit.cut", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E5"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.tables.len(), 1, "cutting a table moves it instead of leaving a shell behind");
+    assert_eq!(sh.tables[0].name, "Sales");
+    assert_eq!(sh.tables[0].id, orig_id);
+    assert_eq!(sh.tables[0].range, RangeRef::parse("E5:F7").unwrap());
+    assert!(sh.value(CellRef::parse("B5").unwrap()).is_empty(), "old header cell must stay empty, not reset to Column1");
+    assert!(sh.value(CellRef::parse("C5").unwrap()).is_empty(), "old header cell must stay empty, not reset to Column2");
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::number(30.0));
+
+    // Moving a table onto an area overlapping its own old range succeeds.
+    s.execute("edit.cut", json!({"range": "E5:F7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E6"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range, RangeRef::parse("E6:F8").unwrap());
+
+    // Moving a table onto another sheet moves the ListObject there.
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("edit.cut", json!({"range": "E6:F8"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B2"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().tables.is_empty());
+    let dest = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest.tables.len(), 1);
+    assert_eq!(dest.tables[0].name, "Sales");
+    assert_eq!(dest.tables[0].range, RangeRef::parse("B2:C4").unwrap());
+
+    // Moving a table onto a different existing table is refused without losing the source table.
+    s.execute("range.setValues", json!({"range": "F2:G4", "values": [["X", "Y"], [1, 2], [3, 4]]})).unwrap();
+    s.execute("insert.table", json!({"range": "F2:G4", "name": "Other", "header": true})).unwrap();
+    s.execute("edit.cut", json!({"range": "B2:C4"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F2"})).is_err());
+    let dest = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest.tables.len(), 2);
+    assert!(dest.tables.iter().any(|t| t.name == "Sales" && t.range == RangeRef::parse("B2:C4").unwrap()));
+}
+
+#[test]
+fn table_copy_and_cut_reject_legacy_array_overlap() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+
+    // Multi-cell legacy CSE array at E5:F6.
+    s.execute("selection.set", json!({"range": "E5:F6"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E5", "input": "={1,2;3,4}", "array": true})).unwrap();
+
+    // Copying or cutting the table onto a non-anchor cell of the legacy array must be rejected.
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F6"})).is_err());
+    s.execute("edit.cut", json!({"range": "B5:C7"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F6"})).is_err());
+
+    // Even pasting onto a range that overlaps the array without modifying its non-anchor cells
+    // (here a blank table cell over F5 while anchor E5 survives) must refuse to place a table
+    // over the surviving array.
+    s.execute("range.setValues", json!({"range": "H5:I6", "values": [["H1", "H2"], ["", ""]]})).unwrap();
+    s.execute("insert.table", json!({"range": "H5:I6", "name": "BlankTbl", "header": true})).unwrap();
+    s.execute("edit.copy", json!({"range": "H5:I6"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F4"})).is_err());
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables.len(), 2);
+}
+
+#[test]
+fn table_copy_generates_valid_bounded_names_and_clears_column_bindings() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:B2", "values": [["H1", "H2"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B2", "name": "Q", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        t.columns[0].unique_name = Some("ColUnique".into());
+        t.columns[0].query_field_id = Some(42);
+        t.columns[0].xml =
+            Some(gridcraft_model::XmlColumnPr { map_id: 1, xpath: "/root/item".into(), data_type: "string".into(), denormalized: false });
+    }
+
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("D1:E2").unwrap()).unwrap();
+    assert!(crate::cmd::insert::table::valid_table_name(&copy.name), "generated name `{}` must be valid", copy.name);
+    assert!(copy.columns[0].unique_name.is_none());
+    assert!(copy.columns[0].query_field_id.is_none());
+    assert!(copy.columns[0].xml.is_none());
+
+    // 255-character table name stays within 255 characters when copied.
+    let long_name = "A".repeat(255);
+    s.execute("range.setValues", json!({"range": "A5:B6", "values": [["H1", "H2"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A5:B6", "name": long_name, "header": true})).unwrap();
+    s.execute("edit.copy", json!({"range": "A5:B6"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D5"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let long_copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("D5:E6").unwrap()).unwrap();
+    assert!(long_copy.name.chars().count() <= 255);
+    assert!(crate::cmd::insert::table::valid_table_name(&long_copy.name));
+
+    // Tiled copy across many rows allocates unique sequential names in one pass.
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("selection.set", json!({"range": "G1:H40"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let unique: std::collections::HashSet<&str> = sh.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(sh.tables.len(), 24);
+    assert_eq!(unique.len(), 24);
+}
+
+#[test]
+fn table_copy_and_cut_relocate_column_and_custom_totals_formulas() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:D7", "values": [["Item", "Val", "Double"], ["A", 10, "=C6*2"], ["B", 20, "=C7*2"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:D7", "name": "CalcTbl", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        t.columns[2].formula = Some("C6*2".into());
+        t.columns[2].totals = gridcraft_model::TotalsFn::Custom;
+        t.columns[2].totals_label = Some("SUM(D6:D7)".into());
+    }
+
+    // Copy B5:D7 -> F10:H12 (dr = +5, dc = +4).
+    s.execute("edit.copy", json!({"range": "B5:D7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "F10"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copied = sh.tables.iter().find(|t| t.range == RangeRef::parse("F10:H12").unwrap()).unwrap();
+    assert_eq!(copied.columns[2].formula.as_deref(), Some("G11*2"));
+    assert_eq!(copied.columns[2].totals_label.as_deref(), Some("SUM(H11:H12)"));
+
+    // Cut B5:D7 -> J15:L17 (dr = +10, dc = +8).
+    s.execute("edit.cut", json!({"range": "B5:D7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "J15"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let moved = sh.tables.iter().find(|t| t.range == RangeRef::parse("J15:L17").unwrap()).unwrap();
+    assert_eq!(moved.columns[2].formula.as_deref(), Some("K16*2"));
+    assert_eq!(moved.columns[2].totals_label.as_deref(), Some("SUM(L16:L17)"));
+}
+
+#[test]
+fn table_copy_rebinds_self_references_and_preserves_other_tables() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A2", "values": [["Val"], [100]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "name": "Other", "header": true})).unwrap();
+
+    s.execute(
+        "range.setValues",
+        json!({"range": "C1:E4", "values": [
+            ["Item", "Val", "Mix"],
+            ["A", 10, "=Sales[@Val]+SUM(Other[Val])"],
+            ["B", 20, "=Sales[@Val]+SUM(Other[Val])"],
+            ["Total", "=SUBTOTAL(109,Sales[Val])", ""]
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "C1:E4", "name": "Sales", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[1];
+        t.totals_row = true;
+        t.columns[1].totals = gridcraft_model::TotalsFn::Custom;
+        t.columns[1].totals_label = Some("SUBTOTAL(109,Sales[Val])".into());
+        t.columns[2].formula = Some("Sales[@Val]+SUM(Other[Val])".into());
+    }
+
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "G1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("G1:I4").unwrap()).unwrap();
+    assert_eq!(copy.name, "Sales2");
+    assert_eq!(copy.columns[1].totals_label.as_deref(), Some("SUBTOTAL(109,Sales2[Val])"));
+    assert_eq!(copy.columns[2].formula.as_deref(), Some("Sales2[@Val]+SUM(Other[Val])"));
+    assert_eq!(
+        sh.cells.get(CellRef::parse("H4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("SUBTOTAL(109,Sales2[Val])")
+    );
+    assert_eq!(
+        sh.cells.get(CellRef::parse("I2").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("Sales2[@Val]+SUM(Other[Val])")
+    );
+
+    // Editing a value in Sales2 updates Sales2's total without affecting Sales's total.
+    s.execute("cell.set", json!({"cell": "H2", "value": 50})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::parse("D4").unwrap()), gridcraft_core::Value::Number(30.0));
+    assert_eq!(sh.value(CellRef::parse("H4").unwrap()), gridcraft_core::Value::Number(70.0));
+
+    // Local LET/LAMBDA bindings named after the source table are not renamed, and `dynamic`
+    // formula metadata is preserved when rebinding a table self-reference.
+    s.execute("cell.set", json!({"cell": "E3", "input": "=LET(Sales2,100,Sales,5,Sales2+Sales)"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let cell = sh.cells.get_mut(CellRef::parse("D4").unwrap()).unwrap();
+        let f = cell.formula.as_ref().unwrap();
+        cell.formula = Some(std::sync::Arc::new(gridcraft_model::Formula { dynamic: true, ..(**f).clone() }));
+    }
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K1"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(
+        sh.cells.get(CellRef::parse("M3").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("LET(Sales2,100,Sales,5,Sales2+Sales)")
+    );
+    assert_eq!(sh.value(CellRef::parse("M3").unwrap()), gridcraft_core::Value::Number(105.0));
+    let dyn_f = sh.cells.get(CellRef::parse("L4").unwrap()).and_then(|c| c.formula.as_deref()).unwrap();
+    assert_eq!(dyn_f.text, "SUBTOTAL(109,Sales3[Val])");
+    assert!(dyn_f.dynamic, "rebound copied formula must preserve imported dynamic metadata");
+
+    // A local LET binding named after the new table name must not capture the rebound table reference.
+    s.execute("cell.set", json!({"cell": "E4", "input": "=LET(Sales4,100,SUM(Sales))"})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "O1"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(
+        sh.cells.get(CellRef::parse("Q4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("LET(Sales4,100,SUM(Sales4[#Data]))")
+    );
+    assert_eq!(sh.value(CellRef::parse("Q4").unwrap()), gridcraft_core::Value::Number(245.0));
+
+    // A sheet-local defined name on the destination sheet must not suppress rebinding a source
+    // table self-reference.
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Sales", "refersTo": "=999", "scope": "Dest"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("cell.set", json!({"cell": "E4", "input": "=SUM(Sales)"})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    let dest_sh = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest_sh.cells.get(CellRef::parse("C4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()), Some("SUM(Sales5)"));
+    assert_eq!(dest_sh.value(CellRef::parse("C4").unwrap()), gridcraft_core::Value::Number(245.0));
+
+    // Rebinding that would push a formula past MAX_FORMULA_LEN is rejected cleanly.
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let long_formula = format!("={}", std::iter::repeat_n("SUM(Sales)", 700).collect::<Vec<_>>().join("+"));
+    assert!(long_formula.len() - 1 <= gridcraft_formula::MAX_FORMULA_LEN);
+    s.execute("cell.set", json!({"cell": "E4", "input": long_formula})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "S1"})).is_err());
+}
+
+#[test]
+fn table_move_reconciles_imported_and_hosted_filters() {
+    // Imported table filter on B5:C7 hiding row 7 (0-based row 6), plus manually hidden row 2 (0-based row 1).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter.push((0, gridcraft_model::FilterCriterion::Values { values: vec!["A".into()], blanks: false, identities: vec![] }));
+        sh.rows.entry(6).or_default().hidden = true;
+        sh.rows.entry(1).or_default().hidden = true;
+    }
+
+    s.execute("edit.cut", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(!sh.is_row_hidden(6), "row hidden by the moved table's imported filter must be restored");
+    assert!(sh.is_row_hidden(1), "manually hidden row outside the moved table must stay hidden");
+    assert!(sh.tables[0].filter.is_empty(), "vertical move clears imported table filter criteria");
+
+    // Interactive hosted AutoFilter on E10:F12 hiding row 12 (0-based row 11).
+    s.execute("data.filter", json!({"range": "E10:F12"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["A"]})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(11));
+
+    // Vertical move clears the hosted AutoFilter and restores its hidden row.
+    s.execute("edit.cut", json!({"range": "E10:F12"})).unwrap();
+    s.execute("edit.paste", json!({"at": "H15"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "vertical move must clear the old hosted AutoFilter");
+    assert!(!sh.is_row_hidden(11), "vertical move must restore rows hidden by the cleared hosted AutoFilter");
+    assert!(sh.is_row_hidden(1), "manually hidden row must still stay hidden");
+
+    // Horizontal move on the same sheet shifts the hosted AutoFilter with the table (when target rows aren't hidden).
+    s.execute("selection.set", json!({"range": "H15:I17"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["A", "B"]})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().autofilter.as_ref().map(|af| af.range), Some(RangeRef::parse("H15:I17").unwrap()));
+    s.execute("edit.cut", json!({"range": "H15:I17"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K15"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.autofilter.as_ref().map(|af| af.range), Some(RangeRef::parse("K15:L17").unwrap()));
+}
+
+#[test]
+fn table_copy_clears_overlapping_worksheet_autofilter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    // Place the filtered worksheet range on separate rows so copying B5:C7 captures the full 3-row table.
+    s.execute("range.setValues", json!({"range": "E10:F12", "values": [["Name", "Val"], ["X", 1], ["Y", 2]]})).unwrap();
+    s.execute("data.filter", json!({"range": "E10:F12"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["X"]})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.rows.entry(1).or_default().hidden = true;
+    }
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(11));
+
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "overlapping worksheet AutoFilter must be cleared when pasting a table clone");
+    assert!(!sh.is_row_hidden(11), "row hidden by the cleared overlapping AutoFilter must be restored");
+    assert!(sh.is_row_hidden(1), "manually hidden row outside the AutoFilter must stay hidden");
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("E10:F12").unwrap()).unwrap();
+    assert!(copy.filter.is_empty(), "cloned table must start unfiltered");
+}
+
+#[test]
+fn table_copy_clearing_overlapping_autofilter_preserves_manually_hidden_rows_inside_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "E10:F14", "values": [["Name", "Val"], ["X", 1], ["Y", 2], ["X", 3], ["X", 4]]})).unwrap();
+    s.execute("data.filter", json!({"range": "E10:F14"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["X"]})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        // Manually hide two rows inside E10:F14 that pass the AutoFilter ("X"):
+        // row 11 (0-based 10, overwritten by the pasted table with "A") and row 14 (0-based 13, below the paste).
+        sh.rows.entry(10).or_default().hidden = true;
+        sh.rows.entry(13).or_default().hidden = true;
+    }
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.is_row_hidden(10));
+    assert!(sh.is_row_hidden(11));
+    assert!(sh.is_row_hidden(13));
+
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "overlapping worksheet AutoFilter must be cleared");
+    assert!(!sh.is_row_hidden(11), "row hidden by the cleared AutoFilter criteria must be restored");
+    assert!(sh.is_row_hidden(10), "manually hidden row inside the AutoFilter range (overwritten by paste) must stay hidden");
+    assert!(sh.is_row_hidden(13), "manually hidden row inside the AutoFilter range must stay hidden");
+}
+
+#[test]
+fn table_move_preserves_manually_hidden_rows_inside_filtered_table() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C8", "values": [["Item", "Amount"], ["A", 10], ["B", 20], ["A", 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C8", "name": "Sales", "header": true})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter.push((0, gridcraft_model::FilterCriterion::Values { values: vec!["A".into()], blanks: false, identities: vec![] }));
+        // Row 7 (0-based 6, "B") is excluded by the imported filter; row 8 (0-based 7, "A") passes it and is manually hidden.
+        sh.rows.entry(6).or_default().hidden = true;
+        sh.rows.entry(7).or_default().hidden = true;
+    }
+
+    s.execute("edit.cut", json!({"range": "B5:C8"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E10"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(!sh.is_row_hidden(6), "row hidden by the moved table's imported filter must be restored");
+    assert!(sh.is_row_hidden(7), "manually hidden row inside the moved table that passes its filter must stay hidden");
+
+    // Same check for a hosted interactive AutoFilter on the moved table.
+    s.execute("data.filter", json!({"range": "E10:F13"})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "values": ["A"]})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        // Row 12 (0-based 11, "B") is hidden by the hosted AutoFilter; row 13 (0-based 12, "A") passes it and is manually hidden.
+        sh.rows.entry(12).or_default().hidden = true;
+    }
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(11));
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().is_row_hidden(12));
+
+    s.execute("edit.cut", json!({"range": "E10:F13"})).unwrap();
+    s.execute("edit.paste", json!({"at": "H15"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert!(sh.autofilter.is_none(), "vertical move must clear the old hosted AutoFilter");
+    assert!(!sh.is_row_hidden(11), "row hidden by the cleared hosted AutoFilter must be restored");
+    assert!(sh.is_row_hidden(12), "manually hidden row inside the hosted AutoFilter that passes its filter must stay hidden");
+}
