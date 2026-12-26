@@ -24,8 +24,9 @@ const MAX_LISTED: usize = 500;
 
 /// Commands that run on the debugged workbook between steps, besides `macro.debug` and queries.
 /// They only look around (the selection, the active sheet, Go To, Find, zoom, copying), switch to
-/// another window, close the workbook (which ends the run) or stop the run (Stop Action). The
-/// debugger puts the run's active sheet and selection back before its next step runs.
+/// another window, close a window (closing the workbook itself is refused without `force`, which
+/// ends the run) or stop the run (Stop Action). The debugger puts the run's active sheet and
+/// selection back before its next step runs.
 pub const LOOKS_AROUND: &[&str] = &[
     "selection.set",
     "selection.move",
@@ -45,6 +46,7 @@ pub const LOOKS_AROUND: &[&str] = &[
     "view.zoom100",
     "view.zoomToSelection",
     "window.activate",
+    "window.close",
     "file.close",
     "automate.stopAction",
 ];
@@ -104,6 +106,12 @@ impl Debugger {
     /// Whether one of the run's steps is running (its machine is out of the session).
     pub fn stepping(&self) -> bool {
         self.machine.is_none()
+    }
+
+    /// The run's own number in the session: a run started later has another one, even of the same
+    /// macro in the same workbook.
+    pub fn run_id(&self) -> Option<u64> {
+        self.token.as_ref().map(|t| t.id)
     }
 
     /// The default zoom to use if the run is discarded.
