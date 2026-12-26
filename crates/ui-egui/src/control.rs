@@ -629,8 +629,8 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
         // request really changes it; a refused one leaves it as it was.
         let draft_after = open_draft(app);
-        if app.agent_draft.is_none() && draft_after.is_some() && draft_after != draft_before {
-            app.agent_draft = Some((roots.clone(), before));
+        if draft_after != draft_before {
+            note_agent_draft(app, &roots, before);
         }
         // Input an agent queued is applied in later passes, outside this call: those passes run
         // with the agent folders too (`SheetApp::agent_input`), so a key or click the agent sends
@@ -672,18 +672,41 @@ pub(crate) fn attribute_agent_changes(app: &mut SheetApp) {
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
         let draft = open_draft(app);
-        if draft.is_some() && draft != app.agent_seen_draft && app.agent_draft.is_none() {
-            app.agent_draft = Some((roots, workbooks(app)));
+        if draft != app.agent_seen_draft {
+            let before = workbooks(app);
+            note_agent_draft(app, &roots, before);
         }
         app.agent_seen_draft = draft;
     }
-    if let Some((roots, before)) = app.agent_draft.take() {
-        if open_draft(app).is_some() {
-            app.agent_draft = Some((roots, before));
-        } else {
-            mark_agent_changes(app, &before, &roots);
-        }
+    settle_agent_draft(app);
+}
+
+/// Notes the open draft, which `roots`' agent opened or changed, as that agent's. One that agents
+/// with different folders typed into is in neither one's.
+#[cfg(not(target_arch = "wasm32"))]
+fn note_agent_draft(app: &mut SheetApp, roots: &crate::AgentRoots, before: crate::WorkbookSnapshot) {
+    settle_agent_draft(app);
+    let Some((doc, sheet, place, _)) = open_draft(app) else { return };
+    match &mut app.agent_draft {
+        Some(draft) => draft.roots = common_roots(&draft.roots, roots),
+        None => app.agent_draft = Some(crate::AgentDraft { roots: roots.clone(), before, place: (doc, sheet, place) }),
     }
+}
+
+/// Once an agent's draft is closed, what it changed is that agent's, whoever committed it.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle_agent_draft(app: &mut SheetApp) {
+    let open = open_draft(app).map(|(doc, sheet, place, _)| (doc, sheet, place));
+    if let Some(draft) = app.agent_draft.take_if(|draft| open.as_ref() != Some(&draft.place)) {
+        mark_agent_changes(app, &draft.before, &draft.roots);
+    }
+}
+
+/// The folders a save of changes made under both may write: none when they differ, since neither
+/// agent's folders answer for the other's changes. The person's own Save is left.
+#[cfg(not(target_arch = "wasm32"))]
+fn common_roots(a: &crate::AgentRoots, b: &crate::AgentRoots) -> crate::AgentRoots {
+    if a.write_root() == b.write_root() { a.clone() } else { gridcraft_engine::file_access::AutomationRoots::none() }
 }
 
 /// The cell or text box being edited, if any: where it is and its text. Two drafts with the same
@@ -713,16 +736,10 @@ fn mark_agent_changes(
     for d in app.session.documents() {
         let unchanged = before.iter().any(|(uid, wb)| *uid == d.uid && std::sync::Arc::ptr_eq(wb, &d.wb));
         if !unchanged && d.is_dirty() {
-            // Changes made under different folders are all in the next save: neither agent's folders
-            // answer for the other's, so it is left to the person.
-            app.agent_changed
-                .entry(d.uid)
-                .and_modify(|by| {
-                    if by.write_root() != roots.write_root() {
-                        *by = gridcraft_engine::file_access::AutomationRoots::none();
-                    }
-                })
-                .or_insert_with(|| roots.clone());
+            // An entry from before a save is about changes that are saved now.
+            let earlier = app.agent_changed.get(&d.uid).filter(|by| by.saves == d.saves);
+            let roots = earlier.map_or_else(|| roots.clone(), |by| common_roots(&by.roots, roots));
+            app.agent_changed.insert(d.uid, crate::AgentChange { roots, saves: d.saves });
         }
     }
     if app.agent_input.is_some() {

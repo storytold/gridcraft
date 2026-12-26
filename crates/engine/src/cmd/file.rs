@@ -193,6 +193,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
             std::sync::Arc::make_mut(&mut d.wb).source_path = file;
         }
         d.saved = d.wb.clone();
+        d.saves = d.saves.saturating_add(1);
         d.path = Some(path.clone());
     }
     if distinct_notice {

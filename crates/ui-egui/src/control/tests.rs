@@ -1467,6 +1467,64 @@ mod agent_autosave {
         assert!(app.notice.is_some(), "the person is told that AutoSave waits for them");
     }
 
+    /// An agent's change the person undoes and then redoes is still the agent's.
+    #[test]
+    fn a_redone_agents_change_stays_the_agents() {
+        let dir = temp("redo");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        poll_agents(&mut app, &ctx);
+        let set = json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}});
+        assert!(agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", set)])[0].is_ok());
+        app.run("edit.undo", json!({})).unwrap();
+        app.logic(&ctx);
+        app.run("edit.redo", json!({})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), saved);
+    }
+
+    /// A draft two agents typed into is in neither one's folders; once the first agent's changes
+    /// are saved, they no longer count against the second's.
+    #[test]
+    fn a_draft_of_two_agents_waits_and_saved_changes_do_not() {
+        for saved_between in [false, true] {
+            let dir = temp(if saved_between { "grants-saved" } else { "grants-draft" });
+            let (first, second) = (dir.join("first"), dir.join("second"));
+            std::fs::create_dir_all(&first).unwrap();
+            std::fs::create_dir_all(&second).unwrap();
+            let mut app = test_app();
+            let path = if saved_between { &second } else { &first }.join("book.xlsx");
+            app.run("file.saveAs", json!({"path": path})).unwrap();
+            app.ui.autosave = true;
+            let ctx = egui::Context::default();
+            for folder in [&first, &second] {
+                app.agents = Some(agents(&dir, true, folder));
+                poll_agents(&mut app, &ctx);
+                let text = folder.file_name().unwrap().to_str().unwrap().to_owned();
+                let calls = if saved_between {
+                    vec![("engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": text}}))]
+                } else {
+                    vec![("ui.edit.begin", json!({"text": text}))]
+                };
+                let replies = agent_calls(&mut app, &ctx, &dir, calls);
+                assert!(replies[0].is_ok(), "{replies:?}");
+                if saved_between && folder == &first {
+                    app.run("file.save", json!({})).unwrap();
+                }
+            }
+            let before = std::fs::read(&path).unwrap();
+            app.run("file.close", json!({})).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap() != before, saved_between);
+        }
+    }
+
     /// An agent's draft is its own also when its text is the one the person was typing elsewhere.
     #[test]
     fn an_agents_draft_with_the_same_text_as_the_persons_is_still_the_agents() {
@@ -1506,7 +1564,8 @@ mod agent_autosave {
             let saved = std::fs::read(&path).unwrap();
             app.ui.autosave = true;
             app.run("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
-            app.agent_changed.insert(app.session.active().unwrap().uid, roots(&one));
+            let d = app.session.active().unwrap();
+            app.agent_changed.insert(d.uid, crate::AgentChange { roots: roots(&one), saves: d.saves });
             confine(Some(&roots(asking)), || app.run("file.close", json!({}))).unwrap();
             assert_eq!(std::fs::read(&path).unwrap() != saved, saves, "asking from {}", asking.display());
             assert_eq!(app.session.documents().is_empty(), saves);

@@ -10781,6 +10781,8 @@ fn unsaved_actions_count_what_one_undo_takes_back() {
     assert_eq!(count(&s), 8, "an undo group is one action");
     s.execute("cell.get", json!({"cell": "A1"})).unwrap();
     assert_eq!(count(&s), 8, "a query is none");
+    s.execute("app.region", json!({"region": "it-IT"})).unwrap();
+    assert_eq!(count(&s), 8, "nor is an application option");
 
     let d = s.doc_mut().unwrap();
     d.saved = d.wb.clone();

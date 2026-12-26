@@ -199,6 +199,8 @@ pub struct DocState {
     pub saved: Arc<Workbook>,
     pub revision: u64,
     unsaved: UnsavedRun,
+    /// How many times the workbook was saved to its file.
+    pub saves: u64,
     /// Identifies this open workbook for the rest of the session: it never changes while the
     /// workbook is open (saving, renaming, reordering) and is never reused for another one.
     pub uid: u64,
@@ -406,6 +408,7 @@ impl DocState {
             path,
             revision: 1,
             unsaved: UnsavedRun::default(),
+            saves: 0,
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             title,
             sheet_selections: vec![],
@@ -1230,7 +1233,8 @@ impl Session {
             && let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid)
             && Some(d.revision) != revision_before
         {
-            d.note_change(u64::from(!in_group_now));
+            // The region is an application option, not an action on the workbook.
+            d.note_change(u64::from(!in_group_now && id != "app.region"));
         }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.

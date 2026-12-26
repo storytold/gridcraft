@@ -138,7 +138,7 @@ impl SheetApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let session = &self.session;
-            self.agent_changed.retain(|uid, _| session.documents().iter().any(|d| d.uid == *uid && d.is_dirty()));
+            self.agent_changed.retain(|uid, by| session.documents().iter().any(|d| d.uid == *uid && d.saves == by.saves));
         }
         let pending: Vec<_> = if self.ui.autosave {
             let due = self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx));
@@ -159,6 +159,8 @@ impl SheetApp {
             // that are saved or gone now.
             if batch.run != run {
                 *batch = AutosaveBatch { run, since: now };
+                // Why the earlier ones waited may be over: it is looked at again for these.
+                self.autosave_holds.remove(&uid);
             }
             let waited = now - batch.since;
             let due = actions >= AUTOSAVE_EDITS || waited >= AUTOSAVE_DELAY_MS;
@@ -243,7 +245,7 @@ impl SheetApp {
             && let Some(roots) = gridcraft_engine::file_access::current()
         {
             return roots.outside(path, gridcraft_engine::file_access::Access::Write)
-                || self.agent_changed.get(&d.uid).is_some_and(|by| by.write_root() != roots.write_root());
+                || self.agent_roots(d).is_some_and(|by| by.write_root() != roots.write_root());
         }
         false
     }
@@ -270,6 +272,12 @@ impl SheetApp {
         true
     }
 
+    /// The folders of the agent whose changes to `d` aren't saved yet, if an agent made any.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn agent_roots(&self, d: &gridcraft_engine::DocState) -> Option<&crate::AgentRoots> {
+        self.agent_changed.get(&d.uid).filter(|by| by.saves == d.saves).map(|by| &by.roots)
+    }
+
     fn autosave_hold(&self) -> Option<AutosaveHold> {
         let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
         if !losses.is_empty() {
@@ -278,7 +286,7 @@ impl SheetApp {
         let d = self.session.active()?;
         let path = d.path.as_deref()?;
         #[cfg(not(target_arch = "wasm32"))]
-        if self.agent_changed.get(&d.uid).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
+        if self.agent_roots(d).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
             return Some(AutosaveHold::AgentFolders);
         }
         let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
@@ -293,7 +301,7 @@ impl SheetApp {
         let requests = self.session.ui_requests.len();
         #[cfg(not(target_arch = "wasm32"))]
         let saved = {
-            let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+            let roots = self.session.active().and_then(|d| self.agent_roots(d).cloned());
             let session = &mut self.session;
             gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})))
         };

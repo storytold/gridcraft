@@ -252,6 +252,22 @@ pub struct Perf {
 /// The folders an agent's requests may use (`gridcraft_engine::file_access`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// An agent's unsaved changes to a workbook.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct AgentChange {
+    pub roots: AgentRoots,
+    /// `DocState::saves` when they were made: a later save has them.
+    pub saves: u64,
+}
+/// A draft an agent opened or typed into.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct AgentDraft {
+    pub roots: AgentRoots,
+    /// The workbooks before it was typed.
+    pub before: WorkbookSnapshot,
+    /// Where it is: the workbook, sheet and place of its [`OpenDraft`].
+    pub place: (u64, u64, String),
+}
 /// An open cell or text box draft: workbook, sheet, place and text.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type OpenDraft = (u64, u64, String, String);
@@ -308,9 +324,10 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
-    /// writes them only inside those folders (`autosave`).
+    /// writes them only inside those folders (`agent_roots`). An Undo keeps the entry, since a Redo
+    /// brings the change back.
     #[cfg(not(target_arch = "wasm32"))]
-    pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) agent_changed: std::collections::HashMap<u64, AgentChange>,
     /// Each workbook as it was when the agent's queued input last started a frame, to see what
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]
@@ -318,7 +335,7 @@ pub struct SheetApp {
     /// A cell draft an agent's input opened or typed into, with that agent's folders and the
     /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
+    pub(crate) agent_draft: Option<AgentDraft>,
     /// The open draft when the agent's queued input last started a frame (`None`: no draft),
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
