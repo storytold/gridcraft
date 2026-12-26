@@ -10,8 +10,11 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        let saves = |app: &SheetApp| app.session.active().map(|d| (d.uid, d.saves));
+        let before = saves(self);
         let r = self.run_command(id, params);
-        if r.is_ok() && matches!(id, "file.save" | "file.saveAs") {
+        // A Save As that only asked for a name, or was cancelled, wrote nothing.
+        if matches!(id, "file.save" | "file.saveAs") && saves(self) != before {
             self.note_replaced_files();
         }
         #[cfg(not(target_arch = "wasm32"))]
