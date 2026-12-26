@@ -16,6 +16,7 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
 
 fn with_chart(s: &mut Session, p: &Json, f: impl FnOnce(&mut Chart) -> Result<()>) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     edit(s, |cx| {
         let c = cx.sheet_mut(si)?.charts.get_mut(ci).ok_or_else(|| bad("chart", "no such chart"))?;
         f(c)?;
@@ -318,6 +319,8 @@ pub(super) fn move_chart(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     let at = cell_param_on(s, p, "at", target.unwrap_or(si))?;
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
+    crate::cmd::controls::check_drawings_unlocked(s, target.unwrap_or(si))?;
     edit(s, |cx| {
         let mut chart = cx.sheet_mut(si)?.charts.remove(ci);
         if let Some(a) = at {

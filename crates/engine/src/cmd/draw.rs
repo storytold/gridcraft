@@ -98,6 +98,7 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         format: Default::default(),
         rotation: 0.0,
     };
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     edit(s, |cx| {
         cx.sheet_mut(si)?.shapes.push(shape);
         Ok(json!({"shape": id}))
@@ -119,6 +120,7 @@ pub fn ink_points(sh: &Shape) -> Vec<[f32; 2]> {
 fn ink_to_shape(s: &mut Session, p: &Json) -> Result<Json> {
     let si = s.doc()?.wb.active_sheet();
     let id = u32_param(p, "id");
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
         let idx = match id {

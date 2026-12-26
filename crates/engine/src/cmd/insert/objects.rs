@@ -167,6 +167,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         math: Default::default(),
     };
     let sheet = d.wb.active_sheet();
+    crate::cmd::controls::check_drawings_unlocked(s, sheet)?;
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.shapes.push(shape);
         Ok(json!({"shape": id}))

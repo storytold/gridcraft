@@ -302,13 +302,23 @@ fn find(s: &Session, cmd: &str, p: &Json) -> Result<(usize, usize, FormControl)>
     Ok((sheet, i, c))
 }
 
+/// Refuses to add, change or remove a chart, shape or other drawing object on a protected sheet
+/// that doesn't allow editing objects.
+pub(crate) fn check_drawings_unlocked(s: &Session, sheet: usize) -> Result<()> {
+    if s.doc()?.wb.sheet(sheet).and_then(|sh| sh.protection.as_ref()).is_some_and(|pr| !pr.edit_objects) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    Ok(())
+}
+
 /// Drawing objects on a protected sheet can't be changed while they are locked.
 /// For the object commands (`object.move`, `object.delete`, `object.setAnchorMode`, `arrange.*`,
 /// `arrange.align`): refuses to change form controls `ids` on `sheet` when one is locked and the
-/// sheet is protected, as `control.format` and `control.assign` do. Other kinds pass.
+/// sheet is protected, as `control.format` and `control.assign` do. Objects of other kinds have no
+/// lock of their own here, so the sheet's protection decides.
 pub(crate) fn check_objects_unlocked(s: &Session, sheet: usize, kind: ObjKind, ids: &[u32]) -> Result<()> {
     if kind != ObjKind::Control {
-        return Ok(());
+        return check_drawings_unlocked(s, sheet);
     }
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Ok(()) };
     if sh.is_protected() && sh.controls.iter().any(|c| c.locked && ids.contains(&c.id)) {
