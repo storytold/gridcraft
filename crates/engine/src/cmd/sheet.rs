@@ -88,21 +88,37 @@ fn anchor_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
     (tc, tr, (x2 - sh.col_left(tc)) as f32, (y2 - sh.row_top(tr)) as f32)
 }
 
+/// Top-left line of an object and the offset of that corner inside it: the anchor's own cell,
+/// unless its offset (which can be negative) puts the corner in another one.
+fn near_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
+    anchor_corner(sh, &Anchor { width: 0.0, height: 0.0, ..*a })
+}
+
 /// Repositions one floating object's anchor for a structural insert/delete, honouring its
 /// [`AnchorMode`]: absolute objects ("Don't move or size with cells") stay put; "move but don't
 /// size" follows its cell and keeps its size; "move and size" is re-fitted to the lines it lands
-/// on. `corner` is the pre-edit bottom-right line/offset (from [`anchor_corner`]); a line deleted
+/// on. `near` and `corner` are the pre-edit top-left and bottom-right line/offset (from
+/// [`near_corner`] and [`anchor_corner`]); a line deleted
 /// out from under an edge moves that edge to the start of `at`, the line that takes its place, so
 /// the object loses the deleted lines' own size and no more. `sh` is the post-edit grid, used to
 /// measure the re-fitted size.
-fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis, at: u32, map_line: &impl Fn(u32) -> Option<u32>) -> Anchor {
+fn shift_anchor(
+    sh: &Sheet,
+    a: Anchor,
+    near: (u32, u32, f32, f32),
+    corner: (u32, u32, f32, f32),
+    axis: Axis,
+    at: u32,
+    map_line: &impl Fn(u32) -> Option<u32>,
+) -> Anchor {
     if a.mode == AnchorMode::Absolute {
         return a;
     }
     let main = if axis == Axis::Rows { a.cell.row } else { a.cell.col };
     // A deleted anchor line gives way to the line that takes its place.
     let nmain = map_line(main).unwrap_or(at);
-    let (nr, nc) = if axis == Axis::Rows { (nmain, a.cell.col) } else { (a.cell.row, nmain) };
+    let place = |line: u32| if axis == Axis::Rows { (line, a.cell.col) } else { (a.cell.row, line) };
+    let (mut nr, mut nc) = place(nmain);
     if a.mode == AnchorMode::MoveOnly {
         return Anchor { cell: CellRef::new(nr, nc), ..a };
     }
@@ -114,7 +130,11 @@ fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis,
     let nfar = map_line(far).unwrap_or(at);
     let (near_offset, far_offset) = if axis == Axis::Rows { (&mut dy, &mut tdy) } else { (&mut dx, &mut tdx) };
     if map_line(main).is_none() {
-        *near_offset = 0.0;
+        // The corner can stand in a line that stays, above or below the deleted one.
+        let (line, offset) = if axis == Axis::Rows { (near.1, near.3) } else { (near.0, near.2) };
+        let (line, offset) = map_line(line).map_or((at, 0.0), |line| (line, offset));
+        (nr, nc) = place(line);
+        *near_offset = offset;
     }
     if map_line(far).is_none() {
         *far_offset = 0.0;
@@ -148,9 +168,9 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             Axis::Cols => map_line(c.col).map(|x| CellRef::new(c.row, x)),
         }
     };
-    // Floating objects: snapshot their bottom-right corners against the pre-shift geometry, so a
+    // Floating objects: snapshot their corners against the pre-shift geometry, so a
     // re-fit after the shift measures against the grid the object actually lands on.
-    let obj_corners: Vec<(u32, u32, f32, f32)> = sh.object_anchors().map(|a| anchor_corner(sh, a)).collect();
+    let obj_corners: Vec<_> = sh.object_anchors().map(|a| (near_corner(sh, a), anchor_corner(sh, a))).collect();
     // Line info.
     let lines = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
     let old = std::mem::take(lines);
@@ -205,7 +225,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // computed against the post-shift grid first (the re-fit needs its sizes), then written back
     // in the same `object_anchors` order the corners were snapshotted in.
     let new_anchors: Vec<Anchor> =
-        sh.object_anchors().zip(&obj_corners).map(|(a, &corner)| shift_anchor(sh, *a, corner, axis, at, &map_line)).collect();
+        sh.object_anchors().zip(&obj_corners).map(|(a, &(near, corner))| shift_anchor(sh, *a, near, corner, axis, at, &map_line)).collect();
     for (a, n) in sh.object_anchors_mut().zip(new_anchors) {
         *a = n;
     }
