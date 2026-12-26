@@ -265,15 +265,19 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     n += 1;
                     continue;
                 }
-                // Edited as a date, so read back as one, in the region's order.
+                // Edited as a date in the region's order, so a number is read back in that order.
                 let old = cx.wb.sheet(si).and_then(|sh| sh.cell(c)).filter(|x| is_date_constant(&cx.wb, x)).map(|x| x.style);
-                let date = old.filter(|_| !new.starts_with('=')).map(|style| {
-                    let value = gridcraft_core::parse::parse_input_in(&new, cx.wb.date_system, cx.wb.region).value;
-                    Cell { value, formula: None, style, py: None }
-                });
-                let cell = match date {
-                    Some(x) if matches!(x.value, Value::Number(_) | Value::Text(_)) => Some(x),
-                    _ => input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str())))),
+                let value = gridcraft_core::parse::parse_input_in(&new, cx.wb.date_system, cx.wb.region).value;
+                let cell = match (old, value) {
+                    (Some(style), value @ Value::Number(_)) => Some(Cell { value, formula: None, style, py: None }),
+                    // Anything else is entered as if typed, but must not become a date in another order.
+                    (old, _) => match input_to_cell(&new, si, c, &mut cx.wb) {
+                        Ok(Some(x)) if old.is_some() && x.formula.is_none() && matches!(x.value, Value::Number(_)) => {
+                            Some(Cell { value: Value::text(new.as_str()), ..x })
+                        }
+                        Ok(x) => x,
+                        Err(_) => Some(Cell::value(Value::text(new.as_str()))),
+                    },
                 };
                 let sh = cx.sheet_mut(si)?;
                 match cell {
