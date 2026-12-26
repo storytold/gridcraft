@@ -178,6 +178,45 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
     let font = theme::ui_font((11.0 * per_pt * print_scale).clamp(3.0, 14.0));
     let last_row = range.end.row.min(range.start.row.saturating_add(PREVIEW_ROWS));
     let last_col = range.end.col.min(range.start.col.saturating_add(PREVIEW_COLS));
+    // Cell rectangles on the page, for the fill, gridline and border passes: the printed PDF
+    // draws gridlines, then fills over them, then borders, with the text on top.
+    let mut cells = Vec::new();
+    let mut gy = body.top();
+    for row in range.start.row..=last_row {
+        let h = sh.row_height(row) * per_px;
+        if h <= 0.0 {
+            continue;
+        }
+        if gy >= body.bottom() {
+            break;
+        }
+        let mut gx = body.left();
+        for col in range.start.col..=last_col {
+            let w = sh.col_width(col) * per_px;
+            if w <= 0.0 {
+                continue;
+            }
+            if gx >= body.right() {
+                break;
+            }
+            cells.push((gridcraft_engine::core::CellRef::new(row, col), Rect::from_min_size(pos2(gx, gy), vec2(w, h))));
+            gx += w;
+        }
+        gy += h;
+    }
+    let clipped = p.with_clip_rect(body);
+    if sh.print.gridlines {
+        let grey = Stroke::new((0.35 * per_pt * print_scale).clamp(0.5, 1.0), egui::Color32::from_gray(0xB0));
+        for (_, r) in &cells {
+            clipped.rect_stroke(*r, 0.0, grey, StrokeKind::Middle);
+        }
+    }
+    for (cell, r) in &cells {
+        crate::grid::preview_paint_cell_fill(&clipped, wb, sheet_index, sh, *cell, *r, &mut cf);
+    }
+    for cell in &cells {
+        crate::grid::preview_paint_cell_borders(&clipped, wb, sheet_index, sh, *cell, per_px, &mut cf);
+    }
     let mut y = body.top();
     for row in range.start.row..=last_row {
         let h = sh.row_height(row) * per_px;
@@ -233,7 +272,8 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
                 let clip = Rect::from_min_size(pos2(x, y), vec2(span, h)).intersect(body);
                 let (anchor, at) =
                     if numeric { (Align2::RIGHT_CENTER, pos2(x + w - 1.0, y + h / 2.0)) } else { (Align2::LEFT_CENTER, pos2(x + 1.0, y + h / 2.0)) };
-                p.with_clip_rect(clip).text(at, anchor, text, font.clone(), t.cell_text);
+                let color = crate::grid::preview_text_color(wb, sheet_index, sh, cell, &mut cf).unwrap_or(t.cell_text);
+                p.with_clip_rect(clip).text(at, anchor, text, font.clone(), color);
             }
             x += w;
         }
