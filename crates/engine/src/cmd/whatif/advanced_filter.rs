@@ -264,9 +264,12 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
     edit(s, |cx| {
+        crate::cmd::data::clear_advanced_filter(&mut cx.wb, si);
+        let hidden_by_others = crate::cmd::data::rows_hidden_by_filters(&cx.wb, si);
         let shm = cx.sheet_mut(si)?;
+        shm.advanced_filter = (hidden > 0).then_some(RangeRef::new(CellRef::new(first_data, list.start.col), list.end));
         for (row, k) in &keep {
-            if *k {
+            if *k && !hidden_by_others.contains(row) {
                 if let Some(e) = shm.rows.get_mut(row) {
                     e.hidden = false;
                     if *e == gridcraft_model::LineInfo::default() {

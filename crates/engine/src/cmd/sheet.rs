@@ -188,6 +188,8 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             None => sh.autofilter = None,
         }
     }
+    // Hidden rows stay hidden when columns go, so the filter outlives its own columns.
+    sh.advanced_filter = sh.advanced_filter.and_then(|rows| map_range(rows).or((axis == Axis::Cols).then_some(rows)));
     sh.cell_pictures =
         std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
     sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
