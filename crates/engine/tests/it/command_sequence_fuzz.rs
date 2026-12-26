@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, col_to_letters};
 use gridcraft_engine::calc::Calc;
-use gridcraft_engine::model::{CalcMode, Formula, Sheet, SheetViewMode, Workbook};
+use gridcraft_engine::model::{CalcMode, Formula, Sheet, SheetViewMode, WatchChange, Workbook};
 use gridcraft_engine::{EngineError, HistoryEntry, Session, command_specs, find_command, io};
 use serde_json::{Value as Json, json};
 
@@ -326,8 +326,9 @@ impl Harness {
         if let Some(diff) = workbook_diff(&self.floor, &undone) {
             return Err(fail(i, "undo", format!("undoing all {n} steps doesn't give back the starting workbook: {diff}")));
         }
-        if watch_list(&end) != watch_list(&undone) {
-            return Err(fail(i, "undo", format!("undoing all {n} steps changed the Watch Window list (not an edit)")));
+        let (watched, expected) = (watch_list(&undone), kept_watch_list(&self.floor, &end));
+        if watched != expected {
+            return Err(fail(i, "undo", format!("undoing all {n} steps leaves the Watch Window list {watched:?}, not {expected:?}")));
         }
         self.check_state(i)?;
         // Only the steps undone here: an `edit.undo {steps}` in the sequence may have left more.
@@ -340,6 +341,10 @@ impl Harness {
         if let Some(diff) = workbook_diff(&target, &self.wb()) {
             let what = if Arc::ptr_eq(&target, &end) { "the final workbook" } else { "the newest step the redo history kept" };
             return Err(fail(i, "redo", format!("redoing all {n} steps doesn't give back {what}: {diff}")));
+        }
+        let (watched, expected) = (watch_list(&self.wb()), kept_watch_list(&target, &end));
+        if watched != expected {
+            return Err(fail(i, "redo", format!("redoing all {n} steps leaves the Watch Window list {watched:?}, not {expected:?}")));
         }
         self.check_state(i)?;
         guarded(i, "xlsx roundtrip", || roundtrip_diff(&end))?;
@@ -526,8 +531,31 @@ fn roundtrip_diff(wb: &Workbook) -> Result<(), String> {
 }
 
 /// The Watch Window list, which is workbook state but not an edit (undo keeps it).
-fn watch_list(wb: &Workbook) -> Option<&str> {
-    wb.names.iter().find(|n| n.name == WATCH_NAME).map(|n| n.formula.as_str())
+fn watch_list(wb: &Workbook) -> Option<Vec<String>> {
+    let name = wb.names.iter().find(|n| n.name == WATCH_NAME)?;
+    let text = name.formula.trim_matches('"').replace("\"\"", "\"");
+    Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("the Watch Window list is {text}: {e}")))
+}
+
+/// The Watch Window list that undo or redo leaves when it goes from `end` back to `wb`: the cells
+/// are where they are in `wb`, and what was added to the list and taken off it since stays so, as
+/// that isn't an edit.
+fn kept_watch_list(wb: &Workbook, end: &Workbook) -> Option<Vec<String>> {
+    watch_list(end)?;
+    let entries = &wb.watch_changes.entries;
+    let places = entries.iter().cloned().chain((entries.len()..).map(|place| vec![place]));
+    let mut list: Vec<(Vec<usize>, String)> = places.zip(watch_list(wb).unwrap_or_default()).collect();
+    for (place, change) in end.watch_changes.log.iter().enumerate().skip(wb.watch_changes.log.len()) {
+        match change {
+            WatchChange::Added(cell) => match list.iter_mut().find(|(_, c)| c == cell) {
+                Some((places, _)) => places.push(place),
+                None => list.push((vec![place], cell.clone())),
+            },
+            WatchChange::TakenOff(watch) => list.iter_mut().for_each(|(places, _)| places.retain(|p| p != watch)),
+        }
+        list.retain(|(places, _)| !places.is_empty());
+    }
+    Some(list.into_iter().map(|(_, cell)| cell).collect())
 }
 
 /// The workbook with view state (active sheet, scroll, active cell, zoom, Normal / Page Layout /
@@ -833,6 +861,7 @@ const CURATED: &[(&str, usize)] = &[
     ("data.removeDuplicates", 1),
     ("formulas.defineName", 2),
     ("formulas.deleteName", 1),
+    ("formulas.watchWindow", 3),
     ("edit.replace", 1),
     ("python.set", 3),
     ("python.output", 2),
@@ -1001,6 +1030,16 @@ fn curated_params(rng: &mut Rng, wb: &Workbook, id: &str) -> Json {
             let r = near_range(rng);
             let abs = format!("${}${}:${}${}", letter(r.start.col), r.start.row + 1, letter(r.end.col), r.end.row + 1);
             json!({"name": rng.pick(&["Rate", "Totals", "my_list", "Q"]), "refersTo": format!("={sheet}!{abs}")})
+        }
+        "formulas.watchWindow" => {
+            let listed = watch_list(wb).unwrap_or_default();
+            if !listed.is_empty() && rng.chance(30) {
+                json!({"remove": rng.pick(&listed)})
+            } else if rng.chance(20) {
+                json!({"add": near_cell(rng).a1()})
+            } else {
+                json!({"add": format!("{}!{}", other_sheet(rng, wb), near_cell(rng).a1())})
+            }
         }
         "formulas.deleteName" => match wb.names.get(rng.below(wb.names.len() + 1)) {
             Some(n) => json!({"name": n.name}),

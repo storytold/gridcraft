@@ -1,6 +1,10 @@
+use gridcraft_core::{CellError, Value, quote_sheet};
+use gridcraft_formula::Expr;
+use gridcraft_model::{WatchChange, WatchChanges};
+
 use super::{
     CellRef, EngineError, Json, Result, Session, SheetViewMode, VIEWS_NAME, WATCH_NAME, Workbook, bad, bool_param, edit, json, ok, split_sheet,
-    stash_get, stash_map, stash_set, str_param, target_sheet, u32_param,
+    stash_get, stash_map, stash_set, stashed, str_param, target_sheet, u32_param,
 };
 
 /// Switches a sheet's view. Like zoom, the view is saved with the file but is not an edit: it
@@ -35,25 +39,108 @@ pub(super) fn ruler(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"on": on}))
 }
 
-/// Carries the current Watch Window list into a restored workbook and returns the rewrite of its
-/// name there (`None` when it already held the list). The list isn't an edit (Excel
-/// doesn't undo it): undo and redo keep the current list when they swap in another snapshot of the
-/// workbook, and recalculate the formulas reading the list's name from the returned rewrite: those
-/// depend on the name statically, so nothing else would. In manual mode the graph is rebuilt at
-/// once and their values wait for the next calculation (F9, Shift+F9, or leaving manual mode).
-pub(crate) fn keep_watch_list(from: &Workbook, to: &mut std::sync::Arc<Workbook>) -> Option<crate::cmd::name_readers::Rewrite> {
+/// An entry of the Watch Window list: the places of its additions in the log (see [`WatchChanges`]),
+/// and its cell, as `Sheet1!B5`.
+type Watch = (Vec<usize>, String);
+
+/// The entries of the Watch Window list, or `None` without a list.
+fn watches(wb: &Workbook) -> Option<Vec<Watch>> {
+    let stash = stash_get(wb, WATCH_NAME);
+    let cells: Vec<&str> = stash.as_array()?.iter().filter_map(Json::as_str).collect();
+    // The list of a file has no log before its first change.
+    let entries = Some(&wb.watch_changes.entries).filter(|entries| entries.len() == cells.len());
+    let entry = |i: usize| entries.and_then(|entries| entries.get(i)).cloned().unwrap_or_else(|| vec![i]);
+    Some(cells.iter().enumerate().map(|(i, cell)| (entry(i), (*cell).to_string())).collect())
+}
+
+fn set_watches(wb: &mut Workbook, list: Vec<Watch>) {
+    let (entries, cells): (_, Vec<String>) = list.into_iter().unzip();
+    stash_set(wb, WATCH_NAME, &json!(cells));
+    wb.watch_changes.entries = entries;
+}
+
+/// The log of the changes to `list`, for the next one.
+fn watch_log<'a>(wb: &'a mut Workbook, list: &[Watch]) -> &'a mut Vec<WatchChange> {
+    let log = std::sync::Arc::make_mut(&mut wb.watch_changes.log);
+    if log.is_empty() {
+        log.extend(list.iter().map(|(_, cell)| WatchChange::Added(cell.clone())));
+    }
+    log
+}
+
+/// Puts `cell` on the list. One entry stands for all the watches of a cell.
+fn add_watch(list: &mut Vec<Watch>, places: Vec<usize>, cell: &str) {
+    match list.iter_mut().find(|(_, x)| x == cell) {
+        Some((had, _)) => had.extend(places),
+        None => list.push((places, cell.to_string())),
+    }
+}
+
+/// Carries the current Watch Window list into the workbook that `d` restored and returns the rewrite
+/// of its name there (`None` when it already held the list). The list isn't an edit: undo and redo keep
+/// what was added to and taken off it when they swap in another snapshot of the workbook, whose own
+/// list has the other cells where they were (see [`move_watches`]). They recalculate the formulas
+/// reading the list's name from the returned rewrite: those depend on the name statically, so
+/// nothing else would. In manual mode the graph is rebuilt at once and their values wait for the
+/// next calculation (F9, Shift+F9, or leaving manual mode).
+pub(crate) fn keep_watch_list(d: &mut crate::DocState, from: &Workbook) -> Option<crate::cmd::name_readers::Rewrite> {
     let find = |wb: &Workbook| wb.names.iter().find(|n| n.name == WATCH_NAME).cloned();
-    let keep = find(from);
-    if keep == find(to) {
+    let (log, known) = (&from.watch_changes.log, d.wb.watch_changes.log.len());
+    let since = log.get(known..).unwrap_or_default();
+    let mut entries = Vec::new();
+    let keep = if watches(from).is_some() {
+        let mut list = watches(&d.wb).unwrap_or_default();
+        for (place, change) in (known..).zip(since) {
+            match change {
+                WatchChange::Added(cell) => add_watch(&mut list, vec![place], cell),
+                WatchChange::TakenOff(watch) => list.retain_mut(|(places, _)| {
+                    places.retain(|x| x != watch);
+                    !places.is_empty()
+                }),
+            }
+        }
+        entries.extend(list.iter().map(|(places, _)| places.clone()));
+        Some(stashed(WATCH_NAME, &list.into_iter().map(|(_, cell)| cell).collect()))
+    } else {
+        find(from)
+    };
+    let same = keep == find(&d.wb);
+    if since.is_empty() && same {
         return None;
     }
-    let wb = std::sync::Arc::make_mut(to);
+    let dirty = d.is_dirty();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    wb.watch_changes = WatchChanges { log: log.clone(), entries };
+    if same {
+        if !dirty {
+            d.saved = d.wb.clone();
+        }
+        return None;
+    }
     let rewrite = crate::cmd::name_readers::Rewrite::before(&wb.names, WATCH_NAME);
     let mut names = wb.names_mut();
     names.retain(|n| n.name != WATCH_NAME);
     names.extend(keep);
     drop(names);
     Some(rewrite)
+}
+
+/// Moves the cells on the Watch Window list as `f` moves a formula's references (see
+/// `rewrite_python_refs`), and takes off those it deletes.
+pub(crate) fn move_watches(wb: &mut Workbook, f: &impl Fn(&str, Expr) -> Expr) {
+    let Some(list) = watches(wb) else { return };
+    let mut moved = Vec::new();
+    for (places, w) in &list {
+        match gridcraft_formula::parse(w).map(|cell| f("", cell)) {
+            Ok(Expr::Error(_)) => {}
+            Ok(cell) => add_watch(&mut moved, places.clone(), &gridcraft_formula::print(&cell)),
+            Err(_) => add_watch(&mut moved, places.clone(), w),
+        }
+    }
+    if moved != list {
+        watch_log(wb, &list);
+        set_watches(wb, moved);
+    }
 }
 
 /// Show page breaks is a view setting: keep it on each surviving sheet across undo and redo.
@@ -231,21 +318,32 @@ pub(super) fn switch_windows(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
-    let mut list: Vec<String> =
-        stash_get(&s.doc()?.wb, WATCH_NAME).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let mut changed = false;
-    if let Some(a) = str_param(p, "add") {
-        if !list.iter().any(|x| x == a) {
-            list.push(a.to_string());
+    let wb = &s.doc()?.wb;
+    let mut list = watches(wb).unwrap_or_default();
+    // A cell without a sheet is one of the sheet shown now. Listed like that, as in older files, it
+    // would be another sheet's cell when that one is shown, and wouldn't follow its own. The address is
+    // written as `move_watches` writes it, so `'Sheet1'!B4` finds its entry after an edit too.
+    let named = |cell: &str| {
+        let cell = match (split_sheet(cell), wb.active()) {
+            ((None, body), Some(sh)) => format!("{}!{body}", quote_sheet(&sh.name)),
+            _ => cell.to_string(),
+        };
+        gridcraft_formula::parse(&cell).map_or(cell, |x| gridcraft_formula::print(&x))
+    };
+    let mut changes = Vec::new();
+    if let Some(cell) = str_param(p, "add") {
+        // An entry of an older file, as it is written there, gives way to the new one.
+        if named(cell) != cell {
+            changes.push((cell.to_string(), false));
         }
-        changed = true;
+        changes.push((named(cell), true));
     }
-    if let Some(r) = str_param(p, "remove") {
-        list.retain(|x| x != r);
-        changed = true;
+    if let Some(cell) = str_param(p, "remove") {
+        // (The addition can have taken off the entry of an older file.)
+        let listed = list.iter().any(|(_, x)| x == cell) && !changes.iter().any(|(x, _)| x == cell);
+        changes.push((if listed { cell.to_string() } else { named(cell) }, false));
     }
-    if changed {
-        let v = json!(list.clone());
+    if !changes.is_empty() {
         let d = s.doc_mut()?;
         // The watch list is view state: don't add an undo step. A formula that reads the name
         // is recalculated all the same (the list is stored as a defined name), and when that
@@ -254,7 +352,18 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
         // revision stays.
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         let rewrite = crate::cmd::name_readers::Rewrite::before(&wb.names, WATCH_NAME);
-        stash_set(wb, WATCH_NAME, &v);
+        let log = watch_log(wb, &list);
+        for (cell, on) in changes {
+            match (list.iter().position(|(_, x)| *x == cell), on) {
+                (None, true) => {
+                    list.push((vec![log.len()], cell.clone()));
+                    log.push(WatchChange::Added(cell));
+                }
+                (Some(i), false) => log.extend(list.remove(i).0.into_iter().map(WatchChange::TakenOff)),
+                _ => {}
+            }
+        }
+        set_watches(wb, list.clone());
         if crate::cmd::name_readers::recalc_after_rewrite(&mut d.calc, wb, rewrite) {
             d.revision += 1;
         }
@@ -262,12 +371,14 @@ pub(super) fn watch_window(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let rows: Vec<Json> = list
         .iter()
-        .map(|w| {
+        .map(|(_, w)| {
             let (sheet, body) = split_sheet(w);
-            let si = sheet.and_then(|n| d.wb.sheet_index(&n)).unwrap_or(d.wb.active_sheet());
-            let c = CellRef::parse(body).unwrap_or_default();
-            let sh = d.wb.sheet(si);
-            json!({"cell": w, "value": sh.map(|s| s.value(c).display()), "formula": sh.and_then(|s| s.cell(c)).and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text))})
+            let si = sheet.map_or(Some(d.wb.active_sheet()), |n| d.wb.sheet_index(&n));
+            // An entry that is no cell of the workbook (its sheet is gone) must not show another one.
+            let Some((sh, c)) = si.and_then(|si| d.wb.sheet(si)).zip(CellRef::parse(body)) else {
+                return json!({"cell": w, "value": Value::Error(CellError::Ref).display(), "formula": null});
+            };
+            json!({"cell": w, "value": sh.value(c).display(), "formula": sh.cell(c).and_then(|x| x.formula.as_ref()).map(|f| format!("={}", f.text))})
         })
         .collect();
     Ok(Json::Array(rows))

@@ -758,6 +758,7 @@ pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, targ
             }
         }
     }
+    crate::cmd::extra::move_watches(wb, &adjust_all);
     rewrite_python_refs(wb, &adjust_all)
 }
 
