@@ -95,6 +95,18 @@ impl SheetApp {
             .collect()
     }
 
+    /// Downloads the browser finished writing: the workbook saved then is clean (unless edited since).
+    pub(super) fn poll_delivered(&mut self) {
+        let delivered: Vec<u64> = self.services.delivered.as_ref().map(|log| log.take()).unwrap_or_default();
+        for id in delivered {
+            if let Some(i) = self.pending_saves.iter().position(|(n, ..)| *n == id) {
+                let (_, uid, wb) = self.pending_saves.remove(i);
+                // Saves still pending stay: a write that closes after a newer one leaves the older content in the file.
+                self.session.mark_saved(uid, wb);
+            }
+        }
+    }
+
     /// Opens files that arrived asynchronously (web file picker, dropped files).
     pub(super) fn poll_async_opens(&mut self) {
         let arrived: Vec<(String, Vec<u8>)> = self

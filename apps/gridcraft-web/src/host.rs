@@ -76,6 +76,8 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
+        // `sync` marks host saves as saved itself; nothing reports them through the delivery log.
+        services.delivered = None;
         services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
         let bridge = self.clone();
         services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));

@@ -97,6 +97,7 @@ impl SheetApp {
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
+            pending_saves: Vec::new(),
             started: now_ms(),
             allow_close: false,
             window_controls: false,
@@ -162,6 +163,7 @@ impl SheetApp {
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
         control::poll(self, ctx);
+        self.poll_delivered();
         #[cfg(not(target_arch = "wasm32"))]
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
