@@ -360,6 +360,9 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+    /// New cells of the line show their phonetic readings (XLSX `<row ph>`, `<col phonetic>`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phonetic: bool,
 }
 
 impl LineInfo {

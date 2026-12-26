@@ -189,8 +189,9 @@ pub(super) fn cell_style(s: &mut Session, p: &Json) -> Result<Json> {
         if only_fmt {
             st.num_fmt = style.num_fmt.clone();
         } else {
-            let keep_fmt = st.num_fmt.clone();
+            let (keep_fmt, shown) = (st.num_fmt.clone(), st.phonetic);
             *st = style.clone();
+            st.phonetic = shown;
             if style.num_fmt.is_general() {
                 st.num_fmt = keep_fmt;
             }

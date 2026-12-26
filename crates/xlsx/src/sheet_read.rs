@@ -325,7 +325,9 @@ fn apply_craft_sheet_part(
         }
     }
     let cols_blocks = sp.root.children.iter().filter(|n| matches!(n, craft_xml::Node::El(e) if e.name == "cols")).count();
-    if cols_blocks > 1 {
+    // craft-xlsx's columns don't say whether they show phonetic readings; the XML's do.
+    let shown = sp.root.child("cols").is_some_and(|cols| cols.children("col").any(|c| c.flag("phonetic", false)));
+    if cols_blocks > 1 || shown {
         apply_xml_cols(cx, sp, sheet)?;
     } else {
         apply_craft_cols(cx, &sp.columns, sheet)?;
@@ -461,6 +463,7 @@ struct RawCol {
     outline_level: u8,
     collapsed: bool,
     style: Option<u32>,
+    phonetic: bool,
 }
 
 fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut Sheet) -> Result<(), IoError> {
@@ -486,6 +489,7 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
     info.hidden = c.hidden;
     info.outline = c.outline_level.min(7);
     info.collapsed = c.collapsed;
+    info.phonetic = c.phonetic;
     if let Some(s) = c.style {
         let id = cx.style(Some(s));
         if id != gridcraft_model::StyleId::DEFAULT {
@@ -517,6 +521,7 @@ fn apply_craft_cols(cx: &Ctx<'_>, cols: &[craft_xlsx::Column], sheet: &mut Sheet
             outline_level: c.outline_level,
             collapsed: c.collapsed,
             style: c.style,
+            phonetic: false,
         };
         apply_col_entry(cx, raw, &mut remaining, sheet)?;
     }
@@ -541,6 +546,7 @@ fn apply_xml_cols(cx: &Ctx<'_>, sp: &CraftSheetPart, sheet: &mut Sheet) -> Resul
                     outline_level: c.attr_u32("outlineLevel").unwrap_or(0).min(7) as u8,
                     collapsed: c.flag("collapsed", false),
                     style: c.attr_u32("style"),
+                    phonetic: c.flag("phonetic", false),
                 };
                 apply_col_entry(cx, raw, &mut remaining, sheet)?;
             }
@@ -845,6 +851,7 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     info.hidden = row.hidden;
     info.outline = row.outline_level.min(7);
     info.collapsed = row.collapsed;
+    info.phonetic = row.attrs.iter().any(|(k, v)| k == "ph" && matches!(v.as_str(), "1" | "true"));
     if let Some(s) = row.style {
         info.style = Some(cx.style(Some(s)));
     }
@@ -916,7 +923,10 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
 }
 
 fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &craft_xlsx::Cell, pos: CellRef) {
-    let style = cx.style((c.style != 0).then_some(c.style));
+    let mut style = cx.style((c.style != 0).then_some(c.style));
+    if c.phonetic {
+        style = cx.styles.derive(style, |s| s.phonetic = true);
+    }
     // Text longer than Excel allows is kept whole, since cutting it would lose the user's data at
     // the next save; it is counted for the warning as the cell is read (see below).
     let mut long = false;
