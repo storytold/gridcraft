@@ -2512,9 +2512,9 @@ fn an_empty_entry_or_fill_over_part_of_a_legacy_array_is_refused() {
 }
 
 #[test]
-fn a_fill_of_many_areas_compares_them_only_for_a_legacy_array() {
+fn a_fill_of_many_areas_compares_only_those_that_reach_a_legacy_array() {
     let areas = (0..300).map(|i| format!("E{}", 2 * i + 1)).collect::<Vec<_>>().join(",");
-    let compared = |s: &mut Session| {
+    let compared = |s: &mut Session, areas: &str| {
         let before = crate::cmd::data::CUTS_COMPARED.get();
         s.execute("range.fill", json!({"range": areas, "input": "7"})).unwrap();
         assert_eq!([v(s, "E1"), v(s, "E2"), v(s, "E599")], [Value::Number(7.0), Value::Empty, Value::Number(7.0)]);
@@ -2522,12 +2522,13 @@ fn a_fill_of_many_areas_compares_them_only_for_a_legacy_array() {
     };
     // No legacy array: none, also beside a dynamic array.
     let mut plain = s();
-    assert_eq!(compared(&mut plain), 0);
+    assert_eq!(compared(&mut plain, &areas), 0);
     plain.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3)"})).unwrap();
     assert_eq!(v(&plain, "C3"), Value::Number(3.0));
-    assert_eq!(compared(&mut plain), 0);
-    // With one, each area is compared with those before it.
-    assert_eq!(compared(&mut legacy_array_c1_c3()), 300 * 299 / 2);
+    assert_eq!(compared(&mut plain, &areas), 0);
+    // With one, none of the areas away from it, and each that reaches it with those before it that do.
+    assert_eq!(compared(&mut legacy_array_c1_c3(), &areas), 0);
+    assert_eq!(compared(&mut legacy_array_c1_c3(), &format!("C1,{areas},C2,C3")), 1 + 2);
 }
 
 #[test]

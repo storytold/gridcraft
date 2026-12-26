@@ -700,10 +700,10 @@ pub(crate) fn legacy_array_at(sh: &gridcraft_model::Sheet, anchor: CellRef) -> O
     sh.cell(anchor).and_then(|x| x.formula.as_ref()).and_then(|f| f.array).filter(|a| a.start == anchor && !a.is_single())
 }
 
-/// Whether `sh` holds a multi-cell legacy array, so that what a command wrote matters to
-/// `check_arrays`.
-pub(crate) fn has_legacy_array(sh: &gridcraft_model::Sheet) -> bool {
-    sh.spill_ranges.keys().any(|&anchor| legacy_array_at(sh, anchor).is_some())
+/// The ranges of the multi-cell legacy arrays on `sh`: what a command wrote matters to
+/// `check_arrays` only inside them.
+pub(crate) fn legacy_arrays(sh: &gridcraft_model::Sheet) -> Vec<RangeRef> {
+    sh.spill_ranges.keys().filter_map(|&anchor| legacy_array_at(sh, anchor)).collect()
 }
 
 /// Whether an edit put new content into a multi-cell legacy array's formula cell without writing
