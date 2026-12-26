@@ -785,7 +785,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
             let after = app.session.active().map(|d| (d.path.clone(), d.is_dirty()));
             // A question about what the save would lose shows over the sheet.
             let asking = app.dialog.as_ref().is_some_and(|d| d.name() == "saveLoss");
-            if after != before || asking || app.services.pick_save.is_none() {
+            if after != before || app.picking() || asking || app.services.pick_save.is_none() {
                 out.close = true;
             }
         } else if export_as(app, fmt, json!({})) {
@@ -839,21 +839,13 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         "html" => "file.exportHtml",
         _ => return false,
     };
-    let mut params = if params.is_object() { params } else { json!({}) };
+    let params = if params.is_object() { params } else { json!({}) };
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
-    if let Some(pick) = &app.services.pick_save {
-        let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
-        // The picker may suggest a workbook extension; the export writes the chosen format.
-        let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
-        params["path"] = json!(path);
-        return match app.run(id, params) {
-            Ok(_) => true,
-            Err(e) => {
-                app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-                false
-            }
-        };
+    if app.services.pick_save.is_some() {
+        // An asynchronous picker (macOS) has taken the request over: the Backstage can close.
+        let then = crate::app::AfterPick::Export(id, fmt.to_string(), params);
+        return app.pick_path(crate::PathPick::Save(format!("{stem}.{fmt}")), then).unwrap_or(true);
     }
     if app.services.download.is_none() {
         app.message = Some(("GridCraft".into(), "Exporting needs a file picker, which this window doesn't have.".into()));

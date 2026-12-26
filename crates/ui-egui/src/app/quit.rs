@@ -78,6 +78,17 @@ impl SheetApp {
                 if !self.commit_edit(0, 0, false, false) {
                     return false;
                 }
+                // A workbook without a file asks where to save it. A sheet (macOS) answers on a
+                // later frame, so closing (and quitting on) waits for that answer.
+                if self.services.pick_async.is_some() && self.session.active().is_some_and(|d| d.path.is_none()) {
+                    let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+                    // Another sheet still open refuses the request: the question stays, to be
+                    // answered once that sheet is.
+                    return self.pick_path(
+                        crate::PathPick::Save(suggested),
+                        super::AfterPick::SaveThen { after: AfterSave { close: true, quit: quitting }, loss: None, ctx: ctx.clone() },
+                    ) != Some(false);
+                }
                 let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
                 self.save_then(request, AfterSave { close: true, quit: quitting }, ctx);
             }
@@ -96,7 +107,7 @@ impl SheetApp {
 
     /// Runs a save and then `after`. When the save (or the Save As it leads to) has to ask what it
     /// may lose, the question takes `after` along and the answer goes on with it.
-    fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
+    pub(super) fn save_then(&mut self, request: SaveRequest, after: AfterSave, ctx: &egui::Context) {
         self.after_save = Some(after);
         match request {
             SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
@@ -174,6 +185,12 @@ impl SheetApp {
             SaveLossAnswer::Json => {
                 let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
                 let name = std::path::Path::new(&title).with_extension("json").to_string_lossy().into_owned();
+                if self.services.pick_async.is_some() {
+                    return self.pick_path(
+                        crate::PathPick::Save(name),
+                        super::AfterPick::SaveThen { after: pending.after, loss: Some(Box::new(pending)), ctx: ctx.clone() },
+                    ) != Some(false);
+                }
                 if let Some(pick) = &self.services.pick_save {
                     let Some(path) = pick(&name) else { return false };
                     // The picked name is kept (the picker asked about replacing that file): another
