@@ -59,7 +59,7 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            agent_draft: None,
+            agent_drafts: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             agent_seen_draft: None,
             grid: grid::GridState {

@@ -298,12 +298,8 @@ impl SheetApp {
         if self.agent_roots(d).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
             return Some(AutosaveHold::AgentFolders);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let confined = self.agent_roots(d).is_some() || gridcraft_engine::file_access::current().is_some();
-        #[cfg(target_arch = "wasm32")]
-        let confined = false;
         let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
-        others.any(|other| same_file(path, other, confined)).then_some(AutosaveHold::SharedFile)
+        others.any(|other| same_file(path, other)).then_some(AutosaveHold::SharedFile)
     }
 
     /// Saves the active workbook for AutoSave. Changes an agent made are saved only inside its
@@ -466,8 +462,8 @@ pub(crate) const AUTOSAVE_DELAY_MS: f64 = 30_000.0;
 const AUTOSAVE_RECHECK_MS: f64 = 1_000.0;
 
 /// Whether saving to both paths writes the same file, however they are spelled. A save replaces a
-/// link itself, not the file it leads to, unless it runs `confined` to an agent's folders.
-fn same_file(a: &str, b: &str, confined: bool) -> bool {
+/// link itself, not the file it leads to.
+fn same_file(a: &str, b: &str) -> bool {
     use std::path::Path;
     let entry = |p: &str| Some((std::fs::canonicalize(Path::new(p).parent()?).ok()?, Path::new(p).file_name()?.to_owned()));
     let is_link = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
@@ -475,7 +471,7 @@ fn same_file(a: &str, b: &str, confined: bool) -> bool {
         return true;
     }
     // Also under another case, where names ignore it.
-    (confined || !is_link(a) && !is_link(b)) && std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+    !is_link(a) && !is_link(b) && std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// Whether `path` names an .xlsx file, whatever the case of its extension (`Book.XLSX`).
@@ -497,10 +493,9 @@ mod tests {
         let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
         std::fs::write(at("book.xlsx"), b"").unwrap();
         std::os::unix::fs::symlink(at("book.xlsx"), at("link.xlsx")).unwrap();
-        assert!(same_file(&at("./book.xlsx"), &at("book.xlsx"), false));
-        assert!(same_file(&at("./new.xlsx"), &at("new.xlsx"), false), "also one not written yet");
-        assert!(!same_file(&at("link.xlsx"), &at("book.xlsx"), false));
-        assert!(same_file(&at("link.xlsx"), &at("book.xlsx"), true), "an agent's folders follow the link");
+        assert!(same_file(&at("./book.xlsx"), &at("book.xlsx")));
+        assert!(same_file(&at("./new.xlsx"), &at("new.xlsx")), "also one not written yet");
+        assert!(!same_file(&at("link.xlsx"), &at("book.xlsx")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

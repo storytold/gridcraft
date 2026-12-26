@@ -1497,30 +1497,49 @@ mod agent_autosave {
     }
 
     /// An agent's draft left open in a window that is no longer in front is still the agent's when
-    /// the person comes back and commits it.
+    /// the person comes back and commits it, whatever drafts other windows have, and only its own
+    /// workbook is the agent's.
     #[test]
     fn an_agents_draft_in_another_window_stays_the_agents() {
-        let dir = temp("parked-draft");
-        let folder = dir.join("agents");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut app = test_app();
-        app.run("file.new", json!({})).unwrap();
-        let outside = dir.join("person.xlsx");
-        app.run("file.saveAs", json!({"path": outside})).unwrap();
-        let saved = std::fs::read(&outside).unwrap();
-        app.ui.autosave = true;
-        app.agents = Some(agents(&dir, true, &folder));
-        let ctx = egui::Context::default();
-        poll_agents(&mut app, &ctx);
-        assert!(agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.begin", json!({"text": "agent"}))])[0].is_ok());
-        let window = app.session.active_window().unwrap();
-        let other = app.session.windows().iter().map(|w| w.id).find(|id| *id != window).unwrap();
-        app.show_window(other);
-        poll_agents(&mut app, &ctx);
-        app.show_window(window);
-        assert!(app.editor.is_some(), "the draft is still open there");
-        app.run("file.close", json!({})).unwrap();
-        assert_eq!(std::fs::read(&outside).unwrap(), saved);
+        // What the other window shows meanwhile: nothing, the person's draft in the same cell of the
+        // same workbook, or a draft the agent opened there too.
+        for other_draft in ["none", "same cell", "agent"] {
+            let dir = temp(&format!("parked-draft-{}", other_draft.replace(' ', "-")));
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            let window = app.session.active_window().unwrap();
+            app.run(if other_draft == "same cell" { "view.newWindow" } else { "file.new" }, json!({})).unwrap();
+            let other = app.session.active_window().unwrap();
+            let saved = std::fs::read(&outside).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            let begin = || vec![("ui.edit.begin", json!({"text": "agent"}))];
+            // The agent's first draft is in the other window for "agent", so the one that counts is its second.
+            if other_draft == "agent" {
+                assert!(agent_calls(&mut app, &ctx, &dir, begin())[0].is_ok());
+            }
+            app.show_window(window);
+            assert!(agent_calls(&mut app, &ctx, &dir, begin())[0].is_ok());
+            app.show_window(other);
+            if other_draft == "same cell" {
+                app.begin_edit(Some("person".into()), false);
+            }
+            poll_agents(&mut app, &ctx);
+            app.show_window(window);
+            assert!(app.editor.is_some(), "the draft is still open there");
+            let uid = app.session.active().unwrap().uid;
+            assert!(app.commit_edit(1, 0, false, false));
+            app.run("window.close", json!({"window": window})).unwrap();
+            crate::control::attribute_agent_changes(&mut app);
+            assert!(app.agent_changed.contains_key(&uid), "{other_draft}");
+            assert_eq!(app.agent_changed.len(), 1, "{other_draft}");
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "{other_draft}");
+        }
     }
 
     /// A draft two agents typed into is in neither one's folders; once the first agent's changes

@@ -263,14 +263,24 @@ pub(crate) struct AgentChange {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct AgentDraft {
     pub roots: AgentRoots,
-    /// The workbooks before it was typed.
-    pub before: WorkbookSnapshot,
-    /// Where it is: the workbook, sheet and place of its [`OpenDraft`].
-    pub place: (u64, u64, String),
+    /// Its workbook before it was typed.
+    pub before: Option<std::sync::Arc<gridcraft_engine::model::Workbook>>,
+    pub place: DraftPlace,
 }
-/// An open cell or text box draft: workbook, sheet, place and text.
+/// Where a cell or text box is being edited. Each window can have a draft of its own, also in the
+/// same cell.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) type OpenDraft = (u64, u64, String, String);
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DraftPlace {
+    pub window: Option<u64>,
+    pub doc: u64,
+    pub sheet: u64,
+    /// The cell or the text box.
+    pub object: String,
+}
+/// An open draft: where it is and its text.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type OpenDraft = (DraftPlace, String);
 /// Each open workbook by document uid, to tell later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
@@ -332,10 +342,10 @@ pub struct SheetApp {
     /// that input changed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen: WorkbookSnapshot,
-    /// A cell draft an agent's input opened or typed into, with that agent's folders and the
-    /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
+    /// The open drafts an agent's input opened or typed into, in any window: whoever commits one
+    /// later, the change is the agent's for AutoSave.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_draft: Option<AgentDraft>,
+    pub(crate) agent_drafts: Vec<AgentDraft>,
     /// The open draft when the agent's queued input last started a frame (`None`: no draft),
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]

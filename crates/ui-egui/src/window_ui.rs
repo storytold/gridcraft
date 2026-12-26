@@ -182,7 +182,7 @@ impl SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn parked_drafts(&self) -> impl Iterator<Item = crate::OpenDraft> + '_ {
         let open = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some());
-        open.filter_map(|(_, w)| crate::control::draft_of(w.editor.as_ref(), w.text_box_editor.as_ref()))
+        open.filter_map(|(id, w)| crate::control::draft_of(Some(*id), w.editor.as_ref(), w.text_box_editor.as_ref()))
     }
 
     /// The window that shows the dialog `name`: the current one or a parked one. A window that has
