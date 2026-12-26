@@ -1450,3 +1450,77 @@ fn get_data_keeps_the_import_options_when_the_picker_supplies_the_file() {
     assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(36.0), "the delimiter option survives the picker");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Saving a CSV or XLSX file back to its own path with Ctrl+S clears dirty so closing does not
+/// ask "Save Changes?", while clicking Save in that dialog for a dirty CSV closes the window.
+#[test]
+fn saving_csv_and_xlsx_with_ctrl_s_clears_dirty_and_closes_without_prompting() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-save-5655-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv_path = dir.join("data.csv").to_string_lossy().into_owned();
+    let xlsx_path = dir.join("book.xlsx").to_string_lossy().into_owned();
+    std::fs::write(&csv_path, "a,b\n1,2\n").unwrap();
+
+    // CSV: Ctrl+S clears dirty and closing does not open Save Changes.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.open", serde_json::json!({"path": &csv_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "updated"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(!h.state().session.active().unwrap().is_dirty(), "Ctrl+S on a CSV must clear dirty");
+    assert!(std::fs::read_to_string(&csv_path).unwrap().contains("updated"));
+    assert_eq!(h.state_mut().close_decision(&egui::Context::default()), craft_ui::shell::embed::CloseDecision::Close);
+    assert_eq!(dialog(&h), None);
+
+    // CSV: editing again and answering Save in Save Changes saves and closes.
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "again"})).unwrap();
+    request_window_close(&mut h);
+    assert_eq!(dialog(&h).as_deref(), Some("saveChanges"));
+    let sent = click_commands(&mut h, "Save");
+    assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
+    assert!(std::fs::read_to_string(&csv_path).unwrap().contains("again"));
+
+    // CSV: adding a second sheet and saving keeps dirty because CSV only writes the active sheet.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.open", serde_json::json!({"path": &csv_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("home.insertSheet", serde_json::json!({})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().is_dirty(), "saving a multi-sheet CSV must stay dirty");
+
+    // CSV: entering a formula and saving keeps dirty because CSV drops formulas.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.open", serde_json::json!({"path": &csv_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "=1+1"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().is_dirty(), "saving a CSV with formulas must stay dirty");
+
+    // XLSX: Ctrl+S clears dirty and closing does not open Save Changes.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.save", serde_json::json!({"path": &xlsx_path})).unwrap();
+    h.state_mut().run("file.open", serde_json::json!({"path": &xlsx_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "updated"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(!h.state().session.active().unwrap().is_dirty(), "Ctrl+S on an XLSX must clear dirty");
+    assert_eq!(h.state_mut().close_decision(&egui::Context::default()), craft_ui::shell::embed::CloseDecision::Close);
+    assert_eq!(dialog(&h), None);
+
+    // Exporting an XLSX workbook to a different CSV path leaves it dirty and keeps its own file.
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "copy"})).unwrap();
+    h.state_mut().run("file.saveAs", serde_json::json!({"path": &csv_path})).unwrap();
+    let d = h.state().session.active().unwrap();
+    assert!(d.is_dirty(), "exporting an XLSX workbook as a CSV copy must leave it dirty");
+    assert_eq!(d.path.as_deref(), Some(xlsx_path.as_str()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
