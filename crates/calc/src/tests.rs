@@ -4605,7 +4605,7 @@ fn spill_head_search_scales_with_the_changing_anchors() {
     crate::recalc::reach_probe_reset();
     t.calc.recalc_all(&mut t.wb);
     let anchors = 4 * chains;
-    let (walks, nodes) = crate::recalc::reach_probe();
+    let (walks, nodes, _) = crate::recalc::reach_probe();
     assert!(walks <= 100 * anchors, "{walks} reachability walks for {anchors} changing anchors");
     assert!(nodes <= 100 * anchors, "{nodes} walked nodes for {anchors} changing anchors");
     // And the freeze still settled every chain against its anchor's spill.
@@ -4617,5 +4617,53 @@ fn spill_head_search_scales_with_the_changing_anchors() {
         let f2 = num(1, base + 1);
         assert_eq!((num(0, base + 2), num(1, base + 2)), (1.0 + f2, 2.0 + f2), "chain {i}: D spills against the published F2");
         assert_eq!(num(2, base), num(1, base + 3) + 1000.0, "chain {i}: the scalar reads the published tail");
+    }
+}
+
+#[test]
+fn spill_head_search_with_range_readers_scales_with_the_changing_anchors() {
+    // Toaster on #3417, fourth round: the walk-count test above reads
+    // single cells, so no range index is ever queried and the walk
+    // scratch's other cost stays invisible. Resetting the scratch cleared
+    // every flag in every range-index buffer it had ever sized, and the
+    // buffers grow with the largest index a walk has met — so with range
+    // readers the flags cleared per walk grew with the sheet's ranges:
+    // linear in walks, quadratic in flag clearing (3,072 flags per reset
+    // once the column buffers were sized at this scale — over six million
+    // over the whole recalculation).
+    // The same chains with each link reading a two-cell range — the
+    // column indexes engage — counting walks and cleared flags through
+    // the same probe, held to the same linear bound. The taken flags are
+    // generation stamps now: a reset starts a new generation and clears
+    // nothing.
+    let chains = 500usize;
+    let mut t = T::new();
+    for i in 0..chains {
+        let r = (4 * i) as u32;
+        let put = |t: &mut T, at: CellRef, f: String| {
+            t.wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&f)));
+        };
+        let a1 = |row: u32, col: u32| CellRef::new(row, col).a1();
+        put(&mut t, CellRef::new(r, 0), "=RANDARRAY(2,1)".to_string());
+        put(&mut t, CellRef::new(r, 1), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 0), a1(r + 1, 0)));
+        put(&mut t, CellRef::new(r, 2), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 1), a1(r + 1, 1)));
+        put(&mut t, CellRef::new(r, 3), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 2), a1(r + 1, 2)));
+        put(&mut t, CellRef::new(r + 2, 0), format!("={}+1000", a1(r + 1, 3)));
+    }
+    crate::recalc::reach_probe_reset();
+    t.calc.recalc_all(&mut t.wb);
+    let anchors = 4 * chains;
+    let (walks, _, flags) = crate::recalc::reach_probe();
+    assert!(walks <= 100 * anchors, "{walks} reachability walks for {anchors} changing anchors");
+    assert!(flags <= 100 * anchors, "{flags} flags cleared by walk resets for {anchors} changing anchors");
+    // And the freeze still settled every chain against its anchor's spill.
+    for i in [0, chains - 1] {
+        let r = (4 * i) as u32;
+        let num = |row: u32, col: u32| t.wb.sheet(0).unwrap().value(CellRef::new(row, col)).as_f64().unwrap();
+        let hs = num(r, 0) + num(r + 1, 0);
+        assert_eq!((num(r, 1), num(r + 1, 1)), (1.0 + hs, 2.0 + hs), "chain {i}: F spills against the published H sum");
+        let fs = num(r, 1) + num(r + 1, 1);
+        assert_eq!((num(r, 2), num(r + 1, 2)), (1.0 + fs, 2.0 + fs), "chain {i}: D spills against the published F sum");
+        assert_eq!(num(r + 2, 0), num(r + 1, 3) + 1000.0, "chain {i}: the scalar reads the published tail");
     }
 }

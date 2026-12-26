@@ -261,32 +261,40 @@ fn components(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
 
 #[cfg(test)]
 thread_local! {
-    /// (walks started, nodes visited) by the reachability walks since the last
-    /// reset, for the scaling probe in the tests: the freeze's head search is
-    /// the one place a walk count could grow faster than the sheet.
-    static REACH_PROBE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// (walks started, nodes visited, flags cleared by the walk scratch's
+    /// resets) since the last reset, for the scaling probes in the tests:
+    /// the freeze's head search is the one place a walk count could grow
+    /// faster than the sheet, and its scratch the one place a reset could.
+    static REACH_PROBE: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 /// Resets the reachability-walk probe (test builds only).
 #[cfg(test)]
 pub(crate) fn reach_probe_reset() {
-    REACH_PROBE.with(|p| p.set((0, 0)));
+    REACH_PROBE.with(|p| p.set((0, 0, 0)));
 }
 
-/// The reachability-walk probe: (walks started, nodes visited) since the reset.
+/// The reachability-walk probe: (walks started, nodes visited, flags
+/// cleared by walk-scratch resets) since the reset.
 #[cfg(test)]
-pub(crate) fn reach_probe() -> (usize, usize) {
+pub(crate) fn reach_probe() -> (usize, usize, usize) {
     REACH_PROBE.with(|p| p.get())
 }
 
 #[cfg(test)]
 fn reach_probe_note_walk() {
-    REACH_PROBE.with(|p| p.set((p.get().0 + 1, p.get().1)));
+    REACH_PROBE.with(|p| p.set((p.get().0 + 1, p.get().1, p.get().2)));
 }
 
 #[cfg(test)]
 fn reach_probe_note_node() {
-    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1 + 1)));
+    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1 + 1, p.get().2)));
+}
+
+/// Notes the flags one walk-scratch reset cleared (see `graph::Taken::reset`).
+#[cfg(test)]
+pub(crate) fn reach_probe_note_flags(cleared: usize) {
+    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1, p.get().2 + cleared)));
 }
 
 /// Scratch for one reachability walk (see `Calc::walk_dependents`): the
@@ -858,7 +866,13 @@ impl Calc {
         // One walk per anchor, its fed set read off the visited keys: a walk
         // per anchor pair grew with the square of the changing anchors —
         // some hundred million walks, each with fresh buffers, on a sheet
-        // with ten thousand of them.
+        // with ten thousand of them. The walk count is linear in the
+        // anchors; what one walk costs still depends on the graph it
+        // crosses — its scratch's reset used to clear every range-index
+        // flag buffer it had ever sized, which grew with the square of the
+        // range-reading formulas. The taken flags are generation stamps
+        // now, so a reset clears nothing (see `graph::Taken`), and the
+        // range-reader scaling test holds both counts to the bound.
         let anchors: HashSet<Key> = anchor_dependents.iter().map(|(anchor, _)| *anchor).collect();
         let mut fed: HashSet<Key> = HashSet::default();
         let mut reach = Reach::default();
@@ -1587,7 +1601,7 @@ pub(crate) mod tests {
         let mut taken = Vec::new();
         let mut listed = Vec::new();
         for row in 0..=n + 3 {
-            iv.query_untaken(row, row, &mut taken, &mut |t| {
+            iv.query_untaken(row, row, &mut taken, 1, &mut |t| {
                 listed.push(*t);
                 true
             });
@@ -1599,7 +1613,7 @@ pub(crate) mod tests {
         let mut taken = Vec::new();
         let mut offered = 0;
         for _ in 0..3 {
-            iv.query_untaken(7, 7, &mut taken, &mut |t| {
+            iv.query_untaken(7, 7, &mut taken, 1, &mut |t| {
                 if *t == 10_007 {
                     offered += 1;
                 }

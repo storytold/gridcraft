@@ -175,9 +175,10 @@ impl<T: Copy + Ord> Intervals<T> {
     /// [`Intervals::query`] that skips entries an earlier call with the same `taken` already
     /// took (and whole subtrees of them), so that a series of queries lists each interval once in
     /// all. `f` answers whether it took the entry; one it declines is offered again later.
-    /// `taken` belongs to this index as it is now; start it empty. Pending insertions (a few at
+    /// `taken` belongs to this index as it is now and holds the generation stamps of one
+    /// [`Taken`]; a slot not stamped `generation` is untaken. Pending insertions (a few at
     /// most after [`Intervals::settle`]) are offered every time.
-    pub(super) fn query_untaken(&self, a: u32, b: u32, taken: &mut Vec<bool>, f: &mut dyn FnMut(&T) -> bool) {
+    pub(super) fn query_untaken(&self, a: u32, b: u32, taken: &mut Vec<u32>, generation: u32, f: &mut dyn FnMut(&T) -> bool) {
         for it in &self.pending {
             if it.0 <= b && it.1 >= a {
                 f(&it.2);
@@ -188,15 +189,25 @@ impl<T: Copy + Ord> Intervals<T> {
             return;
         }
         if taken.len() != self.max_end.len() {
-            *taken = vec![false; self.max_end.len()];
+            *taken = vec![0; self.max_end.len()];
         }
-        self.walk_untaken(1, 0, self.max_end.len() / 2, p, a, taken, f);
+        self.walk_untaken(1, 0, self.max_end.len() / 2, p, a, taken, generation, f);
     }
 
     /// Returns whether everything under `node` has now been reported (or is dead).
     #[allow(clippy::too_many_arguments)]
-    fn walk_untaken(&self, node: usize, lo: usize, hi: usize, p: usize, a: u32, taken: &mut [bool], f: &mut dyn FnMut(&T) -> bool) -> bool {
-        if taken.get(node).copied().unwrap_or(true) {
+    fn walk_untaken(
+        &self,
+        node: usize,
+        lo: usize,
+        hi: usize,
+        p: usize,
+        a: u32,
+        taken: &mut [u32],
+        generation: u32,
+        f: &mut dyn FnMut(&T) -> bool,
+    ) -> bool {
+        if taken.get(node).is_none_or(|s| *s == generation) {
             return true;
         }
         if lo >= p || self.max_end.get(node).is_none_or(|m| *m < a) {
@@ -210,12 +221,12 @@ impl<T: Copy + Ord> Intervals<T> {
             }
         } else {
             let mid = lo + (hi - lo) / 2;
-            let left = self.walk_untaken(2 * node, lo, mid, p, a, taken, f);
-            let right = self.walk_untaken(2 * node + 1, mid, hi, p, a, taken, f);
+            let left = self.walk_untaken(2 * node, lo, mid, p, a, taken, generation, f);
+            let right = self.walk_untaken(2 * node + 1, mid, hi, p, a, taken, generation, f);
             left && right
         };
         if done && let Some(slot) = taken.get_mut(node) {
-            *slot = true;
+            *slot = generation;
         }
         done
     }
@@ -238,10 +249,27 @@ impl<T: Copy + Ord> Intervals<T> {
 }
 
 /// Range-index entries one dependency walk has already listed (see [`Graph::dependents_untaken`]).
-#[derive(Default)]
+///
+/// The flags are generation stamps, not booleans: a slot holds the generation of the
+/// walk that took it, and a slot stamped by an older generation reads as untaken.
+/// [`Taken::reset`] therefore starts a new generation instead of clearing every flag
+/// in every buffer — the buffers are sized by the largest range index a walk has met,
+/// so clearing them per walk made the reset's cost grow with the square of the
+/// range-reading formulas on the sheet (see the range-reader scaling test). The
+/// buffers keep their sizes for reuse; the stamps cost four bytes a slot where the
+/// booleans cost one.
 pub(super) struct Taken {
-    cols: HashMap<(usize, u32), Vec<bool>>,
-    wide: HashMap<usize, Vec<bool>>,
+    cols: HashMap<(usize, u32), Vec<u32>>,
+    wide: HashMap<usize, Vec<u32>>,
+    generation: u32,
+}
+
+impl Default for Taken {
+    fn default() -> Self {
+        // Generation 0 is no generation: fresh buffers are zeroed, so the first
+        // generation is 1.
+        Taken { cols: HashMap::default(), wide: HashMap::default(), generation: 1 }
+    }
 }
 
 impl Taken {
@@ -249,9 +277,20 @@ impl Taken {
     /// reuse. As for the calls themselves, the graph must be the one the
     /// flags were taken against.
     pub(super) fn reset(&mut self) {
-        for flags in self.cols.values_mut().chain(self.wide.values_mut()) {
-            flags.iter_mut().for_each(|f| *f = false);
+        self.generation += 1;
+        if self.generation == u32::MAX {
+            // The stamps have run out (four billion walks on one scratch): clear the
+            // buffers and start the generations over, so a stamp can never alias the
+            // live generation.
+            for flags in self.cols.values_mut().chain(self.wide.values_mut()) {
+                flags.iter_mut().for_each(|f| *f = 0);
+            }
+            self.generation = 1;
         }
+        // A generation bump clears no flag; the probe is told, so its count stays
+        // comparable with the clearing reset this replaced.
+        #[cfg(test)]
+        super::reach_probe_note_flags(0);
     }
 }
 
@@ -455,18 +494,19 @@ impl Graph {
     /// then lists those formulas once, instead of once per cell (which squared the work). The
     /// graph must not change while `taken` is in use.
     pub(super) fn dependents_untaken(&self, sheet: usize, c: CellRef, taken: &mut Taken, out: &mut Vec<Key>) {
+        let generation = taken.generation;
         if let Some(v) = self.cell_deps.get(&(sheet, c)) {
             out.extend(v.iter().copied());
         }
         if let Some(v) = self.col_deps.get(&(sheet, c.col)) {
-            v.query_untaken(c.row, c.row, taken.cols.entry((sheet, c.col)).or_default(), &mut |k| {
+            v.query_untaken(c.row, c.row, taken.cols.entry((sheet, c.col)).or_default(), generation, &mut |k| {
                 out.push(*k);
                 true
             });
         }
         if let Some(v) = self.wide_deps.get(&sheet) {
             // A wide entry is taken once it covers the cell's column too.
-            v.query_untaken(c.row, c.row, taken.wide.entry(sheet).or_default(), &mut |(c0, c1, k)| {
+            v.query_untaken(c.row, c.row, taken.wide.entry(sheet).or_default(), generation, &mut |(c0, c1, k)| {
                 let hit = *c0 <= c.col && c.col <= *c1;
                 if hit {
                     out.push(*k);
