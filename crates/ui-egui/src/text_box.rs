@@ -11,7 +11,8 @@ pub struct EditState {
     pub id: u32,
     pub text: String,
     uid: u64,
-    sheet: usize,
+    /// The worksheet's identity: its index can be taken by another sheet while the draft is open.
+    sheet_uid: u64,
     original: String,
     request_focus: bool,
     rect: Option<Rect>,
@@ -33,6 +34,7 @@ impl SheetApp {
         }
         let Some(d) = self.session.active() else { return false };
         let Some(sh) = d.wb.active() else { return false };
+        let sheet_uid = sh.uid.get();
         let Some(shape) = sh.shapes.iter().find(|s| s.id == id && matches!(s.kind, ShapeKind::TextBox | ShapeKind::WordArt)) else {
             return false;
         };
@@ -41,15 +43,8 @@ impl SheetApp {
             self.message = Some(("Text Box".into(), "The cell or chart you're trying to change is on a protected sheet.".into()));
             return false;
         }
-        self.text_box_editor = Some(EditState {
-            id,
-            text: shape.text.clone(),
-            uid: d.uid,
-            sheet: d.wb.active_sheet(),
-            original: shape.text.clone(),
-            request_focus: true,
-            rect: None,
-        });
+        self.text_box_editor =
+            Some(EditState { id, text: shape.text.clone(), uid: d.uid, sheet_uid, original: shape.text.clone(), request_focus: true, rect: None });
         self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id));
         self.grid.drag = crate::grid::Drag::None;
         self.grid.drag_select = false;
@@ -59,7 +54,7 @@ impl SheetApp {
 
     pub fn commit_text_box_edit(&mut self) -> Result<(), String> {
         let Some(ed) = self.text_box_editor.take() else { return Ok(()) };
-        let result = if self.view_key() != Some((ed.uid, ed.sheet)) {
+        let result = if self.sheet_key() != Some((ed.uid, ed.sheet_uid)) {
             Err("The text box's worksheet is no longer active.".into())
         } else if ed.text == ed.original {
             Ok(())
@@ -86,7 +81,7 @@ impl SheetApp {
     }
 
     pub(crate) fn editing_text_box(&self, id: u32) -> bool {
-        self.text_box_editor.as_ref().is_some_and(|ed| ed.id == id && self.view_key() == Some((ed.uid, ed.sheet)))
+        self.text_box_editor.as_ref().is_some_and(|ed| ed.id == id && self.sheet_key() == Some((ed.uid, ed.sheet_uid)))
     }
 }
 
@@ -114,7 +109,7 @@ pub(crate) fn contains_pointer(app: &SheetApp, ctx: &egui::Context) -> bool {
 /// Draws the text-box editor with focus/caret state, save shortcuts, scrolling/clipping, and clears editing mode when the shape is gone.
 pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcraft_engine::model::Sheet) {
     let Some(mut ed) = app.text_box_editor.take() else { return };
-    if app.view_key() != Some((ed.uid, ed.sheet)) {
+    if app.sheet_key() != Some((ed.uid, ed.sheet_uid)) {
         app.text_box_editor = Some(ed);
         return;
     }
