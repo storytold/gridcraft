@@ -86,12 +86,14 @@ fn add_level_keeps_adding_levels_when_every_column_is_used() {
 }
 
 /// In the interface languages whose scripts the bundled fonts cover (CJK and Vietnamese need the
-/// optional font repo), the toolbar (level buttons and the headers checkbox) stays on one row without
-/// overlapping: the window widens for a longer translation.
+/// optional font repo, and the Indian languages run when it has their face), the toolbar (level
+/// buttons and the headers checkbox) stays on one row without overlapping: the window widens for a
+/// longer translation.
 #[test]
 fn toolbar_fits_without_overlap_in_every_language() {
     use gridcraft_ui_egui::i18n::Language;
-    for language in Language::ALL.into_iter().filter(|l| !matches!(l, Language::Ja | Language::Ko | Language::Zh | Language::Vi)) {
+    let languages = Language::offered().into_iter().filter(|l| !matches!(l, Language::Ja | Language::Ko | Language::Zh | Language::Vi));
+    for language in languages.filter(|l| crate::support::indian_script_drawable(*l)) {
         let mut app = crate::common::app(sales());
         app.ui.language = language;
         let mut h = crate::support::app_harness(app, 4);

@@ -133,7 +133,9 @@ fn zip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 fn replace(parts: &mut [(String, Vec<u8>)], name: &str, from: &str, to: &str) {
     let (_, bytes) = parts.iter_mut().find(|(n, _)| n == name).unwrap();
-    let text = std::str::from_utf8(bytes).unwrap().replace(from, to);
+    let text = std::str::from_utf8(bytes).unwrap();
+    assert!(text.contains(from), "{name} holds no {from:?}");
+    let text = text.replace(from, to);
     *bytes = text.into_bytes();
 }
 
@@ -217,6 +219,95 @@ fn pictures_roundtrip_across_sheets_with_and_without_dynamic_arrays() {
         assert_eq!(picture_cell.attr("t"), Some("e"));
         assert_eq!(picture_cell.child("v").unwrap().text, "#VALUE!");
     }
+}
+
+#[test]
+fn a_picture_cells_long_fallback_text_is_not_counted() {
+    // A picture in a cell is kept as the picture; its fallback text isn't kept, so a long one
+    // isn't counted in the long-text warning.
+    let mut parts = independent_parts(false);
+    let long = "a".repeat(gridcraft_core::MAX_CELL_CHARS as usize + 1);
+    replace(&mut parts, "sheets/data.xml", r#"t="e" vm="2"><v>#VALUE!</v>"#, &format!(r#"t="inlineStr" vm="2"><is><t>{long}</t></is>"#));
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    assert!(wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert!(!report.warnings.iter().any(|w| w.contains("longer than Excel's")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_plain_cell_repeating_a_picture_cell_replaces_the_picture_with_its_value() {
+    // A cell repeating the address of a picture cell replaces the cell's value and clears the
+    // picture, or saving would write the old picture back over the replacement (#2531). A long
+    // text there was read, so it is counted.
+    let long = "a".repeat(gridcraft_core::MAX_CELL_CHARS as usize + 1);
+    for (later, counted) in [(r#"<c r="A1"><v>5</v></c>"#.to_string(), 0), (format!(r#"<c r="A1" t="inlineStr"><is><t>{long}</t></is></c>"#), 1)] {
+        let mut parts = independent_parts(false);
+        let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+        replace(&mut parts, "sheets/data.xml", picture_cell, &format!("{picture_cell}{later}"));
+        let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+        let expected = if counted == 0 { Value::Number(5.0) } else { Value::Text(long.as_str().into()) };
+        assert!(!wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")), "{later}");
+        assert_eq!(wb.sheet(0).unwrap().value(at("A1")), expected, "{later}");
+        assert!(report.warnings.iter().any(|w| w.contains("already read")), "{:?}", report.warnings);
+        let long_warnings: Vec<&String> = report.warnings.iter().filter(|w| w.contains("longer than Excel's")).collect();
+        assert!(long_warnings.len() == counted && long_warnings.iter().all(|w| w.contains(": 1 cell text(s) ")), "{:?}", report.warnings);
+        let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        assert!(!saved.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")), "{later}");
+        assert_eq!(saved.sheet(0).unwrap().value(at("A1")), expected, "{later}");
+    }
+}
+
+#[test]
+fn a_cell_at_a_picture_cells_address_after_its_fallback_was_cleared_is_a_repeat() {
+    // The picture cell A1, then an empty A1 (which clears the cell and the picture), B1, and A1
+    // again: both A1 cells repeat an address already held in the element, and neither is counted
+    // as out of column order. The picture does not outlive the blank cell that replaced it.
+    let mut parts = independent_parts(false);
+    let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+    replace(&mut parts, "sheets/data.xml", picture_cell, &format!(r#"{picture_cell}<c r="A1"/>"#));
+    replace(&mut parts, "sheets/data.xml", "</row><row r=\"2\">", r#"<c r="A1"><v>5</v></c></row><row r="2">"#);
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    assert_eq!(sheet.value(at("A1")), Value::Number(5.0));
+    assert!(!sheet.cell_pictures.contains_key(&at("A1")));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("sheet \"Pictures\": 2 cell(s), or a row's properties, repeated an address or row already read")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("out of column order")), "{:?}", report.warnings);
+    let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert!(!saved.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
+    assert_eq!(saved.sheet(0).unwrap().value(at("A1")), Value::Number(5.0));
+}
+
+#[test]
+fn a_cell_after_a_cleared_picture_cell_in_a_later_element_of_the_same_row_is_new() {
+    // As above, but the last A1 sits in a second row element for row 1, after row 2's, which
+    // cleared the column bitmap. The empty A1 before cleared the picture and stored nothing, so
+    // the last A1 replaces nothing: it stays, and only the empty A1 is counted as a repeat.
+    let mut parts = independent_parts(false);
+    let picture_cell = r#"<c r="A1" t="e" vm="2"><v>#VALUE!</v></c>"#;
+    replace(&mut parts, "sheets/data.xml", picture_cell, &format!(r#"{picture_cell}<c r="A1"/>"#));
+    replace(&mut parts, "sheets/data.xml", "</sheetData>", r#"<row r="1"><c r="A1"><v>5</v></c></row></sheetData>"#);
+    let (wb, report) = read_xlsx(&zip(&parts)).unwrap();
+    let sheet = wb.sheet(0).unwrap();
+    assert_eq!(sheet.value(at("A1")), Value::Number(5.0));
+    assert!(!sheet.cell_pictures.contains_key(&at("A1")));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("sheet \"Pictures\": 1 cell(s), or a row's properties, repeated an address or row already read")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("out of column order")), "{:?}", report.warnings);
+    let saved = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert_eq!(saved.sheet(0).unwrap().value(at("A1")), Value::Number(5.0));
+    assert!(!saved.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
 }
 
 #[test]
