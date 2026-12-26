@@ -390,6 +390,7 @@ fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
             "xlsb" => "Excel Binary Workbook (*.xlsb)",
             "ods" => "OpenDocument Spreadsheet (*.ods)",
             "csv" => "CSV (Comma delimited) (*.csv)",
+            "parquet" => "Parquet table (*.parquet)",
             "tsv" => "Tab Delimited Text (*.tsv)",
             "txt" => "Plain Text (*.txt)",
             "pdf" => "PDF Document (*.pdf)",
