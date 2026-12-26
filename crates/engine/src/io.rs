@@ -862,7 +862,13 @@ pub(crate) fn range_html(wb: &Workbook, sheet: usize, r: RangeRef, plain_text: &
             let text = crate::display::cell_text(wb, sh, c);
             let dir = CellDir::of(sh, c, &text);
             let css = html_cell_css(wb, sh, c, dir);
-            write!(out, "<td style=\"border:1px solid #d4d4d4;padding:2px 4px;white-space:pre-wrap;{css}\"{}{span}>", dir.attr()).ok()?;
+            write!(
+                out,
+                "<td style=\"border:1px solid #d4d4d4;padding:2px 4px;white-space:pre-wrap;{css}\"{}{}{span}>",
+                dir.attr(),
+                crate::clip_html::date_attr(wb, sh, c).unwrap_or_default()
+            )
+            .ok()?;
             let mut chars = text.chars().peekable();
             while let Some(ch) = chars.next() {
                 match ch {

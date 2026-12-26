@@ -6,7 +6,7 @@ impl SheetApp {
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
         let markdown = command == "edit.copyMarkdown";
         // Only ask the engine for HTML when the host can publish it and the command needs it.
-        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
+        let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some(), "regional": true})) {
             Ok(result) => result,
             Err(e) => return self.alert(e),
         };
@@ -31,7 +31,8 @@ impl SheetApp {
     }
 
     /// Paste text that came from the system clipboard (Cmd/Ctrl+V, or the ribbon and menu Paste),
-    /// with the clipboard's HTML flavour when the host can read it.
+    /// with the clipboard's HTML flavour when the host can read it. Its numbers and dates are read in
+    /// the region the grid shows, as typed ones are.
     ///
     /// Excel pastes a cut once: after GridCraft's cut has been pasted, the system clipboard text
     /// that came with it is not pasted again over the moved block; GridCraft's own (empty)
@@ -47,8 +48,8 @@ impl SheetApp {
         }
         let html = self.services.paste_html.as_mut().and_then(|read| read());
         let params = match html {
-            Some(html) => json!({"text": text, "html": html}),
-            None => json!({"text": text}),
+            Some(html) => json!({"text": text, "html": html, "regional": true}),
+            None => json!({"text": text, "regional": true}),
         };
         self.run_or_alert("edit.paste", params);
     }
@@ -73,7 +74,7 @@ impl SheetApp {
     /// a `delimiter` the engine picks comma, semicolon or tab by the text.
     pub(super) fn import_clipboard_text(&mut self, p: &Json) -> Result<Json, String> {
         let text = self.clipboard_text_to_import()?;
-        self.run_command("data.fromTextCsv", json!({"text": text, "delimiter": p.get("delimiter"), "at": p.get("at")}))
+        self.run_command("data.fromTextCsv", json!({"text": text, "delimiter": p.get("delimiter"), "at": p.get("at"), "regional": true}))
     }
 
     /// The text From Clipboard imports, or why there is none.
