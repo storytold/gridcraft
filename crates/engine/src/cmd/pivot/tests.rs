@@ -2541,3 +2541,46 @@ fn collapsed_formatted_numbers_survive_an_xlsx_round_trip_and_expand_again() {
         assert_eq!(find_row(&back, "Grand Total"), Some(open), "own format: {own}");
     }
 }
+
+/// A file can collapse 0.333 and not 0.334, though both show as $0.33.
+#[test]
+fn collapsing_or_expanding_one_item_leaves_lookalikes_from_a_file_as_they_were() {
+    let mut s = priced(json!([0.333, 0.334, 5, 5, 0.333, 0.334]), "$#,##0.00", json!({"rows": ["Price", "Crew"]}));
+    let collapse = |s: &mut Session, items: Json, on: bool, file_names: bool| {
+        let p = json!({"pivot": "PivotTable1", "field": "Price", "items": items, "collapse": on, "fileNames": file_names});
+        s.execute("pivot.collapse", p).unwrap()
+    };
+    let end = |s: &Session| find_row(s, "Grand Total").unwrap();
+    let open = end(&s);
+    collapse(&mut s, json!(["0.333"]), true, true);
+    let one = end(&s);
+    assert!(one < open);
+    let mut back = reopened(&s);
+    assert_eq!(end(&back), one);
+    collapse(&mut back, json!(["$5.00"]), true, false);
+    assert!(end(&back) < one);
+    collapse(&mut back, json!(["$5.00"]), false, false);
+    assert_eq!(end(&back), one, "0.334 is still open");
+
+    // What a query says of the field can be sent back.
+    let info = back.execute("pivot.fields", json!({"pivot": "PivotTable1"})).unwrap();
+    let row = &info["rows"][0];
+    assert_eq!(row["fileNames"], true);
+    collapse(&mut back, row["collapsed"].clone(), false, true);
+    assert_eq!(end(&back), open);
+    // A label is every number under it.
+    collapse(&mut back, json!(["$0.33"]), true, false);
+    let both = end(&back);
+    assert!(both < one);
+    assert_eq!(end(&reopened(&back)), both);
+}
+
+/// A label no item has any more isn't taken for another item's number when saving.
+#[test]
+fn a_selected_label_of_no_item_does_not_select_another_in_the_file() {
+    let mut s = priced(json!([5, 1000, 2000]), "0,", json!({"rows": ["Price"]}));
+    // 5 shows as 0, so nothing is labelled 5.
+    filter_prices(&mut s, json!(["2", "5"]));
+    assert_eq!(units(&s), Value::Number(4.0));
+    assert_eq!(units(&reopened(&s)), Value::Number(4.0));
+}

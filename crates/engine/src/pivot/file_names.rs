@@ -17,18 +17,23 @@ pub(super) fn item_name(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &s
 }
 
 /// `names`, naming items of column `col` one way (`from_file`), as they are named the other way.
-/// Items that share a label all count; a name of no item stays as it is.
+/// Items that share a label all count. A name of no item stays as it is, unless it would then name
+/// one: it is left out.
 fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str, names: &[String], from_file: bool) -> Vec<String> {
     let wanted: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
     let mut other: HashMap<String, Vec<String>> = HashMap::new();
+    let mut taken = HashSet::new();
     let mut seen = HashSet::new();
     for v in src.rows.iter().filter_map(|r| r.get(col)) {
         if matches!(v, Value::Number(n) if !seen.insert(n.to_bits())) {
             continue;
         }
         let name = item_name(wb, v, group, fmt, from_file).to_lowercase();
+        let to = item_name(wb, v, group, fmt, !from_file);
+        if wanted.contains(&to.to_lowercase()) {
+            taken.insert(to.to_lowercase());
+        }
         if wanted.contains(&name) {
-            let to = item_name(wb, v, group, fmt, !from_file);
             let list = other.entry(name).or_default();
             // Repeats of a text item are next to each other in the list or few.
             if list.last() != Some(&to) {
@@ -37,7 +42,11 @@ fn renamed(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: 
         }
     }
     let mut had = HashSet::new();
-    let each = names.iter().flat_map(|name| other.get(&name.to_lowercase()).map_or(std::slice::from_ref(name), Vec::as_slice));
+    let each = names.iter().flat_map(|name| match other.get(&name.to_lowercase()) {
+        Some(to) => to.as_slice(),
+        None if taken.contains(&name.to_lowercase()) => &[],
+        None => std::slice::from_ref(name),
+    });
     each.filter(|n| had.insert(n.to_lowercase())).cloned().collect()
 }
 
@@ -56,9 +65,9 @@ pub(super) fn shown_selection(wb: &Workbook, src: &Source, col: usize, group: Pi
     }
 }
 
-/// The labels of a field's collapsed items, when it names them as a file does.
-pub(crate) fn collapsed_labels(wb: &Workbook, src: &Source, col: usize, f: &PivotField) -> Vec<String> {
-    renamed(wb, src, col, f.date_group, format_of(src, col, Some(f)), &f.collapsed_items, true)
+/// The items of an axis field that `labels` name, as an XLSX file names them.
+pub(crate) fn names_in_file(wb: &Workbook, src: &Source, col: usize, f: &PivotField, labels: &[String]) -> Vec<String> {
+    renamed(wb, src, col, f.date_group, format_of(src, col, Some(f)), labels, false)
 }
 
 /// `pt` with its filters and collapsed items named as an XLSX file names them, or `None` when no
@@ -82,7 +91,7 @@ fn table_for_file(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Option<PivotT
     }
     for f in out.rows.iter_mut().chain(&mut out.columns).filter(|f| by_label(f)) {
         let Some(c) = src.col(&f.source_col) else { continue };
-        let names = renamed(wb, &src, c, f.date_group, format_of(&src, c, Some(f)), &f.collapsed_items, false);
+        let names = names_in_file(wb, &src, c, f, &f.collapsed_items);
         changed |= names != f.collapsed_items;
         f.collapsed_items = names;
         f.file_names = true;

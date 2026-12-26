@@ -121,6 +121,8 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
     const C: &str = "pivot.collapse";
     let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?.to_string();
     let on = bool_param(p, "collapse").unwrap_or(true);
+    // As the queries return it for items read from a file.
+    let file_names = p.get("items").is_some() && bool_param(p, "fileNames").unwrap_or(false);
     let items: Option<Vec<String>> =
         p.get("items").and_then(Json::as_array).map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
     update(s, p, |pt, src, wb| {
@@ -138,10 +140,20 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let col = src.col(&field);
         let f = axis_field(C, pt, &field)?;
-        // The command names items by label.
-        if let Some(c) = col.filter(|_| f.file_names) {
-            f.collapsed_items = pv::collapsed_labels(wb, src, c, f);
-            f.file_names = false;
+        // One kind of name for both lists: the file's when either has them, since a label can't
+        // tell apart the numbers that look alike.
+        let mut all = all;
+        if items.is_none() || f.collapsed_items.is_empty() {
+            f.collapsed_items.clear();
+            f.file_names = file_names;
+        } else if f.file_names != file_names {
+            let c = col.ok_or_else(|| other(format!("The source data has no column named {field}.")))?;
+            if file_names {
+                f.collapsed_items = pv::names_in_file(wb, src, c, f, &f.collapsed_items);
+                f.file_names = true;
+            } else {
+                all = pv::names_in_file(wb, src, c, f, &all);
+            }
         }
         if on {
             for it in all {
@@ -154,7 +166,7 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
         } else {
             f.collapsed_items.retain(|x| !all.iter().any(|a| a.eq_ignore_ascii_case(x)));
         }
-        Ok(json!({"collapsed": f.collapsed_items}))
+        Ok(json!({"collapsed": f.collapsed_items, "fileNames": f.file_names}))
     })
 }
 

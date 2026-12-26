@@ -367,6 +367,7 @@ fn field_json(f: &PivotField) -> Json {
         "group": group_name(f.date_group),
         "numberFormat": f.number_format,
         "collapsed": f.collapsed_items,
+        "fileNames": f.file_names,
     })
 }
 
