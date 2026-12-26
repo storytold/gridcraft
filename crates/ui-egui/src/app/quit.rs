@@ -90,7 +90,11 @@ impl SheetApp {
                 let (home, uid) = (self.ui_window(), self.session.active().map(|d| d.uid));
                 while let Some(window) = uid.and_then(|uid| self.other_window_with_draft(uid)) {
                     self.enter_window(window);
-                    if self.settle_drafts().is_err() {
+                    if let Err(e) = self.settle_drafts() {
+                        // A refused cell already shows its own message.
+                        if self.message.as_ref().is_none_or(|(_, shown)| *shown != e) {
+                            self.alert(e);
+                        }
                         return false;
                     }
                 }

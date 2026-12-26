@@ -394,7 +394,8 @@ impl SheetApp {
             "Not saved to a file"
         } else if d.is_dirty() && self.autosave_holds.contains_key(&d.uid) {
             "On hold until you save"
-        } else if d.is_dirty() {
+        } else if d.is_dirty() || self.other_window_with_draft(d.uid).is_some() || self.editor.is_some() || self.text_box_editor.is_some() {
+            // What is still being typed isn't in the file either.
             "Saving…"
         } else {
             "Saved"

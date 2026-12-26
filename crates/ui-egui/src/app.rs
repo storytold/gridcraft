@@ -640,6 +640,9 @@ mod lifecycle_tests {
         let ctx = egui::Context::default();
         let (mut app, path) = autosaving_app("status");
         let clean = app.autosave_status();
+        app.begin_edit(Some("typing".into()), false);
+        assert_ne!(app.autosave_status(), clean, "nor does a cell being typed read as saved");
+        app.editor = None;
         app.run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
         let waiting = app.autosave_status();
         assert_ne!(waiting, clean, "unsaved changes read differently from a saved file");
