@@ -56,7 +56,13 @@ impl Selection {
     }
     /// Extends the current area from the anchor to `to` (Shift+click / Shift+arrows).
     pub fn extend_to(&mut self, to: CellRef) {
-        let r = RangeRef::new(self.anchor, to);
+        self.set_current(RangeRef::new(self.anchor, to));
+    }
+    fn set_current(&mut self, r: RangeRef) {
+        // Tab or Enter may have moved the active cell onto an edge that just shrank.
+        if !r.contains(self.active) {
+            self.active = self.anchor;
+        }
         if let Some(last) = self.ranges.last_mut() {
             *last = r;
         } else {
@@ -89,11 +95,7 @@ impl Selection {
         if dr != 0 {
             r = step_edge(sheet, r, anchor, dr, false);
         }
-        if let Some(last) = self.ranges.last_mut() {
-            *last = r;
-        } else {
-            self.ranges.push(r);
-        }
+        self.set_current(r);
     }
     /// Moves the active cell within the selection (Enter/Tab inside a multi-cell selection).
     pub fn cycle(&mut self, forward: bool, by_row: bool) {
@@ -406,6 +408,24 @@ fn region_within(c: CellRef, bounds: RangeRef, filled: impl Fn(CellRef) -> bool)
 mod tests {
     use super::*;
     use gridcraft_core::Value;
+
+    #[test]
+    fn shrinking_after_tab_keeps_the_active_cell_in_the_current_area() {
+        let sheet = Sheet::new("S");
+        let mut sel = Selection::range(RangeRef::parse("A1:B2").unwrap());
+        sel.cycle(true, true);
+        assert_eq!(sel.active, CellRef::new(0, 1));
+        sel.extend_by(&sheet, 0, -1);
+        assert_eq!(sel.a1(), "A1:A2");
+        assert_eq!(sel.active, sel.anchor);
+
+        sel.extend_to(CellRef::new(1, 1));
+        sel.cycle(true, true);
+        sel.extend_to(CellRef::new(2, 1));
+        assert_eq!(sel.active, CellRef::new(0, 1));
+        sel.extend_to(CellRef::new(2, 0));
+        assert_eq!(sel.active, sel.anchor);
+    }
 
     #[test]
     fn jumps() {
