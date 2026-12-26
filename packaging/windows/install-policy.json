@@ -69,6 +69,12 @@
     ],
     [
       "-1",
+      "Software\\Classes\\.xls\\OpenWithProgids",
+      "GridCraft.Workbook",
+      "GridCraft.Workbook"
+    ],
+    [
+      "-1",
       "Software\\Classes\\.xlsb\\OpenWithProgids",
       "GridCraft.Workbook",
       "GridCraft.Workbook"
