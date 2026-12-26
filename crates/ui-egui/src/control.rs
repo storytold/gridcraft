@@ -288,9 +288,16 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "engine.commands" => {
             let mut v: Vec<Json> = app.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
             let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
+            let ribbon_tab_params = format!(
+                "{{tab?: \"{}\"|\"{}\"}} (Home without it; the last {} show only while their table, chart or header is being worked on)",
+                crate::ribbon::TABS.join("\"|\""),
+                crate::ribbon::CONTEXTUAL_TABS.join("\"|\""),
+                crate::ribbon::CONTEXTUAL_TABS.len(),
+            );
             for (id, label, params) in [
-                ("ui.ribbonTab", "Ribbon Tab", ""),
+                ("ui.ribbonTab", "Ribbon Tab", ribbon_tab_params.as_str()),
                 ("app.checkForUpdates", "Check for Updates…", ""),
+                ("help.checkForUpdates", "Check for Updates…", "{} (alias of app.checkForUpdates)"),
                 (
                     "data.fromClipboard",
                     "From Clipboard",
@@ -303,8 +310,8 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     "{on?: bool} (toggles without it) → {on}; {lines: int} sets the expanded height (1 collapses) → {on, lines}",
                 ),
                 ("ui.pythonMode", "Python Mode", "{on?: bool} (toggles without it) → {on}; a refused start is an error"),
-                ("view.darkMode", "Dark Mode", ""),
-                ("view.theme", "Display Theme", ""),
+                ("view.darkMode", "Dark Mode", "{on?: bool} (toggles without it) → {on}; the theme then no longer follows the system"),
+                ("view.theme", "Display Theme", "{mode: \"system\"|\"light\"|\"dark\"} → {mode}"),
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
                 ("options.editDirectlyInCells", "Edit cells on double-click", "{on?: bool} (toggles without it) → {on}"),
@@ -319,7 +326,19 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("ui.window.maximize", "Maximize Window", "{on: bool}"),
                 ("ui.window.close", "Close Window", ""),
                 ("ui.window.beginResize", "Resize Window", "{direction: north|south|east|west|northeast|northwest|southeast|southwest}"),
-                ("ui.dialog", "Open Dialog", ""),
+                (
+                    "ui.dialog",
+                    "Open Dialog",
+                    "{name: \"goalSeek\"|\"renameSheet\"|… (any dialog's id)} → {dialog: the id of the dialog now open, or null}; some dialogs read further fields beside `name`, such as `tab` (\"About\"|\"Contributors\"|\"Models\") for \"about\"",
+                ),
+                ("ui.message.dismiss", "Dismiss Message", ""),
+                ("ui.notice", "Notice Bar", "{} → {text, kind: warning|info, action: [button label, dialog id]|null}, or null when no notice shows"),
+                ("ui.notice.dismiss", "Dismiss Notice", ""),
+                (
+                    "ui.quickAnalysis",
+                    "Quick Analysis",
+                    "{open?: bool} (toggles without it) → {open}; needs one selected block of at least two cells to open",
+                ),
                 (
                     "ui.selectionMode",
                     "Extend or Add to Selection",

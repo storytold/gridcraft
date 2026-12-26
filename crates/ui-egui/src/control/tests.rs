@@ -996,6 +996,82 @@ fn python_ui_commands_are_listed() {
     }
 }
 
+fn listed_commands(app: &mut SheetApp) -> Vec<Json> {
+    let Outcome::Done(reply) = handle(app, &egui::Context::default(), "engine.commands", &json!({})) else {
+        panic!("command discovery must return immediately");
+    };
+    reply["result"].as_array().cloned().unwrap_or_default()
+}
+
+/// #3755: the notice, message and Quick Analysis commands and the second Check for Updates id
+/// worked but were not listed.
+#[test]
+fn notice_message_and_quick_analysis_commands_are_listed_and_run() {
+    let mut app = test_app();
+    let ctx = egui::Context::default();
+    let listed = listed_commands(&mut app);
+    for id in ["ui.message.dismiss", "ui.notice", "ui.notice.dismiss", "ui.quickAnalysis", "help.checkForUpdates"] {
+        assert_eq!(listed.iter().filter(|c| c["id"] == id && c["ui"] == true).count(), 1, "engine.commands lists {id} once");
+    }
+    let alias = listed.iter().find(|c| c["id"] == "help.checkForUpdates").unwrap();
+    assert!(alias["params"].as_str().unwrap().contains("alias of app.checkForUpdates"), "{alias}");
+
+    let run = |app: &mut SheetApp, id: &str, params: Json| {
+        let Outcome::Done(reply) = handle(app, &ctx, "engine.execute", &json!({"command": id, "params": params})) else {
+            panic!("{id} answers at once");
+        };
+        assert_eq!(reply["ok"], true, "{id}: {reply}");
+        reply["result"].clone()
+    };
+    app.message = Some(("GridCraft".into(), "text".into()));
+    run(&mut app, "ui.message.dismiss", json!({}));
+    assert!(app.message.is_none());
+    let action = Some(("Show".to_string(), "about".to_string()));
+    app.notice = Some(crate::Notice { text: "Stopped early".into(), kind: crate::NoticeKind::Info, action });
+    assert_eq!(run(&mut app, "ui.notice", json!({})), json!({"text": "Stopped early", "kind": "info", "action": ["Show", "about"]}));
+    run(&mut app, "ui.notice.dismiss", json!({}));
+    assert_eq!(run(&mut app, "ui.notice", json!({})), Json::Null);
+    run(&mut app, "selection.set", json!({"range": "A1:B2"}));
+    assert_eq!(run(&mut app, "ui.quickAnalysis", json!({"open": true})), json!({"open": true}));
+}
+
+/// #3755: takes the key and the values out of each parameter text and runs the command with them,
+/// so a documented key or value the command ignores fails here.
+#[test]
+fn documented_ui_parameters_take_effect() {
+    /// What the four commands change.
+    fn state(app: &SheetApp, id: &str) -> Json {
+        match id {
+            "ui.ribbonTab" => json!(app.ui.ribbon_tab),
+            "view.theme" => json!(app.ui.theme_mode()),
+            "view.darkMode" => json!(app.ui.dark),
+            _ => json!(app.dialog.as_ref().map(|d| d.name())),
+        }
+    }
+    let mut app = test_app();
+    let ctx = egui::Context::default();
+    let listed = listed_commands(&mut app);
+    for id in ["ui.ribbonTab", "view.theme", "view.darkMode", "ui.dialog"] {
+        let docs = listed.iter().find(|c| c["id"] == id).unwrap()["params"].as_str().unwrap();
+        let (_, inside) = docs.split_once('{').unwrap_or_else(|| panic!("{id} documents no parameter: {docs:?}"));
+        let (key, values) = inside.split_once('}').and_then(|(params, _)| params.split_once(':')).unwrap();
+        let mut values: Vec<Json> = values.split('"').skip(1).step_by(2).map(|v| json!(v)).collect();
+        if values.is_empty() {
+            values = vec![json!(true), json!(false)];
+        }
+        assert!(values.len() > 1, "{id}: {docs}");
+        for value in values {
+            // Twice: a toggle that ignores its parameter would reach the value once.
+            for _ in 0..2 {
+                execute(&mut app, &ctx, id, json!({key.trim_end_matches('?'): value.clone()}));
+                assert_eq!(state(&app, id), value, "{id}: {docs}");
+            }
+        }
+    }
+    execute(&mut app, &ctx, "ui.dialog", json!({"name": "about", "tab": "Contributors"}));
+    assert_eq!(app.dialog.as_ref().map(|d| d.tab.as_str()), Some("Contributors"));
+}
+
 /// Runs `command` through the control channel, as one line of a batch: no frame runs after it.
 fn execute(app: &mut SheetApp, ctx: &egui::Context, command: &str, params: Json) {
     let Outcome::Done(reply) = handle(app, ctx, "engine.execute", &json!({"command": command, "params": params})) else {
