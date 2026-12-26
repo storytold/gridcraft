@@ -148,13 +148,13 @@ fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX)
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX, None)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures), for the pages numbered `pages`
 /// (1-based, over the whole job). Pages outside it are skipped, and `&P` and `&N` keep the
-/// numbers of the whole job.
+/// numbers of the whole job. `grid_width` measures text in the grid's fonts (see [`crate::Session::text_width`]).
 fn render_pdf_with_image_budget(
     wb: &Workbook,
     layouts: &[SheetLayout],
@@ -162,6 +162,7 @@ fn render_pdf_with_image_budget(
     path: &str,
     image_bytes: u64,
     pages: std::ops::RangeInclusive<usize>,
+    grid_width: Option<&crate::TextWidth>,
 ) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
@@ -202,7 +203,8 @@ fn render_pdf_with_image_budget(
             for (rsi, rs) in rsegs.iter().enumerate() {
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
-                    let b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
+                    let mut b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
+                    b.grid_width = grid_width;
                     draw_block(pg, &b, gridlines, &mut cf, &mut pics);
                     draw_block_links(pg, &b, page_index, &mut pending_links);
                     printed_blocks.push(PrintedBlock {
@@ -269,11 +271,13 @@ fn render_pdf_with_image_budget(
 /// not draw, which headless callers get in the command's result.
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
+    let grid_width = s.text_width.clone();
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
+    let pdf =
+        render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last, grid_width.as_ref())?;
     let warning = missing_font_warning(&pdf);
     if let Some(warning) = warning {
         s.ui_requests.push(crate::UiRequest::Message(warning.into()));
