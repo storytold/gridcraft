@@ -187,6 +187,43 @@ mod inner {
     }
 
     #[test]
+    fn non_column_orderby_keys_get_relation_tie_breakers() {
+        // `ORDERBY(T[Seq] + 0)` ties on Seq; with the full relation column tie-breakers appended
+        // after the expression key, OFFSET returns Id=20 for either input row order.
+        let run = |rows: Vec<Vec<Scalar>>| -> Option<f64> {
+            let mut model = DataModel {
+                tables: vec![ModelTable {
+                    name: "T".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows,
+                }],
+                relationships: Vec::new(),
+                measures: Vec::new(),
+            };
+            model.parse_formulas().expect("model parses");
+            let evaluator = Evaluator::new(&model).expect("evaluator");
+            let expr = parse_expression("CALCULATE(SUMX(OFFSET(1, ALL(T), ORDERBY(T[Seq] + 0)), T[Id]), T[Id] = 10)").expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).expect("evaluates").to_number()
+        };
+        let forward = vec![
+            vec![Scalar::Integer(10), Scalar::Integer(1)],
+            vec![Scalar::Integer(20), Scalar::Integer(1)],
+            vec![Scalar::Integer(30), Scalar::Integer(2)],
+        ];
+        let reversed = vec![
+            vec![Scalar::Integer(20), Scalar::Integer(1)],
+            vec![Scalar::Integer(10), Scalar::Integer(1)],
+            vec![Scalar::Integer(30), Scalar::Integer(2)],
+        ];
+        assert_eq!(run(forward), Some(20.0));
+        assert_eq!(run(reversed), Some(20.0));
+    }
+
+    #[test]
     fn rank_identity_falls_back_to_singleton_filters_for_columns_missing_from_frames() {
         // The ADDCOLUMNS frame pins A[Id] only; the outer B[Code]="x" filter pins the other
         // relation column, so each row identifies one cross-join row. Without the filter fallback

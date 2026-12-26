@@ -714,6 +714,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 measure("KeepClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 1), REMOVEFILTERS(Item[Name]))"),
                 measure("KeepTwoClear", "CALCULATE(SUM(Sales[Amount]), KEEPFILTERS(Item[ItemKey] = 2), REMOVEFILTERS(Item[Name]))"),
                 measure("Iterated", "SUMX(VALUES(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
+                measure("AllLabels", "SUMX(ALL(Item[Name]), CALCULATE(SUM(Sales[Amount])))"),
+                measure("KeepOther", "CALCULATE(CALCULATE(SUM(Sales[Amount]), REMOVEFILTERS(Item[Name])), KEEPFILTERS(Sales[Amount] > 0))"),
             ],
         };
         model.parse_formulas().expect("model parses");
@@ -729,6 +731,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
         "KeepClear".to_string(),
         "KeepTwoClear".to_string(),
         "Iterated".to_string(),
+        "AllLabels".to_string(),
+        "KeepOther".to_string(),
     ];
     for row_scan in [false, true] {
         let model = build(row_scan);
@@ -751,7 +755,9 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Integer(3),
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
-                    Scalar::Blank,
+                    Scalar::Decimal(60.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Decimal(90.0),
                 ],
                 vec![
                     Scalar::String("Gadget".into()),
@@ -764,6 +770,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
                     Scalar::Decimal(20.0),
+                    Scalar::Decimal(90.0),
+                    Scalar::Decimal(90.0),
                 ],
                 vec![
                     Scalar::String("Widget".into()),
@@ -776,6 +784,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                     Scalar::Decimal(10.0),
                     Scalar::Decimal(20.0),
                     Scalar::Decimal(10.0),
+                    Scalar::Decimal(30.0),
+                    Scalar::Decimal(90.0),
                 ],
             ],
             "row_scan={row_scan}"
@@ -802,6 +812,8 @@ fn calculated_measures_clear_the_label_filter_and_membership_stays_hidden() {
                 Scalar::Integer(1),
                 Scalar::Decimal(10.0),
                 Scalar::Blank,
+                Scalar::Decimal(10.0),
+                Scalar::Decimal(10.0),
                 Scalar::Decimal(10.0),
             ]],
             "row_scan={row_scan}"
@@ -970,6 +982,23 @@ fn pivot_axes_keep_the_explicit_key_choice_when_a_related_label_has_membership()
                 Scalar::Blank,
                 Scalar::Decimal(20.0),
             ],
+            "row_scan={row_scan}"
+        );
+
+        // A multi-value key slicer must be narrowed to the selected column key: Widget x 2 is
+        // empty (key 1 vs key 2), and clearing the label restores only the column key {2} (20).
+        let model = build(row_scan);
+        let table = PivotTable::new("axes", "Total Sales")
+            .with_row_fields(vec!["Item[Name]".into()])
+            .with_column_fields(vec!["Item[ItemKey]".into()])
+            .with_values(vec!["Total Sales".into(), "Cleared".into()])
+            .with_filter(PivotFilter::new("Item[ItemKey]", [Scalar::Integer(1), Scalar::Integer(2)]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render slicer (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows.last().cloned().unwrap_or_default(),
+            vec![Scalar::String("Widget".into()), Scalar::Decimal(10.0), Scalar::Decimal(10.0), Scalar::Blank, Scalar::Decimal(20.0),],
             "row_scan={row_scan}"
         );
     }

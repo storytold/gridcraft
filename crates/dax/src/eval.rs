@@ -438,6 +438,20 @@ impl FilterContext {
     /// once for all of the row's columns, not once per column.
     pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
         let cells: Vec<(usize, usize, ScalarKey)> = cells.into_iter().collect();
+        // A transition to a value the current column filter does not admit (iterating
+        // `ALL(label)`) must drop the label's derived membership instead of carrying it to the
+        // other label; a transition to an admitted (same) label keeps it.
+        let moved: BTreeSet<(usize, usize)> = cells
+            .iter()
+            .filter_map(|(table, column, key)| {
+                let position = (*table, *column);
+                let admitted = self.filters.get(&position).is_some_and(|allowed| allowed.iter().any(|value| folded_key(value) == folded_key(key)));
+                (!admitted).then_some(position)
+            })
+            .collect();
+        if !moved.is_empty() {
+            self.drop_membership_origins(|_, origin| moved.contains(&origin));
+        }
         let mut by_table: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for (table, column, key) in &cells {
             self.filters.insert((*table, *column), BTreeSet::from([key.clone()]));
@@ -617,12 +631,18 @@ impl FilterContext {
         let mut siblings = self.sibling_columns.clone();
         for (key, keys) in &narrowed.filters {
             if let Some(entry) = self.membership.get_mut(key) {
-                // A narrowed filter on a membership-backed key column intersects its explicit
-                // choice, keeping the derived membership separate.
-                entry.explicit = Some(match &entry.explicit {
-                    Some(existing) => fold_intersect(existing, keys),
-                    None => keys.clone(),
-                });
+                // Merge only the narrowed context's explicit component: an untouched inherited
+                // membership filter must not be promoted into the explicit choice.
+                let narrowed_explicit = match narrowed.membership.get(key) {
+                    Some(existing) => existing.explicit.clone(),
+                    None => narrowed.filters.get(key).cloned(),
+                };
+                if let Some(explicit) = narrowed_explicit {
+                    entry.explicit = Some(match &entry.explicit {
+                        Some(existing) => fold_intersect(existing, &explicit),
+                        None => explicit,
+                    });
+                }
                 let merged = entry.merged();
                 self.filters.insert(*key, merged);
                 if narrowed.sibling_columns.contains(key) {
@@ -650,8 +670,8 @@ impl FilterContext {
         let folded = folded_key(key);
         let Some(entry) = self.membership.get_mut(&target) else { return false };
         entry.explicit = Some(match &entry.explicit {
-            Some(existing) if !existing.iter().any(|allowed| folded_key(allowed) == folded) => BTreeSet::new(),
-            Some(existing) => existing.clone(),
+            Some(existing) if existing.iter().any(|allowed| folded_key(allowed) == folded) => BTreeSet::from([key.clone()]),
+            Some(_) => BTreeSet::new(),
             None => BTreeSet::from([key.clone()]),
         });
         let merged = entry.merged();
@@ -1439,6 +1459,23 @@ impl<'a> Evaluator<'a> {
     /// whose one side is this table (the member `TREATAS` and relationship propagation admit).
     pub(crate) fn has_virtual_blank_member(&self, table: usize) -> bool {
         self.model.relationships.iter().any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(table))
+    }
+
+    /// Whether the filter context explicitly selects the table's virtual all-BLANK member: some
+    /// direct filter on the table admits BLANK. Unfiltered enumeration (`VALUES` over a whole
+    /// dimension) does not select it, while a `{BLANK}`/blank-admitting filter does.
+    fn selects_virtual_blank_member(&self, table: usize, filters: &FilterContext) -> bool {
+        if !self.has_virtual_blank_member(table) {
+            return false;
+        }
+        let direct = filters
+            .filters
+            .iter()
+            .any(|((filter_table, _), keys)| *filter_table == table && keys.iter().any(|key| folded_key(key) == ScalarKey::Blank));
+        let tuple = self.model.tables.get(table).is_some_and(|model_table| {
+            filters.tuples.contains_key(&table) && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
+        });
+        direct || tuple
     }
 
     /// The folded keys of every cell of one model column (a missing cell is BLANK), plus the
@@ -2501,9 +2538,12 @@ impl<'a> Evaluator<'a> {
                         let rows = values.into_iter().map(|value| vec![value]).collect::<Vec<_>>();
                         return Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table));
                     }
-                    let source = self.table(*table, &ctx.filters);
+                    let (source, blank_passes) = self.table_with_blank(*table, &ctx.filters, &mut BTreeSet::new());
                     let name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
-                    let values: Vec<Scalar> = source.column(*column);
+                    let mut values: Vec<Scalar> = source.column(*column);
+                    if blank_passes && self.selects_virtual_blank_member(*table, &ctx.filters) && !values.iter().any(Scalar::is_blank) {
+                        values.push(Scalar::Blank);
+                    }
                     let rows = values.into_iter().map(|value| vec![value]).collect::<Vec<_>>();
                     let distinct = TableValue::new(vec![TableColumn { name }], rows).distinct_rows();
                     return Ok(distinct.with_lineage(*table));
@@ -2933,10 +2973,19 @@ impl<'a> Evaluator<'a> {
     fn storage_distinct_values(&self, table: usize, column: usize, filters: &FilterContext) -> Option<Vec<Scalar>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
-        let rows = self.filtered_row_ids(table, filters)?;
-        let values = table_storage.distinct_values(column, &rows).ok()?;
+        let filtered = self.filtered_rows_inner(table, filters, &mut BTreeSet::new());
+        let Some(filtered) = filtered else {
+            self.bump(|counters| &counters.row_scan_fallbacks);
+            return None;
+        };
+        let mut values = table_storage.distinct_values(column, &filtered.rows).ok()?;
+        // A dimension's selected virtual all-BLANK member is a value of every column, exactly as
+        // the direct filter reports it; iterators over the column must see it.
+        if filtered.blank_passes && self.selects_virtual_blank_member(table, filters) && !values.iter().any(Scalar::is_blank) {
+            values.push(Scalar::Blank);
+        }
         self.bump(|counters| &counters.distinct_values);
-        self.note_rows(rows.len());
+        self.note_rows(filtered.rows.len());
         Some(values)
     }
 

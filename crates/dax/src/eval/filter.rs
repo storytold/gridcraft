@@ -869,11 +869,11 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
     }
     let Some(lineage) = relation.lineage else { return Ok(clause) };
     let mut columns: Vec<(usize, usize)> = Vec::new();
+    let mut has_expression_key = false;
     for key in &clause.order {
         match key.expr {
             BoundExpr::Column { table, column } => columns.push((table, column)),
-            // A non-column key already identifies the row by the whole relation row.
-            _ => return Ok(clause),
+            _ => has_expression_key = true,
         }
     }
     let unique = |positions: &[usize]| {
@@ -884,6 +884,32 @@ fn disambiguated_clause(ev: &Evaluator<'_>, relation: &TableValue, clause: Windo
             seen.insert(key)
         })
     };
+    if has_expression_key {
+        // An expression key keeps its position first; deterministic ordering needs every relation
+        // column not already used as a tie-breaker appended, and the extended order must still
+        // identify every row.
+        let mut positions = Vec::with_capacity(columns.len());
+        for (table, column) in &columns {
+            positions.push(relation_position(ev, relation, *table, *column)?);
+        }
+        let mut excluded: Vec<(usize, usize)> = columns.clone();
+        excluded.extend(clause.partitions.iter().copied());
+        let mut appended: Vec<(usize, usize)> = Vec::new();
+        for column in &relation.columns {
+            let Some(model_column) = ev.model().column_index(lineage, &column.name) else { continue };
+            if excluded.contains(&(lineage, model_column)) {
+                continue;
+            }
+            appended.push((lineage, model_column));
+            positions.push(relation_position(ev, relation, lineage, model_column)?);
+        }
+        if !unique(&positions) {
+            return Err(EvalError::new(
+                "the window function cannot identify every relation row from its ORDERBY and PARTITIONBY columns; add a MATCHBY clause",
+            ));
+        }
+        return Ok(extended_clause(clause, &appended));
+    }
     // The order columns alone decide this first: an order that already identifies every row needs
     // no partition lookup (a related-table `PARTITIONBY` column stays out of this path).
     let order_positions: Vec<usize> =
