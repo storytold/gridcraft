@@ -1,10 +1,11 @@
 //! Pulls chart data (names, categories, values, formats, colours) out of a workbook.
 
 use gridcraft_calc::evaluate;
-use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Region, Value, category_levels, number_to_text};
 use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
-use gridcraft_numfmt::{NumberFormat, format_value};
+use gridcraft_numfmt::{NumberFormat, format_value_in};
 
+use crate::axis::with_decimal;
 use crate::{ChartData, Rgba, SeriesData, TrendlineData};
 
 /// Cap on points per series (keeps whole-column references from exploding).
@@ -434,14 +435,14 @@ fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
         .unwrap_or_else(|| "General".into())
 }
 
-fn value_text(v: &Value) -> String {
+fn value_text(v: &Value, region: &Region) -> String {
     match v {
         Value::Empty => String::new(),
-        Value::Number(n) => number_to_text(*n),
+        Value::Number(n) => with_decimal(number_to_text(*n), region),
         Value::Text(t) => t.to_string(),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Error(e) => e.as_str().into(),
-        Value::Array(a) => a.get(0, 0).map(value_text).unwrap_or_default(),
+        Value::Array(a) => a.get(0, 0).map(|v| value_text(v, region)).unwrap_or_default(),
     }
 }
 
@@ -477,7 +478,7 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
         if let Some(c) = at {
             let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
             if !code.eq_ignore_ascii_case("general") {
-                return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+                return clip_label(&format_value_in(v, &NumberFormat::parse_cached(code), wb.date_system, wb.region).text, room);
             }
         }
     }
@@ -488,7 +489,7 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
     }
     match v {
         Value::Text(t) => clip_label(t, room),
-        _ => clip_label(&value_text(v), room),
+        _ => clip_label(&value_text(v, wb.region), room),
     }
 }
 
@@ -586,7 +587,7 @@ fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {
     }
     if t.starts_with('=') || parse_ref(wb, sheet, t).is_some() && t.contains('!') || is_defined_name(wb, sheet, t) {
         let vals = eval_list(wb, sheet, t);
-        let parts: Vec<String> = vals.iter().map(value_text).filter(|s| !s.is_empty()).take(8).collect();
+        let parts: Vec<String> = vals.iter().map(|v| value_text(v, wb.region)).filter(|s| !s.is_empty()).take(8).collect();
         return parts.join(" ");
     }
     t.to_string()

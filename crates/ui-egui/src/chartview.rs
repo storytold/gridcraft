@@ -43,7 +43,7 @@ pub fn paint_chart(p: &Painter, rect: Rect, wb: &Workbook, sheet: usize, chart: 
     let origin = rect.center() - vec2(w * z, h * z) / 2.0;
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let m = EguiMeasure { painter: p, z };
-    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %"), ..ChartLabels::for_workbook(wb) };
     let prims = gridcraft_chart::render_with_labels(chart, &data, w, h, &m, &labels);
     paint_prims(&p.with_clip_rect(rect.intersect(p.clip_rect())), origin, &prims, z);
 }
@@ -259,7 +259,7 @@ fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_en
     tests::RENDERS.with(|c| c.set(c.get() + 1));
     let data = gridcraft_chart::resolve(wb, si, ch);
     let m = EguiMeasure { painter: p, z };
-    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %") };
+    let labels = ChartLabels { cumulative: crate::i18n::current(p.ctx()).tr("Cumulative %"), ..ChartLabels::for_workbook(wb) };
     gridcraft_chart::render_with_labels(ch, &data, ch.anchor.width, ch.anchor.height, &m, &labels)
 }
 
