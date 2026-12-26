@@ -863,12 +863,21 @@ mod lifecycle_tests {
         app.session.execute("view.newWindow", serde_json::json!({})).unwrap();
         app.follow_active_window();
         assert_ne!(app.session.active_window(), Some(first));
-        assert!(app.has_draft_in_another_window(uid));
+        assert_eq!(app.other_window_with_draft(uid), first.into());
+        make_autosave_due(&mut app);
+        let ctx = egui::Context::default();
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(!path.exists(), "a batch waits for it too, or the workbook would close as saved");
         app.run("file.close", serde_json::json!({"document": true})).unwrap();
         assert_eq!(app.session.documents().len(), 1);
         assert!(!path.exists());
-        app.show_window(first);
-        assert!(app.editor.as_ref().is_some_and(|e| e.text == "typing"), "the draft is still there");
+        assert_eq!(app.other_window_with_draft(uid), first.into(), "the draft is still there");
+        // Answering Save enters it first.
+        assert!(app.answer_save_changes(SaveAnswer::Save, false, &ctx));
+        assert!(app.session.documents().is_empty());
+        let saved = gridcraft_engine::io::open_bytes("book.xlsx", &std::fs::read(&path).unwrap()).unwrap().0;
+        let sheet = saved.active().unwrap();
+        assert_eq!(sheet.value(gridcraft_engine::core::CellRef::new(0, 0)), gridcraft_engine::core::Value::text("typing"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

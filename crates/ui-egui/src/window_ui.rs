@@ -178,10 +178,10 @@ impl SheetApp {
         }
     }
 
-    /// Whether a window of workbook `uid` other than the current one has a cell or text box open.
-    pub(crate) fn has_draft_in_another_window(&self, uid: u64) -> bool {
-        let open = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some_and(|w| w.doc_uid == uid));
-        open.into_iter().any(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some())
+    /// A window of workbook `uid` other than the current one with a cell or text box being edited.
+    pub(crate) fn other_window_with_draft(&self, uid: u64) -> Option<u64> {
+        let mut windows = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some_and(|w| w.doc_uid == uid));
+        windows.find(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id)
     }
 
     /// The drafts left open in the other windows.

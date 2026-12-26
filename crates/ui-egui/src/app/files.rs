@@ -210,7 +210,10 @@ impl SheetApp {
 
     /// [`Self::autosave_active_batch`], leaving it to the caller to say why a save failed.
     fn try_autosave(&mut self) -> Result<bool, String> {
-        if self.editor.is_some() || self.text_box_editor.is_some() {
+        // Also in another window of the workbook: saved without it, the workbook would close as
+        // having nothing to lose.
+        let elsewhere = self.session.active().is_some_and(|d| self.other_window_with_draft(d.uid).is_some());
+        if self.editor.is_some() || self.text_box_editor.is_some() || elsewhere {
             return Ok(true);
         }
         // AutoSave never drops something on its own: it waits for a Save, which asks.
@@ -418,8 +421,7 @@ impl SheetApp {
         crate::control::attribute_agent_changes(self);
         // Closing takes the workbook's other windows along: a cell or text box still being edited in
         // one would be lost unsaid.
-        let uid = self.session.active().map(|d| d.uid);
-        if uid.is_some_and(|uid| self.has_draft_in_another_window(uid)) {
+        if self.session.active().is_some_and(|d| self.other_window_with_draft(d.uid).is_some()) {
             return false;
         }
         // What AutoSave's batches wait for is asked about.

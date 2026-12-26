@@ -85,6 +85,18 @@ impl SheetApp {
                 if !self.commit_edit(0, 0, false, false) {
                     return false;
                 }
+                // So are those in its other windows, which close with it. One the workbook refuses
+                // keeps the question open, with that window in front.
+                let (home, uid) = (self.ui_window(), self.session.active().map(|d| d.uid));
+                while let Some(window) = uid.and_then(|uid| self.other_window_with_draft(uid)) {
+                    self.enter_window(window);
+                    if self.settle_drafts().is_err() {
+                        return false;
+                    }
+                }
+                if let Some(home) = home.filter(|home| self.ui_window() != Some(*home)) {
+                    self.enter_window(home);
+                }
                 let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
                 self.save_then(request, AfterSave { close: true, quit: quitting, ..AfterSave::default() }, ctx);
             }
