@@ -1405,6 +1405,195 @@ fn paste_special_skip_blanks_copies_notes_from_empty_cells() {
     assert_eq!(get(&mut s, "D4")["comment"]["text"], "KEEP NOTE");
 }
 
+/// Whole columns and rows bring their own format and their width or height, however they are
+/// pasted, and take them along when they move (#5786).
+#[test]
+fn whole_columns_and_rows_bring_their_size_and_format() -> Result<()> {
+    for rows in [false, true] {
+        let (copied, other, at) = if rows { ("2:2", "5:5", "A5") } else { ("B:B", "E:E", "E1") };
+        let resize = |lines: &str, size: u32| {
+            if rows {
+                ("home.rowHeight", json!({"rows": lines, "height": size}))
+            } else {
+                ("home.columnWidth", json!({"cols": lines, "width": size}))
+            }
+        };
+        // The copied line is empty, 90 pixels, bold and bordered; the other 50 pixels and italic.
+        let lines = [
+            resize(copied, 90),
+            ("home.cellStyle", json!({"range": copied, "name": "Total"})),
+            resize(other, 50),
+            ("home.italic", json!({"range": other})),
+        ];
+        let copy = ("edit.copy", json!({"range": copied}));
+        let cut = ("edit.cut", json!({"range": copied}));
+        let paste = |what: &str| ("edit.pasteSpecial", json!({"what": what, "at": at}));
+        let skip_blanks = ("edit.pasteSpecial", json!({"skipBlanks": true, "at": at}));
+        let insert = ("home.insertCopiedCells", json!({"at": at}));
+        let protect = ("review.protectSheet", json!({}));
+        let another_sheet = ("home.insertSheet", json!({"name": "Two"}));
+        let show = |sheet: usize| ("sheet.activate", json!({"sheet": sheet}));
+        // Pixels, bold, bordered, italic.
+        let (source, own) = ((Some(90.0), true, true, false), (Some(50.0), false, false, true));
+        for (steps, line, expected) in [
+            (vec![copy.clone(), paste("all")], 4, source),
+            (vec![copy.clone(), paste("allExceptBorders")], 4, (Some(90.0), true, false, false)),
+            (vec![copy.clone(), paste("formats")], 4, (Some(50.0), true, true, false)),
+            (vec![copy.clone(), paste("values")], 4, own),
+            (vec![copy.clone(), skip_blanks], 4, own),
+            (vec![protect.clone(), copy.clone(), paste("all")], 4, own),
+            (vec![copy.clone(), insert.clone()], 4, source),
+            (vec![copy, insert.clone()], 5, own),
+            (vec![cut.clone(), paste("all")], 4, source),
+            (vec![cut.clone(), paste("all")], 1, (Some(90.0), false, false, false)),
+            // A protected sheet takes no format, so the cut lines keep theirs.
+            (vec![another_sheet, protect, show(0), cut.clone(), show(1), paste("all"), show(0)], 1, source),
+            (vec![cut, insert], 3, source),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            for (command, params) in lines.iter().chain(&steps) {
+                s.execute(command, params.clone())?;
+            }
+            let wb = &s.doc()?.wb;
+            let sh = wb.active().ok_or(EngineError::NoDocument)?;
+            let info = if rows { &sh.rows } else { &sh.cols }.get(&line).copied().unwrap_or_default();
+            let style = wb.styles.get(info.style.unwrap_or_default());
+            let bordered = style.borders.top.style != gridcraft_model::BorderStyle::None;
+            assert_eq!((info.size, style.font.bold, bordered, style.font.italic), expected, "line {line} after {steps:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Two workbooks number their formats differently and can have different standard sizes, which a
+/// sheet takes over with all cells, and a few lines keep as their own (#5786).
+#[test]
+fn whole_lines_pasted_into_another_workbook_look_the_same() -> Result<()> {
+    for (copied, there, lines_with_a_size) in [("A:XFD", 20.0, 2), ("A:C", 20.0, 1), ("1:3", 20.0, 3), ("1:3", 90.0, 3)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.defaultWidth", json!({"width": 100}))?;
+        std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?.default_row_height = 30.0;
+        s.execute("home.bold", json!({"range": "B:B"}))?;
+        s.execute("home.hideColumns", json!({"cols": "C:C"}))?;
+        s.execute("home.rowHeight", json!({"rows": "3:3", "height": 40}))?;
+        // This row is fitted to its text.
+        s.execute("cell.set", json!({"cell": "A2", "input": "Title"}))?;
+        s.execute("home.fontSize", json!({"range": "A2", "size": 30}))?;
+        let fitted = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?.row_height(1);
+        assert!(fitted > 30.0 && fitted < 90.0);
+        s.execute("edit.copy", json!({"range": copied}))?;
+        s.new_workbook();
+        std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?.default_row_height = there;
+        s.execute("home.italic", json!({"range": "H1"}))?;
+        s.execute("edit.paste", json!({"at": "A1"}))?;
+        // An edit fits the row to what it holds.
+        s.execute("cell.set", json!({"cell": "A1", "input": "7"}))?;
+        let wb = &s.doc()?.wb;
+        let sh = wb.active().ok_or(EngineError::NoDocument)?;
+        if copied != "1:3" {
+            assert_eq!([0, 1, 2].map(|c| sh.col_width(c)), [100.0, 100.0, 0.0], "{copied}");
+            let font = &wb.styles.get(sh.style_id(CellRef::new(8, 1))).font;
+            assert!(font.bold && !font.italic, "{copied}");
+        }
+        if copied != "A:C" {
+            assert_eq!([0, 1, 2].map(|r| sh.row_height(r)), [30.0, fitted, 40.0], "{copied} {there}");
+        }
+        assert_eq!(sh.rows.values().filter(|info| info.size.is_some()).count(), lines_with_a_size, "{copied}");
+    }
+    Ok(())
+}
+
+/// Cut rows that a filter hides show where they land, because that filter doesn't reach them there
+/// and couldn't show them again. A row hidden by hand stays hidden (#5786).
+#[test]
+fn rows_a_filter_hides_show_where_they_are_moved() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["Ann"], ["Bob"], ["Cy"]]}))?;
+    s.execute("data.filter", json!({"range": "A1:A4"}))?;
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Ann", "Cy"]}))?;
+    s.execute("home.hideRows", json!({"rows": "6:6"}))?;
+    s.execute("edit.cut", json!({"range": "2:6"}))?;
+    s.execute("edit.paste", json!({"at": "A12"}))?;
+    let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+    let hidden: Vec<u32> = sh.rows.iter().filter(|(row, info)| info.hidden && **row >= 11).map(|(row, _)| *row).collect();
+    assert_eq!((sh.value(CellRef::new(12, 0)), hidden), (Value::text("Bob"), vec![15]));
+    Ok(())
+}
+
+/// What a collapsed group hides shows where it is pasted, because no group could show it again
+/// there, and stays hidden when other lines are pasted onto it. An open group makes no difference to
+/// a line hidden by hand (#5786).
+#[test]
+fn a_collapsed_group_hides_only_its_own_lines() -> Result<()> {
+    for (rows, group, by_hand, copied, away, over) in
+        [(true, "2:3", "2:2", "1:3", "A11", ("21:23", "A1")), (false, "B:C", "B:B", "A:C", "K1", ("U:W", "A1"))]
+    {
+        let lines = if rows { "rows" } else { "cols" };
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.group", json!({lines: group}))?;
+        s.execute("data.hideDetail", json!({lines: group}))?;
+        // As in files that give a hidden line no size.
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb).sheet_mut(0).ok_or(EngineError::NoDocument)?;
+        if rows { &mut sh.rows } else { &mut sh.cols }.entry(1).or_default().set_size(Some(0.0));
+        let paste = |s: &mut Session, copied: &str, at: &str| {
+            s.execute("edit.copy", json!({"range": copied}))?;
+            s.execute("edit.paste", json!({"at": at}))
+        };
+        let shown =
+            |s: &Session, line: u32| s.doc().unwrap().wb.sheet(0).is_some_and(|sh| if rows { sh.row_height(line) } else { sh.col_width(line) } > 0.0);
+        paste(&mut s, copied, away)?;
+        paste(&mut s, over.0, over.1)?;
+        assert_eq!([1, 2, 10, 11, 12].map(|line| shown(&s, line)), [false, false, true, true, true], "{lines}");
+
+        s.execute("data.showDetail", json!({lines: group}))?;
+        s.execute(if rows { "home.hideRows" } else { "home.hideColumns" }, json!({lines: by_hand}))?;
+        paste(&mut s, by_hand, away)?;
+        assert_eq!([1, 2, 10].map(|line| shown(&s, line)), [false, true, false], "{lines} hidden by hand");
+        paste(&mut s, over.0, over.1)?;
+        assert!(shown(&s, 1), "{lines} pasted onto it");
+    }
+    Ok(())
+}
+
+/// Pasting a hidden row hides one, and a total that leaves out hidden rows follows, also where the
+/// row has nothing but a part of a spilled array (#5786).
+#[test]
+fn a_total_of_shown_rows_follows_a_pasted_row() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(3)"}))?;
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SUBTOTAL(109,A1:A3)"}))?;
+    s.execute("home.hideRows", json!({"rows": "6:6"}))?;
+    for (copied, total) in [("6:6", 4.0), ("7:7", 6.0)] {
+        s.execute("edit.copy", json!({"range": copied}))?;
+        s.execute("edit.paste", json!({"at": "A2"}))?;
+        let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+        assert_eq!(sh.value(CellRef::new(0, 2)), Value::Number(total), "row {copied}");
+    }
+    Ok(())
+}
+
+/// A row that a filter hides stays hidden when another is pasted onto it, until that filter is
+/// applied again. It takes the height and the format (#5786).
+#[test]
+fn rows_pasted_onto_ones_a_filter_hides_stay_hidden() -> Result<()> {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["Ann"], ["Bob"], ["Cy"]]}))?;
+    s.execute("data.filter", json!({"range": "A1:A4"}))?;
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Ann", "Cy"]}))?;
+    s.execute("home.rowHeight", json!({"rows": "8:9", "height": 40}))?;
+    s.execute("edit.copy", json!({"range": "8:9"}))?;
+    s.execute("edit.paste", json!({"at": "A3"}))?;
+    let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!([2, 3].map(|row| sh.rows.get(&row).map(|info| (info.size, info.hidden))), [Some((Some(40.0), true)), Some((Some(40.0), false))]);
+    Ok(())
+}
+
 #[test]
 fn paste_special_notes_respect_sheet_protection() {
     // #5392: pastes that add or replace a note are refused on a protected destination sheet.
