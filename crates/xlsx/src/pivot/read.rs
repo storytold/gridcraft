@@ -638,8 +638,13 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         cx.warn(format!("PivotTable \"{}\": field lists past {MAX_FIELDS} entries were dropped; the table is incomplete", pt.name));
     }
     pt.anchor = loc.start;
-    let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
-    pt.last_range = Some(RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end));
+    // Above the body are the report filters, in `rowPageCount` rows (fewer than there are filters
+    // when some are side by side), and a blank row. Without room for them there the area is the
+    // whole report, as it was saved before a refresh moved the anchor down to the body.
+    let filter_rows = x.child("location").and_then(|l| l.attr_u32("rowPageCount")).filter(|n| *n > 0).unwrap_or(u32::MAX);
+    let above = if pages.is_empty() { 0 } else { filter_rows.min(pages.len() as u32) + 1 };
+    let first = loc.start.row.checked_sub(above).unwrap_or(loc.start.row);
+    pt.last_range = Some(RangeRef::new(CellRef::new(first, loc.start.col), loc.end));
     Some(pt)
 }
 
