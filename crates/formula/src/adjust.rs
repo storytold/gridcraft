@@ -171,7 +171,7 @@ fn on_target(r: &Reference, host: &str, target: &str) -> bool {
 /// to another sheet assigns is compared afterwards.
 fn ref_changes(r: &Reference, edit: &Edit) -> bool {
     let probe = Reference { sheet: SheetSel::Current, kind: r.kind.clone() };
-    match adjust_ref(probe, edit) {
+    match adjust_ref(probe, edit, false) {
         None => true,
         Some(p) => p.kind != r.kind || (p.sheet != SheetSel::Current && p.sheet != r.sheet),
     }
@@ -190,8 +190,19 @@ fn changes(e: &Expr, host: &str, target: &str, edit: &Edit) -> bool {
 
 /// Adjusts a formula living on sheet `host` after `edit` on sheet `target`.
 pub fn adjust(e: Expr, host: &str, target: &str, edit: &Edit) -> Expr {
+    adjust_on_target(e, host, target, edit, false)
+}
+
+/// A defined name stores each relative coordinate as an offset from A1 (see
+/// [`shift_relative_wrapping`]). Inserting whole rows or columns moves only its
+/// absolute coordinates. Other edits keep the usual [`adjust`] behaviour.
+pub fn adjust_name(e: Expr, host: &str, target: &str, edit: &Edit) -> Expr {
+    adjust_on_target(e, host, target, edit, matches!(edit, Edit::Insert { .. }))
+}
+
+fn adjust_on_target(e: Expr, host: &str, target: &str, edit: &Edit, preserve_offsets: bool) -> Expr {
     e.map(&mut |x| match x {
-        Expr::Ref(r) if on_target(&r, host, target) => match adjust_ref(r, edit) {
+        Expr::Ref(r) if on_target(&r, host, target) => match adjust_ref(r, edit, preserve_offsets) {
             Some(r) => Expr::Ref(r),
             None => Expr::Error(CellError::Ref),
         },
@@ -205,7 +216,7 @@ pub fn adjust_if_changed(e: &Expr, host: &str, target: &str, edit: &Edit) -> Opt
     changes(e, host, target, edit).then(|| adjust(e.clone(), host, target, edit))
 }
 
-/// New position of an index after an insert (`None` never) or delete (`None` = deleted).
+/// New position of an index, or `None` if it was deleted or pushed off the sheet.
 fn map_index(v: u32, at: u32, count: u32, insert: bool, max: u32) -> Option<u32> {
     if insert {
         if v >= at {
@@ -257,27 +268,39 @@ fn map_span(lo: u32, hi: u32, at: u32, count: u32, insert: bool, max: u32) -> Op
     }
 }
 
-fn adjust_ref(r: Reference, edit: &Edit) -> Option<Reference> {
+fn adjust_ref(r: Reference, edit: &Edit, preserve_offsets: bool) -> Option<Reference> {
     match edit {
         Edit::Insert { axis, at, count } | Edit::Delete { axis, at, count } => {
             let insert = matches!(edit, Edit::Insert { .. });
+            let max = if *axis == Axis::Rows { MAX_ROWS } else { MAX_COLS };
+            let index = |v, absolute: bool| {
+                if preserve_offsets && !absolute { Some(v) } else { map_index(v, *at, *count, insert, max) }
+            };
+            let span = |a: u32, a_abs: bool, b: u32, b_abs: bool| {
+                if preserve_offsets && !(a_abs && b_abs) {
+                    // Sorting a wrapped offset with an absolute position can swap their endpoints.
+                    Some((index(a, a_abs)?, index(b, b_abs)?))
+                } else {
+                    map_span(a.min(b), a.max(b), *at, *count, insert, max)
+                }
+            };
             let kind = match (&r.kind, axis) {
-                (RefKind::Cell(a), Axis::Rows) => RefKind::Cell(Anchor { row: map_index(a.row, *at, *count, insert, MAX_ROWS)?, ..*a }),
-                (RefKind::Cell(a), Axis::Cols) => RefKind::Cell(Anchor { col: map_index(a.col, *at, *count, insert, MAX_COLS)?, ..*a }),
+                (RefKind::Cell(a), Axis::Rows) => RefKind::Cell(Anchor { row: index(a.row, a.row_abs)?, ..*a }),
+                (RefKind::Cell(a), Axis::Cols) => RefKind::Cell(Anchor { col: index(a.col, a.col_abs)?, ..*a }),
                 (RefKind::Range(a, b), Axis::Rows) => {
-                    let (lo, hi) = map_span(a.row.min(b.row), a.row.max(b.row), *at, *count, insert, MAX_ROWS)?;
+                    let (lo, hi) = span(a.row, a.row_abs, b.row, b.row_abs)?;
                     RefKind::Range(Anchor { row: lo, ..*a }, Anchor { row: hi, ..*b })
                 }
                 (RefKind::Range(a, b), Axis::Cols) => {
-                    let (lo, hi) = map_span(a.col.min(b.col), a.col.max(b.col), *at, *count, insert, MAX_COLS)?;
+                    let (lo, hi) = span(a.col, a.col_abs, b.col, b.col_abs)?;
                     RefKind::Range(Anchor { col: lo, ..*a }, Anchor { col: hi, ..*b })
                 }
                 (RefKind::Rows(r0, a0, r1, a1), Axis::Rows) => {
-                    let (lo, hi) = map_span(*r0.min(r1), *r0.max(r1), *at, *count, insert, MAX_ROWS)?;
+                    let (lo, hi) = span(*r0, *a0, *r1, *a1)?;
                     RefKind::Rows(lo, *a0, hi, *a1)
                 }
                 (RefKind::Cols(c0, a0, c1, a1), Axis::Cols) => {
-                    let (lo, hi) = map_span(*c0.min(c1), *c0.max(c1), *at, *count, insert, MAX_COLS)?;
+                    let (lo, hi) = span(*c0, *a0, *c1, *a1)?;
                     RefKind::Cols(lo, *a0, hi, *a1)
                 }
                 (k, _) => k.clone(),
@@ -297,7 +320,7 @@ fn adjust_ref(r: Reference, edit: &Edit) -> Option<Reference> {
             }
             let axis = *axis;
             let lines = if matches!(edit, Edit::InsertCells { .. }) { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } };
-            adjust_ref(r, &lines)
+            adjust_ref(r, &lines, false)
         }
         Edit::Move { from, to_row, to_col } => {
             let dr = *to_row as i64 - from.start.row as i64;
@@ -328,7 +351,7 @@ fn adjust_ref(r: Reference, edit: &Edit) -> Option<Reference> {
             if !from.contains_range(&r.range()) {
                 return Some(r);
             }
-            let mut moved = adjust_ref(r, &Edit::Move { from: *from, to_row: *to_row, to_col: *to_col })?;
+            let mut moved = adjust_ref(r, &Edit::Move { from: *from, to_row: *to_row, to_col: *to_col }, false)?;
             moved.sheet = SheetSel::Named(to_sheet.clone());
             Some(moved)
         }
