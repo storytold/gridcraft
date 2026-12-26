@@ -11,7 +11,7 @@ use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
 
-use crate::drawing::{dml_color, srgb};
+use crate::drawing::{body_text, dml_color, srgb};
 use crate::xml::{El, esc, num};
 
 // ---------------------------------------------------------------- reading
@@ -462,9 +462,7 @@ fn series_kind_in(g: &El, k: ChartKind, s: &El) -> ChartKind {
 fn rich_title(t: &El) -> Option<String> {
     let tx = t.child("tx")?;
     if let Some(rich) = tx.child("rich") {
-        let paras: Vec<String> =
-            rich.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>()).collect();
-        let s = paras.join("\n");
+        let s = body_text(rich);
         return if s.is_empty() { None } else { Some(s) };
     }
     if let Some(sr) = tx.child("strRef") {
