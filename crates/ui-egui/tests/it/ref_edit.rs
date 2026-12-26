@@ -2775,3 +2775,92 @@ fn cancelling_ref_edit_restores_shift_selection_anchor_1388() {
     assert_eq!(sel.active, c4);
     assert_eq!(sel.anchor, c4);
 }
+
+/// A list in A2:B5, and its criteria in A2:A3 of a second sheet.
+fn list_and_criteria() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["Name", "Qty"], ["Ann", 1], ["Bob", 2], ["Ann", 3]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Criteria", "before": 1})).unwrap();
+    s.execute("range.setValues", json!({"sheet": 1, "range": "A2", "values": [["Name"], ["Ann"]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    // Away from the list, so the dialog doesn't find it.
+    s.execute("selection.set", json!({"range": "H9"})).unwrap();
+    s
+}
+
+fn click_box(h: &mut H, label: &str) {
+    let rect = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).rect();
+    click_at(h, rect.center());
+}
+
+#[test]
+fn advanced_filter_takes_its_three_ranges_from_the_sheet() {
+    let mut h = harness(list_and_criteria());
+    h.state_mut().open_dialog("advancedFilter", json!({"range": ""}));
+    h.run_steps(6);
+    drag(&mut h, "A2", "B5");
+    assert_eq!(field(&h, "range"), "$A$2:$B$5", "List range has the keyboard when the dialog opens");
+    click_box(&mut h, "Criteria range (optional):");
+    next_sheet(&mut h);
+    drag(&mut h, "A2", "A3");
+    assert_eq!(field(&h, "criteria"), "Criteria!$A$2:$A$3");
+    h.get_by_label("Copy matching rows elsewhere").click();
+    h.run_steps(4);
+    click_box(&mut h, "Copy to:");
+    let previous = h.state().grid.rect.map(|grid| egui::pos2(grid.left() + 20.0, grid.bottom() + 16.0)).unwrap();
+    click_at(&mut h, previous);
+    drag(&mut h, "D2", "D2");
+    assert_eq!(field(&h, "copyTo"), "$D$2");
+    assert_eq!((field(&h, "range"), field(&h, "criteria")), ("$A$2:$B$5".into(), "Criteria!$A$2:$A$3".into()));
+    h.get_by_label("   OK   ").click();
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "{:?}", h.state().message);
+    let sheet = h.state().session.active().unwrap().wb.sheets[0].clone();
+    let copied = ["D3", "E3", "D4", "E4", "D5"].map(|cell| sheet.value(CellRef::parse(cell).unwrap()).display());
+    assert_eq!(copied, ["Ann", "1", "Ann", "3", ""]);
+    assert_eq!(selection(&h), (0, "H9".into()), "back on the dialog's sheet and selection");
+}
+
+#[test]
+fn advanced_filter_keeps_the_list_it_found_until_cells_are_picked() {
+    let mut s = list_and_criteria();
+    s.execute("selection.set", json!({"range": "A3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("advancedFilter", json!({}));
+    h.run_steps(4);
+    click_box(&mut h, "List range:");
+    assert_eq!(field(&h, "range"), "A2:B5", "clicking into the box is not a pick");
+    drag(&mut h, "A2", "A5");
+    assert_eq!(field(&h, "range"), "$A$2:$A$5");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(selection(&h), (0, "A3".into()), "Cancel puts the selection back");
+}
+
+#[test]
+fn advanced_filter_opened_again_over_itself_still_picks() {
+    let mut h = harness(list_and_criteria());
+    for range in ["A2:B5", "A2:A5"] {
+        h.state_mut().open_dialog("advancedFilter", json!({"range": ""}));
+        h.run_steps(6);
+        let (from, to) = range.split_once(':').unwrap();
+        drag(&mut h, from, to);
+        assert_eq!(field(&h, "range").replace('$', ""), range);
+    }
+}
+
+#[test]
+fn typing_replaces_the_list_advanced_filter_found() {
+    let mut s = list_and_criteria();
+    s.execute("selection.set", json!({"range": "A3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("advancedFilter", json!({}));
+    h.run_steps(6);
+    type_text(&mut h, "A2:A5");
+    assert_eq!(field(&h, "range"), "A2:A5");
+    let criteria = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Criteria range (optional):").rect();
+    click_at(&mut h, criteria.center());
+    type_text(&mut h, "D2");
+    assert_eq!((field(&h, "range"), field(&h, "criteria")), ("A2:A5".into(), "D2".into()), "the keyboard stays where it was clicked");
+}
