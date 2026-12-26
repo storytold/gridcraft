@@ -262,7 +262,7 @@ impl SheetApp {
             let why = match &hold {
                 AutosaveHold::Losses(losses) => losses.messages().join(" "),
                 AutosaveHold::AgentFolders => "An agent changed it, and its file is outside the agent's folders.".into(),
-                AutosaveHold::SharedFile => "Another open workbook is saved to the same file, and saving one replaces the other.".into(),
+                AutosaveHold::SharedFile => "Another workbook is saved to the same file, and saving one replaces the other.".into(),
             };
             let text = format!("AutoSave is on hold for this workbook. {why}");
             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
@@ -290,6 +290,15 @@ impl SheetApp {
         self.agent_changed.get(&d.uid).filter(|by| by.saves == d.saves).map(|by| &by.roots)
     }
 
+    /// Notes the other open workbooks whose file the active one was just saved to.
+    pub(super) fn note_replaced_files(&mut self) {
+        let documents = self.session.documents();
+        self.replaced_files.retain(|uid, saves| documents.iter().any(|d| d.uid == *uid && d.saves == *saves));
+        let Some((uid, path)) = self.session.active().and_then(|d| Some((d.uid, d.path.as_deref()?))) else { return };
+        let others = documents.iter().filter(|o| o.uid != uid && o.path.as_deref().is_some_and(|other| same_file(path, other)));
+        self.replaced_files.extend(others.map(|o| (o.uid, o.saves)));
+    }
+
     fn autosave_hold(&self) -> Option<AutosaveHold> {
         let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
         if !losses.is_empty() {
@@ -300,6 +309,9 @@ impl SheetApp {
         #[cfg(not(target_arch = "wasm32"))]
         if self.agent_roots(d).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
             return Some(AutosaveHold::AgentFolders);
+        }
+        if self.replaced_files.get(&d.uid) == Some(&d.saves) {
+            return Some(AutosaveHold::SharedFile);
         }
         let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
         others.any(|other| same_file(path, other)).then_some(AutosaveHold::SharedFile)

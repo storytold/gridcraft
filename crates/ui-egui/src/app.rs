@@ -94,6 +94,7 @@ impl SheetApp {
             cut_text: None,
             accepted_losses: Default::default(),
             autosave_holds: Default::default(),
+            replaced_files: Default::default(),
             autosave_offs: 0,
             autosave_batches: Default::default(),
             after_save: None,
@@ -990,6 +991,16 @@ mod lifecycle_tests {
         app.autosave_holds.clear();
         assert_ne!(held, app.autosave_status(), "a held workbook doesn't read as being saved");
         assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"), "quitting asks");
+        // Saving the first closes it: the second is still asked about, not saved over it.
+        app.dialog = None;
+        assert!(app.answer_save_changes(SaveAnswer::Save, true, &ctx));
+        let kept = std::fs::read(&path).unwrap();
+        assert!(!kept.is_empty() && app.session.documents().len() == 1);
+        assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+        make_autosave_due(&mut app);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert_eq!(std::fs::read(&path).unwrap(), kept);
+        assert!(!app.allow_close);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

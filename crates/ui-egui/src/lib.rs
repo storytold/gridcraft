@@ -408,6 +408,9 @@ pub struct SheetApp {
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
     /// What AutoSave last held back for, per document uid, so it says so once.
     autosave_holds: std::collections::HashMap<u64, state::AutosaveHold>,
+    /// Workbooks whose file another workbook was saved to, with their `DocState::saves` then: until
+    /// the person saves one, AutoSave would replace the other's version, also once that is closed.
+    replaced_files: std::collections::HashMap<u64, u64>,
     /// How many times AutoSave was turned off, so a request to turn it on that waited for a
     /// question meanwhile is dropped.
     autosave_offs: u64,
