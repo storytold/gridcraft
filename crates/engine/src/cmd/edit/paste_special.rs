@@ -113,6 +113,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move && live_src.is_none() {
         return Err(EngineError::Other("The cut cells' sheet no longer exists.".into()));
     }
+    if cut_move
+        && let Some(sh) = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i))
+        && splits_array(sh, src)
+    {
+        return Err(EngineError::Other("You can't change part of an array.".into()));
+    }
     let src_index = live_src.unwrap_or(clip.sheet);
     let src_sheet_name = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i).map(|sh| sh.name.clone())).unwrap_or_else(|| src_sheet.name.clone());
     // A cut moves its block as it is, as Excel's does: it can't be transposed, tiled over a
@@ -512,6 +518,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         s.clipboard = None;
     }
     Ok(json!({"pasted": s.doc()?.selection.a1()}))
+}
+
+/// Whether moving `src` away would take only part of a multi-cell legacy array. An array that shows
+/// `#SPILL!` fills no cell but its own, so the cells in its way can still be cut.
+fn splits_array(sh: &gridcraft_model::Sheet, src: RangeRef) -> bool {
+    sh.cells.iter().any(|(c, cell)| {
+        cell.formula
+            .as_ref()
+            .and_then(|f| f.array)
+            .is_some_and(|a| a.start == c && a.intersects(&src) && !src.contains_range(&a) && (src.contains(c) || sh.spill_ranges.contains_key(&c)))
+    })
 }
 
 /// Most cells one Paste Link writes (it writes a formula into every cell of the copied area,
