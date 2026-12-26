@@ -74,7 +74,8 @@ fn add_level_keeps_adding_levels_when_every_column_is_used() {
     let mut s = sales();
     s.execute("selection.set", json!({"range": "A1:A4", "active": "A2"})).unwrap();
     let mut h = harness(s);
-    h.state_mut().open_dialog("sort", json!({}));
+    // An explicit range stays one column wide; a selected column would take in the block around it.
+    h.state_mut().open_dialog("sort", json!({"range": "A1:A4"}));
     h.run_steps(2);
     for _ in 0..2 {
         h.get_by_label("Add Level").click();
