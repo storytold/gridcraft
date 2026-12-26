@@ -99,16 +99,12 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
             }
             Expr::Call(name, args) if name == "LAMBDA" => {
                 let Some((body, parameters)) = args.split_last() else { continue };
-                if !parameters.iter().all(|parameter| matches!(parameter, Expr::Name(_))) {
+                if !parameters.iter().all(|parameter| parameter.parameter_name().is_some()) {
                     continue;
                 }
                 pending.push(Visit::Leave(locals.len()));
                 pending.push(Visit::Expr(body));
-                for parameter in parameters {
-                    if let Expr::Name(name) = parameter {
-                        locals.push(name.trim_start_matches('[').trim_end_matches(']'));
-                    }
-                }
+                locals.extend(parameters.iter().filter_map(Expr::parameter_name));
             }
             Expr::Call(name, args) => {
                 // A literal Boolean condition always takes the scalar IF path. Conditions

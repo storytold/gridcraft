@@ -4,6 +4,28 @@ use super::special::is_special;
 use super::{Array, BinOp, CellError, Ev, Evaluator, Expr, Lambda, MAX_CELLS, MAX_TAIL_CALLS, Tail, Value, err};
 use std::sync::Arc;
 
+impl Lambda {
+    /// The LAMBDA whose call has the arguments `args` (parameters, then the body), made in `env`.
+    /// `None` when there is no body or a parameter isn't a name.
+    pub(super) fn declared(args: &[Expr], env: &[(String, Ev)]) -> Option<Lambda> {
+        let (body, parameters) = args.split_last()?;
+        let params = parameters.iter().map(|p| p.parameter_name().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+        let required = parameters.iter().rposition(|p| !matches!(p, Expr::Optional(_))).map_or(0, |last| last + 1);
+        Some(Lambda { params, required, body: body.clone(), env: env.to_vec() })
+    }
+
+    /// Whether a call can give `count` arguments.
+    pub(super) fn accepts(&self, count: usize) -> bool {
+        (self.required..=self.params.len()).contains(&count)
+    }
+
+    /// The parameters bound to `values` in order, those past the last value as omitted.
+    pub(super) fn bind<V: Into<Ev>>(&self, values: impl IntoIterator<Item = V>) -> Vec<(String, Ev)> {
+        let omitted = std::iter::repeat_with(|| Ev::V(Value::Empty));
+        self.params.iter().cloned().zip(values.into_iter().map(Into::into).chain(omitted)).collect()
+    }
+}
+
 impl<'h> Evaluator<'h> {
     pub fn apply_lambda(&mut self, l: &Lambda, args: &[Expr]) -> Ev {
         match self.bind_args(l, args) {
@@ -14,23 +36,13 @@ impl<'h> Evaluator<'h> {
 
     /// The arguments of a call to `l`, evaluated in the current scope.
     fn bind_args(&mut self, l: &Lambda, args: &[Expr]) -> Result<Vec<(String, Ev)>, Ev> {
-        // Too many or too few argument positions is #VALUE!. An explicitly empty position, as in
-        // `(1,)`, is `Expr::Missing` and still counts as a position (it binds as omitted). `f()`
-        // parses to no arguments, which for a one-parameter lambda can also be read as one empty
-        // position, so that call still binds the parameter as omitted.
-        let positions_ok = args.len() == l.params.len() || (args.is_empty() && l.params.len() == 1);
-        if !positions_ok {
+        // Too many or too few argument positions is #VALUE!. An empty one, as in `(1,)`, counts and
+        // binds as omitted. `f()` can also be read as one empty position.
+        if !l.accepts(args.len()) && !(args.is_empty() && l.accepts(1)) {
             return Err(err(CellError::Value));
         }
-        let mut bound = Vec::with_capacity(l.params.len());
-        for (i, p) in l.params.iter().enumerate() {
-            let v = match args.get(i) {
-                Some(Expr::Missing) | None => Ev::V(Value::Empty),
-                Some(e) => self.eval(e),
-            };
-            bound.push((p.clone(), v));
-        }
-        Ok(bound)
+        let values: Vec<Ev> = args.iter().map(|e| self.eval(e)).collect();
+        Ok(l.bind(values))
     }
 
     /// Follows `e` through the positions whose value is the value of a LAMBDA call (`IF` branches,
@@ -157,7 +169,7 @@ impl<'h> Evaluator<'h> {
         if let Some(f) = e.and_then(|x| self.function_by_name(x)) {
             let params: Vec<String> = (0..arity).map(|i| format!("_xleta.{i}")).collect();
             let body = Expr::Call(f, params.iter().map(|p| Expr::Name(p.clone())).collect());
-            return Some(Arc::new(Lambda { params, body, env: Vec::new() }));
+            return Some(Arc::new(Lambda { params, required: arity, body, env: Vec::new() }));
         }
         match e.map(|x| self.eval(x)) {
             Some(Ev::L(l)) => Some(l),
@@ -182,14 +194,14 @@ impl<'h> Evaluator<'h> {
                 let rows = arrays.iter().map(|a| a.rows).max().unwrap_or(1);
                 let cols = arrays.iter().map(|a| a.cols).max().unwrap_or(1);
                 let Some(n) = broadcast_len(rows, cols) else { return err(CellError::Num) };
-                // The LAMBDA takes one parameter per array.
-                if l.params.len() != arrays.len() {
+                // The LAMBDA takes one argument per array.
+                if !l.accepts(arrays.len()) {
                     return err(CellError::Value);
                 }
                 let mut out = Vec::with_capacity(n);
                 for r in 0..rows {
                     for c in 0..cols {
-                        let bound = l.params.iter().zip(arrays.iter()).map(|(p, a)| (p.clone(), Ev::V(a.get_broadcast(r, c)))).collect();
+                        let bound = l.bind(arrays.iter().map(|a| a.get_broadcast(r, c)));
                         let v = self.call_lambda_values(&l, bound);
                         let Some(one) = single(self.deref(v)) else { return err(CellError::Calc) };
                         out.push(one);
@@ -204,12 +216,12 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(&args[0]);
                 let arr = as_array(self.value(&args[1]));
                 let Some(l) = self.lambda_arg(args.get(2), 2) else { return err(CellError::Value) };
-                if l.params.len() != 2 {
+                if !l.accepts(2) {
                     return err(CellError::Value);
                 }
                 let mut scan = Vec::with_capacity(arr.data.len());
                 for v in arr.data.iter() {
-                    let bound = vec![(l.params[0].clone(), Ev::V(acc.clone())), (l.params[1].clone(), Ev::V(v.clone()))];
+                    let bound = l.bind([acc.clone(), v.clone()]);
                     let r = self.call_lambda_values(&l, bound);
                     acc = self.deref(r);
                     if name == "SCAN" {
@@ -229,8 +241,7 @@ impl<'h> Evaluator<'h> {
                 }
                 let arr = as_array(self.value(&args[0]));
                 let Some(l) = self.lambda_arg(args.get(1), 1) else { return err(CellError::Value) };
-                let Some(p) = l.params.first().cloned() else { return err(CellError::Value) };
-                if l.params.len() != 1 {
+                if !l.accepts(1) {
                     return err(CellError::Value);
                 }
                 let by_row = name == "BYROW";
@@ -243,7 +254,7 @@ impl<'h> Evaluator<'h> {
                         (0..arr.rows).map(|r| arr.get(r, i).cloned().unwrap_or_default()).collect()
                     };
                     let a = if by_row { Array::row(slice) } else { Array::column(slice) };
-                    let r = self.call_lambda_values(&l, vec![(p.clone(), Ev::V(a.into()))]);
+                    let r = self.call_lambda_values(&l, l.bind([Value::from(a)]));
                     let Some(one) = single(self.deref(r)) else { return err(CellError::Calc) };
                     out.push(one);
                 }
@@ -262,17 +273,14 @@ impl<'h> Evaluator<'h> {
                     return err(CellError::Value);
                 }
                 let Some(l) = self.lambda_arg(args.get(2), 2) else { return err(CellError::Value) };
-                if l.params.len() != 2 {
+                if !l.accepts(2) {
                     return err(CellError::Value);
                 }
                 let (rows, cols) = (rows as usize, cols as usize);
                 let mut out = Vec::with_capacity(rows * cols);
                 for r in 0..rows {
                     for c in 0..cols {
-                        let bound = vec![
-                            (l.params[0].clone(), Ev::V(Value::number(r as f64 + 1.0))),
-                            (l.params[1].clone(), Ev::V(Value::number(c as f64 + 1.0))),
-                        ];
+                        let bound = l.bind([Value::number(r as f64 + 1.0), Value::number(c as f64 + 1.0)]);
                         let v = self.call_lambda_values(&l, bound);
                         let Some(one) = single(self.deref(v)) else { return err(CellError::Calc) };
                         out.push(one);

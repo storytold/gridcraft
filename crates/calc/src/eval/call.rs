@@ -145,20 +145,10 @@ impl<'h> Evaluator<'h> {
                 Ev::V(zip2(&v, &f, one))
             }
             "LET" => self.let_(args),
-            "LAMBDA" => {
-                if args.is_empty() {
-                    return err(CellError::Value);
-                }
-                let mut params = Vec::new();
-                for p in &args[..args.len() - 1] {
-                    match p {
-                        Expr::Name(n) => params.push(n.trim_start_matches('[').trim_end_matches(']').to_string()),
-                        _ => return err(CellError::Value),
-                    }
-                }
-                let Some(body) = args.last() else { return err(CellError::Value) };
-                Ev::L(Arc::new(Lambda { params, body: body.clone(), env: self.env.clone() }))
-            }
+            "LAMBDA" => match Lambda::declared(args, &self.env) {
+                Some(l) => Ev::L(Arc::new(l)),
+                None => err(CellError::Value),
+            },
             "ISOMITTED" => {
                 let r = matches!(args.first(), Some(Expr::Name(n)) if matches!(self.binding(n), Some(Ev::V(Value::Empty))));
                 Ev::V(Value::Bool(r))

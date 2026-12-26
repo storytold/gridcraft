@@ -324,7 +324,7 @@ fn normalize(
             let saved = bindings.len();
             if let Some((body, params)) = args.split_last_mut() {
                 for param in params {
-                    if let Expr::Name(name) = param {
+                    if let Some(name) = param.parameter_name() {
                         bindings.push(name);
                     }
                 }

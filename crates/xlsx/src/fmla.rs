@@ -48,12 +48,14 @@ pub fn text_to_file(text: &str) -> String {
 }
 
 const PARAM_PREFIX: &str = "_xlpm.";
+/// In place of [`PARAM_PREFIX`] where an optional LAMBDA parameter is declared: `[y]` is `_xlop.y`.
+const OPTIONAL_PREFIX: &str = "_xlop.";
 
 /// Adds Excel's `_xlpm.` prefix to LET/LAMBDA parameter names, at the declaration and at every use in scope.
 fn prefix_params(e: Expr, scope: &[String]) -> Expr {
     let sub = |x: Box<Expr>, sc: &[String]| Box::new(prefix_params(*x, sc));
     match e {
-        Expr::Name(n) if scope.iter().any(|s| s.eq_ignore_ascii_case(&n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
+        Expr::Name(n) if scope.iter().any(|s| gridcraft_formula::same_name(s, &n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
         Expr::Unary(op, x) => Expr::Unary(op, sub(x, scope)),
         Expr::Paren(x) => Expr::Paren(sub(x, scope)),
         Expr::Binary(op, a, b) if !matches!(*a, Expr::Binary(..)) => Expr::Binary(op, sub(a, scope), sub(b, scope)),
@@ -90,6 +92,10 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
                             sc.push(n);
                         }
                     }
+                    Expr::Optional(n) if declares => {
+                        out.push(Expr::Name(format!("{OPTIONAL_PREFIX}{n}")));
+                        sc.push(n);
+                    }
                     other => {
                         out.push(prefix_params(other, &sc));
                         // A LET name is in scope only after its value expression.
@@ -102,7 +108,7 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
             Expr::Call(name, out)
         }
         // A LET-bound LAMBDA called by name, e.g. `f(3)`.
-        Expr::Call(name, args) if scope.iter().any(|s| s.eq_ignore_ascii_case(&name)) => {
+        Expr::Call(name, args) if scope.iter().any(|s| gridcraft_formula::same_name(s, &name)) => {
             Expr::Call(format!("{PARAM_PREFIX}{name}"), args.into_iter().map(|a| prefix_params(a, scope)).collect())
         }
         Expr::Call(name, args) => Expr::Call(name, args.into_iter().map(|a| prefix_params(a, scope)).collect()),
@@ -155,10 +161,24 @@ fn rewrapped_by_single(e: &Expr) -> bool {
 
 /// `_xlpm.x` → `x` (any case, as the parser upper-cases function names).
 fn strip_param_prefix(n: String) -> String {
-    match (n.get(..PARAM_PREFIX.len()), n.get(PARAM_PREFIX.len()..)) {
-        (Some(p), Some(rest)) if p.eq_ignore_ascii_case(PARAM_PREFIX) => rest.to_string(),
-        _ => n,
+    without_prefix(&n, PARAM_PREFIX).map(str::to_string).unwrap_or(n)
+}
+
+fn without_prefix<'a>(n: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = n.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// A LAMBDA's `_xlop.y` parameters → `[y]`. Its last argument, the body, declares nothing.
+fn read_optional_params(mut args: Vec<Expr>) -> Vec<Expr> {
+    for p in args.iter_mut().rev().skip(1) {
+        if let Expr::Name(n) = p
+            && let Some(name) = without_prefix(n, OPTIONAL_PREFIX)
+        {
+            *p = Expr::Optional(name.to_string());
+        }
     }
+    args
 }
 
 /// Formula text read from a file → model text (strips prefixes when it parses).
@@ -173,6 +193,7 @@ pub fn from_file(text: &str) -> String {
 fn strip_param_prefixes(e: Expr) -> Expr {
     e.map(&mut |x| match x {
         Expr::Name(n) => Expr::Name(strip_param_prefix(n)),
+        Expr::Call(n, args) if n == "LAMBDA" => Expr::Call(n, read_optional_params(args)),
         Expr::Call(n, args) => Expr::Call(strip_param_prefix(n), args),
         other => other,
     })
@@ -589,5 +610,26 @@ mod tests {
         // A LET-bound LAMBDA called by name.
         assert_eq!(to_file(&Formula::new("LET(f,LAMBDA(x,x*2),f(3))")), "_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2),_xlpm.F(3))");
         assert_eq!(from_file("_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2),_xlpm.f(3))"), "LET(f,LAMBDA(x,x*2),F(3))");
+    }
+
+    #[test]
+    fn optional_lambda_params() {
+        for (model, file) in [
+            ("LAMBDA(x,[y],IF(ISOMITTED(y),x,y))(2)", "_xlfn.LAMBDA(_xlpm.x,_xlop.y,IF(_xlfn.ISOMITTED(_xlpm.y),_xlpm.x,_xlpm.y))(2)"),
+            ("LAMBDA([a],[B],a+b)", "_xlfn.LAMBDA(_xlop.a,_xlop.B,_xlpm.a+_xlpm.b)"),
+            // Letters outside ASCII match in any case too, as in the calculation.
+            ("LAMBDA([dług],x,DŁUG+x)", "_xlfn.LAMBDA(_xlop.dług,_xlpm.x,_xlpm.DŁUG+_xlpm.x)"),
+            ("LET(dług,LAMBDA(x,x),DŁUG(7))", "_xlfn.LET(_xlpm.dług,_xlfn.LAMBDA(_xlpm.x,_xlpm.x),_xlpm.DŁUG(7))"),
+            ("LAMBDA([y],[z],LAMBDA([y],y+z))", "_xlfn.LAMBDA(_xlop.y,_xlop.z,_xlfn.LAMBDA(_xlop.y,_xlpm.y+_xlpm.z))"),
+            // The body and other calls' arguments are table columns.
+            ("LAMBDA([y],[y])+SUM([y],T[y])", "_xlfn.LAMBDA(_xlop.y,[y])+SUM([y],T[y])"),
+        ] {
+            assert_eq!(to_file(&Formula::new(model)), file);
+            assert_eq!(text_to_file(model), file);
+            assert_eq!(from_file(file), model);
+        }
+        assert_eq!(from_file("_XLFN.LAMBDA(_XLOP.y,_XLPM.y)"), "LAMBDA([y],y)");
+        // As written before optional parameters had their own spelling.
+        assert_eq!(from_file("_xlfn.LAMBDA(_xlpm.x,[y],_xlpm.x)"), "LAMBDA(x,[y],x)");
     }
 }
