@@ -38,7 +38,7 @@ use parts::{
     autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
     threaded_xml, vml_xml,
 };
-use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
+use rules::{cf_rule_xml, solid_bar_x14, validation_xml, write_quoted_lists, x14_cf_rule_xml};
 
 fn sqref(ranges: &[RangeRef]) -> String {
     ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")
@@ -229,6 +229,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &ext_xml);
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
+    write_quoted_lists(&mut xml, &sheet.validations);
     if !notes_frag.is_empty() {
         let after_data = xml
             .find("</sheetData>")
