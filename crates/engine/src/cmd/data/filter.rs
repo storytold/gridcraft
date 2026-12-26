@@ -251,7 +251,12 @@ pub(super) fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
             Some(gridcraft_core::compare_text(lhs, rhs))
         }
     };
-    let wild = || crate::cmd::edit::wildcard(&text.trim().to_lowercase(), &crit.trim().to_lowercase());
+    // Spaces around the cell's text don't have to match (#2911), but those in the pattern do:
+    // `= *` is text that begins with one.
+    let wild = || {
+        let (text, pat) = (text.to_lowercase(), crit.to_lowercase());
+        crate::cmd::edit::wildcard(&text, &pat) || crate::cmd::edit::wildcard(text.trim(), &pat)
+    };
     match op {
         "=" => {
             if crit.contains(['*', '?']) {
@@ -271,9 +276,9 @@ pub(super) fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
         "<" => cmp == Some(Ordering::Less),
         ">=" => matches!(cmp, Some(Ordering::Greater | Ordering::Equal)),
         "<=" => matches!(cmp, Some(Ordering::Less | Ordering::Equal)),
-        // As workbooks saved in GridCraft's own format before this can have it.
+        // As workbooks saved in GridCraft's own format before this can have it, with no wildcards.
         "beginsWith" | "endsWith" | "contains" | "notContains" => {
-            let (op, crit) = comparison(op, crit.to_string());
+            let (op, crit) = comparison(op, crit.replace('~', "~~").replace('*', "~*").replace('?', "~?"));
             custom_ok(v, text, &op, &crit)
         }
         _ => true,
