@@ -512,6 +512,7 @@ fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
     let r = target_range(s, p)?;
     edit(s, |cx| {
         cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
+        super::print::drop_kept_print_name(&mut cx.wb, si, super::print::PRINT_AREA_NAME);
         Ok(Json::Null)
     })
 }
@@ -541,6 +542,9 @@ fn print_titles(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(t) = cols {
             pr.title_cols = t;
+        }
+        if rows.is_some() || cols.is_some() {
+            super::print::drop_kept_print_name(&mut cx.wb, si, super::print::PRINT_TITLES_NAME);
         }
         Ok(Json::Null)
     })
