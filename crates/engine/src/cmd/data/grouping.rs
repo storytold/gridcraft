@@ -6,10 +6,14 @@ use super::{
 // ---------------------------------------------------------------- outline
 
 fn outline_lines(s: &Session, p: &Json) -> Result<(bool, u32, u32)> {
-    if let Some(r) = str_param(p, "rows").and_then(parse_lines) {
+    let lines = |key: &str| -> Result<Option<RangeRef>> {
+        crate::cmd::ref_param(p, key)?.map(|t| parse_lines(t).ok_or_else(|| bad(key, format!("not a range: {t}")))).transpose()
+    };
+    let (rows, cols) = (lines("rows")?, lines("cols")?);
+    if let Some(r) = rows {
         return Ok((true, r.start.row, r.end.row));
     }
-    if let Some(r) = str_param(p, "cols").and_then(parse_lines) {
+    if let Some(r) = cols {
         return Ok((false, r.start.col, r.end.col));
     }
     let r = s.doc()?.selection.current();
@@ -33,7 +37,8 @@ fn refuse_unless_outline_allowed(s: &Session, sheet: usize, rows: bool) -> Resul
 pub(super) fn group(s: &mut Session, p: &Json, on: bool) -> Result<Json> {
     let si = target_sheet(s, p)?;
     // The selection belongs to the active sheet, so another sheet needs its lines.
-    if si != s.doc()?.wb.active_sheet() && p.get("rows").is_none() && p.get("cols").is_none() {
+    let given = |key: &str| crate::cmd::ref_param(p, key).map(|lines| lines.is_some());
+    if si != s.doc()?.wb.active_sheet() && !given("rows")? && !given("cols")? {
         return Err(bad(if on { "data.group" } else { "data.ungroup" }, "missing `rows` or `cols`: the selection is on the active sheet"));
     }
     let (rows, a, b) = outline_lines(s, p)?;

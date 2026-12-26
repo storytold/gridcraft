@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     CommandSpec, EngineError, Result, bad, bool_param, can_redo, can_undo, cell_param_on, cmd, edit, f64_param, has_clipboard, has_doc,
-    locked_cell_error, ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
+    locked_cell_error, ok, ref_param, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
 };
 use crate::selection::{current_region, jump};
 use crate::{Clipboard, Session};

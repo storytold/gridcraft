@@ -297,10 +297,27 @@ pub(crate) fn ok() -> Result<Json> {
     Ok(Json::Null)
 }
 
+/// A parameter that names cells, rows or columns as text. Absent or null is `Ok(None)`, for which
+/// callers use the selection; any other value is an error, so that `"rows": 5` isn't the selection too.
+pub(crate) fn ref_param<'a>(p: &'a Json, key: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(t)) => Ok(Some(t)),
+        Some(v) => {
+            let example = match key {
+                "rows" => "2:5",
+                "cols" => "B:C",
+                _ => "A1:B2",
+            };
+            Err(bad(key, format!("must be text such as \"{example}\", not `{v}`")))
+        }
+    }
+}
+
 /// A range parameter (`"A1:B2"`, `"Sheet2!A1"`, `"B:B"`), defaulting to the current selection's
 /// areas.
 pub(crate) fn target_ranges(s: &Session, p: &Json) -> Result<Vec<RangeRef>> {
-    if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell")) {
+    if let Some(r) = ref_param(p, "range")?.or(ref_param(p, "cell")?) {
         let (_, body) = split_sheet(r);
         let mut out = Vec::new();
         for part in body.split(',') {
