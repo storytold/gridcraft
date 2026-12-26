@@ -571,11 +571,13 @@ impl<'a> Plan<'a> {
         }
         // The group values keep their own variant and case, so a date group stays a date for
         // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
+        // The columns an earlier group field already restricted to their BLANK-key slicer members.
+        let mut blank_leaf: BTreeSet<(usize, usize)> = BTreeSet::new();
         for (field, value) in self.row_fields.iter().zip(row_values) {
-            self.narrow_group_field(&mut context, field, value, &merged);
+            self.narrow_group_field(&mut context, field, value, &merged, &mut blank_leaf);
         }
         for (field, value) in self.column_fields.iter().zip(column_values) {
-            self.narrow_group_field(&mut context, field, value, &merged);
+            self.narrow_group_field(&mut context, field, value, &merged, &mut blank_leaf);
         }
         context
     }
@@ -590,25 +592,33 @@ impl<'a> Plan<'a> {
     /// set it is narrowed to the slicer members whose physical row carries a BLANK key: only those
     /// admit the orphans, so another selected member does not leak into the BLANK leaf. Once an
     /// axis has already narrowed the column (the same field on rows and columns), the ordinary
-    /// intersection applies so an off-diagonal cell stays empty. A source-table BLANK is a
-    /// physical value and always narrows normally.
+    /// intersection applies so an off-diagonal cell stays empty. The BLANK group of the other
+    /// axis on a column already narrowed to its BLANK-key members (`blank_leaf`) is the same group,
+    /// so it keeps that restriction instead of intersecting it with `{BLANK}` and emptying the
+    /// diagonal cell. A source-table BLANK is a physical value and always narrows normally.
     fn narrow_group_field(
         &self,
         context: &mut FilterContext,
         field: &BoundField,
         value: &Scalar,
         slicers: &BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+        blank_leaf: &mut BTreeSet<(usize, usize)>,
     ) {
         let key = (field.field.table, field.field.column);
         if !field.hops.is_empty()
             && value.is_blank()
-            && let (Some(slicer), Some(current)) = (slicers.get(&key), context.filters.get(&key))
-            && current == slicer
+            && let Some(slicer) = slicers.get(&key)
             && !slicer.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
         {
-            let narrowed: BTreeSet<ScalarKey> = slicer.iter().filter(|allowed| self.blank_key_slicer_member(field, allowed)).cloned().collect();
-            context.set(key.0, key.1, narrowed);
-            return;
+            if blank_leaf.contains(&key) {
+                return;
+            }
+            if context.filters.get(&key) == Some(slicer) {
+                let narrowed: BTreeSet<ScalarKey> = slicer.iter().filter(|allowed| self.blank_key_slicer_member(field, allowed)).cloned().collect();
+                context.set(key.0, key.1, narrowed);
+                blank_leaf.insert(key);
+                return;
+            }
         }
         narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
     }

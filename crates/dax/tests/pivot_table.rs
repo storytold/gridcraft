@@ -409,6 +409,25 @@ fn pivot_filter_selecting_a_blank_key_member_keeps_the_orphan_leaf_cell() {
             ],
             "row_scan={row_scan}"
         );
+
+        // With a multi-value slicer the BLANK group of both axes is the same restricted group, so
+        // the BLANK x BLANK cell keeps the orphans and the off-diagonal cells stay empty.
+        let model = build(row_scan.then(ragged));
+        let table = PivotTable::new("orphan", "Total Sales")
+            .with_row_fields(vec!["Product[Name]".into()])
+            .with_column_fields(vec!["Product[Name]".into()])
+            .with_filter(PivotFilter::new("Product[Name]", [Scalar::String("Unknown".into()), Scalar::String("Widget".into())]))
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render axes with slicer (row_scan={row_scan}): {error}"));
+        assert_eq!(
+            table.rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0), Scalar::Blank],
+                vec![Scalar::String("Widget".into()), Scalar::Blank, Scalar::Decimal(10.0)],
+            ],
+            "row_scan={row_scan}"
+        );
     }
 }
 

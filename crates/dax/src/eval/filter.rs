@@ -2138,9 +2138,10 @@ fn distinct_group_values(
     work: &mut usize,
 ) -> Result<Vec<Vec<Scalar>>, EvalError> {
     let source = ev.table(table, filters);
-    // Materializing the source and cloning its distinct group values are allocations the later
-    // candidate caps do not govern when the domain is large or another domain turns out empty.
-    charge_apply_work(work, source.rows.len(), name)?;
+    // The filtered model table is not charged against the candidate allowance: the model already
+    // holds those rows, and a source with few distinct values is a normal large-model query. The
+    // allocation this adds is the distinct values cloned below, which the charge after the scan
+    // bounds; the expansion's own counters bound the combinations built from them.
     let mut seen = BTreeSet::new();
     let mut values = Vec::new();
     for row in &source.rows {

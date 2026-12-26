@@ -450,13 +450,14 @@ mod inner {
             let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
             evaluator.evaluate_table(&bound).expect("evaluates")
         };
-        // The ordered range is 9, 5, 5, 1: skipping 9 and taking one row returns both 5s, which
-        // NEXT distinguishes from their source-axis positions (5 then blank).
+        // The ordered range is 9, 5, 5, 1: skipping 9 and taking one row with the explicit `Equal`
+        // ties returns both 5s, which NEXT distinguishes from their source-axis positions (5 then
+        // blank).
         let count = run("ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), \"R\", \
-            COUNTROWS(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V]), \"N\", NEXT(Axis[V]))))");
+            COUNTROWS(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V], \"Equal\"), \"N\", NEXT(Axis[V]))))");
         assert_eq!(count.rows[0][1].to_number(), Some(2.0));
         let max = run("ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), \"R\", \
-            MAXX(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V]), \"N\", NEXT(Axis[V])), [N]))");
+            MAXX(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V], \"Equal\"), \"N\", NEXT(Axis[V])), [N]))");
         assert_eq!(max.rows[0][1].to_number(), Some(5.0));
     }
 

@@ -806,10 +806,14 @@ mod inner {
         assert!(empty.rows.is_empty());
         assert_eq!(header(&empty), vec!["Team".to_string(), "Score".to_string()]);
 
-        // The default returns every row tied at the N-th row (Microsoft's TOPNSKIP remarks), so
-        // both 10-point rows come back for a one-row request.
+        // Equal keys do not expand the result by default: a one-row request returns one row even
+        // though two rows tie at 10.
         let first = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0)").expect("first row");
-        assert_eq!(first.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]]);
+        assert_eq!(first.rows, vec![vec![text("A"), int(10)]]);
+
+        // Only an explicit `Equal` returns every row tied at the N-th row.
+        let equal = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0, \"Equal\")").expect("equal mode");
+        assert_eq!(equal.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]]);
 
         // An explicit `Skip` counts rows, so only A is returned.
         let exact = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0, \"Skip\")").expect("rows mode");
@@ -854,9 +858,9 @@ mod inner {
     #[test]
     fn topnskip_literal_in_an_order_expression_slot_is_a_sort_key() {
         // The literal `1` after the direction is a constant sort key, not a direction for `[Score]`:
-        // Score still sorts descending (A and B tie at 10); reading it as ASC would return D (5) first.
+        // Score still sorts descending (A and B tie at 10, A first); reading it as ASC would return D (5).
         let table = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], DESC, 1, ASC)").expect("topnskip pair sequence");
-        assert_eq!(table.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]]);
+        assert_eq!(table.rows, vec![vec![text("A"), int(10)]]);
     }
 
     #[test]

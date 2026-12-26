@@ -2573,8 +2573,9 @@ enum TieMode {
 }
 
 /// The tie mode a trailing text argument names, if any. `Dense` and `Equal` are the modes that
-/// change the result; `Skip`, `Ignore` and `IgnoreNulls` all count rows. The default is `Equal`:
-/// Microsoft's TOPNSKIP reference returns all rows tied at the N-th row.
+/// change the result; `Skip`, `Ignore` and `IgnoreNulls` all count rows. Without a tie argument
+/// the call counts rows too, so a page holds exactly Rows rows; only an explicit `Equal` expands
+/// the rows tied at the N-th row.
 fn tie_mode(arg: &BoundExpr) -> Option<TieMode> {
     let text = match arg {
         BoundExpr::Literal(Literal::String(text)) => text.as_str(),
@@ -2606,7 +2607,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
-    let mut ties = TieMode::Equal;
+    let mut ties = TieMode::Rows;
     let mut index = 3usize;
     while index < args.len() {
         // The tie mode is a separate argument, not another sort key: a trailing text argument
@@ -2639,8 +2640,9 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     }
     scored.sort_by(|left, right| compare_scores(&left.1, &right.1, &keys));
 
-    // TOPNSKIP skips Skip rows and then takes Rows rows, expanding every row tied at the N-th row
-    // by default. `Dense` counts distinct order-key values, `Rows` takes exactly Rows rows.
+    // TOPNSKIP skips Skip rows and then takes exactly Rows rows by default (`Rows`). `Dense`
+    // counts distinct order-key values; an explicit `Equal` also keeps every row tied at the
+    // N-th row.
     let selected: Vec<(usize, Vec<Scalar>)> = match ties {
         TieMode::Rows => scored.into_iter().skip(skip).take(rows).map(|(position, _, row)| (position, row)).collect(),
         TieMode::Dense => {

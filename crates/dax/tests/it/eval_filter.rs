@@ -2960,6 +2960,30 @@ mod inner {
     }
 
     #[test]
+    fn apply_group_domains_do_not_charge_the_source_table_size() {
+        // Two group columns of one 2,000,001-row table with few distinct values: the source is
+        // materialized once per column (4,000,002 rows, more than the candidate allowance), but
+        // the domains hold 3 and 2 values and the result has 6 groups.
+        let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Big".into(),
+                columns: vec![column("A"), column("B")],
+                rows: (0..2_000_001i64).map(|value| vec![Scalar::Integer(value % 3), Scalar::Integer(value % 2)]).collect(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        for source in ["GROUPCROSSAPPLY(Big[A], Big[B], \"N\", 1)", "GROUPCROSSAPPLYTABLE(Big[A], Big[B], \"\", ROW(\"X\", 1))"] {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+            let rows = evaluator.evaluate_table(&bound).map(|table| table.rows.len()).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(rows, 6, "{source}");
+        }
+    }
+
+    #[test]
     fn lookup_coordinate_overrides_iterator_row_transition() {
         for function in ["LOOKUP", "LOOKUPWITHTOTALS"] {
             let source = format!("ADDCOLUMNS(VALUES(Sales[ProductKey]), \"Pick\", {function}([Total Amount], Sales[ProductKey], 3))");
