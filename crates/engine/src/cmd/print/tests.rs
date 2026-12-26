@@ -1104,6 +1104,24 @@ fn pdf_contains_text_and_header_codes_expand() {
 }
 
 #[test]
+fn conditional_outline_overrides_the_print_font_only_when_stated() {
+    let mut s = s();
+    s.execute("home.formatCells", json!({"range": "B1:C1", "style": {"font": {"outline": true}}})).unwrap();
+    for (range, font) in [("A1", json!({"outline": true})), ("B1", json!({"outline": false})), ("C1", json!({"strike": true}))] {
+        let rule = json!({"type": "blanks", "style": {"font": font}});
+        s.execute("home.conditionalFormat", json!({"range": range, "rule": rule})).unwrap();
+    }
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.sheet(0).unwrap();
+    let mut cf = crate::cf::CfCache::new();
+    let mut font = |col| draw::cell_look(wb, 0, sh, CellRef::new(0, col), &mut cf).style.font;
+    assert!(font(0).outline);
+    assert!(!font(1).outline);
+    let inherited = font(2);
+    assert!(inherited.outline && inherited.strike);
+}
+
+#[test]
 fn conditional_number_format_prints() {
     // #1163: a rule's number format replaces the cell's own, whether that is General or not;
     // cells the rule doesn't match keep theirs.

@@ -11,7 +11,7 @@ use gridcraft_model::{
 /// The conditional look of one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CfLook {
-    /// Differential style (only non-default parts apply).
+    /// Differential style (only stated parts apply).
     pub style: Option<Style>,
     /// Fill from a colour scale (RGB).
     pub scale_fill: Option<[u8; 3]>,
@@ -420,8 +420,7 @@ impl CfCache {
     }
 }
 
-/// Adds the parts `lower` sets that `style` leaves unset (differential styles: default parts
-/// are unset).
+/// Adds the parts `lower` sets that `style` leaves unset. Outline can also be explicitly off.
 fn layer_under(style: &mut Style, lower: &Style) {
     if style.align.reading_order.is_none() {
         style.align.reading_order = lower.align.reading_order;
@@ -435,6 +434,10 @@ fn layer_under(style: &mut Style, lower: &Style) {
     style.font.bold |= lower.font.bold;
     style.font.italic |= lower.font.italic;
     style.font.strike |= lower.font.strike;
+    if !style.font.outline && !style.dxf_stated.outline {
+        style.font.outline = lower.font.outline;
+        style.dxf_stated.outline = lower.dxf_stated.outline;
+    }
     if style.font.underline == Underline::None {
         style.font.underline = lower.font.underline;
     }
@@ -494,6 +497,37 @@ mod tests {
                 let style = CfCache::new().look(wb, 0, CellRef::new(0, 0)).unwrap().style.unwrap();
                 assert_eq!(serde_json::to_value(style.align).unwrap()["reading_order"], expected);
             }
+        }
+    }
+
+    #[test]
+    fn conditional_outline_uses_the_first_rule_that_states_it() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        // Newer rules take priority. The bold rule leaves outline unset.
+        for (range, font) in [
+            ("A1:D1", json!({"outline": true})),
+            ("B1:C1", json!({"outline": false})),
+            ("C1", json!({"outline": true})),
+            ("A1:D1", json!({"bold": true})),
+            ("D1", json!({"italic": true})),
+        ] {
+            let rule = json!({"type": "blanks", "style": {"font": font}});
+            s.execute("home.conditionalFormat", json!({"range": range, "rule": rule})).unwrap();
+        }
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        wb.sheet_mut(0).unwrap().cond_formats[0].stop_if_true = true;
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+        for wb in [&wb, &reopened] {
+            let mut cf = CfCache::new();
+            let mut flags = |col| {
+                let st = cf.look(wb, 0, CellRef::new(0, col)).unwrap().style.unwrap();
+                (st.font.outline, st.dxf_stated.outline, st.font.bold)
+            };
+            assert_eq!(flags(0), (true, false, true));
+            assert_eq!(flags(1), (false, true, true));
+            assert_eq!(flags(2), (true, false, true));
+            assert_eq!(flags(3), (false, false, false));
         }
     }
 
