@@ -206,6 +206,10 @@ fn write_struct_ref(s: &StructRef, at_shorthand: bool) -> String {
 
 pub(crate) fn number(n: f64) -> String {
     let text = number_to_text(n);
+    // An integer below 1E+15 prints exactly (see `number_to_text`).
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        return text;
+    }
     // 15 significant digits can round past f64::MAX, which no longer parses.
     if text.parse::<f64>().is_ok_and(f64::is_finite) {
         return text;
