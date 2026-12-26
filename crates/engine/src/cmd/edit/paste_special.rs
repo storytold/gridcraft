@@ -115,6 +115,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let src_index = live_src.unwrap_or(clip.sheet);
     let src_sheet_name = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i).map(|sh| sh.name.clone())).unwrap_or_else(|| src_sheet.name.clone());
+    if cut_move && let Some(live) = s.doc()?.wb.sheet(src_index) {
+        crate::cmd::sheet::check_cut_reports(live, src_index == dest_sheet, src, at)?;
+    }
     // A cut moves its block as it is, as Excel's does: it can't be transposed, tiled over a
     // larger selection or pasted skipping blanks (the move's references, rules and arrays follow
     // the whole block unturned, and its rules replace the destination's under every cell).
@@ -485,6 +488,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
+            if dest_sheet == src_index {
+                crate::cmd::sheet::move_cut_reports(cx.sheet_mut(src_index)?, src, at);
+            }
             // References elsewhere to the moved block now point to its new place.
             let e = if dest_sheet == src_index {
                 gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }

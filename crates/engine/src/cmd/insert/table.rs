@@ -46,6 +46,11 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     if !header && d.wb.sheet(sheet).is_some_and(moves_a_table) {
         return Err(EngineError::Other("This operation isn't allowed: it would shift cells in a table on your worksheet.".into()));
     }
+    // Like Insert Cells > Shift down.
+    let down = Edit::InsertCells { axis: Axis::Rows, range: RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)) };
+    if !header && let Some(sh) = d.wb.sheet(sheet) {
+        crate::cmd::sheet::check_table_shift(sh, &down)?;
+    }
     let style = str_param(p, "style").unwrap_or("TableStyleMedium2").to_string();
     let id = d.wb.next_object_id();
     edit(s, |cx| {
@@ -60,12 +65,11 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
                 return Err(EngineError::Other("To prevent possible loss of data, cells can't be pushed off the end of the worksheet.".into()));
             }
             sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, 1);
-            // Like Insert Cells > Shift down: move merges, conditional formats, notes, links and pictures, and re-point every formula
+            // Move merges, conditional formats, notes, links and pictures, and re-point every formula
             // reference (on any sheet) at the cells that moved.
-            let e = Edit::InsertCells { axis: Axis::Rows, range: RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)) };
-            shift_cell_features(sh, &e);
+            shift_cell_features(sh, &down);
             let name = sh.name.clone();
-            rewrite(cx, &name, &e)?;
+            rewrite(cx, &name, &down)?;
             let sh = cx.sheet_mut(sheet)?;
             for (i, c) in (r.start.col..=r.end.col).enumerate() {
                 sh.set_value(CellRef::new(r.start.row, c), gridcraft_core::Value::text(format!("Column{}", i + 1)));

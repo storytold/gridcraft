@@ -100,7 +100,7 @@ fn map_style_ids(data: &[u8], dxfs: &HashMap<u32, u32>, fmts: &HashMap<u32, u32>
             Event::Eof => break,
             Event::Start(e) => writer.write_event(Event::Start(map(&e)?)).ok()?,
             Event::Empty(e) => writer.write_event(Event::Empty(map(&e)?)).ok()?,
-            ev => writer.write_event(ev).ok()?,
+            ev => writer.write_event(xml::as_utf8(ev)).ok()?,
         }
         buf.clear();
     }
@@ -308,6 +308,11 @@ impl WorkbookKept {
         }
         x
     }
+}
+
+/// Whether a sheet's kept part is a PivotTable whose cells were all deleted.
+pub(super) fn deleted_pivot(sheet: &Sheet, part: &str) -> bool {
+    sheet.kept_pivots.iter().any(|k| k.moved && k.report.last_range.is_none() && normalize(&k.part) == normalize(part))
 }
 
 /// The part names reachable from `root` through kept parts' relationships (normalized).
@@ -541,10 +546,12 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         })
     };
     let kept_parts = || {
-        p.parts
-            .iter()
-            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
-            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+        p.parts.iter().filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name)).chain(
+            wb.sheets
+                .iter()
+                .filter_map(|s| Some((s, s.preserved.as_deref()?)))
+                .flat_map(|(s, q)| q.parts.iter().filter(|part| !deleted_pivot(s, &part.name))),
+        )
     };
     let mut used_caches: HashSet<String> = kept_parts()
         .flat_map(|part| part.rels.iter())

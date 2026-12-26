@@ -7,7 +7,7 @@ use gridcraft_core::MAX_CELL_CHARS;
 use gridcraft_model::{PhoneticProps, PhoneticRun, PhoneticString};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
-use quick_xml::events::{BytesStart, Event};
+use quick_xml::events::{BytesDecl, BytesStart, Event};
 
 use crate::IoError;
 
@@ -203,6 +203,15 @@ pub(crate) fn to_utf8(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         return std::borrow::Cow::Owned(utf16(false, xml));
     }
     std::borrow::Cow::Borrowed(xml)
+}
+
+/// `ev` for a part written back from [`to_utf8`]'s text: a declaration that names another encoding
+/// would have the part misread, so it is one of UTF-8.
+pub(crate) fn as_utf8(ev: Event<'_>) -> Event<'_> {
+    match ev {
+        Event::Decl(_) => Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), Some("yes"))),
+        ev => ev,
+    }
 }
 
 fn local(name: &str) -> String {

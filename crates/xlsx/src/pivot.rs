@@ -19,6 +19,10 @@
 //! layout flags, grand totals and style become a model [`PivotTable`]. Anything we don't model
 //! (OLAP sources, calculated fields, numeric grouping…) becomes a warning.
 //!
+//! GETPIVOTDATA finds a report's value cells through the items its rows and columns stand for. For
+//! a report read from a file those come from the file (`<rowItems>`, `<colItems>`), so it doesn't
+//! matter which language's captions the report has.
+//!
 //! A PivotTable whose source is a range or name in another workbook (its cache's
 //! `worksheetSource` has an `r:id` to an `externalLinkPath` relationship), a data connection or
 //! the workbook's Data Model (`cacheSource type="external"` with a `connectionId` in
@@ -31,11 +35,11 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use gridcraft_core::date::{datetime_from_serial, iso_ymd, serial_from_iso_ymd};
-use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, number_to_text};
+use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value, number_to_text};
 use gridcraft_formula::quote_sheet;
 use gridcraft_model::{
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    Workbook,
+    KeptPivot, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotScopeItem,
+    PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
 
 use crate::IoError;
@@ -44,7 +48,10 @@ use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
 use crate::xml::{El, esc_attr};
 
 mod read;
+mod stored;
 mod write;
+
+pub(crate) use stored::{MAX_BYTES as STORED_REPORTS_BYTES, moved_part};
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
 pub use write::PivotWriter;
@@ -91,6 +98,9 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// GridCraft's `dataField` extension: `<gc:summary func="distinctCount"/>` marks a value field
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
+/// GridCraft's `pivotTableDefinition` extension: the items each row and column of the report
+/// stands for, kept for a report read from a file and not refreshed since (see [`stored`]).
+const EXT_GC_REPORT: &str = "{5D0C6E1B-3A52-4C1E-9B0F-6E2A7F4D8C31}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -148,6 +158,11 @@ fn func_from(s: &str) -> Option<PivotFunc> {
         "varp" => PivotFunc::VarP,
         _ => return None,
     })
+}
+
+/// The caption of a value field the file gives no name.
+fn default_caption(f: PivotFunc, source: &str) -> String {
+    format!("{} of {source}", func_caption(f))
 }
 
 fn func_caption(f: PivotFunc) -> &'static str {
