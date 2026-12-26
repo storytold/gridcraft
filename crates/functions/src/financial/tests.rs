@@ -821,6 +821,17 @@ fn accrint_rejects_a_first_interest_that_truncates_to_zero() {
     }
 }
 
+/// In the 1904 date system serial 0 is 1904-01-01, a real date, so a first_interest of 0 is used.
+#[test]
+fn accrint_accepts_a_first_interest_of_serial_zero_in_the_1904_system() {
+    let d4 = |y, m, dd| n(serial_from_ymd(DateSystem::D1904, y, m, dd).unwrap());
+    let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
+    for first in [0.0, 0.5] {
+        let args = vec![d4(1904, 2, 1), n(first), d4(1904, 4, 1), n(0.06), n(1000.0), n(2.0), n(0.0)];
+        close_tol(crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx), 10.0, 1e-9);
+    }
+}
+
 /// Issue #3955: with calc_method FALSE and settlement after the first interest date, Excel still
 /// accrues from issue (75, the same as TRUE), not just from the coupon date before settlement (25).
 #[test]
