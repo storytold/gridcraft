@@ -123,6 +123,14 @@ shrinks by what a resize asks, but does not grow further.
 `null`. With an object selected, `ui.key {key: "Delete"}` (or Backspace) deletes the object
 instead of clearing cells, and Escape clears the selection.
 
+`ui.inspect.taskPane` reports the active window's last task-pane layout as `{id, width}`.
+The id is `comments`, `watch`, `selection` or `formatChart`. The width is the outer width in
+egui points. The value is `null` before a layout runs, when the loaded layout belongs to a
+different window, or after a layout records no task pane. Backstage records no task pane
+even if a pane is still configured. A pane or Backstage change within the active window can
+leave its previous result visible to `ui.inspect` until the next layout pass.
+The PivotTable Fields pane is separate.
+
 ### Windows
 
 Every open workbook has one or more windows; View › New Window (`view.newWindow`) adds another

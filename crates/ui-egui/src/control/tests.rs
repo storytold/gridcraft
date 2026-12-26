@@ -29,6 +29,29 @@ fn test_app() -> SheetApp {
 }
 
 #[test]
+fn inspect_only_reports_a_task_pane_from_the_active_window() {
+    let mut app = test_app();
+    let ctx = egui::Context::default();
+    let first = app.session.active_window().unwrap();
+    app.follow_active_window();
+
+    let second = app.session.new_window().unwrap();
+    assert_ne!(first, second);
+    app.follow_active_window();
+    app.grid.task_pane_layout = Some(("watch".into(), 240.0));
+    let matching = inspect(&app, &ctx);
+    assert_eq!(matching["activeWindow"], json!(second));
+    assert_eq!(matching["taskPane"], json!({"id": "watch", "width": 240.0}));
+
+    // The session now points to a different window from the last rendered pane.
+    app.session.activate_window(first);
+    let mismatch = inspect(&app, &ctx);
+    assert_eq!(mismatch["activeWindow"], json!(first));
+    assert_eq!(mismatch["taskPane"], Json::Null);
+    assert_eq!(app.ui_window(), Some(second));
+}
+
+#[test]
 /// Checks that oversized click/drag counts are refused without changing already queued batches, that queued input counts toward the budget, and that normal gestures still queue fully.
 fn oversized_pointer_requests_are_refused_and_leave_the_queue_alone() {
     let mut app = test_app();
