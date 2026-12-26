@@ -2237,16 +2237,8 @@ fn a_span_repeated_after_a_removal_of_repeats_counts_as_held_when_a_name_joins_t
 
 // A formula mentioning a name whose own array covers cells it reads.
 //
-// It is a circular reference, as the same formula written with plain references is. Excel (checked
-// on fresh workbooks with iterative calculation off) shows its circular-reference warning,
-// evaluates the formula once with the cells of its own array read as empty, and never recalculates
-// it afterwards: not on other edits, not on an edit to a cell it reads, not on F9 or Shift+F9. Here
-// it is static and evaluated as the plain-reference form is: Excel's values on entry, after
-// unrelated edits and after a full recalculation. An edit to a cell it reads evaluates it again,
-// reading its own array's previous values incrementally where a full recalculation reads them
-// empty, in both forms; neither is Excel's (which keeps the values it showed), so there the tests
-// only check that the name form shows what the plain-reference form shows. The follow-up that
-// treats reads of a formula's own array as circular references (#4470) fixes both forms.
+// A name-only self-read sees the previous spill on an input edit and empty cells on entry
+// or full recalculation. Direct reads requeue when the spill changes, up to the round limit.
 
 /// The same workbook twice: `named` reads its own array's cells through names, `direct` through
 /// the references the names stand for. Every edit goes to both.
@@ -2280,11 +2272,13 @@ impl Twins {
         self.named.calc.recalc_all(&mut self.named.wb);
         self.direct.calc.recalc_all(&mut self.direct.wb);
     }
-    /// Asserts that the name form shows in `cells` what the plain-reference form shows.
-    fn agree(&self, step: &str, cells: &[&str]) {
-        for at in cells {
-            assert_eq!(self.named.get(at), self.direct.get(at), "{step}: {at}, the name form against the plain-reference form");
+    // Incremental named reads can differ from a fresh calculation, so check their
+    // displayed values in place. The direct rows below converge on a fresh calculation.
+    fn check_row(&self, step: &str, cells: &[&str; 3], named: [f64; 3], direct: [f64; 3]) {
+        for (at, value) in cells.iter().zip(named) {
+            assert_eq!(self.named.get(at), Value::number(value), "{step}: named {at}");
         }
+        check_step(&self.direct, step, &std::array::from_fn::<_, 3, _>(|i| (cells[i], Value::number(direct[i]))));
     }
 }
 
@@ -2304,37 +2298,39 @@ fn a_name_reader_whose_array_covers_the_names_cells_is_static_and_calculated_as_
     let entered = [("B4", Value::number(0.0)), ("C4", Value::number(2.0)), ("D4", Value::number(2.0))];
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "static, as the plain-reference form is");
     check_step(&twins.named, "the first calculation", &entered);
+    twins.check_row("the first calculation", &cells, [0., 2., 2.], [2., 2., 2.]);
     // Edits to cells it doesn't read leave it as it is, as in Excel; so does a full recalculation.
     for (at, input) in [("H1", "7"), ("J5", "3"), ("H2", "11"), ("J5", "3")] {
         twins.set(at, input);
         check_step(&twins.named, &format!("{at} = {input}"), &entered);
+        twins.check_row(&format!("{at} = {input}"), &cells, [0., 2., 2.], [2., 2., 2.]);
     }
     for round in ["the first full recalculation", "the second"] {
         twins.recalc_all();
         check_step(&twins.named, round, &entered);
+        twins.check_row(round, &cells, [0., 2., 2.], [2., 2., 2.]);
     }
-    // An edit to D4, which it reads: Excel keeps 0 and 2 (it never recalculates the formula). Here
-    // the name form shows what the plain-reference form shows (#4470 fixes both).
-    for input in ["2", "1", "7"] {
+    for (input, previous, child, source) in [("2", 2., 2., 2.), ("1", 2., 1., 1.), ("7", 1., 7., 7.)] {
         twins.set("D4", input);
-        twins.agree(&format!("D4 = {input}"), &cells);
+        twins.check_row(&format!("D4 = {input}"), &cells, [previous, child, source], [source, child, source]);
     }
-    // A full recalculation reads its own array empty, in both forms, and agrees with itself.
+    // A fresh calculation starts with an empty C4.
     twins.recalc_all();
     check_step(&twins.named, "a full recalculation after D4 = 7", &[]);
-    twins.agree("a full recalculation after D4 = 7", &cells);
+    twins.check_row("a full recalculation after D4 = 7", &cells, [0., 7., 7.], [7., 7., 7.]);
     // Resolved again (as for a rewritten hidden name in manual mode), it stays static.
     twins.named.calc.resolve_again(&twins.named.wb, &[(0, c("B4"))]);
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "resolved again over the same array");
     // A single value spills nothing.
     twins.set("A1", "1");
     check_step(&twins.named, "A1 = 1", &[("B4", Value::number(5.0)), ("C4", Value::Empty), ("D4", Value::number(7.0))]);
+    check_step(&twins.direct, "A1 = 1", &[("B4", Value::number(5.0)), ("C4", Value::Empty), ("D4", Value::number(7.0))]);
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "no array");
     // The array back over an empty C4 reads it empty, as on entry.
     twins.set("A1", "0");
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "the array is back over C4");
     check_step(&twins.named, "A1 = 0, with the array back", &[("B4", Value::number(0.0)), ("C4", Value::number(7.0)), ("D4", Value::number(7.0))]);
-    twins.agree("A1 = 0, with the array back", &cells);
+    check_step(&twins.direct, "A1 = 0, with the array back", &cells.map(|at| (at, Value::number(7.))));
     // The name moved to cells the array does not cover (a structural edit: full recalculation).
     let mut t = twins.named;
     t.set("F4", "3");
@@ -2356,17 +2352,18 @@ fn a_reader_of_a_name_of_a_name_whose_array_covers_its_cells_is_static_and_calcu
     let entered = [("B1", Value::number(1.0)), ("C1", Value::number(3.0)), ("D1", Value::number(2.0))];
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B1"))));
     check_step(&twins.named, "the first calculation", &entered);
+    twins.check_row("the first calculation", &cells, [1., 3., 2.], [4., 3., 2.]);
     for (at, input) in [("F3", "6"), ("F4", "-2"), ("F5", "9"), ("F3", "6")] {
         twins.set(at, input);
         check_step(&twins.named, &format!("{at} = {input}"), &entered);
+        twins.check_row(&format!("{at} = {input}"), &cells, [1., 3., 2.], [4., 3., 2.]);
     }
     twins.recalc_all();
     check_step(&twins.named, "a full recalculation", &entered);
-    // An edit to D1: Excel keeps 1 and 3; here the name form shows what the plain-reference form
-    // shows (#4470 fixes both).
-    for input in ["2", "1", "7"] {
+    twins.check_row("a full recalculation", &cells, [1., 3., 2.], [4., 3., 2.]);
+    for (input, previous, child, source) in [("2", 4., 3., 2.), ("1", 4., 2., 1.), ("7", 3., 8., 7.)] {
         twins.set("D1", input);
-        twins.agree(&format!("D1 = {input}"), &cells);
+        twins.check_row(&format!("D1 = {input}"), &cells, [previous, child, source], [child + 1., child, source]);
     }
 }
 
@@ -2404,11 +2401,14 @@ fn undo_and_redo_of_the_edit_that_laid_the_array_over_the_names_cells_put_back_i
     // is 0 and C4 holds D4. A1 is the cell the edit writes.
     let single = [("A1", Value::Empty), ("B4", Value::number(5.0)), ("C4", Value::Empty), ("D4", Value::number(2.0))];
     let laid = [("A1", Value::number(1.0)), ("B4", Value::number(0.0)), ("C4", Value::number(2.0)), ("D4", Value::number(2.0))];
+    let settled = [("A1", Value::number(1.0)), ("B4", Value::number(2.0)), ("C4", Value::number(2.0)), ("D4", Value::number(2.0))];
     check_step(&twins.named, "the first calculation", &single);
+    check_step(&twins.direct, "the first calculation", &single);
     let before = (twins.named.wb.clone(), twins.direct.wb.clone());
     twins.set("A1", "1");
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "the array covers C4, and the formula stays static");
     check_step(&twins.named, "A1 = 1", &laid);
+    check_step(&twins.direct, "A1 = 1", &settled);
     let after = (twins.named.wb.clone(), twins.direct.wb.clone());
     let put_back = |twins: &mut Twins, (named, direct): (Workbook, Workbook)| {
         twins.named.wb = named;
@@ -2419,13 +2419,13 @@ fn undo_and_redo_of_the_edit_that_laid_the_array_over_the_names_cells_put_back_i
     put_back(&mut twins, before);
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "undone: no array");
     check_step(&twins.named, "the undo", &single);
+    check_step(&twins.direct, "the undo", &single);
     put_back(&mut twins, after);
     assert!(!twins.named.calc.graph.is_dynamic((0, c("B4"))), "redone: the array is back over C4");
     check_step(&twins.named, "the redo", &laid);
-    // An edit to D4, which it reads: Excel keeps 0 and 2; the name form shows what the
-    // plain-reference form shows (#4470 fixes both).
+    check_step(&twins.direct, "the redo", &settled);
     twins.set("D4", "9");
-    twins.agree("D4 = 9", &cells);
+    twins.check_row("D4 = 9", &cells, [2., 9., 9.], [9., 9., 9.]);
 }
 
 /// One formula reading cells of its own array through a name, against the same formula with plain
@@ -2442,7 +2442,14 @@ fn formulas_reading_their_own_array_through_names_are_static_and_calculated_as_o
     const OWN_CELL: (&str, &str) = ("own_cell", "Sheet1!$C$2");
     let shapes: [OwnShape; 8] = [
         ("name", &[OWN_CELL], "=SEQUENCE(3)+own_cell+$H$9", "=SEQUENCE(3)+C2+$H$9", &["C1", "C2", "C3"], &[1.0, 2.0, 3.0]),
-        ("LET", &[], "=LET(own,Sheet1!$C$2,SEQUENCE(3)+own+$H$9)", "=SEQUENCE(3)+C2+$H$9", &["C1", "C2", "C3"], &[1.0, 2.0, 3.0]),
+        (
+            "LET",
+            &[OWN_CELL],
+            "=LET(own,own_cell,SEQUENCE(3)+own+$H$9)",
+            "=LET(own,Sheet1!$C$2,SEQUENCE(3)+own+$H$9)",
+            &["C1", "C2", "C3"],
+            &[1.0, 2.0, 3.0],
+        ),
         (
             "named LAMBDA",
             &[("add_own", "LAMBDA(base,base+Sheet1!$C$2)")],
@@ -2487,26 +2494,40 @@ fn formulas_reading_their_own_array_through_names_are_static_and_calculated_as_o
     ];
     for (label, names, named, direct, cells, entered) in shapes {
         let mut twins = Twins::new(names, &[("F7", "5")], "C1", named, direct);
-        let entered: Vec<(&str, Value)> = cells.iter().zip(entered).map(|(at, v)| (*at, Value::number(*v))).collect();
+        // Each array increases by one in row-major order. These direct reads add
+        // to their own output every round, so the eight-round cap leaves different
+        // starting values after incremental edits and after a fresh calculation.
+        // Columns are entry, H9=10, F7=8, H9=3 and a final fresh calculation.
+        let (named_heads, direct_heads) = match label {
+            "five cells, the fourth read" | "a block" => ([1., 15., 15., 22., 4.], [29., 141., 141., 197., 53.]),
+            "inside and outside" => ([6., 24., 45., 59., 12.], [62., 206., 374., 486., 110.]),
+            _ => ([1., 13., 13., 18., 4.], [15., 111., 111., 151., 39.]),
+        };
+        let values = |head: f64| cells.iter().zip(entered).map(|(at, v)| (*at, Value::number(head + v - entered[0]))).collect::<Vec<_>>();
+        let check_fresh = |twins: &Twins, step: &str, index: usize| {
+            check_step(&twins.named, step, &values(named_heads[index]));
+            check_step(&twins.direct, step, &values(direct_heads[index]));
+        };
         assert!(!twins.named.calc.graph.is_dynamic((0, c("C1"))), "{label}: static");
-        check_step(&twins.named, &format!("{label}, the first calculation"), &entered);
+        check_fresh(&twins, &format!("{label}, the first calculation"), 0);
         for (at, input) in [("J5", "9"), ("J6", "4"), ("J7", "12"), ("J6", "4")] {
             twins.set(at, input);
-            check_step(&twins.named, &format!("{label}, {at} = {input}"), &entered);
+            check_fresh(&twins, &format!("{label}, {at} = {input}"), 0);
         }
         for round in ["the first full recalculation", "the second"] {
             twins.recalc_all();
-            check_step(&twins.named, &format!("{label}, {round}"), &entered);
+            check_fresh(&twins, &format!("{label}, {round}"), 0);
         }
-        // Edits to cells it reads: Excel keeps the values it showed; the name form shows what the
-        // plain-reference form shows (#4470 fixes both).
-        for (at, input) in [("H9", "10"), ("F7", "8"), ("H9", "3")] {
+        for (i, (at, input)) in [("H9", "10"), ("F7", "8"), ("H9", "3")].into_iter().enumerate() {
             twins.set(at, input);
-            twins.agree(&format!("{label}, {at} = {input}"), cells);
+            for (form, t, head) in [("named", &twins.named, named_heads[i + 1]), ("direct", &twins.direct, direct_heads[i + 1])] {
+                for (cell, expected) in values(head) {
+                    assert_eq!(t.get(cell), expected, "{label}, {form}, {at} = {input}, {cell}");
+                }
+            }
         }
         twins.recalc_all();
-        check_step(&twins.named, &format!("{label}, a full recalculation after the edits"), &[]);
-        twins.agree(&format!("{label}, a full recalculation after the edits"), cells);
+        check_fresh(&twins, &format!("{label}, a full recalculation after the edits"), 4);
         assert!(!twins.named.calc.graph.is_dynamic((0, c("C1"))), "{label}: still static");
     }
 }
@@ -3131,4 +3152,35 @@ fn a_names_body_snaps_by_its_root_through_the_stored_parse_on_every_cell_and_she
     moved[4] = ("F3", n(1.0));
     moved[9] = ("Data!D3", n(1.0));
     check_step(&t, "B3 moved away from A3", &moved);
+}
+
+#[test]
+fn spill_anchor_requeues_when_its_freed_area_is_read_through_a_name() {
+    // CodeRabbit on #3417: the anchor's only read of its own spill area goes through a
+    // defined name, so it is not a direct self-read; when the scalar branch frees the old
+    // spill, the anchor must still requeue and settle against the now-empty cell.
+    let mut t = T::new();
+    define(&mut t, "tail", None, "Sheet1!$B$2");
+    t.set("A1", "1");
+    t.set("B1", "=IF(A1=1,SEQUENCE(2),tail+0)");
+    check_step(&t, "spilled", &[("B1", Value::number(1.0)), ("B2", Value::number(2.0))]);
+    t.set("A1", "0");
+    check_step(&t, "freed", &[("B1", Value::number(0.0)), ("B2", Value::Empty)]);
+}
+
+#[test]
+fn spill_requeues_for_direct_reads_in_let_and_alongside_names() {
+    for (formula, anchor, child) in [
+        ("=LET(row_vals,C4:D4,row_vals+0)", 2.0, 2.0),
+        ("=LET(row_vals,scale_row,row_vals+0)", 0.0, 2.0),
+        ("=LET(offset_val,1,scale_row+offset_val)", 1.0, 3.0),
+        ("=LET(scale_row,7,SEQUENCE(1,2)+scale_row)", 8.0, 9.0),
+        ("=scale_row+C4:D4", 8.0, 4.0),
+    ] {
+        let mut t = T::new();
+        define(&mut t, "scale_row", None, "Sheet1!$C$4:$D$4");
+        t.set("D4", "2");
+        t.set("B4", formula);
+        check_step(&t, formula, &[("B4", Value::number(anchor)), ("C4", Value::number(child))]);
+    }
 }

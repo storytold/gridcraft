@@ -1,6 +1,8 @@
 //! Dependency graph and recalculation.
 //!
-//! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
+//! The graph maps every formula cell to its static precedents (resolved areas), and, for a
+//! dynamic formula, to the areas its most recent evaluation read at runtime, recorded while
+//! it evaluated (see `Node::runtime`). A reverse index
 //! answers "which formulas read this cell?": single-cell precedents in a hash map, ranges as row
 //! intervals per column (wide ranges per sheet), each an interval index so a lookup costs
 //! O(log n + matches) however many ranges share the column. After an edit, the dirty set is the
@@ -22,6 +24,15 @@ use crate::spill_index::{SpillIndex, indexing_pays};
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
 const INDEX_SPILLS_FROM: usize = 16;
 
+/// The round from which the settling passes in `Calc::run` freeze the head of
+/// the still-changing anchors whether or not it reads itself (see the freeze
+/// in `run`). The settling budget is 8 rounds; this leaves 64 further passes
+/// — eight times the budget again — for a chain of dependent spill anchors
+/// to settle link by link, while a spill that can never settle (a volatile
+/// one) is frozen after a bounded number of passes instead of keeping the
+/// calculation going forever.
+const FREEZE_ALL_ROUND: usize = 8 + 64;
+
 /// Whether a sheet's spill areas are indexed for a batch of `batch` changed cells of which
 /// `on_sheet` are on that sheet: the batch must be a paste, and registering the areas must cost
 /// less than walking them once for each of the sheet's own changed cells.
@@ -36,7 +47,7 @@ mod saved_formulas;
 #[cfg(test)]
 use graph::Intervals;
 pub use graph::{FxHasher, Graph, Key};
-use graph::{HashMap, HashSet, Node, Taken};
+use graph::{HashMap, HashSet, Node, RuntimeRecord, Taken};
 use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
@@ -248,6 +259,63 @@ fn components(edges: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
     (comp, size)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// (walks started, nodes visited, flags cleared by the walk scratch's
+    /// resets) since the last reset, for the scaling probes in the tests:
+    /// the freeze's head search is the one place a walk count could grow
+    /// faster than the sheet, and its scratch the one place a reset could.
+    static REACH_PROBE: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// Resets the reachability-walk probe (test builds only).
+#[cfg(test)]
+pub(crate) fn reach_probe_reset() {
+    REACH_PROBE.with(|p| p.set((0, 0, 0)));
+}
+
+/// The reachability-walk probe: (walks started, nodes visited, flags
+/// cleared by walk-scratch resets) since the reset.
+#[cfg(test)]
+pub(crate) fn reach_probe() -> (usize, usize, usize) {
+    REACH_PROBE.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn reach_probe_note_walk() {
+    REACH_PROBE.with(|p| p.set((p.get().0 + 1, p.get().1, p.get().2)));
+}
+
+#[cfg(test)]
+fn reach_probe_note_node() {
+    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1 + 1, p.get().2)));
+}
+
+/// Notes the flags one walk-scratch reset cleared (see `graph::Taken::reset`).
+#[cfg(test)]
+pub(crate) fn reach_probe_note_flags(cleared: usize) {
+    REACH_PROBE.with(|p| p.set((p.get().0, p.get().1, p.get().2 + cleared)));
+}
+
+/// Scratch for one reachability walk (see `Calc::walk_dependents`): the
+/// visited set, the frontier, the graph-walk state and the dependents
+/// buffer, cleared and reused between walks instead of allocated per walk.
+#[derive(Default)]
+struct Reach {
+    seen: HashSet<Key>,
+    queue: VecDeque<Key>,
+    taken: Taken,
+    deps: Vec<Key>,
+}
+
+impl Reach {
+    fn clear(&mut self) {
+        self.seen.clear();
+        self.queue.clear();
+        self.taken.reset();
+        self.deps.clear();
+    }
+}
 impl Calc {
     pub fn new() -> Self {
         Self::default()
@@ -300,14 +368,14 @@ impl Calc {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some((areas, dynamic)) = self.resolve_charged(&mut names, wb, (si, c), cell.formula.as_deref()) {
-                    self.graph.insert((si, c), Node { areas, dynamic });
+                    self.graph.insert((si, c), Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() });
                     if cell.value == Value::Error(CellError::Circ) {
                         circ.push((si, c));
                     }
                 } else if cell.py.is_some() {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
-                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
+                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                 }
             }
         }
@@ -499,7 +567,7 @@ impl Calc {
         for &k in keys {
             let Some(f) = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_deref()) else { continue };
             match self.resolve_charged(&mut names, wb, k, Some(f)) {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() }),
                 None => self.graph.remove(k),
             }
         }
@@ -545,10 +613,10 @@ impl Calc {
             // A Python cell whose result (if any) is not an array spills nothing.
             let spills = py.and_then(|p| p.result_value()).is_some_and(|v| matches!(v, Value::Array(_)));
             match precedent {
-                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic }),
+                Some((areas, dynamic)) => self.graph.insert(k, Node { areas, dynamic, runtime: Vec::new(), runtime_wide: Vec::new() }),
                 // See `rebuild`: its spill is laid out again from its result when it is calculated.
                 None if python => {
-                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false });
+                    self.graph.insert(k, Node { areas: Vec::new(), dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                     // New code has no result yet: the spill the cell had (its old result's, or a
                     // formula's) goes, and what read it is recalculated, as for a formula
                     // replaced by a constant.
@@ -720,6 +788,105 @@ impl Calc {
         seen.into_iter().collect()
     }
 
+    /// Whether `target` is one of `seeds` or reads one of them, directly or
+    /// through other formulas: reachability over dependency edges alone — the
+    /// static ones and the runtime reads recorded for dynamic formulas alike,
+    /// a wide runtime bound aside (see `walk_dependents`).
+    /// Unlike `dirty_closure` this does not seed the dynamic formulas. They
+    /// belong in every dirty set, because their references are only known
+    /// while evaluating, but seeding them here would put every dynamic
+    /// anchor in the closure of its own dependents, and the settling freeze
+    /// in `run` would mistake a downstream dynamic anchor for a self-reader.
+    /// A dynamic formula the walk reaches through a real edge is still
+    /// traversed, like any other formula.
+    fn reachable_from(&self, seeds: &[Key], target: Key) -> bool {
+        let mut reach = Reach::default();
+        self.walk_dependents(seeds, Some(target), &mut reach)
+    }
+
+    /// Walks the dependents closure of `seeds` (the seeds included) into
+    /// `reach`, cleared first and left holding every key the walk visited.
+    /// With a target the walk stops as soon as the target is visited and
+    /// answers whether it was reached; without one it walks the whole
+    /// closure. The scratch is the caller's to reuse across walks.
+    fn walk_dependents(&self, seeds: &[Key], target: Option<Key>, reach: &mut Reach) -> bool {
+        #[cfg(test)]
+        reach_probe_note_walk();
+        reach.clear();
+        let Reach { seen, queue, taken, deps } = reach;
+        for k in seeds {
+            if seen.insert(*k) {
+                queue.push_back(*k);
+            }
+        }
+        while let Some(k) = queue.pop_front() {
+            #[cfg(test)]
+            reach_probe_note_node();
+            if Some(k) == target {
+                return true;
+            }
+            deps.clear();
+            self.graph.dependents_untaken(k.0, k.1, taken, deps);
+            for d in deps.drain(..) {
+                // An edge that rests only on a wide runtime bound is not
+                // followed: the bound overstates the reads behind it, so it
+                // cannot be evidence that a change loops back (see
+                // `Graph::edge_is_exact`). Scheduling keeps the edge —
+                // `dirty_closure` walks without this check.
+                if self.graph.edge_is_exact(d, k.0, k.1) && seen.insert(d) {
+                    queue.push_back(d);
+                }
+            }
+        }
+        false
+    }
+
+    /// The dependents of an anchor's changed spill that the settling freeze may
+    /// reason over: those whose edge to the spill rests on their own areas, not
+    /// only on a wide runtime bound (see `Graph::edge_is_exact_for_range`). The
+    /// spill's scheduling keeps every dependent; only the freeze's evidence is
+    /// held to this.
+    fn freeze_dependents(&self, dependents: &[Key], sheet: usize, range: RangeRef) -> Vec<Key> {
+        dependents.iter().copied().filter(|d| self.graph.edge_is_exact_for_range(*d, sheet, range)).collect()
+    }
+
+    /// The head of the anchors whose spills changed in one round (the
+    /// `anchor_dependents` `write_back` returns): those no other changing
+    /// anchor feeds, an anchor's read of its own spill area aside. Feeding
+    /// is transitive: an anchor another changing anchor reaches only
+    /// through a scalar (or a chain of scalars) reading its spill is fed
+    /// all the same — the immediate dependents alone would call it a head
+    /// and freeze it in the same pass as the anchor it follows, on the
+    /// spill it computed from that anchor's previous publication. A feed
+    /// through a runtime read (INDIRECT and its kin) counts the same way:
+    /// the dependents carry the edges the graph recorded for it. A
+    /// changing set with no head would be a cycle, each of whose members
+    /// reaches back to itself through the dependency graph.
+    fn spill_heads(&self, anchor_dependents: &[(Key, Vec<Key>)]) -> Vec<Key> {
+        // One walk per anchor, its fed set read off the visited keys: a walk
+        // per anchor pair grew with the square of the changing anchors —
+        // some hundred million walks, each with fresh buffers, on a sheet
+        // with ten thousand of them. The walk count is linear in the
+        // anchors; what one walk costs still depends on the graph it
+        // crosses — its scratch's reset used to clear every range-index
+        // flag buffer it had ever sized, which grew with the square of the
+        // range-reading formulas. The taken flags are generation stamps
+        // now, so a reset clears nothing (see `graph::Taken`), and the
+        // range-reader scaling test holds both counts to the bound.
+        let anchors: HashSet<Key> = anchor_dependents.iter().map(|(anchor, _)| *anchor).collect();
+        let mut fed: HashSet<Key> = HashSet::default();
+        let mut reach = Reach::default();
+        for (anchor, dependents) in anchor_dependents {
+            self.walk_dependents(dependents, None, &mut reach);
+            for other in &reach.seen {
+                if other != anchor && anchors.contains(other) {
+                    fed.insert(*other);
+                }
+            }
+        }
+        anchor_dependents.iter().map(|(anchor, _)| *anchor).filter(|anchor| !fed.contains(anchor)).collect()
+    }
+
     /// Evaluates the dirty set and writes results (and spills) back.
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
@@ -728,9 +895,36 @@ impl Calc {
         if !full {
             self.standing = Standing::default();
         }
-        for _round in 0..8 {
+        let mut round = 0usize;
+        let mut frozen: HashSet<Key> = HashSet::default();
+        loop {
             if dirty.is_empty() {
                 break;
+            }
+            round += 1;
+            if round > 8 {
+                // Past the settling budget: an anchor whose spill was still changing
+                // keeps the value it last published (the accepted limit for a
+                // self-reader), but the rest of the closure still runs, so a
+                // dependent is not left reading a spill child that has since been
+                // replaced. A frozen anchor is never evaluated again in this run,
+                // and every later round freezes the anchors whose own spill
+                // changes still reach back to themselves, so these rounds end.
+                // For an ordinary chain of dependent spill anchors no anchor in
+                // it is frozen: each pass runs the chain against the spills now
+                // published, so the settled value works its way along the chain
+                // and the passes end as soon as a round changes no spill. The
+                // passes are not unbounded, though: past FREEZE_ALL_ROUND the
+                // freeze below also takes the head of the anchors still
+                // changing, so what the passes leave behind is an anchor that
+                // could not settle — a self-looping one, or a volatile one
+                // whose spill changes on every evaluation without ever
+                // reaching back to itself — frozen on the value it last
+                // published; its dependents settle on that value.
+                dirty.retain(|k| !frozen.contains(k));
+                if dirty.is_empty() {
+                    break;
+                }
             }
             // Names are parsed when written: the evaluator reads the stored trees and never parses
             // one at the depth of a use, so every tree must be the one parsed from its definition's
@@ -767,8 +961,8 @@ impl Calc {
             let now = self.now();
             let mut rng = self.rng;
             let tp = prof_now();
-            let (results, spills, cycles) = {
-                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python);
+            let (results, spills, cycles, reads) = {
+                let mut host = PassHost::new(wb, &exprs, &mut rng, now).with_python(python).with_tracked(&self.graph.dynamic);
                 if !self.saved_formulas.is_empty() {
                     host.saved_formulas = Some(&self.saved_formulas);
                     host.retained = retained.as_deref_mut();
@@ -784,7 +978,7 @@ impl Calc {
                         eprintln!("  iterative calculation: {} passes over {} formulas", passes, host.tainted.len());
                     }
                 }
-                (host.results, host.spills, host.cycles)
+                (host.results, host.spills, host.cycles, host.reads)
             };
             self.rng = rng;
             if std::env::var_os("GRIDCRAFT_PROFILE").is_some() {
@@ -798,7 +992,10 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            // The round's recorded runtime reads go into the graph before the write-back,
+            // so it and the settling freeze below see the dependents those reads make.
+            self.record_runtime_reads(reads);
+            let (mut spill_changes, anchor_dependents) = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -816,6 +1013,40 @@ impl Calc {
             if spill_changes.is_empty() {
                 break;
             }
+            if round >= 8 {
+                // Freeze the anchors driving the settling loop: one whose own
+                // spill change reaches back to itself through the dependency graph
+                // (a self-reader, alone or in a cycle of spills) keeps the value it
+                // last published — the accepted limit. A downstream anchor that
+                // changed only because a spill it reads changed is not frozen: it
+                // runs again against the final published spill, as a scalar
+                // dependent does, instead of displaying the previous round's input.
+                // The reachability follows dependency edges alone, without the
+                // dynamic seeding dirty_closure applies for scheduling.
+                for (anchor, dependents) in &anchor_dependents {
+                    if self.reachable_from(dependents, *anchor) {
+                        frozen.insert(*anchor);
+                    }
+                }
+                // Past FREEZE_ALL_ROUND, freeze the head of the anchors still
+                // changing as well: the ones no other changing anchor feeds.
+                // A cycle member is not the only anchor that can sustain
+                // these rounds — a volatile one (a RANDARRAY spill, say)
+                // publishes new values on every evaluation with no edge back
+                // to itself, so the reachability freeze never takes it and
+                // no round is ever stable. Its downstream anchors are not
+                // frozen: with the head frozen on the value it last
+                // published, they settle against it over the following
+                // rounds as a self-reader's dependents do, and each of those
+                // rounds freezes the next head, so the passes still end. A
+                // changing set with no head would be a cycle, whose members
+                // the reachability freeze above already took.
+                if round >= FREEZE_ALL_ROUND {
+                    for anchor in self.spill_heads(&anchor_dependents) {
+                        frozen.insert(anchor);
+                    }
+                }
+            }
             dirty = self.dirty_closure(wb, &spill_changes, &[]);
         }
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
@@ -827,14 +1058,32 @@ impl Calc {
         }
     }
 
+    /// Hands the graph the records of what the dynamic formulas evaluated in a round read
+    /// at runtime, replacing the records their previous evaluations left (see
+    /// `Node::runtime`): a formula fed through INDIRECT is then fed, not a head in its own
+    /// right, and one whose target moved keeps no edge to what it read before.
+    fn record_runtime_reads(&mut self, reads: HashMap<Key, RuntimeRecord>) {
+        if reads.is_empty() {
+            return;
+        }
+        for (k, record) in reads {
+            self.graph.set_runtime(k, record);
+        }
+        self.graph.settle();
+    }
+
     fn write_back(
         &mut self,
         wb: &mut Workbook,
         dirty: &[Key],
         results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
-    ) -> Vec<Key> {
+    ) -> (Vec<Key>, Vec<(Key, Vec<Key>)>) {
         let mut spill_changes = Vec::new();
+        // For each anchor whose spill changed, the dependents that change dirtied —
+        // the settling freeze in `run` reads this to tell an anchor driving the
+        // settling loop from a downstream anchor that only followed one.
+        let mut anchor_dependents: Vec<(Key, Vec<Key>)> = Vec::new();
         let mut freed = Vec::new();
         for (key, value) in results {
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
@@ -918,32 +1167,59 @@ impl Calc {
                     }
                     let mut blocked_dependents = Vec::new();
                     self.graph.dependents_of_range(key.0, range, &mut blocked_dependents);
+                    anchor_dependents.push((*key, self.freeze_dependents(&blocked_dependents, key.0, range)));
                     spill_changes.extend(blocked_dependents.into_iter().filter(|dependent| dependent != key));
                 } else {
                     fill_spill(sheet, key.1, range, array);
                     changed_range = Some(changed_range.map_or(range, |previous| previous.union(&range)));
                 }
             }
-            if let Some(range) = changed_range {
-                let mut dependents = Vec::new();
-                self.graph.dependents_of_range(key.0, range, &mut dependents);
-                let freed_old_range = match (old, sheet.spill_ranges.get(&key.1)) {
-                    (Some(previous), Some(current)) => !(current.contains(previous.start) && current.contains(previous.end)),
-                    (_, None) => true,
-                    (None, Some(_)) => false,
-                };
-                spill_changes.extend(dependents.into_iter().filter(|dependent| dependent != key || freed_old_range));
-            }
+            // The old spill area was freed when the area the sheet now shows for the anchor no
+            // longer covers it; the anchor's dependents below are then requeued against the
+            // emptied cells even when the anchor itself is not a direct self-reader.
+            let mut freed_old_range = false;
             if let Some(previous) = old
                 && !sheet.spill_ranges.get(&key.1).is_some_and(|current| current.contains(previous.start) && current.contains(previous.end))
             {
+                freed_old_range = true;
                 freed.push((key.0, previous));
+            }
+            if let Some(range) = changed_range {
+                let mut dependents = Vec::new();
+                self.graph.dependents_of_range(key.0, range, &mut dependents);
+                // Captured before the self-read retain below: the settling freeze
+                // asks whether the anchor's own change reaches back to itself
+                // through the graph, by whatever route a formula's own areas
+                // give it (see `freeze_dependents`).
+                anchor_dependents.push((*key, self.freeze_dependents(&dependents, key.0, range)));
+                // The graph expands names. Only a reference written in the formula itself
+                // should make the anchor settle against its own output (#3401) — unless its
+                // old spill area was freed, in which case it must settle against the emptied
+                // cells even when the read of them goes through a name.
+                if dependents.contains(key) {
+                    let direct = wb
+                        .sheet(key.0)
+                        .and_then(|s| s.cells.get(key.1))
+                        .and_then(|cell| cell.formula.as_deref())
+                        .and_then(|f| {
+                            f.with_expr(|e| {
+                                crate::eval::references_in_order(wb, key.0, e)
+                                    .iter()
+                                    .any(|a| a.sheet == key.0 && a.range.intersection(&range).is_some())
+                            })
+                        })
+                        .unwrap_or(false);
+                    if !direct && !freed_old_range {
+                        dependents.retain(|k| k != key);
+                    }
+                }
+                spill_changes.extend(dependents);
             }
         }
         for (sheet_index, range) in freed {
             spill_changes.extend(self.unblock_candidates(wb, sheet_index, range.end));
         }
-        spill_changes
+        (spill_changes, anchor_dependents)
     }
 }
 
@@ -1325,7 +1601,7 @@ pub(crate) mod tests {
         let mut taken = Vec::new();
         let mut listed = Vec::new();
         for row in 0..=n + 3 {
-            iv.query_untaken(row, row, &mut taken, &mut |t| {
+            iv.query_untaken(row, row, &mut taken, 1, &mut |t| {
                 listed.push(*t);
                 true
             });
@@ -1337,7 +1613,7 @@ pub(crate) mod tests {
         let mut taken = Vec::new();
         let mut offered = 0;
         for _ in 0..3 {
-            iv.query_untaken(7, 7, &mut taken, &mut |t| {
+            iv.query_untaken(7, 7, &mut taken, 1, &mut |t| {
                 if *t == 10_007 {
                     offered += 1;
                 }
@@ -1376,7 +1652,7 @@ pub(crate) mod tests {
                 if let Some(sh) = wb.sheet_mut(0) {
                     sh.cells.set(k.1, Cell::formula(Formula::new("=1")));
                 }
-                calc.graph.insert(k, Node { areas, dynamic: false });
+                calc.graph.insert(k, Node { areas, dynamic: false, runtime: Vec::new(), runtime_wide: Vec::new() });
                 keys.push(k);
                 if rng(&mut s).is_multiple_of(7) {
                     calc.graph.settle();

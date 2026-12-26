@@ -1156,6 +1156,417 @@ fn an_anchor_given_a_formula_that_reads_its_old_spill_area_sees_it_empty() {
 }
 
 #[test]
+fn an_array_reading_its_own_new_spill_area_settles_like_a_full_recalc() {
+    // Issue #3401: B1 spills over B1:C2 and reads A2:B3, so C1 (A2:B3's B2) is the value B1
+    // spills into B2, which is A3. The first evaluation read B2 before the array was laid out
+    // (0); the anchor was not evaluated again, so C1 stayed 0 while B2 showed 9.
+    let mut t = T::new();
+    t.set("A2", "4");
+    t.set("A3", "9");
+    t.set("B1", "=A2:B3");
+    assert_eq!((t.num("B1"), t.num("B2"), t.num("C2")), (4.0, 9.0, 0.0));
+    assert_eq!(t.num("C1"), t.num("B2"), "C1 reads B2");
+    // A full recalculation from scratch agrees.
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["B1", "C1", "B2", "C2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "{at}");
+    }
+    // Editing what it reads through its own spill settles again.
+    t.set("A3", "11");
+    assert_eq!((t.num("B2"), t.num("C1")), (11.0, 11.0));
+}
+
+#[test]
+fn dependents_of_a_spill_that_changes_on_the_last_settling_round_stay_in_sync() {
+    // CodeRabbit on #3417: the settling budget (8 rounds) can run out on the very
+    // round a self-reading spill changes again. The anchor then keeps the spill it
+    // last published — the accepted limit for a self-reader — but a dependent that
+    // was evaluated against the previous spill child must not be left disagreeing
+    // with the published value: the run used to drop the closure it had computed
+    // for exactly that next round.
+    // The dependent sits ahead of the anchor in evaluation order, so each round it
+    // reads the spill child the previous round committed.
+    let mut t = T::new();
+    t.set("A1", "=B2+100");
+    // B2 grows by 2 a round (2, 4, ..., 14) and the eighth round makes it 16,
+    // which is the fixpoint: the IF branch then republishes the same array.
+    t.set("B1", "=IF(B2>=16,SEQUENCE(2)+14,SEQUENCE(2)+B2)");
+    assert_eq!(t.num("B2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A1"), 116.0, "A1 reads the published B2, not the previous one");
+    // A full recalculation from scratch agrees.
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["A1", "B1", "B2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "{at}");
+    }
+}
+
+#[test]
+fn an_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_stays_in_sync() {
+    // Toaster on #3417: the round-eight freeze names every anchor whose spill
+    // changed that round, including a downstream array that changed only because
+    // the spill it reads changed. Freezing it would leave its spill computed from
+    // the previous round's child, disagreeing with the anchor's published spill,
+    // while a scalar dependent is corrected by the extra rounds.
+    // A1 is an array reading the anchor's spill child C2, ahead of the anchor in
+    // evaluation order, so each round it reads the child the previous round
+    // committed; E1 is a scalar reading the array's own spill child.
+    let mut t = T::new();
+    t.set("A1", "=SEQUENCE(2)+C2");
+    t.set("E1", "=A2+1000");
+    // C2 grows by 2 a round (2, 4, ..., 14) and the eighth round makes it 16,
+    // which is the fixpoint: the IF branch then republishes the same array.
+    t.set("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)");
+    assert_eq!(t.num("C2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A2"), 18.0, "A2 is C2 + 2 against the published spill, not the previous one");
+    assert_eq!(t.num("E1"), 1018.0, "E1 reads the array's published spill child");
+}
+
+#[test]
+fn a_dynamic_array_dependent_of_a_spill_that_changes_on_the_last_settling_round_stays_in_sync() {
+    // Toaster on #3417, second round: the settling freeze asks whether an
+    // anchor spill change loops back to the anchor itself through
+    // dirty_closure, but dirty_closure seeds every dynamic formula
+    // (INDIRECT, OFFSET, volatile) whether or not it depends on the change.
+    // A downstream array that is itself dynamic is therefore in the closure
+    // of its own dependents, so at the round limit it can freeze on the
+    // previous round child even though nothing about it is circular.
+    // Same settling anchor as the test above; A1 additionally reads Z1
+    // through INDIRECT, which makes A1 dynamic without changing what it
+    // reads from the anchor spill.
+    let mut t = T::new();
+    t.set("Z1", "0");
+    t.set("A1", "=SEQUENCE(2)+C2+INDIRECT(\"Z1\")");
+    t.set("E1", "=A2+1000");
+    t.set("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)");
+    assert_eq!(t.num("C2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A2"), 18.0, "A2 is C2 + 2 against the published spill, not the previous one");
+    assert_eq!(t.num("E1"), 1018.0, "E1 reads the array published spill child");
+}
+
+#[test]
+fn a_chain_of_spill_anchors_settles_past_the_round_budget() {
+    // FredApps on #3417: the post-budget passes need a regression with more
+    // than one dependent anchor, verifying settlement and the displayed
+    // values along the whole chain. The driver H1 is the self-reading anchor
+    // of the tests above: its spill child grows by 2 a round and reaches its
+    // fixpoint (16) on the eighth round, spending the whole settling budget.
+    // F1, D1 and B1 each spill SEQUENCE(2) plus the previous anchor's spill
+    // child, and each sits ahead of the anchor it reads in evaluation order,
+    // so it reads the child the previous round committed: the settled value
+    // crosses one anchor a round, and the tail of the chain settles only in
+    // the post-budget passes. Freezing every anchor that changed on round
+    // eight (the rule before the post-budget passes) left the chain frozen
+    // on lagged values: F2/D2/B2 at 16 and A1 at 1016.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+H2");
+    t.set("H1", "=IF(H2>=16,SEQUENCE(2)+14,SEQUENCE(2)+H2)");
+    assert_eq!((t.num("H1"), t.num("H2")), (15.0, 16.0), "the driver publishes its fixpoint spill");
+    assert_eq!((t.num("F1"), t.num("F2")), (17.0, 18.0), "F spills against the published H2");
+    assert_eq!((t.num("D1"), t.num("D2")), (19.0, 20.0), "D spills against the published F2");
+    assert_eq!((t.num("B1"), t.num("B2")), (21.0, 22.0), "B spills against the published D2");
+    assert_eq!(t.num("A1"), 1022.0, "A1 reads the chain's published tail");
+    // A full recalculation from scratch agrees.
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["A1", "B1", "B2", "D1", "D2", "F1", "F2", "H1", "H2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "{at}");
+    }
+}
+
+#[test]
+fn volatile_spill_anchor_freezes_at_the_post_budget_bound() {
+    // Toaster on #3417: the chain test above with the self-reading driver
+    // replaced by a volatile spill anchor. RANDARRAY republishes different
+    // values on every evaluation and no static edge leads back to it, so a
+    // post-budget pass that ends only on a stable round or a self-reachable
+    // freeze never ends here — before the hard bound at FREEZE_ALL_ROUND
+    // this recalculation did not return. At the bound the anchor is frozen
+    // on the value it last published, like a self-reader, and the chain
+    // settles against it; the assertions check that settlement against the
+    // spills finally published (a from-scratch recalc would re-roll the
+    // anchor, so it cannot be the comparison here).
+    // Layout: H1==RANDARRAY(2,1) spills H1:H2; F1==SEQUENCE(2)+H2;
+    // D1==SEQUENCE(2)+F2; B1==SEQUENCE(2)+D2; A1==B2+1000.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+H2");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // Each link is checked against its predecessor's finally published
+    // spill child, summed the way the engine sums it: the property is
+    // settlement against the published values, not a lagged round's, and
+    // the chained sums keep the comparison exact (a single 4.0 + h2 can
+    // differ from (2.0 + (2.0 + h2)) by an ulp).
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn volatile_spill_anchor_feeding_through_a_scalar_freezes_at_the_post_budget_bound() {
+    // Toaster on #3417, on the bound added above: the head computation behind
+    // the FREEZE_ALL_ROUND freeze read only each changing anchor's immediate
+    // dependents, so an array fed by the volatile anchor through a scalar
+    // counted as a head too. Both froze in the same pass, and the array kept
+    // the spill it had computed from the previous round's scalar — one roll
+    // behind the values the anchor was frozen on. The chain above with a
+    // scalar between the anchor and its first array: G1==H2 reads the
+    // anchor's spill child and F1==SEQUENCE(2)+G1 spills from the scalar.
+    // Feeding is transitive, so only the anchor is a head, and the chain
+    // settles against its frozen spill as in the direct case.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+G1");
+    t.set("G1", "=H2");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the test above.
+    let h2 = t.num("H2");
+    assert_eq!(t.num("G1"), h2, "G1 reads the published H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2, through G1");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn volatile_spill_anchor_read_through_indirect_at_the_post_budget_bound() {
+    // Toaster on #3417, third round: the scalar-intermediary test above has
+    // the volatile anchor feed F through G1 == H2, a static edge the
+    // transitive head computation follows. Here the same read goes through
+    // INDIRECT("H2") inside F1 itself. INDIRECT is dynamic: its target is
+    // known only while evaluating, so the graph's static areas hold no edge
+    // from H2 to F1 — the pass records the areas F's evaluation actually
+    // read, and the head computation follows those too. Before the record,
+    // both H1 and F1 counted as heads at FREEZE_ALL_ROUND and froze in the
+    // same pass, F keeping the spill it computed from the previous round's
+    // H2 — one roll behind the value H1 was frozen on — while D, B and A1
+    // still settled against F's published spill, so only the F link
+    // disagreed.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the tests above.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2, read through INDIRECT");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn volatile_spill_anchor_read_through_a_switching_indirect_at_the_post_budget_bound() {
+    // The runtime record replaces, never accumulates: F1 reads the volatile
+    // anchor H through INDIRECT while the fixpoint driver C is still
+    // settling, and K — a second volatile anchor — once C has settled and
+    // the pointer P1 flips. At FREEZE_ALL_ROUND the head computation must
+    // see only the K edge: F is fed by K and settles against the spill K is
+    // frozen on, and no stale edge to H survives. The sheet is built
+    // without calculating, so one full recalculation holds the whole story:
+    // C2 grows by 2 a round and crosses 16 on the eighth round, P1 flips
+    // there, and the freeze is sixty-four rounds later.
+    let mut t = T::new();
+    for (at, f) in [
+        ("A1", "=B2+1000"),
+        ("B1", "=SEQUENCE(2)+D2"),
+        ("D1", "=SEQUENCE(2)+F2"),
+        ("F1", "=SEQUENCE(2)+INDIRECT(P1)"),
+        ("P1", "=IF(C2>=16,\"K2\",\"H2\")"),
+        ("C1", "=IF(C2>=16,SEQUENCE(2)+14,SEQUENCE(2)+C2)"),
+        ("H1", "=RANDARRAY(2,1)"),
+        ("K1", "=RANDARRAY(2,1)"),
+    ] {
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), Cell::formula(Formula::new(f)));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    // Each link is checked against its predecessor's finally published
+    // value, chained the way the engine sums it, as in the tests above —
+    // F's predecessor is the anchor the pointer names at the freeze.
+    let k2 = t.num("K2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + k2, 2.0 + k2), "F spills against the published K2, read through the switched INDIRECT");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // The record the freeze worked from: F is a dependent of the cell it
+    // reads now, and no longer one of the cell it read before the switch.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("K2"), &mut deps);
+    assert!(deps.contains(&(0, c("F1"))), "F is recorded reading K2 after the switch: {deps:?}");
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("H2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "the pre-switch read of H2 left no stale edge: {deps:?}");
+}
+
+#[test]
+fn volatile_spill_anchor_with_an_alternating_record_past_the_cap_settles() {
+    // Toaster on #3417, fourth round: the runtime record's cap counted raw
+    // reads — its dedup ran only as the record was handed to the graph — so
+    // a formula whose MAP filler reads two cells alternately 5,000 times
+    // overflowed it with two distinct areas. The record then held the
+    // sheet's used range instead, which covers F's own spill: F counted as
+    // a reader of itself, and the reachability freeze took it at round
+    // eight on an early round's H2, leaving F one roll behind the values H
+    // was frozen on while D, B and A1 settled against F's published spill.
+    // The record now dedups as reads arrive, so the cap counts distinct
+    // areas and this record never overflows at all.
+    let mut t = T::new();
+    t.set("AA1", "10");
+    t.set("AB1", "20");
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(IF(MOD(i,2)=0,\"AA1\",\"AB1\")))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The filler sums 2,500 reads of each cell: 75,000 over the spill.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (75001.0 + h2, 75002.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // And F holds no edge to its own spill: nothing it read covers F2.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("F2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "F is not a dependent of its own spill cell: {deps:?}");
+}
+
+#[test]
+fn volatile_spill_anchor_with_a_wide_record_past_the_cap_settles() {
+    // The companion case: the filler reads 5,000 distinct cells of row 50,
+    // which no dedup can save — the record genuinely overflows. It fell
+    // back to the sheet's used range, with the same false self-edge and
+    // the same stale freeze as the alternating case. The record now folds
+    // the reads past the cap into a bound drawn from their own
+    // coordinates, and the freeze follows only the areas a formula
+    // actually read — a bound schedules dependents but is never evidence
+    // a formula read a cell — so F is fed by H through the recorded
+    // INDIRECT edge and settles against the published H2.
+    let mut t = T::new();
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The row-50 cells are empty, so the filler sums to nothing.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (1.0 + h2, 2.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+    // No self-edge either: the bound covers row 50, not F's spill.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("F2"), &mut deps);
+    assert!(!deps.contains(&(0, c("F1"))), "F is not a dependent of its own spill cell: {deps:?}");
+    // But the bound still schedules F: the last cell the filler read, past
+    // the cap, lists F among its dependents.
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, CellRef::new(49, 4999), &mut deps);
+    assert!(deps.contains(&(0, c("F1"))), "F is a dependent of a cell its bound covers: {deps:?}");
+}
+
+#[test]
+fn volatile_spill_anchor_with_a_record_below_the_cap_settles() {
+    // The control for the two cases above: the same alternating filler at
+    // 200 reads stays below the cap, before the change and after — its
+    // record was always the areas themselves, and F settles the same way.
+    let mut t = T::new();
+    t.set("AA1", "10");
+    t.set("AB1", "20");
+    t.set("A1", "=B2+1000");
+    t.set("B1", "=SEQUENCE(2)+D2");
+    t.set("D1", "=SEQUENCE(2)+F2");
+    t.set("F1", "=SEQUENCE(2)+INDIRECT(\"H2\")+SUM(MAP(SEQUENCE(200),LAMBDA(i,INDIRECT(IF(MOD(i,2)=0,\"AA1\",\"AB1\")))))");
+    t.set("H1", "=RANDARRAY(2,1)");
+    // The filler sums 100 reads of each cell: 3,000 over the spill.
+    let h2 = t.num("H2");
+    assert_eq!((t.num("F1"), t.num("F2")), (3001.0 + h2, 3002.0 + h2), "F spills against the published H2");
+    let f2 = t.num("F2");
+    assert_eq!((t.num("D1"), t.num("D2")), (1.0 + f2, 2.0 + f2), "D spills against the published F2");
+    let d2 = t.num("D2");
+    assert_eq!((t.num("B1"), t.num("B2")), (1.0 + d2, 2.0 + d2), "B spills against the published D2");
+    assert_eq!(t.num("A1"), t.num("B2") + 1000.0, "A1 reads the chain's published tail");
+}
+
+#[test]
+fn a_runtime_read_past_the_cap_outside_the_used_range_still_schedules_its_reader() {
+    // The used-range fallback lost edges the other way too: a read past
+    // the cap of a cell outside the used range — A100 here, read after a
+    // 5,000-cell filler overflowed the record — was recorded as the used
+    // range, which does not cover it, so the graph held no edge from A100
+    // to its reader at all. (Recalculation still found the reader, because
+    // every dynamic formula is seeded into every round; the record itself
+    // broke the freeze's "never lose an edge" promise.) The bound is drawn
+    // from the reads' own coordinates now, A100 among them, so the edge
+    // exists.
+    let mut t = T::new();
+    t.set("C1", "=SUM(MAP(SEQUENCE(5000),LAMBDA(i,INDIRECT(ADDRESS(50,i)))))+INDIRECT(\"A100\")");
+    let mut deps = Vec::new();
+    t.calc.graph.dependents(0, c("A100"), &mut deps);
+    assert!(deps.contains(&(0, c("C1"))), "C1 is recorded reading A100: {deps:?}");
+    assert_eq!(t.num("C1"), 0.0);
+    t.set("A100", "7");
+    assert_eq!(t.num("C1"), 7.0, "C1 follows A100");
+}
+
+#[test]
+fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
+    // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
+    // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
+    // step the settled values must match a full recalculation, and cells the spill
+    // vacated must be empty again.
+    let mut t = T::new();
+    t.set("A2", "4");
+    t.set("A3", "9");
+    t.set("B1", "=A2:B3");
+    assert_eq!(t.num("C1"), 9.0, "baseline: C1 reads B2, the value spilled from A3");
+    // Grow: the spill is now B1:D2 and still reads its own area (source B2 and C2 are
+    // spill cells). C1 reads B2 = 9 as before; D1 reads C2, spilled from B3 = 0.
+    t.set("B1", "=A2:C3");
+    assert_eq!((t.num("B1"), t.num("C1"), t.num("D1"), t.num("B2"), t.num("C2"), t.num("D2")), (4.0, 9.0, 0.0, 9.0, 0.0, 0.0));
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["B1", "C1", "D1", "B2", "C2", "D2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "grown: {at}");
+    }
+    // Shrink: the spill is B1:B2 only. The cells it vacated are empty again.
+    t.set("B1", "=A2:A3");
+    assert_eq!((t.num("B1"), t.num("B2")), (4.0, 9.0));
+    for at in ["C1", "D1", "C2", "D2"] {
+        assert_eq!(t.get(at), Value::Empty, "shrunk: {at} vacated");
+    }
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["B1", "B2", "C1", "D1", "C2", "D2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "shrunk: {at}");
+    }
+}
+
+#[test]
 fn references_keep_their_size_past_the_used_range() {
     let mut t = T::new();
     t.set("A1", "5");
@@ -4162,4 +4573,97 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     assert_eq!(t.num("C1"), 8.0);
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
+}
+
+#[test]
+fn spill_head_search_scales_with_the_changing_anchors() {
+    // Toaster on #3417: the head search behind the FREEZE_ALL_ROUND freeze
+    // walked the graph once per ordered pair of changing anchors, so a
+    // sheet with ten thousand volatile spill anchors queued up some hundred
+    // million walks — each with fresh buffers — inside one freeze. The
+    // search now walks once per anchor and reuses its scratch. This test
+    // counts the reachability walks a full recalculation of 500 independent
+    // volatile chains (2,000 changing anchors) performs, through the probe
+    // the walks report to, and holds the count to a linear bound: the pair
+    // search measured 2,064 walks per anchor on this sheet, the per-anchor
+    // search 66 (the freeze's per-round self-reachability checks are
+    // counted either way). Counts, not wall time, so the bound is exact
+    // in CI.
+    let chains = 500usize;
+    let mut t = T::new();
+    for i in 0..chains {
+        let base = (4 * i) as u32;
+        let put = |t: &mut T, at: CellRef, f: String| {
+            t.wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&f)));
+        };
+        put(&mut t, CellRef::new(0, base), "=RANDARRAY(2,1)".to_string());
+        put(&mut t, CellRef::new(0, base + 1), format!("=SEQUENCE(2)+{}", CellRef::new(1, base).a1()));
+        put(&mut t, CellRef::new(0, base + 2), format!("=SEQUENCE(2)+{}", CellRef::new(1, base + 1).a1()));
+        put(&mut t, CellRef::new(0, base + 3), format!("=SEQUENCE(2)+{}", CellRef::new(1, base + 2).a1()));
+        put(&mut t, CellRef::new(2, base), format!("={}+1000", CellRef::new(1, base + 3).a1()));
+    }
+    crate::recalc::reach_probe_reset();
+    t.calc.recalc_all(&mut t.wb);
+    let anchors = 4 * chains;
+    let (walks, nodes, _) = crate::recalc::reach_probe();
+    assert!(walks <= 100 * anchors, "{walks} reachability walks for {anchors} changing anchors");
+    assert!(nodes <= 100 * anchors, "{nodes} walked nodes for {anchors} changing anchors");
+    // And the freeze still settled every chain against its anchor's spill.
+    for i in [0, chains - 1] {
+        let base = (4 * i) as u32;
+        let num = |row: u32, col: u32| t.wb.sheet(0).unwrap().value(CellRef::new(row, col)).as_f64().unwrap();
+        let h2 = num(1, base);
+        assert_eq!((num(0, base + 1), num(1, base + 1)), (1.0 + h2, 2.0 + h2), "chain {i}: F spills against the published H2");
+        let f2 = num(1, base + 1);
+        assert_eq!((num(0, base + 2), num(1, base + 2)), (1.0 + f2, 2.0 + f2), "chain {i}: D spills against the published F2");
+        assert_eq!(num(2, base), num(1, base + 3) + 1000.0, "chain {i}: the scalar reads the published tail");
+    }
+}
+
+#[test]
+fn spill_head_search_with_range_readers_scales_with_the_changing_anchors() {
+    // Toaster on #3417, fourth round: the walk-count test above reads
+    // single cells, so no range index is ever queried and the walk
+    // scratch's other cost stays invisible. Resetting the scratch cleared
+    // every flag in every range-index buffer it had ever sized, and the
+    // buffers grow with the largest index a walk has met — so with range
+    // readers the flags cleared per walk grew with the sheet's ranges:
+    // linear in walks, quadratic in flag clearing (3,072 flags per reset
+    // once the column buffers were sized at this scale — over six million
+    // over the whole recalculation).
+    // The same chains with each link reading a two-cell range — the
+    // column indexes engage — counting walks and cleared flags through
+    // the same probe, held to the same linear bound. The taken flags are
+    // generation stamps now: a reset starts a new generation and clears
+    // nothing.
+    let chains = 500usize;
+    let mut t = T::new();
+    for i in 0..chains {
+        let r = (4 * i) as u32;
+        let put = |t: &mut T, at: CellRef, f: String| {
+            t.wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&f)));
+        };
+        let a1 = |row: u32, col: u32| CellRef::new(row, col).a1();
+        put(&mut t, CellRef::new(r, 0), "=RANDARRAY(2,1)".to_string());
+        put(&mut t, CellRef::new(r, 1), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 0), a1(r + 1, 0)));
+        put(&mut t, CellRef::new(r, 2), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 1), a1(r + 1, 1)));
+        put(&mut t, CellRef::new(r, 3), format!("=SEQUENCE(2)+SUM({}:{})", a1(r, 2), a1(r + 1, 2)));
+        put(&mut t, CellRef::new(r + 2, 0), format!("={}+1000", a1(r + 1, 3)));
+    }
+    crate::recalc::reach_probe_reset();
+    t.calc.recalc_all(&mut t.wb);
+    let anchors = 4 * chains;
+    let (walks, _, flags) = crate::recalc::reach_probe();
+    assert!(walks <= 100 * anchors, "{walks} reachability walks for {anchors} changing anchors");
+    assert!(flags <= 100 * anchors, "{flags} flags cleared by walk resets for {anchors} changing anchors");
+    // And the freeze still settled every chain against its anchor's spill.
+    for i in [0, chains - 1] {
+        let r = (4 * i) as u32;
+        let num = |row: u32, col: u32| t.wb.sheet(0).unwrap().value(CellRef::new(row, col)).as_f64().unwrap();
+        let hs = num(r, 0) + num(r + 1, 0);
+        assert_eq!((num(r, 1), num(r + 1, 1)), (1.0 + hs, 2.0 + hs), "chain {i}: F spills against the published H sum");
+        let fs = num(r, 1) + num(r + 1, 1);
+        assert_eq!((num(r, 2), num(r + 1, 2)), (1.0 + fs, 2.0 + fs), "chain {i}: D spills against the published F sum");
+        assert_eq!(num(r + 2, 0), num(r + 1, 3) + 1000.0, "chain {i}: the scalar reads the published tail");
+    }
 }
