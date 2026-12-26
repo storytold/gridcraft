@@ -13,7 +13,7 @@ mod workbook_refs;
 
 pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
 pub use input::{FormulaLocale, parse_input, print_input};
-pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse, parse_closing_parens, parse_name, parse_tokens};
+pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse, parse_closing_parens, parse_name, parse_sylk_formula, parse_tokens};
 pub use printer::{Dialect, print, print_r1c1, print_with, quote_sheet};
 pub use workbook_refs::{is_external_workbook_qualifier, workbook_reference_ordinals};
 
