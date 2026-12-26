@@ -85,9 +85,13 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
-    let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        None => vec![None; names.len()],
+    let model_columns: Vec<Option<(usize, usize)>> = if table.column_lineage.len() == names.len() {
+        table.column_lineage.clone()
+    } else {
+        match table.lineage {
+            Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name).map(|column| (lineage, column))).collect(),
+            None => vec![None; names.len()],
+        }
     };
     RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
 }
@@ -96,12 +100,17 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) 
 pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>) -> RowFrame {
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
-    let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
+    let model_columns: Vec<Option<(usize, usize)>> = (0..names.len()).map(|column| Some((table, column))).collect();
     RowFrame { lineage: Some(table), names, values, model_columns }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
-pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
+pub(crate) fn derived_row_frame(
+    lineage: Option<usize>,
+    names: Vec<String>,
+    values: Vec<Scalar>,
+    model_columns: Vec<Option<(usize, usize)>>,
+) -> RowFrame {
     RowFrame { lineage, names, values, model_columns }
 }
 
@@ -142,17 +151,29 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         }
     }
 
-    // BLANK counts as zero, as in DAX's default comparison; every other number-class variant has
-    // a numeric value, so the NaN fallback is unreachable but keeps the function total.
+    // BLANK counts as zero, as in DAX's default comparison. Integer and Currency have exact
+    // scaled representations; comparing them through f64 loses bits for values beyond 2^53, so
+    // keep those two classes in their exact i128 domain before falling back to float ordering.
     fn number(value: &Scalar) -> f64 {
         value.to_number().unwrap_or(f64::NAN)
+    }
+    fn exact(value: &Scalar) -> Option<i128> {
+        match value {
+            Scalar::Blank => Some(0),
+            Scalar::Integer(value) => Some(i128::from(*value) * 10_000),
+            Scalar::Currency(value) => Some(i128::from(*value)),
+            _ => None,
+        }
     }
 
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => number(left).total_cmp(&number(right)),
+            _ => match (exact(left), exact(right)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => number(left).total_cmp(&number(right)),
+            },
         },
         ordering => ordering,
     }

@@ -1,0 +1,669 @@
+//! Evaluator tests for table functions outside the DATATABLE constructor.
+
+use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
+use gridcraft_dax::value::{Scalar, ScalarKey, TableValue};
+use gridcraft_dax::{Binder, Evaluator, FilterContext, TupleFilter, parse_expression};
+
+fn model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Price".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("Red".into()), Scalar::Integer(10)], vec![Scalar::String("Blue".into()), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)]],
+            },
+            ModelTable {
+                name: "Pairs".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(10)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+fn eval_table(src: &str) -> Result<TableValue, String> {
+    let model = model();
+    let evaluator = Evaluator::new(&model).map_err(|error| error.message)?;
+    let expr = parse_expression(src).map_err(|error| error.message)?;
+    let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.message)?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.message)
+}
+
+fn eval_scalar(src: &str) -> Result<Scalar, String> {
+    let model = model();
+    eval_scalar_in(&model, src)
+}
+
+fn eval_scalar_in(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.message)?;
+    let expr = parse_expression(src).map_err(|error| error.message)?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.message)?;
+    evaluator.evaluate(&bound).map_err(|error| error.message)
+}
+
+fn relationship_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(1), Scalar::Integer(30)],
+                ],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("A".into())], vec![Scalar::Integer(2), Scalar::String("B".into())]],
+            },
+            ModelTable {
+                name: "Other".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Ctx".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Weird".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Decimal(f64::NAN)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductId".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Other".into(),
+                from_column: "Key".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn treatas_as_a_table_function_keeps_only_values_in_the_target_domain() {
+    // `Products[Color]` only contains Red; Yellow must be excluded when TREATAS is used as a table.
+    let table = eval_table(r#"TREATAS({ "Red", "Yellow" }, Products[Color])"#).expect("evaluate");
+    assert_eq!(table.columns.len(), 1);
+    assert_eq!(table.columns[0].name, "Color");
+    assert_eq!(table.rows, vec![vec![Scalar::String("Red".into())]]);
+    assert_eq!(eval_scalar(r#"COUNTROWS(TREATAS({ "Red", "Yellow" }, Products[Color]))"#).expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn a_treatas_projection_does_not_shadow_outer_row_columns() {
+    // The inner TREATAS projection has Products lineage but only a Color slot. A referenced
+    // Products[Price] must continue to the enclosing Products row instead of failing on the
+    // inner frame.
+    let qualified = eval_scalar(r#"SUMX(Products, SUMX(TREATAS({ "Red" }, Products[Color]), Products[Price]))"#).expect("qualified lookup");
+    assert_eq!(qualified.to_number(), Some(30.0));
+    let unqualified = eval_scalar(r#"SUMX(Products, SUMX(TREATAS({ "Red" }, Products[Color]), [Price]))"#).expect("unqualified lookup");
+    assert_eq!(unqualified.to_number(), Some(30.0));
+}
+
+#[test]
+fn mixed_table_treatas_binds_qualified_columns_in_the_iterator_row() {
+    // Pairs has rows (X=1, Y=10) and (X=2, Y=10); projecting onto Pairs[X] and B[Z] (Z=10)
+    // keeps both rows. Inside the iterator the qualified column from the source table and the
+    // qualified column from the other target table must read the current row.
+    let source = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), Pairs[X])"#).expect("qualified source column");
+    assert_eq!(source.to_number(), Some(3.0));
+    let target = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), B[Z])"#).expect("qualified target column");
+    assert_eq!(target.to_number(), Some(20.0));
+}
+
+#[test]
+fn mixed_table_treatas_row_preserving_operations_keep_column_bindings() {
+    // FILTER, TOPN and ADDCOLUMNS rebuild the projected table; each must keep the mixed
+    // Pairs[X]/B[Z] column mapping so the downstream iterator can bind Pairs[X].
+    let filtered = eval_scalar(r#"SUMX(FILTER(TREATAS(Pairs, Pairs[X], B[Z]), TRUE()), Pairs[X])"#).expect("FILTER keeps lineage");
+    assert_eq!(filtered.to_number(), Some(3.0));
+    let topn = eval_scalar(r#"SUMX(TOPN(2, TREATAS(Pairs, Pairs[X], B[Z]), Pairs[X]), Pairs[X])"#).expect("TOPN keeps lineage");
+    assert_eq!(topn.to_number(), Some(3.0));
+    let added =
+        eval_scalar(r#"SUMX(ADDCOLUMNS(TREATAS(Pairs, Pairs[X], B[Z]), "DoubleX", Pairs[X] * 2), Pairs[X])"#).expect("ADDCOLUMNS keeps lineage");
+    assert_eq!(added.to_number(), Some(3.0));
+}
+
+#[test]
+fn addcolumns_computed_alias_does_not_become_a_calculate_table_filter() {
+    // ADDCOLUMNS over TREATAS(..., Products[Color]) keeps Products lineage, projects Color,
+    // and appends a computed column whose name matches an existing model column (Price).
+    // Only the mapped Color column may filter Products; the computed Price alias must not
+    // acquire filter authority by name and drop the Red row.
+    let counted = eval_scalar(r#"CALCULATE(COUNTROWS(Products), ADDCOLUMNS(TREATAS({ "Red" }, Products[Color]), "Price", 999))"#)
+        .expect("evaluate CALCULATE over ADDCOLUMNS");
+    assert_eq!(counted, Scalar::Integer(1));
+}
+
+fn nested_relationship_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Stores".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "StoreId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "StoreId".into(),
+                to_table: "Stores".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductId".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn related_skips_origins_without_a_mapped_key() {
+    // The frame maps Sales[Amount] (not the relationship key) and Other[Key]; only the Other
+    // origin can reach Products, so RELATED must skip the Sales origin instead of erroring.
+    let model = relationship_model();
+    let related = eval_scalar_in(
+        &model,
+        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({10}, "Amount", 10, "Key", 1), Sales[Amount], Other[Key]), RELATED(Products[Name]) = "A"))"#,
+    )
+    .expect("RELATED skips the origin without a mapped key");
+    assert_eq!(related, Scalar::Integer(1));
+}
+
+#[test]
+fn relationship_navigation_rejects_two_mapped_origins() {
+    // Sales[ProductId] and Other[Key] both reach Products; choosing one silently would return
+    // the wrong origin's value, so the evaluator reports the ambiguity instead.
+    let model = relationship_model();
+    let error = eval_scalar_in(
+        &model,
+        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Other[Key]), RELATED(Products[Name]))"#,
+    )
+    .expect_err("two mapped origins are ambiguous");
+    assert!(error.contains("ambiguous"), "{error}");
+}
+
+#[test]
+fn related_ignores_filters_on_the_lookup_table() {
+    // CROSSFILTER(..., NONE) stops Products filters from reaching Sales, so ALL(Sales) keeps
+    // every row. RELATED is a row lookup by key and must still return the filtered-out name.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(FILTER(ALL(Sales), RELATED(Products[Name]) = "A")), Products[Name] = "B", CROSSFILTER(Sales[ProductId], Products[Id], NONE))"#,
+    )
+    .expect("RELATED ignores the lookup table's filters");
+    assert_eq!(count, Scalar::Integer(2));
+}
+
+#[test]
+fn relatedtable_does_not_use_the_index_for_a_filtered_table_argument() {
+    // The argument is an expression, not a plain model table: its FILTER must be evaluated
+    // before the key scan, or both product-1 rows would come back instead of only amount 10.
+    let model = relationship_model();
+    let count = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(FILTER(Sales, Sales[Amount] = 10))))"#)
+        .expect("RELATEDTABLE over a filtered table expression");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn relatedtable_keeps_enclosing_rows_for_a_derived_argument() {
+    // The FILTER predicate reads the computed [Threshold] alias from the enclosing ADDCOLUMNS
+    // iterator; the argument evaluation must keep that row frame while applying its filters.
+    let model = relationship_model();
+    let count =
+        eval_scalar_in(&model, r#"SUMX(ADDCOLUMNS(Products, "Threshold", 10), COUNTROWS(RELATEDTABLE(FILTER(Sales, Sales[Amount] > [Threshold]))))"#)
+            .expect("RELATEDTABLE keeps enclosing rows");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn relatedtable_reads_the_key_by_projected_position() {
+    // The same-table projection orders Sales[Amount] before Sales[ProductId]; the scan fallback
+    // must find the key's output slot through column_lineage, not the model column number.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"SUMX(Products, COUNTROWS(RELATEDTABLE(TREATAS(SELECTCOLUMNS({10}, "Amount", 10, "ProductId", 1), Sales[Amount], Sales[ProductId]))))"#,
+    )
+    .expect("RELATEDTABLE reads the projected key");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn calculate_rejects_multi_column_same_table_tuple_filters() {
+    // The target has (1, 20) but the projection only names (1, 10) and (2, 20); independent
+    // per-column sets would select it, so the engine rejects instead of widening silently.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect_err("tuple membership is not representable");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn treatas_discards_source_rows_absent_from_the_target_before_building_keys() {
+    // Both source tuples are absent from Sales; they must not contribute keys or a proof, so
+    // the filter is empty instead of admitting (1,10) through combined keys.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 99}, {9, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("TREATAS filters by target membership");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
+fn a_measure_reference_respects_a_recorded_tuple_proof() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    model.measures.push(Measure { name: "Rows".into(), formula: "COUNTROWS(Sales)".into(), table: Some("Sales".into()), format: None, expr: None });
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE([Rows], TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect_err("the measure reference sees the recorded proof");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn a_nested_treatas_retires_the_inherited_tuple_proof() {
+    // The inner TREATAS replaces every target column, so the outer proof (1,10)/(2,20) must be
+    // retired; the successor (1,30)/(2,20) is independently exact and counts 2, not an error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 30}, {2, 20}}), Sales[ProductId], Sales[Amount])), TREATAS(DATATABLE("Q", INTEGER, "B", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("a complete replacement retires the inherited proof");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn caller_set_tuple_constraints_are_validated_on_entry() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(2))]);
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(10)), ScalarKey::from(&Scalar::Integer(20))]);
+    filters.tuple_filters.push(TupleFilter {
+        table: 0,
+        columns: vec![0, 1],
+        tuples: [
+            vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
+            vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(20))],
+        ]
+        .into_iter()
+        .collect(),
+        scope: 0,
+    });
+    let expr = parse_expression("COUNTROWS(Sales)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let error = evaluator.evaluate_with(&bound, filters).expect_err("caller-set constraint is validated");
+    assert!(error.message.contains("tuple membership"), "{}", error.message);
+}
+
+#[test]
+fn measure_transition_and_calculate_agree_after_a_row_replaces_the_tuple_columns() {
+    // An outer TREATAS accepts (1,10); iterating ALL(Sales) replaces ProductId/Amount with each
+    // row, which supersedes the proof on both the implicit measure and explicit CALCULATE paths.
+    let model = relationship_model();
+    let implicit = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(ALL(Sales), COUNTROWS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("implicit transition");
+    let explicit = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(ALL(Sales), CALCULATE(COUNTROWS(Sales))), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("explicit transition");
+    assert_eq!(implicit.to_number(), explicit.to_number());
+}
+
+#[test]
+fn allexcept_keeps_a_proof_whose_columns_all_survive() {
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), ALLEXCEPT(Sales, Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("ALLEXCEPT retains the tuple columns");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn removefilters_retires_an_inherited_tuple_constraint() {
+    // The outer TREATAS accepts (1,10)/(1,30); the inner REMOVEFILTERS(Sales) clears the
+    // table's filters and its tuple record, so the unfiltered count is 3, not an error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 30}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("REMOVEFILTERS retires the tuple record");
+    assert_eq!(count.to_number(), Some(3.0));
+}
+
+#[test]
+fn tuple_fallback_pads_a_short_row_with_blank() {
+    // The second Sales row has no Amount cell; it must be read as BLANK and excluded, not
+    // admitted as a tuple outside the projection.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("short rows are BLANK-padded");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn table_filters_keep_restrictions_on_unemitted_columns() {
+    // VALUES(Sales[Amount]) emits only Amount; the Region = East filter must survive in either
+    // argument order, so only the East rows (Amount 10 and 30) are counted.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("West".into()), Scalar::Integer(20)],
+                vec![Scalar::String("East".into()), Scalar::Integer(30)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let first =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Sales), Sales[Region] = "East", VALUES(Sales[Amount]))"#).expect("region filter survives");
+    let reversed = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Sales), VALUES(Sales[Amount]), Sales[Region] = "East")"#)
+        .expect("region filter survives in either order");
+    assert_eq!(first.to_number(), Some(2.0));
+    assert_eq!(reversed.to_number(), Some(2.0));
+}
+
+#[test]
+fn a_comparison_matching_no_value_is_an_empty_selection() {
+    // The comparison selects no value anywhere; the tuple proof must be dropped rather than
+    // reject the empty result.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[Amount] = 99)"#,
+    )
+    .expect("an empty comparison is a valid empty selection");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
+fn tuple_guard_is_order_independent_for_sibling_predicates() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(2), Scalar::Integer(10)]);
+    for source in [
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[ProductId] = 2, Sales[Amount] = 10)"#,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[ProductId] = 2, Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    ] {
+        let error = eval_scalar_in(&model, source).expect_err("cross-pair must be refused in either order");
+        assert!(error.contains("tuple membership"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn keepfilters_allows_an_empty_disjoint_intersection() {
+    // KEEPFILTERS intersects a disjoint Amount filter with the same-calculation proof; the
+    // intersection is empty, which is a valid result rather than a tuple-membership error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), KEEPFILTERS(Sales[Amount] = 99))"#,
+    )
+    .expect("empty intersection is valid");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
+fn calculate_allows_a_full_table_filter() {
+    // FILTER(Products, TRUE()) selects every row; the per-column sets admit no extra target
+    // row, so the tuple guard must not reject the filter.
+    let model = model();
+    let count = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Products), FILTER(Products, TRUE()))"#).expect("full-table filter");
+    assert_eq!(count, Scalar::Integer(2));
+}
+
+#[test]
+fn a_later_same_column_filter_is_intersected() {
+    // Two sibling predicates on Sales[Amount] intersect; the result is an empty selection,
+    // not a widened one and not a tuple error.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[Amount] = 20)"#,
+    )
+    .expect("same-column siblings intersect");
+    assert!(count.is_blank(), "expected an empty selection, got {count:?}");
+}
+
+#[test]
+fn keepfilters_allows_a_correlated_tuple_filter_the_context_narrows() {
+    // The target has (1, 20), which the projection omits, but Sales[Amount] = 10 already
+    // excludes it; KEEPFILTERS makes the effective selection exact, so the guard must allow it.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, KEEPFILTERS(TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount])))"#,
+    )
+    .expect("KEEPFILTERS narrows the tuple filter");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn plain_treatas_intersects_an_earlier_sibling_column_filter() {
+    // Sales[Amount] = 10 is a sibling on a TREATAS target column, so the keys intersect and
+    // the unprojected (1, 20) target row is not admitted.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("sibling columns intersect");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn relatedtable_rejects_an_unmapped_argument_without_the_key_column() {
+    // VALUES(Sales[Amount]) keeps Sales lineage but has no column map and no ProductId column;
+    // positional fallback would read Amount as the key, so the evaluator rejects the argument.
+    let model = relationship_model();
+    let error = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(VALUES(Sales[Amount]))))"#)
+        .expect_err("the argument does not project the relationship key");
+    assert!(error.contains("relationship key"), "{error}");
+}
+
+#[test]
+fn calculate_allows_redundant_same_table_tuple_filters() {
+    // Duplicate tuples and tuples varying in one column are exactly representable by
+    // independent per-column sets, so the compatibility guard must not reject them.
+    let model = relationship_model();
+    let duplicate = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("duplicate tuples are representable");
+    assert_eq!(duplicate.to_number(), Some(1.0));
+    let single_varying = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("one varying column is representable");
+    assert_eq!(single_varying.to_number(), Some(1.0));
+}
+
+#[test]
+fn relatedtable_rejects_a_projection_without_the_key() {
+    let model = relationship_model();
+    let error = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(TREATAS(SELECTCOLUMNS({10}, "Amount", 10), Sales[Amount]))))"#)
+        .expect_err("an explicit map without the key must not fall back to the physical slot");
+    assert!(error.contains("relationship key"), "{error}");
+}
+
+#[test]
+fn relatedtable_row_frame_replaces_a_same_column_filter() {
+    // Context transition gives the row frame precedence over a filter on the same model column:
+    // Products[Id] = 2 must not intersect away the Id=1 rows supplied by the ALL iterator.
+    // Replacement returns 3 (2 + 1 related Sales rows); intersection would return 0.
+    let model = relationship_model();
+    let count = eval_scalar_in(&model, r#"CALCULATE(SUMX(ALL(Products), COUNTROWS(RELATEDTABLE(Sales))), Products[Id] = 2)"#)
+        .expect("RELATEDTABLE context transition");
+    assert_eq!(count.to_number(), Some(3.0));
+}
+
+#[test]
+fn relatedtable_uses_every_active_row_frame() {
+    // The outer Stores frame must restrict the related Sales rows as well as the inner
+    // Products frame; otherwise each store iteration counts both stores' rows (2 each, total 4).
+    let model = nested_relationship_model();
+    let count = eval_scalar_in(&model, r#"SUMX(Stores, SUMX(Products, COUNTROWS(RELATEDTABLE(Sales))))"#)
+        .expect("RELATEDTABLE applies every active row frame");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn treatas_does_not_join_nan_keys() {
+    let model = relationship_model();
+    let count = eval_scalar_in(&model, r#"COUNTROWS(TREATAS(Weird, Weird[Value]))"#).expect("NaN TREATAS");
+    assert!(count.is_blank(), "expected an empty match, got {count:?}");
+}
+
+#[test]
+fn related_and_relatedtable_navigate_from_a_mixed_table_frame() {
+    // The TREATAS projection maps Sales[ProductId] and Other[Key] in one row, so the frame has
+    // no single lineage. The Sales key must still drive RELATED (many-to-one to Products) and
+    // RELATEDTABLE (one-to-many back to Sales).
+    let model = relationship_model();
+    let related = eval_scalar_in(
+        &model,
+        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Ctx[Key]), RELATED(Products[Name]) = "A"))"#,
+    )
+    .expect("RELATED from a mixed frame");
+    assert_eq!(related, Scalar::Integer(1));
+    let related_table = eval_scalar_in(
+        &model,
+        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "Id", 1, "Key", 1), Products[Id], Ctx[Key]), SUMX(RELATEDTABLE(Sales), Sales[Amount]))"#,
+    )
+    .expect("RELATEDTABLE from a mixed frame");
+    assert_eq!(related_table.to_number(), Some(40.0));
+}
+
+#[test]
+fn mixed_table_treatas_context_transition_filters_every_mapped_column() {
+    // Each projected row carries Pairs[X] and B[Z]; CALCULATE/measure context transition must
+    // turn those mapped columns into filters even though the frame has no single table lineage.
+    let summed = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), CALCULATE(SUM(Pairs[X])))"#).expect("CALCULATE transition");
+    assert_eq!(summed.to_number(), Some(3.0));
+    let counted = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), CALCULATE(COUNTROWS(Pairs)))"#).expect("COUNTROWS transition");
+    assert_eq!(counted.to_number(), Some(2.0));
+}
+
+#[test]
+fn treatas_mixed_tables_match_same_table_targets_as_a_tuple() {
+    // A contains (1,2) and (2,1); B[Z] contains 10. The row (x=1, y=1, z=10) must not match
+    // because no A row has the pair (1,1), even though each column's value is in its domain.
+    let miss = eval_table(r#"TREATAS(ROW("x", 1, "y", 1, "z", 10), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert!(miss.rows.is_empty(), "expected no match for (1,1,10), got {:?}", miss.rows);
+    let hit = eval_table(r#"TREATAS(ROW("x", 1, "y", 2, "z", 10), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert_eq!(hit.rows.len(), 1);
+    // The other table's domain still filters independently.
+    let other_miss = eval_table(r#"TREATAS(ROW("x", 1, "y", 2, "z", 11), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert!(other_miss.rows.is_empty(), "expected no match for z=11, got {:?}", other_miss.rows);
+}

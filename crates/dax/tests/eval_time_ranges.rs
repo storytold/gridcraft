@@ -336,6 +336,56 @@ fn adjacent_periods() {
 }
 
 #[test]
+fn previous_month_overrides_a_month_slicer() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "previous month must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_for_untyped_date_keys() {
+    for data_type in [Some("datetime".to_string()), None] {
+        let mut model = model();
+        model.tables[0].columns[0].data_type = data_type;
+        let mut filters = FilterContext::default();
+        filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+        let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("untyped date key is supported");
+        assert!(count.to_number().unwrap_or(0.0) > 0.0, "previous month must override the slicer, got {count:?}");
+    }
+}
+
+#[test]
+fn previous_month_overrides_the_month_slicer_through_a_filter_wrapper() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "wrapped date table must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_on_a_standalone_calendar() {
+    let mut model = model();
+    model.relationships.clear();
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("standalone calendar is supported");
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "standalone calendar must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_on_an_untyped_standalone_calendar() {
+    let mut model = model();
+    model.relationships.clear();
+    model.tables[0].columns[0].data_type = None;
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count =
+        evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("untyped standalone calendar is supported");
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "untyped standalone calendar must override the Month slicer, got {count:?}");
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));
