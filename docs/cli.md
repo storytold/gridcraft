@@ -32,7 +32,7 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | Subcommand | Example |
 |---|---|
 | `info <file> [--json]` | `gridcraft-cli info book.xlsx` — sheets, used ranges, cell counts, tables, charts, names. |
-| `convert <in> <out> [--sheet NAME] [--overwrite]` | `gridcraft-cli convert book.xlsx data.csv --sheet Sales` — output format from the extension: `.xlsx`, `.csv`, `.tsv`, `.json`, `.html`. Replacing the input requires `--overwrite`. |
+| `convert <in> <out> [--sheet NAME] [--csv-as-text] [--overwrite]` | `gridcraft-cli convert book.xlsx data.csv --sheet Sales` — output format from the extension: `.xlsx`, `.csv`, `.tsv`, `.json`, `.html`. Replacing the input requires `--overwrite`. |
 | `eval <formula> [--in FILE] [--sheet S] [--cell A1] [--json]` | `gridcraft-cli eval '=PMT(5%/12,360,-300000)'`; `gridcraft-cli eval '=SUM(B2:B9)' --in book.xlsx` — formulas in English with `,` between arguments. A formula that couldn't be entered in a cell (it doesn't parse, or a function gets the wrong number of arguments) is an error saying why; an unknown function is `#NAME?`, as in Excel. |
 | `cat <file> [--range R] [--sheet S] [--formulas] [--csv]` | `gridcraft-cli cat book.xlsx --range A1:F20` — aligned table of displayed values. |
 | `check <file-or-dir>... [--json] [--tolerance 1e-9] [--max-report N]` | `gridcraft-cli check corpus/` — calc oracle and XLSX round-trip fidelity, see below. |
@@ -41,6 +41,12 @@ cargo install --path apps/gridcraft-cli     # or: cargo run -p gridcraft-cli -- 
 | `functions [--json] [--search X] [--category C]` | `gridcraft-cli functions --search lookup` |
 | `mcp [--headless] [--when-closed launch\|headless\|error] [--in FILE \| --sample NAME] [root options]` | MCP server on stdio: the open GridCraft window while AI agents may use it ([agents in the open window](mcp.md#agents-in-the-open-window)), otherwise a session without a window; `--headless`, `--in` and `--sample` always use one. Root options: `--automation-read-root DIR` and `--automation-write-root DIR`; each grants its direction of file access and an omitted one denies it, so without them nothing may be opened or saved ([folder access](mcp.md#restrict-file-access-to-a-folder)). `--connect PORT` (a `gridcraft --control` app) still works and is deprecated. |
 | `send <port> <method> [json]` | `gridcraft-cli send 7979 engine.execute '{"command":"home.bold","params":{"range":"A1:C1"}}'` — one control-channel request to a running app (`gridcraft --control 7979`). |
+
+## Keep identifiers as text
+
+Use `gridcraft-cli convert codes.csv codes.xlsx --csv-as-text` to read every field in a CSV, TSV or TXT file as text.
+This keeps leading zeros in codes like `00123` and every digit in long identifiers. It also keeps dates and
+numbers as text. Omit the flag for the usual automatic conversion.
 
 ## Region for date-text formulas
 

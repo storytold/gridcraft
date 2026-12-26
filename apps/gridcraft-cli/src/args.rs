@@ -91,6 +91,9 @@ pub(crate) struct ConvertArgs {
     pub(crate) region: Option<&'static gridcraft_engine::core::Region>,
     /// The workbook to read
     pub(crate) input: PathBuf,
+    /// Keep every CSV, TSV or TXT field as text, including leading zeros and long identifiers
+    #[arg(long)]
+    pub(crate) csv_as_text: bool,
     /// The file to write (.xlsx, .csv, .tsv, .json, .html or .pdf)
     pub(crate) output: PathBuf,
     /// The sheet to write, by name or index

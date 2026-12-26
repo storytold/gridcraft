@@ -44,11 +44,15 @@ fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, 
 }
 
 fn open(io: &mut Io, path: &std::path::Path, region: Option<&'static Region>) -> Result<Session, CliError> {
+    open_with_csv_mode(io, path, region, false)
+}
+
+fn open_with_csv_mode(io: &mut Io, path: &Path, region: Option<&'static Region>, csv_as_text: bool) -> Result<Session, CliError> {
     let mut s = Session::new();
     if let Some(region) = region {
         s.set_region_override(region);
     }
-    exec(io, &mut s, "file.open", json!({"path": unicode(path)?}))?;
+    exec(io, &mut s, "file.open", json!({"path": unicode(path)?, "csvAsText": csv_as_text}))?;
     Ok(s)
 }
 
@@ -208,7 +212,7 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     if !pdf && gridcraft_engine::io::FileKind::from_path(out).is_none() {
         return Err(CliError::OutputFormat { out: out.to_owned() });
     }
-    let mut s = open(io, &a.input, a.region)?;
+    let mut s = open_with_csv_mode(io, &a.input, a.region, a.csv_as_text)?;
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     if pdf {
         let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
