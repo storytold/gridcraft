@@ -25,6 +25,8 @@ pub(super) struct State {
     /// The workbook and worksheet Sort opened on, by identity: the only one it may sort. A sheet's
     /// position changes when sheets are inserted, deleted, moved or undone, its [`SheetUid`] does not.
     home: Option<(u64, u64)>,
+    /// Effective range whose selection established the dialog's whole-row intent.
+    whole_rows_range: Option<RangeRef>,
     choices: Option<ChoicesCache>,
 }
 
@@ -46,7 +48,7 @@ type Choice = (String, String, bool);
 /// Opens Custom Sort on the range, worksheet and header guess of `data.sort`, seeding "Sort by" from the
 /// active column (#1906). A request that can't be resolved is reported and opens nothing.
 pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
-    let (sheet, range, header) = match gridcraft_engine::cmd::data::sort_context(&app.session, params) {
+    let (sheet, range, header, whole_rows) = match gridcraft_engine::cmd::data::sort_context(&app.session, params) {
         Ok(context) => context,
         Err(e) => {
             app.message = Some(("Sort".into(), crate::clean_error(&e.to_string())));
@@ -72,6 +74,7 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
     let mut d = Dialog::custom("sort", "Sort", json!({"header": header, "range": range.a1(), "levels": [{"column": first, "order": "asc"}]}));
     d.sort.restore = restore;
     d.sort.home = home;
+    d.sort.whole_rows_range = whole_rows.then_some(range);
     Some(d)
 }
 
@@ -204,7 +207,11 @@ fn next_level_column(choices: &[Choice], levels: &[Json], selected: usize) -> Op
 pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     let mut header = d.values.get("header").and_then(Json::as_bool).unwrap_or(true);
     let was_header = header;
-    let range = d.values.get("range").and_then(Json::as_str).and_then(RangeRef::parse);
+    let range = d.values.get("range").and_then(Json::as_str).and_then(|text| {
+        let params = json!({"range": text, "header": header});
+        let (sheet, range, _, _) = gridcraft_engine::cmd::data::sort_context(&app.session, &params).ok()?;
+        (app.session.active()?.wb.active_sheet() == sheet).then_some(range)
+    });
     let lang = app.ui.language;
     let choices = cached_choices(app, d, range, header);
     let mut levels: Vec<Json> = d.values.get("levels").and_then(Json::as_array).cloned().unwrap_or_default();
@@ -262,7 +269,10 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
         if let Some(r) = d.values.get("range").and_then(Json::as_str) {
             p["range"] = json!(r);
         }
-        // The range has no sheet name, so it must not be read against another worksheet.
+        if range.is_some() && range == d.sort.whole_rows_range {
+            p["wholeRows"] = json!(true);
+        }
+        // The dialog must still belong to the worksheet it was opened from.
         let failure = if app.sheet_key() != d.sort.home {
             Some("Return to the original worksheet to sort, or cancel.".to_string())
         } else {
