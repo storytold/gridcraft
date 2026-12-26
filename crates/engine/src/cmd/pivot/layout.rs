@@ -12,7 +12,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
     let selected: Option<Vec<String>> = match p.get("selected") {
         None | Some(Json::Null) => None,
         Some(Json::Array(a)) => {
-            if a.len() > 100_000 {
+            if a.len() > pv::MAX_FIELD_ITEMS {
                 return Err(bad(C, "too many items"));
             }
             let v: Vec<String> = a
