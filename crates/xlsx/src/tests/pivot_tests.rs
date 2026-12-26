@@ -875,12 +875,12 @@ fn saved_names(headers: &[&str], cached: &[&str]) -> Vec<String> {
 }
 
 /// A header that really ends in a number is no numbered copy: with `Amount2` renamed and `Amount`
-/// moved into its place, `Amount` stays on its own column, while a real copy of a repeated
-/// `Amount` keeps its number.
+/// moved into its place, `Amount` stays on its own column and `Amount2` goes with the renamed one,
+/// while a real copy of a repeated `Amount` keeps its number.
 #[test]
 fn a_header_ending_in_a_number_is_not_taken_for_a_numbered_copy() {
     let headers = ["Net", "Amount", "Region"];
-    assert_eq!(saved_names(&headers, &["Amount", "Amount2", "Region"]), ["Net", "Amount", "Region"]);
+    assert_eq!(saved_names(&headers, &["Amount", "Amount2", "Region"]), ["Amount2", "Amount", "Region"]);
     assert_eq!(saved_names(&headers, &["Amount", "Amount", "Region"]), ["Amount", "Amount2", "Region"]);
     // Read back, a copy is still known for one, also over the next save.
     let (names, texts) = saved(&headers, &["Amount", "Amount", "Region"]);
@@ -902,6 +902,27 @@ fn a_numbered_copy_does_not_take_another_columns_cached_name() {
         let pt = &wb.sheet(1).unwrap().pivots[0];
         assert_eq!(pt.cache_fields, names, "save {save}");
         assert_eq!(pt.values.iter().map(|v| v.source_col.as_str()).collect::<Vec<_>>(), ["Note", "Net2"], "save {save}");
+    }
+}
+
+/// A copy whose lower-numbered sibling is gone (`B3` with no `B2`) reads back as a header that
+/// really ends in a number, since the file can't tell them apart. The save after that still gives
+/// every cached name a column, so neither value field is dropped.
+#[test]
+fn a_numbered_copy_without_its_sibling_keeps_its_value_field_over_saves() {
+    let other = vec![Value::number(300.0), Value::number(400.0)];
+    let columns = [("Y", note_values()), ("X", amount_values()), ("A", region_values()), ("B", other)];
+    let mut wb = workbook_with_cached_names(&columns, &["A", "B", "B", "B"]);
+    let value = |c: &str| PivotValue { source_col: c.into(), name: format!("Sum of {c}"), ..PivotValue::default() };
+    Arc::make_mut(&mut wb.sheets[1]).pivots[0].values = vec![value("B"), value("B3")];
+    for save in 1..=3 {
+        wb = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+        let pt = &wb.sheet(1).unwrap().pivots[0];
+        let mut fields: Vec<&str> = pt.values.iter().map(|v| v.source_col.as_str()).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["B", "B3"], "save {save}: {:?}", pt.cache_fields);
+        let names = cached_names(&pt.cache_fields);
+        assert!(fields.iter().all(|f| names.iter().any(|n| n == f)), "save {save}: {names:?}");
     }
 }
 

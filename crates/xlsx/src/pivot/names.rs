@@ -127,6 +127,7 @@ pub(super) fn cache_names(headers: &[String], cached_texts: &[String]) -> Vec<St
         for (k, old) in cached.iter().enumerate().filter(|(_, old)| !old.trim().is_empty()) {
             m.claim(k, old);
         }
+        m.leftovers();
     }
     m.finish()
 }
@@ -282,6 +283,34 @@ impl<'a> Matcher<'a> {
                 self.claim(k, old);
             }
         }
+    }
+
+    /// At the same width, gives the cached names that no column has and that may be a numbered
+    /// copy of a header now, in order, to the columns left without one. A file can't say whether
+    /// such a name is a copy or a header ending in a number (a copy whose lower-numbered sibling
+    /// is gone reads back as the latter), so neither reading may drop its field. A name of no
+    /// header now, such as a deleted column's, is still left out.
+    fn leftovers(&mut self) {
+        let cached = self.cached;
+        let left: Vec<&String> =
+            cached.iter().filter(|old| !old.trim().is_empty() && !self.taken.contains(&old.to_lowercase()) && self.may_be_copy(old)).collect();
+        let mut left = left.into_iter();
+        for k in 0..self.names.len() {
+            if self.names.get(k).is_some_and(Option::is_none)
+                && let Some(old) = left.next()
+            {
+                self.claim(k, old);
+            }
+        }
+    }
+
+    /// Whether `name` is a header now with a number from 2 added.
+    fn may_be_copy(&self, name: &str) -> bool {
+        let low = name.to_lowercase();
+        let digits = low.bytes().rev().take_while(u8::is_ascii_digit).count();
+        (1..=digits).any(|d| {
+            low.len().checked_sub(d).and_then(|n| low.get(..n)).is_some_and(|base| self.current.contains(base) && copy_of(&low, base).is_some())
+        })
     }
 
     /// Names the columns that have no cached name. A new name is never a cached one or another
