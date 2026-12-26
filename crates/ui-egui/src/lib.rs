@@ -321,6 +321,9 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
+    /// Status-bar selection statistics from the last computed selection/data revision (see
+    /// `tabs::selection_statistics`).
+    pub(crate) stats_cache: std::cell::RefCell<tabs::StatsCache>,
     pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,
     pub fonts_ready: bool,
