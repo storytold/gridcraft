@@ -1,5 +1,6 @@
 use super::cell::input_to_cell;
 use super::{Cell, CellRef, EngineError, Json, Result, Session, Value, bad, bool_param, edit, json, str_param};
+use gridcraft_model::{Sheet, Workbook};
 
 // ---------------------------------------------------------------- find & replace
 
@@ -180,6 +181,20 @@ const REPLACE_CELL_MAX_BYTES: usize = REPLACE_CELL_MAX_CHARS * 4;
 /// Most bytes of replaced text one Replace All builds across all its cells.
 const REPLACE_TOTAL_MAX_BYTES: usize = 256 * 1024 * 1024;
 
+/// Whether a cell holds a typed-in date or time (a number under a date format).
+fn is_date_constant(wb: &Workbook, cell: &Cell) -> bool {
+    cell.formula.is_none()
+        && cell.py.is_none()
+        && matches!(cell.value, Value::Number(_))
+        && crate::display::parsed(wb.styles.get(cell.style).num_fmt.as_str()).is_date()
+}
+
+/// The text Replace works on: a cell's input, and for a date the date the formula bar shows. Its
+/// input is a day count, whose digits aren't the ones the user sees.
+fn replace_text(wb: &Workbook, sh: &Sheet, c: CellRef, cell: &Cell) -> String {
+    if is_date_constant(wb, cell) { crate::display::edit_text(wb, sh, c) } else { sh.input_text(c) }
+}
+
 pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     let what = str_param(p, "what").unwrap_or("").to_string();
     let with = str_param(p, "with").unwrap_or("");
@@ -202,7 +217,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 // A hidden formula's source is not searched: a count or error would reveal its text.
                 cx.wb
                     .sheet(si)
-                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, sh.input_text(c))).collect())
+                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, cell)| (c, replace_text(&cx.wb, sh, c, cell))).collect())
                     .unwrap_or_default();
             for (c, text) in cells {
                 if (!all && c != active) || selection.as_ref().is_some_and(|sel| !sel.contains(c)) {
@@ -250,7 +265,16 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     n += 1;
                     continue;
                 }
-                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str()))));
+                // Edited as a date, so read back as one, in the region's order.
+                let old = cx.wb.sheet(si).and_then(|sh| sh.cell(c)).filter(|x| is_date_constant(&cx.wb, x)).map(|x| x.style);
+                let date = old.filter(|_| !new.starts_with('=')).map(|style| {
+                    let value = gridcraft_core::parse::parse_input_in(&new, cx.wb.date_system, cx.wb.region).value;
+                    Cell { value, formula: None, style, py: None }
+                });
+                let cell = match date {
+                    Some(x) if matches!(x.value, Value::Number(_) | Value::Text(_)) => Some(x),
+                    _ => input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str())))),
+                };
                 let sh = cx.sheet_mut(si)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),
