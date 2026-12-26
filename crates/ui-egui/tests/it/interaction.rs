@@ -640,7 +640,7 @@ fn language_switch_renders_the_ribbon_and_persists() {
     // the documented no-font gap, not a missing-glyph or accessibility opt-out.
     let languages: Vec<Language> = Language::offered()
         .into_iter()
-        .filter(|l| gridcraft_ui_egui::theme::craft_fonts_loaded() || !matches!(l, Language::Ja | Language::Ko | Language::Zh))
+        .filter(|l| gridcraft_ui_egui::theme::craft_fonts_loaded() || !matches!(l, Language::Ja | Language::Ko | Language::Zh | Language::ZhHant))
         .filter(|l| crate::support::indian_script_drawable(*l))
         .collect();
     for language in languages {
