@@ -103,17 +103,30 @@ fn unexpected_function_argument_start(body: &str, pos: usize, error: &ParseError
 }
 
 pub(crate) fn display(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
-    // English (and every language without a formula table) shows the stored text, `_xludf.`
-    // prefixes aside, and skips a parse per frame.
+    hide_udf_prefix(&localized(text, locale, wb, sheet), locale)
+}
+
+/// A stored formula in `locale`'s syntax, `_xludf.` prefixes included.
+fn localized(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
+    // English (and every language without a formula table) shows the stored text and skips a
+    // parse per frame.
     if locale == FormulaLocale::En {
-        return hide_udf_prefix(text, locale);
+        return text.to_string();
     }
     let Some(body) = text.strip_prefix('=') else { return text.to_string() };
-    let shown = formula::parse(body)
+    formula::parse(body)
         .and_then(|expr| formula::print_input(&expr, locale, |name| wb.name(name, sheet).is_some() || wb.table(name).is_some()))
         .map(|body| format!("={body}"))
-        .unwrap_or_else(|_| text.to_string());
-    hide_udf_prefix(&shown, locale)
+        .unwrap_or_else(|_| text.to_string())
+}
+
+/// The content of `at` as it would be typed in `locale`, for entering it in another cell. A
+/// formula keeps its `_xludf.` prefixes, which tell a user-defined call from the built-in of the
+/// same name.
+pub(crate) fn entry_text(wb: &Workbook, sheet: usize, at: gridcraft_engine::core::CellRef, locale: FormulaLocale) -> String {
+    let Some(sh) = wb.sheet(sheet) else { return String::new() };
+    let text = gridcraft_engine::display::edit_text(wb, sh, at);
+    if sh.cell(at).is_some_and(|c| c.formula.is_some()) { localized(&text, locale, wb, sheet) } else { text }
 }
 
 const UDF_PREFIX: &str = "_xludf.";
