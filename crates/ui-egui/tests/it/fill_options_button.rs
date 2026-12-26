@@ -181,6 +181,37 @@ fn fill_without_formatting_keeps_the_targets_formats() {
 }
 
 #[test]
+fn a_refused_choice_leaves_the_fill_the_drag_made() {
+    let mut h = harness(|s| {
+        s.execute("range.setValues", json!({"range": "B3", "values": [[1], [2]]})).unwrap();
+        s.execute("home.bold", json!({"range": "B3:B4"})).unwrap();
+        s.execute("home.lockCell", json!({"range": "B1:B6", "on": false})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": false})).unwrap();
+        s.execute("selection.set", json!({"range": "B3:B4"})).unwrap();
+    });
+    // Upwards, where the selection starts from the cells it filled from and not from its first cell.
+    drag_handle(&mut h, "B4", "B1", PointerButton::Primary);
+    let state = |h: &Harness| {
+        let d = h.state().session.active().unwrap();
+        (d.selection.clone(), d.undo.len())
+    };
+    let filled = state(&h);
+    assert_eq!((filled.0.a1().as_str(), filled.0.anchor.a1().as_str()), ("B1:B4", "B3"));
+    h.get_by_label("Auto Fill Options").click();
+    h.run_steps(3);
+    h.get_by_label("Fill Formatting Only").click();
+    h.run_steps(3);
+
+    let message = h.state_mut().message.take().expect("the refusal is shown").1;
+    assert!(message.contains("Formatting cells"), "{message}");
+    assert_eq!(values(&h, &["B1", "B2"]), [n(-1.0), n(0.0)]);
+    assert!(bold(&h, "B1") && bold(&h, "B2"));
+    assert_eq!(state(&h), filled);
+    h.run_steps(3);
+    assert!(h.query_by_label("Auto Fill Options").is_some(), "another way can still be chosen");
+}
+
+#[test]
 fn the_button_goes_away_once_the_selection_moves() {
     let mut h = harness(one_two);
     drag_handle(&mut h, "B2", "B6", PointerButton::Primary);
