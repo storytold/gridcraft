@@ -172,6 +172,11 @@ pub struct CellLook {
 }
 
 pub fn cell_look(lk: &TableLook, p: TableParts, row: u32, col: u32, rows: u32, cols: u32) -> CellLook {
+    cell_look_below(lk, p, row, col, rows, cols, 0)
+}
+
+/// [`cell_look`] with `hidden` data rows above the cell left out of the row bands.
+fn cell_look_below(lk: &TableLook, p: TableParts, row: u32, col: u32, rows: u32, cols: u32, hidden: u32) -> CellLook {
     let last_row = rows.saturating_sub(1);
     let last_col = cols.saturating_sub(1);
     let is_header = p.header_row && row == 0;
@@ -204,7 +209,7 @@ pub fn cell_look(lk: &TableLook, p: TableParts, row: u32, col: u32, rows: u32, c
         out.bold = true;
         out.borders.top = BorderLine { style: BorderStyle::Double, color: lk.total_top };
     } else {
-        let data_row = row.saturating_sub(p.header_row as u32);
+        let data_row = row.saturating_sub(p.header_row as u32).saturating_sub(hidden);
         let band1 = (p.banded_rows && data_row.is_multiple_of(2)) || (p.banded_cols && col.is_multiple_of(2));
         out.fill = if band1 { lk.band1 } else { lk.band2 };
     }
@@ -217,6 +222,11 @@ pub fn cell_look(lk: &TableLook, p: TableParts, row: u32, col: u32, rows: u32, c
 /// The style a table gives a cell (merged over the cell's own style: explicit fills, fonts and
 /// borders win).
 pub fn table_cell_style(wb: &Workbook, sheet: usize, t: &Table, c: CellRef) -> Style {
+    cell_style_below(wb, sheet, t, c, 0)
+}
+
+/// [`table_cell_style`] with `hidden` data rows above the cell left out of the row bands.
+fn cell_style_below(wb: &Workbook, sheet: usize, t: &Table, c: CellRef, hidden: u32) -> Style {
     let own = wb.sheet(sheet).map(|sh| wb.styles.get(sh.style_id(c)).clone()).unwrap_or_default();
     if t.style.is_empty() {
         return own;
@@ -224,7 +234,8 @@ pub fn table_cell_style(wb: &Workbook, sheet: usize, t: &Table, c: CellRef) -> S
     let (start, end) = (t.range.start, t.range.end);
     let rows = end.row.saturating_sub(start.row).saturating_add(1);
     let cols = end.col.saturating_sub(start.col).saturating_add(1);
-    let lk = cell_look(&look(&t.style), TableParts::of(t), c.row.saturating_sub(start.row), c.col.saturating_sub(start.col), rows, cols);
+    let lk =
+        cell_look_below(&look(&t.style), TableParts::of(t), c.row.saturating_sub(start.row), c.col.saturating_sub(start.col), rows, cols, hidden);
     let mut s = own.clone();
     if let Some(f) = lk.fill
         && own.fill.pattern == PatternType::None
@@ -248,27 +259,33 @@ pub fn table_cell_style(wb: &Workbook, sheet: usize, t: &Table, c: CellRef) -> S
     s
 }
 
-/// A table's first and last visible row and column (hidden or filtered lines skipped).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A table's first and last visible row and column (hidden or filtered lines skipped), and the
+/// data rows that are hidden.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ShownEdges {
     pub top: u32,
     pub bottom: u32,
     pub left: u32,
     pub right: u32,
+    /// Sheet rows, in order. Row bands count past them.
+    pub hidden_rows: Vec<u32>,
 }
 
-/// Finds [`ShownEdges`]. It scans the hidden lines at each edge, so the grid and print call it
+/// Finds [`ShownEdges`]. It scans the table's lines, so the grid and print call it
 /// once per table per paint (through [`crate::cf::CfCache::table_edges`]), not once per cell.
 pub fn shown_edges(sh: &Sheet, t: &Table) -> ShownEdges {
     let (start, end) = (t.range.start, t.range.end);
     let row_shown = |r: &u32| sh.row_height(*r) > 0.0;
     let col_shown = |k: &u32| sh.col_width(*k) > 0.0;
+    let first = start.row.saturating_add(t.header_row as u32);
+    let hidden_rows = sh.rows.range(first..).map(|(r, _)| *r).take_while(|r| *r <= end.row).filter(|r| !row_shown(r)).collect();
     // With every row (or column) hidden, each cell takes both edges' lines; nothing is drawn.
     ShownEdges {
         top: (start.row..=end.row).find(row_shown).unwrap_or(end.row),
         bottom: (start.row..=end.row).rev().find(row_shown).unwrap_or(start.row),
         left: (start.col..=end.col).find(col_shown).unwrap_or(end.col),
         right: (start.col..=end.col).rev().find(col_shown).unwrap_or(start.col),
+        hidden_rows,
     }
 }
 
@@ -276,9 +293,11 @@ pub fn shown_edges(sh: &Sheet, t: &Table) -> ShownEdges {
 /// table's outer frame follows hidden rows and columns: the last visible row takes the table's
 /// bottom line, the last visible column its right side, and the first visible row and column its
 /// top line and left side. (Each frame line is owned by the edge cell, which is never drawn while
-/// it is hidden or filtered out.) Convert to Range uses [`table_cell_style`], the table as it is.
-pub fn table_cell_shown_style(wb: &Workbook, sheet: usize, t: &Table, e: ShownEdges, c: CellRef) -> Style {
-    let mut s = table_cell_style(wb, sheet, t, c);
+/// it is hidden or filtered out.) Row bands alternate over the visible rows. Convert to Range uses
+/// [`table_cell_style`], the table as it is.
+pub fn table_cell_shown_style(wb: &Workbook, sheet: usize, t: &Table, e: &ShownEdges, c: CellRef) -> Style {
+    let hidden = e.hidden_rows.partition_point(|r| *r < c.row) as u32;
+    let mut s = cell_style_below(wb, sheet, t, c, hidden);
     // Only a table style can move frame lines to a visible cell.
     if t.style.is_empty() {
         return s;
