@@ -290,11 +290,12 @@ impl SheetApp {
         self.agent_changed.get(&d.uid).filter(|by| by.saves == d.saves).map(|by| &by.roots)
     }
 
-    /// Notes the other open workbooks whose file the active one was just saved to.
-    pub(super) fn note_replaced_files(&mut self) {
+    /// Notes the other open workbooks whose file workbook `uid` was just saved to, if it was: it
+    /// had been saved `saves` times before.
+    pub(super) fn note_replaced_files(&mut self, uid: u64, saves: u64) {
         let documents = self.session.documents();
         self.replaced_files.retain(|uid, saves| documents.iter().any(|d| d.uid == *uid && d.saves == *saves));
-        let Some((uid, path)) = self.session.active().and_then(|d| Some((d.uid, d.path.as_deref()?))) else { return };
+        let Some(path) = documents.iter().find(|d| d.uid == uid && d.saves != saves).and_then(|d| d.path.as_deref()) else { return };
         let others = documents.iter().filter(|o| o.uid != uid && o.path.as_deref().is_some_and(|other| same_file(path, other)));
         self.replaced_files.extend(others.map(|o| (o.uid, o.saves)));
     }
@@ -404,7 +405,8 @@ impl SheetApp {
         let d = self.session.active()?;
         Some(if !d.path.as_deref().is_some_and(is_xlsx) {
             "Not saved to a file"
-        } else if d.is_dirty() && self.autosave_holds.contains_key(&d.uid) {
+        } else if self.replaced_files.get(&d.uid) == Some(&d.saves) || d.is_dirty() && self.autosave_holds.contains_key(&d.uid) {
+            // Another workbook's version is in the file now, or AutoSave leaves the changes to them.
             "On hold until you save"
         } else if d.is_dirty() || self.other_window_with_draft(d.uid).is_some() || self.editor.is_some() || self.text_box_editor.is_some() {
             // What is still being typed isn't in the file either.

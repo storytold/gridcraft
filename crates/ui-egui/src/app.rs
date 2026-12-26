@@ -1000,6 +1000,10 @@ mod lifecycle_tests {
         make_autosave_due(&mut app);
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert_eq!(std::fs::read(&path).unwrap(), kept);
+        // Nor does it read as saved with its changes undone: the file has the other's version.
+        app.run("edit.undo", serde_json::json!({})).unwrap();
+        assert!(!app.session.active().unwrap().is_dirty());
+        assert_eq!(app.autosave_status(), held);
         assert!(!app.allow_close);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
