@@ -29,6 +29,7 @@ pub fn sync_saved(saved: &[String], app: &mut SheetApp) {
         && let Some(doc) = app.session.active_mut()
     {
         doc.saved = doc.wb.clone();
+        doc.save_elsewhere = false;
         if doc.path.is_none() {
             doc.title = name.clone();
         }
@@ -76,6 +77,7 @@ mod tests {
     fn pdf_receipts_leave_the_workbook_dirty_and_its_title_unchanged() -> Result<(), String> {
         for name in ["finance.pdf", "finance.PDF"] {
             let mut app = edited_app()?;
+            app.session.active_mut().ok_or("no active document")?.save_elsewhere = true;
             let doc = app.session.active().ok_or("no active document")?;
             assert!(doc.is_dirty());
             let title = doc.title.clone();
@@ -85,6 +87,7 @@ mod tests {
             assert!(doc.is_dirty(), "{name}");
             assert!(Arc::ptr_eq(&saved, &doc.saved), "an export must not replace the saved snapshot");
             assert_eq!(doc.title, title);
+            assert!(doc.save_elsewhere, "the workbook itself still has no file of its own");
         }
         Ok(())
     }
@@ -94,11 +97,13 @@ mod tests {
         for name in ["finance.xlsx", "finance.XLSX"] {
             let mut app = edited_app()?;
             assert!(app.session.active().ok_or("no active document")?.is_dirty());
+            app.session.active_mut().ok_or("no active document")?.save_elsewhere = true;
             sync_saved(&[name.to_string(), "finance.pdf".to_string()], &mut app);
             let doc = app.session.active().ok_or("no active document")?;
             assert!(!doc.is_dirty());
             assert!(Arc::ptr_eq(&doc.saved, &doc.wb));
             assert_eq!(doc.title, name);
+            assert!(!doc.save_elsewhere, "the next plain Save goes to the file it was saved as");
             app.session.execute("cell.set", json!({"cell": "A1", "input": "43"})).map_err(|e| e.to_string())?;
             sync_saved(&["finance.PDF".to_string()], &mut app);
             assert!(app.session.active().ok_or("no active document")?.is_dirty(), "a subsequent export leaves new edits unsaved");

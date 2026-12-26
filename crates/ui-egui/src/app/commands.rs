@@ -555,7 +555,8 @@ impl SheetApp {
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
                 } else if self.services.download.is_some() {
-                    let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
+                    let save_as =
+                        params.get("saveAs").and_then(Json::as_bool).unwrap_or(true) || self.session.active().is_some_and(|d| d.save_elsewhere);
                     if !self.hold_save(SaveRequest::Download { save_as }) {
                         self.download_workbook("xlsx", save_as);
                     }

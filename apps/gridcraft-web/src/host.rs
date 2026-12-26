@@ -15,7 +15,9 @@
 //! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports.
+//!   `saveAs` is `true` for an explicit workbook Save As, and for the first Save of a workbook that
+//!   must not replace the file it was opened from, such as one with a password. It is `false` for
+//!   every other Save and for exports.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!

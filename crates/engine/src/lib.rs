@@ -224,6 +224,11 @@ pub struct DocState {
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
+    /// A plain Save must not replace the file the workbook was opened from, which was encrypted, in
+    /// a format that isn't written, or opened read-only. On the desktop such a workbook has no
+    /// `path`. In a browser none has one, so the page that hosts GridCraft is told instead. Off
+    /// again once the workbook has been saved.
+    pub save_elsewhere: bool,
     /// Whether the scripts stored in this workbook may run (`automate.runScript`). A workbook
     /// that arrives already carrying scripts (opened from a file) starts untrusted until the
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
@@ -412,6 +417,7 @@ impl DocState {
             unlocked_ranges: vec![],
             content_kind: None,
             read_only_source: None,
+            save_elsewhere: false,
             scripts_trusted,
             trust,
             touched: None,
