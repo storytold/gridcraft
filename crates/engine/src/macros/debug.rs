@@ -188,14 +188,14 @@ pub(crate) fn drop_if_ended(s: &mut Session) -> Option<String> {
 }
 
 /// After Stop Action rolled back the undo groups of the workbook with uid `doc`: ends the
-/// debugger if its run was there. Returns the macro's name and the files the run wrote, which stay.
-pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Vec<String>)> {
+/// debugger if its run was there. Returns the macro's name and the run, whose files stay.
+pub(crate) fn end_stopped(s: &mut Session, doc: u64) -> Option<(String, Machine)> {
     if !s.macro_debug.as_ref().is_some_and(|d| d.doc == doc && !d.stepping()) {
         return None;
     }
     let d = s.macro_debug.take()?;
     s.prefs.default_zoom = d.default_zoom;
-    Some((d.name, d.machine.map(|m| m.wrote_files).unwrap_or_default()))
+    Some((d.name, d.machine?))
 }
 
 /// Why an action finds the run already ended: its undo group was closed outside the debugger.
@@ -426,7 +426,7 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
         // The macro.debug call panicked and `recover` has already rolled the run back.
         None => {
             return match outcome {
-                Err(e) => Ok(failed(&name, machine.executed.saturating_sub(base), &e)),
+                Err(e) => Ok(failed(&name, machine.executed.saturating_sub(base), &e, &machine.warnings(true))),
                 Ok(()) => Err(not_debugging()),
             };
         }
@@ -444,14 +444,18 @@ fn advance(s: &mut Session, mode: Mode) -> Result<Json> {
     Ok(out)
 }
 
-/// What every answer about the run's end or its state adds: the data shift at the start and the
-/// files the run wrote (they stay, whatever happens to the workbook).
-fn add_notes(out: &mut Json, d: &Debugger, wrote_files: &[String]) {
+/// What every answer about the run's end or its state adds: the data shift at the start, the
+/// files the run wrote (they stay, whatever happens to the workbook) and what its steps warned
+/// about.
+fn add_notes(out: &mut Json, d: &Debugger, wrote_files: &[String], warnings: &[String]) {
     if let Some(rule) = d.shifted {
         out["shifted"] = json!(rule);
     }
     if !wrote_files.is_empty() {
         out["wroteFiles"] = json!(wrote_files);
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
     }
 }
 
@@ -463,8 +467,9 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
     let executed = d.executed();
     let machine = d.machine.take();
     let stopped = machine.as_ref().and_then(|m| m.stopped.clone());
-    let wrote = machine.map(|m| m.wrote_files).unwrap_or_default();
     let rollback = error.is_some() || matches!(stopped, Some((_, true)));
+    let warnings = machine.as_ref().map(|m| m.warnings(rollback)).unwrap_or_default();
+    let wrote = machine.map(|m| m.wrote_files).unwrap_or_default();
     let ended = match d.token.take() {
         Some(token) if rollback => s.group_rollback(token).is_ok(),
         Some(token) => s.group_end(token).is_ok(),
@@ -479,7 +484,7 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         return Err(EngineError::Other(format!("{step}{}", already_ended(&d.name))));
     }
     if let Some(e) = &error {
-        return Ok(failed(&d.name, executed, e));
+        return Ok(failed(&d.name, executed, e, &warnings));
     }
     let mut out = json!({"macro": d.name, "executed": executed});
     match &stopped {
@@ -497,12 +502,12 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         out["changed"] = json!(changed);
         out["changedCells"] = json!(cells);
     }
-    add_notes(&mut out, &d, &wrote);
+    add_notes(&mut out, &d, &wrote, &warnings);
     Ok(out)
 }
 
-/// The result of a run that a failed step rolled back.
-fn failed(name: &str, executed: u64, e: &StepError) -> Json {
+/// The result of a run that a failed step rolled back, with the `warnings` about its files.
+fn failed(name: &str, executed: u64, e: &StepError, warnings: &[String]) -> Json {
     let mut out = json!({
         "macro": name,
         "executed": executed,
@@ -512,6 +517,9 @@ fn failed(name: &str, executed: u64, e: &StepError) -> Json {
     });
     if !e.wrote_files.is_empty() {
         out["wroteFiles"] = json!(e.wrote_files);
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
     }
     out
 }
@@ -531,7 +539,7 @@ fn stop(s: &mut Session, keep: bool) -> Result<Json> {
     if !ended {
         return Err(EngineError::Other(already_ended(&d.name)));
     }
-    let wrote = d.machine.as_ref().map(|m| m.wrote_files.clone()).unwrap_or_default();
+    let (wrote, warnings) = d.machine.as_ref().map(|m| (m.wrote_files.clone(), m.warnings(!keep))).unwrap_or_default();
     let mut out = json!({"state": "stopped", "macro": d.name, "kept": keep, "executed": d.executed()});
     if keep {
         out["changed"] = json!(changed);
@@ -539,7 +547,7 @@ fn stop(s: &mut Session, keep: bool) -> Result<Json> {
     } else {
         out["message"] = json!(rolled_back(&wrote));
     }
-    add_notes(&mut out, &d, &wrote);
+    add_notes(&mut out, &d, &wrote, &warnings);
     Ok(out)
 }
 
@@ -560,7 +568,7 @@ fn state(s: &mut Session) -> Result<Json> {
         "changed": changed,
         "changedCells": cells,
     });
-    add_notes(&mut out, d, &machine.wrote_files);
+    add_notes(&mut out, d, &machine.wrote_files, &machine.warnings(false));
     Ok(out)
 }
 

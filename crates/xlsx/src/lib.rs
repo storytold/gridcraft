@@ -50,7 +50,7 @@ mod tests;
 use gridcraft_core::DateSystem;
 use gridcraft_model::{CalcSettings, Workbook};
 
-pub use crypto::{DecryptError, check_encryption, decrypt};
+pub use crypto::{DecryptError, EncryptError, check_encryption, decrypt, encrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;

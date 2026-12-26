@@ -60,7 +60,7 @@ pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the
 /// The error for a wrong password contains this.
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
-pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
+pub const DECRYPTED_NOTICE: &str = "This workbook is password-protected. Saving it as an Excel workbook keeps the password.";
 
 /// How the open warning about Google Sheets formulas that kept their saved values begins.
 pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;

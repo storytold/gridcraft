@@ -83,7 +83,8 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
             r.on_hover_text(format!("{text}\n{id}"));
         }
     });
-    if ui.input(|i| i.key_pressed(Key::Enter)) {
+    // Consumed, or the same press would close the message box the command opens.
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
         *confirm = true;
     }
     if *confirm && let Some((id, ..)) = cmds.get(d.list_index) {
