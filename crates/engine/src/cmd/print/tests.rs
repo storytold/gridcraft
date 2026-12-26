@@ -2471,6 +2471,12 @@ fn pdf_output_tracks_opened_and_saved_files_after_rename() {
             assert_eq!(std::fs::read(path).unwrap(), original);
         }
     }
+    // Both identities remain held by the live session. In particular, Windows
+    // must allow deletion while those handles are still open.
+    std::fs::remove_file(&moved).unwrap();
+    std::fs::remove_file(&saved).unwrap();
+    drop(session);
+    assert!(!moved.try_exists().unwrap() && !saved.try_exists().unwrap());
 }
 
 #[cfg(unix)]
