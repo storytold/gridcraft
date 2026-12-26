@@ -61,6 +61,9 @@ pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
+/// The open warning of an empty .xlsx opened as a new workbook: a script reading the file learns
+/// it held nothing, instead of taking an empty sheet for its data (a failed download, a truncated copy).
+pub const EMPTY_PLACEHOLDER_NOTICE: &str = "The file is empty. It was opened as a new workbook.";
 
 /// How the open warning about Google Sheets formulas that kept their saved values begins.
 pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
