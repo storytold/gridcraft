@@ -28,6 +28,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             options
         ),
+        cmd!(
+            query "options.newWorkbookColumnWidth",
+            "Default Column Width for New Workbooks",
+            [],
+            None,
+            "{width?: 0..1800 (96-dpi pixels)} → {width}: set or read the width used for newly created workbooks",
+            always,
+            new_workbook_column_width
+        ),
         cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
         cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
         cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
@@ -349,6 +358,19 @@ fn options(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(json!({"calculation": calculation}))
 }
 
+/// Application preference, not a workbook edit. An empty request reads it.
+fn new_workbook_column_width(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(value) = p.get("width").filter(|v| !v.is_null()) {
+        let width = value
+            .as_f64()
+            .filter(|w| w.is_finite() && (0.0..=1800.0).contains(w))
+            .ok_or_else(|| bad("options.newWorkbookColumnWidth", "`width` must be a number from 0 to 1800 pixels"))?;
+        s.prefs.default_column_width = width as f32;
+    }
+    // Reply with the shortest decimal the stored f32 prints as (112.3, not 112.30000305175781).
+    let width = s.prefs.new_workbook_column_width();
+    Ok(json!({"width": width.to_string().parse::<f64>().unwrap_or(f64::from(width))}))
+}
 fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
     let id = match u32_param(p, "index").filter(|_| p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null)) {
         Some(i) => {

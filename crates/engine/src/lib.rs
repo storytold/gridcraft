@@ -509,6 +509,8 @@ pub struct Prefs {
     pub user_name: String,
     pub default_font: String,
     pub default_font_size: f32,
+    #[serde(deserialize_with = "deserialize_default_col_width")]
+    pub default_column_width: f32,
     /// Zoom percentage for sheets in a newly created blank workbook.
     /// This application preference is not applied to workbooks opened from files.
     pub default_zoom: u16,
@@ -582,6 +584,7 @@ impl Default for Prefs {
             user_name: "GridCraft User".into(),
             default_font: gridcraft_model::DEFAULT_FONT.into(),
             default_font_size: gridcraft_model::DEFAULT_FONT_SIZE,
+            default_column_width: gridcraft_model::DEFAULT_COL_WIDTH,
             default_zoom: 100,
             default_accounting_currency: "USD".into(),
             accounting_symbol_position: "auto".into(),
@@ -596,6 +599,28 @@ impl Default for Prefs {
     }
 }
 
+impl Prefs {
+    /// The width applied when a blank workbook is created, in 96-dpi pixels.
+    /// Invalid values from hand-edited preferences fall back to the default.
+    pub fn new_workbook_column_width(&self) -> f32 {
+        let width = self.default_column_width;
+        if width.is_finite() && (0.0..=1800.0).contains(&width) { width } else { gridcraft_model::DEFAULT_COL_WIDTH }
+    }
+}
+
+/// Deserializes `defaultColumnWidth` leniently so an invalid hand-edited preference falls back to
+/// [`gridcraft_model::DEFAULT_COL_WIDTH`] without discarding sibling settings. Malformed JSON
+/// syntax errors, and numbers outside the `f64` range (such as `1e400`) that `serde_json` refuses
+/// while parsing, still fail the whole preferences parse.
+fn deserialize_default_col_width<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f32, D::Error> {
+    use serde::Deserialize;
+    let val = serde_json::Value::deserialize(d)?;
+    Ok(val
+        .as_f64()
+        .filter(|w| w.is_finite() && (0.0..=1800.0).contains(w))
+        .map(|w| if w == 0.0 { 0.0 } else { w as f32 })
+        .unwrap_or(gridcraft_model::DEFAULT_COL_WIDTH))
+}
 /// Requests from commands to the UI (open a dialog, show a message…).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum UiRequest {
@@ -902,9 +927,17 @@ impl Session {
         let mut wb = Workbook::new();
         wb.region = self.region();
         wb.props.author = self.prefs.user_name.clone();
+        // A new workbook uses the application preference; existing workbooks
+        // retain the widths stored in their own sheets.
+        let width = self.prefs.new_workbook_column_width();
+        for sheet in &mut wb.sheets {
+            Arc::make_mut(sheet).default_col_width = width;
+        }
         for _ in 1..self.prefs.sheets_in_new_workbook.clamp(1, 255) {
             let name = wb.next_sheet_name();
-            wb.sheets.push(Arc::new(gridcraft_model::Sheet::new(name)));
+            let mut sheet = gridcraft_model::Sheet::new(name);
+            sheet.default_col_width = width;
+            wb.sheets.push(Arc::new(sheet));
         }
         // Apply the preference only when creating a blank workbook.
         // Opening an existing workbook must preserve its saved sheet zooms.
