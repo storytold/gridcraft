@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Chart…",
             ["Chart Design", "Location"],
             None,
-            "{chart?, sheet?: name (moves to that sheet), at?: \"B2\"}",
+            "{chart?: id, on any sheet (default: the active sheet's last chart), sheet?: name (moves to that sheet), at?: \"B2\"}",
             has_doc,
             move_chart
         ),
