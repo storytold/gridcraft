@@ -1180,6 +1180,7 @@ fn rich_sheet_renders() {
     assert!(contains(&pdf, "(A long piece of text that overflows into neighbours) Tj"));
 }
 
+/// Print rendering includes charts and pictures at their worksheet anchors.
 #[test]
 fn charts_and_images_are_drawn() {
     let mut s = s();
@@ -1194,6 +1195,7 @@ fn charts_and_images_are_drawn() {
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     let id = wb.next_object_id();
     wb.sheet_mut(0).unwrap().images.push(Image {
+        hyperlink: None,
         id,
         anchor: Anchor { cell: CellRef::new(5, 5), dx: 0.0, dy: 0.0, width: 40.0, height: 40.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
         data: png.into(),
@@ -1266,6 +1268,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
     let sh = wb.sheet_mut(0).unwrap();
     // A floating picture over some 20 pages, and a cell picture in the title row on every page.
     sh.images.push(Image {
+        hyperlink: None,
         id,
         anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 19_990.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
         data: std::sync::Arc::new(png.clone()),
@@ -1317,6 +1320,7 @@ fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
     let id = wb.next_object_id();
     let sh = wb.sheet_mut(0).unwrap();
     sh.images.push(Image {
+        hyperlink: None,
         id,
         anchor: Anchor { cell: CellRef::new(2, 2), width: 85.0, height: 45.0, ..Default::default() },
         data: std::sync::Arc::new(png.clone()),
