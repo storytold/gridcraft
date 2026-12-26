@@ -14,6 +14,10 @@ use std::sync::{Arc, OnceLock};
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
+#[cfg(target_arch = "wasm32")]
+use craft_ui::fonts::FontFetcher;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft_ui::fonts::{Emoji, Family, FontRef};
 use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
@@ -37,10 +41,108 @@ const APP_ID: &str = "ai.storyteller.gridcraft";
 /// The scripts of the interface languages, for the font stack.
 static SCRIPTS: I18nScripts = I18nScripts;
 
-/// The runtime's first font stack: egui's bundled faces and no installed system fonts. GridCraft's own definitions
-/// ([`SheetApp::setup_context_for_language`]) replace it before anything is drawn.
+/// The runtime's first font stack: egui's bundled faces and no installed system fonts. On native,
+/// GridCraft's own definitions ([`SheetApp::setup_context_for_language`]) replace it before
+/// anything is drawn.
 fn ui_fonts() -> UiFonts<'static> {
     UiFonts::new(&SCRIPTS).system_fonts(SystemFonts::Off)
+}
+
+/// The web build's interface font stack: GridCraft's named role families, the embedded
+/// `WEB_ALLOWED` craft-fonts faces, and the `WEB_SERVED` Indic faces fetched on demand through a
+/// [`FontFetcher`].
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn web_ui_fonts_with(
+    language: crate::i18n::Language,
+    embedded: &[craft_fonts_build::EmbeddedFace],
+    served: &[craft_fonts_build::ServedFace],
+) -> UiFonts<'static> {
+    use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
+    let mut emoji = Emoji::default();
+    emoji.monochrome = craft_ui::fonts::noto_emoji();
+    UiFonts::new(&SCRIPTS)
+        .ui_language(language.code())
+        .craft_faces(embedded)
+        .served_faces(served)
+        .family(Family::named(UI))
+        .family(Family::named(UI_BOLD).weight(600))
+        .family(Family::named(CELL))
+        .family(Family::named(CELL_BOLD).weight(700))
+        .family(Family::named(CELL_ITALIC))
+        .family(Family::named(CELL_BOLD_ITALIC).weight(700))
+        .family(Family::named(SERIF))
+        .family(Family::named(MONO).monospaced())
+        .family(Family::named(MATH))
+        .family(Family::named(MATH_ITALIC))
+        .family(Family::named(MATH_BOLD).weight(700))
+        .egui_face(
+            "Hack",
+            &[
+                FontRef::proportional(),
+                FontRef::named(UI),
+                FontRef::named(UI_BOLD),
+                FontRef::named(CELL),
+                FontRef::named(CELL_BOLD),
+                FontRef::named(CELL_ITALIC),
+                FontRef::named(CELL_BOLD_ITALIC),
+                FontRef::named(SERIF),
+                FontRef::named(MATH),
+                FontRef::named(MATH_ITALIC),
+                FontRef::named(MATH_BOLD),
+            ],
+        )
+        .emoji(emoji)
+        .system_fonts(SystemFonts::Off)
+}
+
+/// The web build's interface font stack using the faces embedded and served by this build.
+#[cfg(target_arch = "wasm32")]
+fn web_ui_fonts(language: crate::i18n::Language, fetcher: Option<Arc<dyn FontFetcher>>) -> UiFonts<'static> {
+    static EMBEDDED: OnceLock<Vec<craft_fonts_build::EmbeddedFace>> = OnceLock::new();
+    let embedded = EMBEDDED.get_or_init(crate::theme::craft_embedded_faces);
+    let fonts = web_ui_fonts_with(language, embedded, crate::theme::SERVED_FONTS);
+    match fetcher {
+        Some(fetcher) => fonts.fetcher(fetcher),
+        None => fonts,
+    }
+}
+
+/// Whether the web font stack of this build has a face for `language`'s script, embedded or
+/// fetched on demand. A build without craft-fonts has none for the Indian scripts.
+#[cfg(target_arch = "wasm32")]
+pub fn web_covers(language: crate::i18n::Language) -> bool {
+    covers(&web_ui_fonts(language, None), language)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn covers(fonts: &UiFonts<'static>, language: crate::i18n::Language) -> bool {
+    fonts.stack().covers_language(language.code(), false)
+}
+
+/// The fetcher installed by [`install_web`], reused by [`install_web_fonts`] so the first logic
+/// pass (`start_font_setup`) and later language switches keep on-demand font loading wired.
+#[cfg(target_arch = "wasm32")]
+static WEB_FETCHER: OnceLock<Arc<dyn FontFetcher>> = OnceLock::new();
+
+/// Reinstalls the web font stack for `language`, keeping the [`FontFetcher`] installed by
+/// [`install_web`] so served Indic faces keep fetching on demand after `start_font_setup` or a
+/// language switch.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn install_web_fonts(ctx: &egui::Context, language: crate::i18n::Language) {
+    let fonts = web_ui_fonts(language, WEB_FETCHER.get().cloned());
+    let _ = fonts.install(ctx);
+}
+
+/// Installs the runtime and the web font stack with `fetcher` on the browser canvas's context,
+/// once, before the first pass.
+#[cfg(target_arch = "wasm32")]
+pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language: crate::i18n::Language) {
+    let _ = WEB_FETCHER.set(Arc::clone(&fetcher));
+    let spec = craft_ui::InstallSpec::new(ShellInfo::default(), Arc::new(craft_window::system::NoWindows)).app_id(APP_ID);
+    let fonts = web_ui_fonts(language, Some(fetcher));
+    if let Err(error) = embed::install(ctx, spec, &fonts) {
+        log::warn!("the UI runtime could not be installed: {error}");
+    }
 }
 
 fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> Result<(), String> {
@@ -247,5 +349,82 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL));
         assert_eq!(remaining.count(), 1, "the command from the earlier widget is still pending");
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+    use crate::theme::{CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, UI, UI_BOLD};
+    use craft_fonts_build::{ServedFace, coverage};
+    use craft_ui::fonts::FontRef;
+
+    /// The web app starts in an Indian browser language only when the build serves its script.
+    #[test]
+    fn an_indian_language_is_covered_only_by_a_served_face_of_its_script() {
+        use crate::i18n::Language;
+        let scripts: [&'static [&'static str]; 10] =
+            [&["Deva"], &["Beng"], &["Deva"], &["Telu"], &["Taml"], &["Gujr"], &["Knda"], &["Mlym"], &["Orya"], &["Guru"]];
+        let covered = |language: Language, scripts: &'static [&'static str]| {
+            let coverage = Box::leak(coverage::encode(&[(0x0900, 0x0D7F)]).into_boxed_slice());
+            let face =
+                ServedFace { family: "Served", style: "Regular", scripts, index: 0, url: "fonts/ui/served.ttf", size: 1024, integrity: "", coverage };
+            covers(&web_ui_fonts_with(language, &[], &[face]), language)
+        };
+        for (language, script) in Language::INDIAN.into_iter().zip(scripts) {
+            assert!(covered(language, script), "{language:?} is drawn by {script:?}");
+            let other: &'static [&'static str] = if script == ["Deva"] { &["Taml"] } else { &["Deva"] };
+            assert!(!covered(language, other), "{language:?} is not drawn by {other:?}");
+            assert!(!covers(&web_ui_fonts_with(language, &[], &[]), language), "{language:?} without craft-fonts");
+        }
+    }
+
+    #[test]
+    fn web_ui_fonts_resolves_devanagari_via_served_faces_and_keeps_role_families() {
+        let coverage = Box::leak(coverage::encode(&[(0x0900, 0x097F)]).into_boxed_slice());
+        let served = [ServedFace {
+            family: "Noto Sans Devanagari",
+            style: "Regular",
+            scripts: &["Deva"],
+            index: 0,
+            url: "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf",
+            size: 1024,
+            integrity: "",
+            coverage,
+        }];
+        let stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &served).stack();
+        for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
+            assert!(
+                stack.flat_definitions().families.contains_key(&egui::FontFamily::Name(role.into())),
+                "web stack must keep GridCraft role family {role}"
+            );
+        }
+        assert!(stack.covers_language("hi", false), "served Devanagari face must cover Hindi");
+        let sample = "हिन्दी क्षेत्र";
+        for family in [FontRef::proportional(), FontRef::named(CELL), FontRef::named(UI)] {
+            for ch in sample.chars().filter(|c| !c.is_whitespace()) {
+                let faces = stack.downloads_for(&family, ch);
+                assert!(
+                    faces.iter().any(|f| f.family == "Noto Sans Devanagari"),
+                    "{family:?} must resolve {ch:?} from {sample:?} via served_faces, got {faces:?}"
+                );
+            }
+        }
+        let empty_stack = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack();
+        assert!(!empty_stack.covers_language("hi", false), "without served Devanagari, Hindi is not covered");
+        let defs = empty_stack.flat_definitions();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let chain = defs.families.get(&family).cloned().unwrap_or_default();
+            assert!(chain.iter().any(|k| k == "Hack"), "{family:?} must include Hack fallback: {chain:?}");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out.textures_delta.clear();
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Name(UI.into()), egui::FontFamily::Name(CELL.into())] {
+            let font = egui::FontId::new(14.0, family.clone());
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '📋')), "{family:?} must render 📋 via monochrome Noto Emoji");
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '▸')), "{family:?} must render ▸ via Hack fallback");
+        }
     }
 }
