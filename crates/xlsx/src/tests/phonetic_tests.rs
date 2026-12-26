@@ -148,6 +148,68 @@ fn identical_text_with_different_readings_keeps_the_first_and_warns() {
     assert!(!report.warnings.iter().any(|w| w.contains("phonetic readings")), "{:?}", report.warnings);
 }
 
+/// The body of a string item with the text "東", the readings and the display settings given.
+fn east(reading: &str, props: &str) -> String {
+    let run = if reading.is_empty() { String::new() } else { format!(r#"<rPh sb="0" eb="1"><t>{reading}</t></rPh>"#) };
+    let props = if props.is_empty() { String::new() } else { format!("<phoneticPr {props}/>") };
+    format!("<t>東</t>{run}{props}")
+}
+
+#[test]
+fn merging_duplicate_texts_keeps_the_first_reading_and_warns_only_when_one_is_lost() {
+    let (font1, font7) = (r#"fontId="1""#, r#"fontId="7""#);
+    let kana = r#"fontId="1" type="Hiragana""#;
+    let left = r#"fontId="1" alignment="left""#;
+    let (higashi, azuma) = ("ヒガシ", "アズマ");
+    // The duplicates as (reading, settings), the one kept, and how many readings are lost.
+    type Item<'a> = (&'a str, &'a str);
+    let cases: &[(&[Item], usize, usize)] = &[
+        // Settings alone are no reading: the first are kept.
+        (&[("", font7), ("", font1)], 0, 0),
+        (&[("", font1), ("", kana), ("", left)], 0, 0),
+        // The same reading, or none, after a reading loses nothing.
+        (&[(higashi, font7), ("", font1)], 0, 0),
+        (&[(higashi, font7), ("", "")], 0, 0),
+        (&[(higashi, font1), (higashi, font7), (higashi, kana), (higashi, left), (higashi, "")], 0, 0),
+        // A reading replaces an entry without one, and brings its own settings or none.
+        (&[("", font7), (higashi, kana)], 1, 0),
+        (&[("", ""), (higashi, left)], 1, 0),
+        (&[("", font7), (higashi, "")], 1, 0),
+        (&[("", font7), ("", font1), (higashi, kana), ("", left), (higashi, font7)], 2, 0),
+        // The first reading stays, wherever the entries without one are.
+        (&[(higashi, font1), (azuma, font1)], 0, 1),
+        (&[("", font7), (higashi, font1), (azuma, kana)], 1, 1),
+        (&[(higashi, font1), ("", font7), (azuma, kana), (higashi, left)], 0, 1),
+        (&[(azuma, ""), (higashi, font1), ("", font7), (higashi, font1)], 0, 2),
+    ];
+    for (items, kept, lost) in cases {
+        let bodies: Vec<String> = items.iter().map(|(reading, props)| east(reading, props)).collect();
+        let sst = format!(r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si>{}</si></sst>"#, bodies.join("</si><si>"));
+        let (wb, report) = read_xlsx(&package(&sst)).unwrap();
+        let warned: Vec<&String> = report.warnings.iter().filter(|w| w.contains("phonetic")).collect();
+        assert_eq!(warned.len(), usize::from(*lost > 0), "{items:?}: {warned:?}");
+        assert!(warned.iter().all(|w| w.contains(&format!(" {lost} phonetic readings"))), "{items:?}: {warned:?}");
+        let saved = part(&write_xlsx(&wb).unwrap(), "xl/sharedStrings.xml");
+        assert!(saved.contains(&format!("<si>{}</si>", bodies[*kept])), "{items:?}: {saved}");
+        assert_eq!(saved.matches("<si>").count(), 1, "{items:?}: {saved}");
+    }
+}
+
+#[test]
+fn a_reading_that_covers_other_characters_is_a_different_reading() {
+    let duplicates = [
+        r#"<rPh sb="0" eb="3"><t>トウキョウ</t></rPh>"#,
+        // The texts of the first entry, over other characters.
+        r#"<rPh sb="0" eb="1"><t>トウキョウ</t></rPh><rPh sb="1" eb="3"><t>ト &amp; &lt;x&gt;</t></rPh>"#,
+    ];
+    for runs in duplicates {
+        let sst = SST.replace("<si><t>大阪</t></si>", &format!("<si><t>東京都</t>{runs}</si>"));
+        let (wb, report) = read_xlsx(&package(&sst)).unwrap();
+        assert_eq!(wb.phonetics.iter().map(|p| p.runs.iter().map(|r| r.end).collect()).collect::<Vec<Vec<_>>>(), [[2, 3]], "{runs}");
+        assert!(report.warnings.iter().any(|w| w.contains("1 phonetic readings")), "{runs}: {:?}", report.warnings);
+    }
+}
+
 #[test]
 fn phonetic_data_never_used_by_a_cell_is_not_written() {
     let mut wb = Workbook::new();
