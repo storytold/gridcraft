@@ -637,3 +637,12 @@ fn quit_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_order_an
     assert_eq!(desk.app.session.documents().len(), 2);
     assert_eq!(desk.windows.shown_windows(), [w1, w2]);
 }
+
+/// The platform default is to quit when the last window closes, on every platform including macOS.
+/// Previously macOS kept running without a window, but winit's `NSApplicationDelegate` does not
+/// implement `applicationShouldHandleReopen:hasVisibleWindows:`, so clicking the Dock icon after
+/// closing the last window did nothing (#5580).
+#[test]
+fn platform_default_quits_with_the_last_window_on_every_platform() {
+    assert!(DocWindows::platform_quits_with_last_window(), "the app must quit on last close everywhere (#5580)");
+}
