@@ -46,7 +46,7 @@ fn plan() -> Workbook {
     wb
 }
 
-fn chart_xml(bytes: &[u8]) -> String {
+pub(crate) fn chart_xml(bytes: &[u8]) -> String {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut f = z.by_name("xl/charts/chart1.xml").unwrap();
     let mut xml = String::new();
@@ -55,7 +55,7 @@ fn chart_xml(bytes: &[u8]) -> String {
 }
 
 /// The package with `edit` applied to its chart part.
-fn edit_chart(bytes: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+pub(crate) fn edit_chart(bytes: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..z.len() {

@@ -209,7 +209,17 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
     let lang = crate::i18n::current(ui.ctx());
     ui.collapsing("Chart Title", |ui| {
         let field = egui::Id::unique(("gridcraft.chart_title", id));
-        if let Some(title) = crate::widgets::committed_text(ui, field, chart.title.as_deref().unwrap_or(""), None) {
+        // The field holds the title that the chart shows; an automatic one is text only once edited.
+        let automatic = || {
+            // Only a lone series gives an automatic title: don't read the data of several in every frame.
+            if chart.series.len() != 1 {
+                return None;
+            }
+            let wb = &app.session.active()?.wb;
+            gridcraft_chart::chart_title(&chart, &gridcraft_chart::resolve(wb, wb.active_sheet(), &chart))
+        };
+        let shown = chart.title.clone().or_else(automatic).unwrap_or_default();
+        if let Some(title) = crate::widgets::committed_text(ui, field, &shown, None).filter(|t| *t != shown) {
             app.run_or_alert("chart.set", json!({"chart": id, "title": title}));
         }
     });

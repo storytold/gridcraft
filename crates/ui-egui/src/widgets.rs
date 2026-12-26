@@ -315,21 +315,25 @@ pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (R
     (m.on_hover_text(tip.clone()), a.on_hover_text(tip))
 }
 
-/// A one-line text field for a value stored in the workbook, which callers reload every frame. The text being typed is
-/// kept in egui memory until the field loses focus, then returned to commit (`None` when Escape cancels the edit).
+/// A one-line text field for a value stored in the workbook, which callers reload every frame. It shows that value until
+/// the user edits it. The text being typed is kept in egui memory until the field loses focus, then returned to commit
+/// (`None` when Escape cancels the edit).
 pub fn committed_text(ui: &mut Ui, id: egui::Id, current: &str, width: Option<f32>) -> Option<String> {
     let width = width.unwrap_or(ui.spacing().text_edit_width);
     let draft = id.with("draft");
-    let mut text = ui.data_mut(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| current.to_string());
+    // The text being typed, and the workbook's value when the edit began.
+    let (mut text, start) = ui.data_mut(|d| d.get_temp::<(String, String)>(draft)).unwrap_or_else(|| (current.to_string(), current.to_string()));
     let r = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(width));
     if r.lost_focus() {
-        ui.data_mut(|d| d.remove::<String>(draft));
+        ui.data_mut(|d| d.remove::<(String, String)>(draft));
         return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
     }
-    if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(draft, text));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(draft));
+    // Only the user can take an edit back: the workbook's value may become the typed text and change again.
+    let taken_back = r.changed() && text == current && start == current;
+    if !r.has_focus() || taken_back {
+        ui.data_mut(|d| d.remove::<(String, String)>(draft));
+    } else if r.changed() {
+        ui.data_mut(|d| d.insert_temp(draft, (text, start)));
     }
     None
 }
