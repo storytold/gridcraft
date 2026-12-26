@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, DefinedName, Formula, Sheet, Table, TableColumn, TotalsFn, Workbook};
+use gridcraft_model::{Cell, DefinedName, Formula, PivotField, PivotTable, Sheet, Table, TableColumn, TotalsFn, Workbook};
 
 use crate::package::Package;
 use crate::xml::El;
@@ -757,4 +757,63 @@ fn spilled_text_is_written_as_a_cached_string_not_a_shared_string() {
         assert_eq!(c.attr("t"), Some("str"), "{address}");
         assert_eq!(c.child("v").unwrap().text, text, "{address}");
     }
+}
+
+#[test]
+fn table_names_are_unique_across_sheets() {
+    fn table(id: u32, name: &str) -> Table {
+        Table {
+            id,
+            name: name.into(),
+            range: range("A1:A2"),
+            header_row: true,
+            totals_row: false,
+            columns: vec![TableColumn {
+                name: "Col".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            }],
+            style: "TableStyleLight1".into(),
+            banded_rows: true,
+            banded_cols: false,
+            first_col: false,
+            last_col: false,
+            filter_button: true,
+            filter: vec![],
+            table_type: None,
+            connection_id: None,
+            query_table: None,
+        }
+    }
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().tables.push(table(1, "A b"));
+    let mut second = Sheet::new("Second");
+    second.cells.set(at("A1"), Cell::value(Value::text("Col")));
+    second.cells.set(at("A2"), Cell::value(Value::number(1.0)));
+    second.tables.push(table(2, "A_b"));
+    let mut third = table(3, "A_b2");
+    third.range = range("C1:C2");
+    second.tables.push(third);
+    second.pivots.push(PivotTable {
+        name: "Report".into(),
+        source: "A_b".into(),
+        anchor: at("E3"),
+        rows: vec![PivotField { source_col: "Col".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    wb.sheets.push(Arc::new(second));
+    wb.names_mut().push(DefinedName { name: "A_b3".into(), scope: None, formula: "Second!$A$2".into(), comment: String::new(), hidden: false });
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let mut name = |part: &str| pkg.read_xml(part).unwrap().unwrap().attr("displayName").unwrap().to_string();
+    // Only the name that had to change is renamed, and not to one another table or a defined name has.
+    assert_eq!(name("xl/tables/table1.xml"), "A_b4");
+    assert_eq!(name("xl/tables/table2.xml"), "A_b");
+    assert_eq!(name("xl/tables/table3.xml"), "A_b2");
+    let cache = pkg.read_xml("xl/pivotCache/pivotCacheDefinition1.xml").unwrap().unwrap();
+    assert_eq!(cache.child("cacheSource").unwrap().child("worksheetSource").unwrap().attr("name"), Some("A_b"));
 }
