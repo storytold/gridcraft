@@ -336,12 +336,36 @@ fn a_rollback_takes_back_a_copy_made_in_the_group() {
 }
 
 #[test]
+fn a_rollback_gives_back_a_clipboard_its_commands_cleared() {
+    let mut s = workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    let g = begin(&mut s, "");
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert!(s.clipboard.is_none(), "moving the cut cells empties the clipboard");
+    roll_back(&mut s, &g);
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(value(&mut s, "B1"), "before");
+    assert_eq!(value(&mut replay(&s), "B1"), "before");
+
+    // Cleared from another workbook, it stays so.
+    let g = begin(&mut s, "");
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("edit.clearClipboard", json!({})).unwrap();
+    s.execute("window.activate", json!({"index": 0})).unwrap();
+    roll_back(&mut s, &g);
+    assert!(s.clipboard.is_none());
+}
+
+#[test]
 fn a_given_group_id_must_be_new() {
     let mut s = workbook();
     let given = s.execute("history.beginGroup", json!({"group": 7})).unwrap()["group"].clone();
     assert_eq!(given, json!(7));
     assert!(s.execute("history.beginGroup", json!({"group": 7})).is_err());
     end(&mut s, &given);
+    assert!(s.execute("history.beginGroup", json!({"group": u64::MAX})).is_err(), "no id would be left for the next group");
     assert_eq!(begin(&mut s, ""), json!(8));
 }
 

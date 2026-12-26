@@ -6,6 +6,10 @@ use serde_json::{Value as Json, json};
 use super::{CommandSpec, EngineError, Result, bool_param, cmd, has_doc, str_param};
 use crate::Session;
 
+/// Ids given to `history.beginGroup` stay below this, which JavaScript still holds exactly: the ids
+/// after them must not run out, or a later group would share the last one.
+const MAX_GIVEN_ID: u64 = 1 << 53;
+
 /// The undo step's name when `history.beginGroup` is given none.
 const DEFAULT_LABEL: &str = "Grouped Changes";
 
@@ -25,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "End Undo Group",
             [],
             None,
-            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, a copy made of the workbook since then is cleared, and the journal and a Record Actions recording drop the commands it ran there",
+            "{group: id from history.beginGroup, rollback?: bool (default false)} → {changed, open}: ends that group. It must be open on the active workbook, with no group opened inside it still open (end that one first); one already ended is an error, not the next group. Its changes become one undo step (part of the outer group's step when nested), or with rollback the workbook and its undo history go back to how they were when it began, what its commands did to the clipboard is taken back, and the journal and a Record Actions recording drop the commands it ran there",
             has_doc,
             end_group
         ),
@@ -67,7 +71,10 @@ fn begin_group(s: &mut Session, p: &Json) -> Result<Json> {
     let group = match p.get("group").filter(|g| !g.is_null()) {
         None => next,
         // An id already given out could let a delayed end reach this group.
-        Some(g) => g.as_u64().filter(|id| *id >= next).ok_or_else(|| EngineError::Other(format!("group must be a new id: {next} or above.")))?,
+        Some(g) => g
+            .as_u64()
+            .filter(|id| (next..MAX_GIVEN_ID).contains(id))
+            .ok_or_else(|| EngineError::Other(format!("group must be a new id: {next} or above, below {MAX_GIVEN_ID}.")))?,
     };
     let token = s.group_begin(label)?;
     s.last_history_group = group;

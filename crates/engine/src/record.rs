@@ -81,7 +81,6 @@ const LASTING: &[&str] = &[
     "draw.eraser",
     "draw.lasso",
     "draw.pen",
-    "edit.clearClipboard",
     "review.addToDictionary",
     "view.arrangeAll",
     "view.hideWindow",

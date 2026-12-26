@@ -622,6 +622,8 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
+    /// The workbook whose command cleared the clipboard, while it is empty for that reason.
+    clipboard_cleared_on: Option<u64>,
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,
@@ -1109,6 +1111,7 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
+        let had_clipboard = self.clipboard.is_some();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);
         self.region_frames.push(before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone())));
@@ -1199,6 +1202,11 @@ impl Session {
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
+        if self.clipboard.is_some() {
+            self.clipboard_cleared_on = None;
+        } else if had_clipboard {
+            self.clipboard_cleared_on = doc_uid;
+        }
         self.record_and_journal(id, &params, &result, (journals, records_script), (place, requests_before), before.as_ref());
         // Recently Used follows every journaled command that succeeded, at any depth: the steps a
         // script or another command runs enter formulas as well.
@@ -1453,9 +1461,10 @@ impl Session {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
         self.cut_journal(g.journaled, g.doc);
-        // A copy made in the group holds cells that were rolled back, and its journal entry is gone:
+        // What the group's commands did to the clipboard goes with their journal entries. A copy made
+        // in the group also holds cells that were rolled back:
         // a later paste would leave content no replay can make.
-        if self.clipboard.as_ref().is_some_and(|c| c.doc_uid == g.doc) {
+        if self.clipboard.as_ref().map_or(self.clipboard_cleared_on, |c| Some(c.doc_uid)) == Some(g.doc) {
             self.clipboard = g.clipboard;
         }
         Ok(())
