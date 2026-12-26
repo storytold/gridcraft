@@ -768,6 +768,70 @@ fn securities_read_dates_in_the_1904_system() {
     close_tol(ev4("ODDFPRICE", odd), 113.597717474079, 1e-9);
 }
 
+#[test]
+fn accrint_false_before_a_distant_first_interest_starts_at_the_period_before_it() {
+    // #4075: issue more than a coupon period before first_interest, settlement before it.
+    let a = |iy, fy, sy, flag: Arg| ev("ACCRINT", vec![d(iy, 1, 1), d(fy, 7, 1), d(sy, 2, 1), n(0.05), n(1000.0), n(2.0), n(0.0), flag]);
+    close_tol(a(2022, 2023, 2023, b(false)), 4.166666666666666, 1e-10);
+    close_tol(a(2022, 2023, 2023, n(0.0)), 4.166666666666666, 1e-10);
+    close_tol(a(2021, 2024, 2023, b(false)), -45.83333333333333, 1e-10);
+    close_tol(a(2021, 2024, 2023, n(0.0)), -45.83333333333333, 1e-10);
+    // Controls: TRUE keeps issue-to-settlement accrual; an ordinary first period is unchanged.
+    close_tol(a(2022, 2023, 2023, b(true)), 54.16666666666667, 1e-10);
+    close_tol(a(2021, 2024, 2023, n(1.0)), 104.16666666666667, 1e-10);
+    close_tol(a(2023, 2023, 2023, b(false)), 4.166666666666666, 1e-10);
+    close_tol(a(2023, 2023, 2023, b(true)), 4.166666666666666, 1e-10);
+}
+
+#[test]
+fn accrint_false_after_first_interest_accrues_from_issue() {
+    // #3955: FALSE still accrues from issue to settlement once settlement passes first_interest.
+    let call = |settle: Arg, flag: Arg| ev("ACCRINT", vec![d(2023, 1, 1), d(2023, 7, 1), settle, n(0.1), n(1000.0), n(2.0), n(0.0), flag]);
+    close_tol(call(d(2023, 10, 1), b(false)), 75.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), n(0.0)), 75.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(true)), 75.0, 1e-10);
+    // Multi-period settlement after first_interest also accrues from issue.
+    close_tol(call(d(2024, 4, 1), b(false)), 125.0, 1e-10);
+    close_tol(call(d(2024, 4, 1), b(true)), 125.0, 1e-10);
+    // Invalid calc_method is still checked even when settlement follows first_interest.
+    is_err(call(d(2023, 10, 1), t("bad")), CellError::Value);
+}
+
+#[test]
+fn accrint_false_after_a_distant_first_interest_starts_at_the_period_before_it() {
+    // FALSE keeps the start one period before first_interest on and after that coupon (Excel: 37.5).
+    let call = |settle: Arg, flag: Arg| ev("ACCRINT", vec![d(2022, 1, 1), d(2023, 7, 1), settle, n(0.05), n(1000.0), n(2.0), n(0.0), flag]);
+    close_tol(call(d(2023, 7, 1), b(false)), 25.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(false)), 37.5, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(true)), 87.5, 1e-10);
+}
+
+#[test]
+fn accrint_false_with_issue_on_an_early_first_interest_accrues_from_issue() {
+    // Issue on first_interest in March 1900: the period before it (September 1899) is never looked up.
+    let r = ev("ACCRINT", vec![d(1900, 3, 1), d(1900, 3, 1), d(1900, 6, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(false)]);
+    close_tol(r, 12.5, 1e-10);
+}
+
+#[test]
+fn accrint_rejects_a_first_interest_that_truncates_to_zero() {
+    // #4073
+    for first in [0.0, 0.5, 0.999] {
+        is_err(ev("ACCRINT", vec![d(2023, 1, 1), n(first), d(2023, 2, 1), n(0.05), n(1000.0), n(2.0), n(0.0)]), CellError::Num);
+    }
+}
+
+/// In the 1904 date system serial 0 is 1904-01-01, a real date, so a first_interest of 0 is used.
+#[test]
+fn accrint_accepts_a_first_interest_of_serial_zero_in_the_1904_system() {
+    let d4 = |y, m, dd| n(serial_from_ymd(DateSystem::D1904, y, m, dd).unwrap());
+    let mut ctx = TestCtx { sys: DateSystem::D1904, ..TestCtx::default() };
+    for first in [0.0, 0.5] {
+        let args = vec![d4(1904, 2, 1), n(first), d4(1904, 4, 1), n(0.06), n(1000.0), n(2.0), n(0.0)];
+        close_tol(crate::call(crate::lookup("ACCRINT").unwrap(), &args, &mut ctx), 10.0, 1e-9);
+    }
+}
+
 /// Issue #3955: with calc_method FALSE and settlement after the first interest date, Excel still
 /// accrues from issue (75, the same as TRUE), not just from the coupon date before settlement (25).
 #[test]
