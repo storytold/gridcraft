@@ -41,12 +41,14 @@ fn is_string_literal(v: &str) -> bool {
 }
 
 /// A conditional format's `style` as the model's `Style` JSON (`font`, `fill`, `borders`, `align`,
-/// `num_fmt`, `protection`, merged over the default by the caller), where a colour may also be
-/// written as `format_range` takes it (`"#RRGGBB"`, `{theme, tint}`, `"auto"`) and `fill` may be a
-/// colour alone (a solid fill) or `"none"` (no fill). An unknown key is an error rather than
-/// dropped: dropped, it left a rule with an empty format that matches and shows nothing.
+/// `num_fmt`, `protection`, `dxf_stated`, merged over the default by the caller), where a colour
+/// may also be written as `format_range` takes it (`"#RRGGBB"`, `{theme, tint}`, `"auto"`) and
+/// `fill` may be a colour alone (a solid fill) or `"none"` (no fill). An unknown key is an error
+/// rather than dropped: dropped, it left a rule with an empty format that matches and shows nothing.
 fn cf_style_json(st: &Json, cmd: &str) -> Result<Json> {
-    const KEYS: [&str; 6] = ["font", "fill", "borders", "align", "num_fmt", "protection"];
+    // `dxf_stated` is part of the model's `Style` JSON: a rule's style read back from
+    // `home.manageRules` carries it, and an unchanged round trip submits it as it was.
+    const KEYS: [&str; 7] = ["font", "fill", "borders", "align", "num_fmt", "protection", "dxf_stated"];
     let err = |m: String| bad(cmd, m);
     let Some(obj) = st.as_object() else { return Err(err("`style` must be an object, e.g. {\"fill\": \"#FFC7CE\"}".into())) };
     let mut st = obj.clone();
@@ -143,13 +145,47 @@ fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
     Ok(())
 }
 
-fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
+/// Most gradient stops a conditional-format rule may carry when submitted as JSON. Imported
+/// files keep every stop (the model has no cap), but a rule's differential style is written
+/// with two XML elements per stop into the styles or worksheet part; refusing an oversized
+/// submitted list here gives a clear error instead of a workbook that cannot be saved.
+const MAX_CF_GRADIENT_STOPS: usize = 1024;
+
+fn cf_style(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<Style> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
+    // An edit that neither names a style nor a preset keeps the rule's existing style: an
+    // imported rule can carry more gradient stops than the submission bound below allows, and
+    // changing its formula need not resubmit them.
+    if inherited.is_some() && rule.get("style").is_none_or(Json::is_null) && rule.get("preset").is_none() {
+        return Ok(inherited.cloned().unwrap_or_default());
+    }
     match rule.get("style") {
         Some(st) if !st.is_null() => {
             let st = cf_style_json(st, cmd)?;
             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
-            Ok(serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?)
+            let mut style: Style = serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?;
+            // A gradient's stops may be submitted in any order; rendering samples them in
+            // position order, so normalise the differential style when the rule is parsed.
+            style.fill.normalize();
+            if let Some(gradient) = style.fill.gradient.as_ref()
+                && gradient.stops.len() > MAX_CF_GRADIENT_STOPS
+            {
+                // An imported rule keeps every stop, and an automation round trip that submits
+                // that rule's style unchanged is not a new stop list. Only a style that differs
+                // from the rule being edited (or a new rule) is held to the cap.
+                let unchanged = inherited.is_some_and(|old| {
+                    let mut old = old.clone();
+                    old.fill.normalize();
+                    old == style
+                });
+                if !unchanged {
+                    return Err(bad(
+                        cmd,
+                        format!("a conditional-format gradient may have at most {MAX_CF_GRADIENT_STOPS} stops (got {})", gradient.stops.len()),
+                    ));
+                }
+            }
+            Ok(style)
         }
         _ => Ok(preset_style(g("preset").as_deref().unwrap_or("lightRedFillDarkRedText"))),
     }
@@ -185,9 +221,9 @@ fn cf_value_kind(v: Option<&Json>, default: CfValueKind, cmd: &str) -> Result<Cf
     })
 }
 
-fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
+fn cf_rule(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<CfRule> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
-    let style = Box::new(cf_style(rule, cmd)?);
+    let style = Box::new(cf_style(rule, cmd, inherited)?);
     let kind = g("type").unwrap_or_else(|| "cellIs".into());
     match kind.as_str() {
         "cellIs" => {
@@ -293,7 +329,7 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("newFormattingRule".into(), json!({})));
         return ok();
     };
-    let rule = cf_rule(rule, "home.conditionalFormat")?;
+    let rule = cf_rule(rule, "home.conditionalFormat", None)?;
     check_cf_rule("home.conditionalFormat", &rule)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {
@@ -341,6 +377,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             .unwrap_or_default();
         return Ok(json!({"rules": list}));
     }
+    let delete_index = u32_param(p, "delete").map(|v| v as usize);
     let edited = match (p.get("edit"), p.get("rule")) {
         (None, _) => None,
         (Some(_), None) => return Err(bad("home.manageRules", "missing `rule` for an edit")),
@@ -349,7 +386,16 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let rule = cf_rule(rule, "home.manageRules")?;
+            // A combined delete-and-edit removes first, so inherit from the rule that the edit
+            // index names in that post-delete list, not the one it names before the shift.
+            let inherited = s.doc()?.wb.sheet(sheet).and_then(|sh| {
+                let target = match delete_index {
+                    Some(d) if d < sh.cond_formats.len() && d <= i => i.checked_add(1)?,
+                    _ => i,
+                };
+                sh.cond_formats.get(target).and_then(|cf| cf.rule.style()).cloned()
+            });
+            let rule = cf_rule(rule, "home.manageRules", inherited.as_ref())?;
             check_cf_rule("home.manageRules", &rule)?;
             Some((i, rule))
         }
@@ -358,7 +404,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         // The count is taken again after each step: a delete shortens the list.
-        if let Some(i) = u32_param(p, "delete").map(|v| v as usize)
+        if let Some(i) = delete_index
             && i < sh.cond_formats.len()
         {
             sh.cond_formats.remove(i);

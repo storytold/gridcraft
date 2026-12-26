@@ -654,6 +654,36 @@ mod tests {
     }
 
     #[test]
+    fn fill_tab_labels_are_in_english() {
+        // Source-driven: every literal label in `fill_tab` must read as an English label, so a
+        // new control cannot ship as a raw key. Translations arrive separately (craft-i18n) and
+        // are not required for the dialog to work: English is the fallback.
+        let src = include_str!("dialogs/format_cells.rs");
+        let start = src.find("fn fill_mode_selector(").expect("fill mode selector");
+        let body = &src[start..];
+        let end = body.find("\n/// Draws the six-tab Format Cells editor").expect("end marker after fill_tab");
+        let body = &body[..end];
+        let mut keys: Vec<&str> = body
+            .match_indices("lang.tr(\"")
+            .filter_map(|(i, _)| {
+                let rest = &body[i + "lang.tr(\"".len()..];
+                rest.find('"').map(|j| &rest[..j])
+            })
+            .collect();
+        // The four preset buttons pass their label through a variable.
+        keys.extend(["Vertical", "Diagonal up", "Horizontal", "Diagonal down"]);
+        keys.sort_unstable();
+        keys.dedup();
+        assert!(keys.contains(&"Gradient") && keys.contains(&"Add Stop"));
+        // A `context|label` key shows only its label in English.
+        for key in keys {
+            let label = key.rsplit_once('|').map_or(key, |(_, label)| label);
+            assert!(!label.is_empty(), "{key:?} has an empty English label");
+            assert_eq!(Language::En.tr(key), label, "{key:?}");
+        }
+    }
+
+    #[test]
     fn untranslated_text_falls_back_to_english() {
         let label = |key: &'static str| key.rsplit_once('|').map_or(key, |(_, label)| label);
         for (english, _) in ja::CORE {

@@ -8,7 +8,7 @@
 
 use gridcraft_engine::core::CellRef;
 
-use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, printing, text_box};
+use crate::{Notice, NoticeKind, SheetApp, backstage, dialogs, editor, grid, keytips, printing, text_box};
 
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
@@ -117,6 +117,16 @@ impl SheetApp {
     /// a script) switched windows: the previous window's state is parked, the active one's swapped
     /// in (a window never seen before starts fresh). A closed window's state is dropped.
     pub fn follow_active_window(&mut self) {
+        self.sync_active_window(true);
+    }
+
+    /// The same field swap without restoring a held AutoSave warning: the per-frame swap back to
+    /// the window that was already focused is not an activation, so a dismissed warning stays gone.
+    fn follow_active_window_quiet(&mut self) {
+        self.sync_active_window(false);
+    }
+
+    fn sync_active_window(&mut self, restore_warning: bool) {
         let active = self.session.active_window();
         // A window hidden while parked (from another window's View › Hide) isn't drawn either:
         // its waiting key tip request goes, as it does for a window hidden as it is left.
@@ -132,6 +142,9 @@ impl SheetApp {
         let Some(previous) = self.ui_window else {
             // The first window: the fields are already its state.
             self.ui_window = active;
+            if restore_warning {
+                self.show_held_save_error();
+            }
             return;
         };
         let mut outgoing = WindowUi::fresh(&self.grid, &self.ui.ribbon_tab);
@@ -150,6 +163,40 @@ impl SheetApp {
         self.ui_window = active;
         let session = &self.session;
         self.parked.retain(|w, _| session.window(*w).is_some());
+        // A new window, or the window left after closing the one that showed the warning, still
+        // has to show AutoSave's refused save for this workbook and revision.
+        if restore_warning {
+            self.show_held_save_error();
+        }
+    }
+
+    /// The workbook whose notice the current window's fields hold.
+    fn current_window_doc(&self) -> Option<u64> {
+        self.ui_window.and_then(|w| self.session.window(w)).map(|w| w.doc_uid).or_else(|| self.session.active().map(|d| d.uid))
+    }
+
+    /// Clears AutoSave's save-loss/save-error warning in every window of `doc`; notices about
+    /// anything else stay where they are.
+    pub(crate) fn clear_save_loss_notices(&mut self, doc: u64) {
+        if self.current_window_doc() == Some(doc) && self.notice.as_ref().is_some_and(crate::is_save_loss_notice) {
+            self.notice = None;
+        }
+        for (id, ui) in &mut self.parked {
+            if self.session.window(*id).is_some_and(|w| w.doc_uid == doc) && ui.notice.as_ref().is_some_and(crate::is_save_loss_notice) {
+                ui.notice = None;
+            }
+        }
+    }
+
+    /// Shows the held AutoSave save error in the window that just came forward, unless that
+    /// window is showing a notice about something else.
+    fn show_held_save_error(&mut self) {
+        let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision)) else { return };
+        let Some(hold) = self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision) else { return };
+        if self.notice.as_ref().is_some_and(|n| !crate::is_save_loss_notice(n)) {
+            return;
+        }
+        self.notice = Some(Notice { text: hold.text.clone(), kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
     }
 
     /// Activates window `id` (it becomes the most recently active) with its interface state.
@@ -158,11 +205,18 @@ impl SheetApp {
         self.follow_active_window();
     }
 
+    /// Activates `id` for the per-frame draw pass without treating it as a real activation: the
+    /// window fields swap, but a held AutoSave warning is not re-shown.
+    pub fn enter_window_quiet(&mut self, id: u64) {
+        self.session.activate_window(id);
+        self.follow_active_window_quiet();
+    }
+
     /// Makes window `id` and its interface state current while it is drawn, without changing
     /// which window counts as most recently active.
     pub fn show_window(&mut self, id: u64) {
         self.session.show_window(id);
-        self.follow_active_window();
+        self.follow_active_window_quiet();
     }
 
     /// Puts back a dialog that was taken out of window `home`'s fields while it ran. A command

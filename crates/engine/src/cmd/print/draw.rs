@@ -1,6 +1,8 @@
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
+use gridcraft_model::{GradientFill, GradientKind, GradientStop};
+
 use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
     Workbook, split_sheet,
@@ -22,6 +24,7 @@ fn blend(fg: [u8; 4]) -> Rgb {
 pub(super) struct Look {
     pub(super) style: Style,
     fill: Option<Rgb>,
+    gradient: Option<gridcraft_model::SharedGradient>,
     pub(super) cf: Option<crate::cf::CfLook>,
 }
 
@@ -35,8 +38,8 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
         if st.align.reading_order.is_some() {
             style.align.reading_order = st.align.reading_order;
         }
-        if st.fill.pattern != PatternType::None {
-            style.fill = st.fill;
+        if st.fill.is_set() {
+            style.fill = st.fill.clone();
         }
         if st.font.color != Color::Auto {
             style.font.color = st.font.color;
@@ -62,19 +65,25 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
             }
         }
     }
-    let mut fill = match style.fill.pattern {
-        PatternType::None => None,
-        PatternType::Solid => rgb_of(style.fill.fg, wb),
-        _ => {
-            let fg = rgb_of(style.fill.fg, wb).unwrap_or([0, 0, 0]);
-            let bg = rgb_of(style.fill.bg, wb).unwrap_or([255, 255, 255]);
-            Some([0, 1, 2].map(|i| ((fg[i] as u16 + bg[i] as u16 * 3) / 4) as u8))
+    let mut gradient = style.fill.gradient.clone();
+    let mut fill = if gradient.is_some() {
+        None
+    } else {
+        match style.fill.pattern {
+            PatternType::None => None,
+            PatternType::Solid => rgb_of(style.fill.fg, wb),
+            _ => {
+                let fg = rgb_of(style.fill.fg, wb).unwrap_or([0, 0, 0]);
+                let bg = rgb_of(style.fill.bg, wb).unwrap_or([255, 255, 255]);
+                Some([0, 1, 2].map(|i| ((fg[i] as u16 + bg[i] as u16 * 3) / 4) as u8))
+            }
         }
     };
     if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) {
+        gradient = None;
         fill = Some(rgb);
     }
-    Look { style, fill, cf: cfl }
+    Look { style, fill, gradient, cf: cfl }
 }
 
 /// PDF measurement for chart layout.
@@ -246,6 +255,129 @@ fn draw_border(pg: &mut Page, b: &BorderLine, wb: &Workbook, start: Point, end: 
     pg.stroke_line_dashed(Point::new(x0, y0), Point::new(x1, y1), lw, color, &border_dash(b.style, k));
 }
 
+/// Tiles across one axis of a gradient cell: one per 8 pt, at least 2 and at most 16, as the grid
+/// renderer sizes its mesh. A fixed 16×16 forced every cell, however small, to pay 256 solid fills;
+/// scaling them bounds the page even when a whole large range is gradient-filled.
+fn gradient_tiles(len: f32) -> usize {
+    ((len / 8.0).ceil() as usize).clamp(2, 16)
+}
+
+/// Paints a gradient as a small grid of solid rectangles. PDF has real shading objects, but the
+/// writer's page model is deliberately simple, so the cell is tessellated at the grid renderer's
+/// resolution: a bounded number of tiles per axis, from the cell's size.
+fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &GradientFill) {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return;
+    }
+    // Resolve theme colours once per cell, not once per tile (`sample` would allocate per tile).
+    let stops = g.resolved_stops(&b.wb.theme);
+    let along = gradient_axis(g);
+    // A diagonal or path gradient has no single ramp axis: project every interior stop onto
+    // both axes so a narrow band (e.g. black at 0.51) still gets its own sample instead of
+    // falling between the uniform tile centres. The sample cap in `gradient_axis_samples`
+    // keeps the total bounded.
+    let knots = |axis: GradientAxis| match along {
+        Some((a, _)) if a == axis => g.stops.as_slice(),
+        None => g.stops.as_slice(),
+        _ => &[],
+    };
+    let reversed = |axis: GradientAxis| matches!(along, Some((a, true)) if a == axis);
+    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), reversed(GradientAxis::Horizontal), b.sh.right_to_left);
+    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), reversed(GradientAxis::Vertical), false);
+    for (iy, &v) in vs.iter().enumerate() {
+        let (y0, y1) = gradient_band(&vs, iy);
+        for (ix, &u) in us.iter().enumerate() {
+            let (x0, x1) = gradient_band(&us, ix);
+            let sample_u = if b.sh.right_to_left { 1.0 - u } else { u };
+            if let Some(rgb) = g.sample_resolved(&stops, sample_u, v) {
+                // A hair of overlap hides seams between the rectangles.
+                pg.fill_rect(x + x0 as f32 * w, y + y0 as f32 * h, (x1 - x0) as f32 * w + 0.05, (y1 - y0) as f32 * h + 0.05, rgb);
+            }
+        }
+    }
+}
+
+/// The axis of the cell that a linear gradient's stop positions measure distance along, and
+/// whether `position` decreases as that axis increases (180° horizontal, 270° vertical). A path
+/// gradient's stops run outwards from the focus rectangle, not along one axis.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GradientAxis {
+    Horizontal,
+    Vertical,
+}
+
+fn gradient_axis(g: &GradientFill) -> Option<(GradientAxis, bool)> {
+    let GradientKind::Linear { degree } = g.kind else { return None };
+    let angle = degree.to_radians();
+    let (dx, dy) = (angle.cos(), angle.sin());
+    let (ax, ay) = (dx.abs(), dy.abs());
+    // A diagonal gradient moves along both axes: neither one carries the stops alone.
+    if ax > ay * (1.0 + 1e-9) {
+        Some((GradientAxis::Horizontal, dx < 0.0))
+    } else if ay > ax * (1.0 + 1e-9) {
+        Some((GradientAxis::Vertical, dy < 0.0))
+    } else {
+        None
+    }
+}
+
+/// Positions along one axis (0..1) to sample the gradient at: the tile centres, plus every stop
+/// strictly inside the cell that no centre already sits near. A white → black → white gradient
+/// sampled only at 1/4 and 3/4 is one flat grey; the middle stop gets its own band instead. Stops
+/// at 0 or 1 need none, and a stop within half a tile of a centre is already sampled faithfully,
+/// which bounds the samples at twice the tile count.
+///
+/// `reverse` places the stop where the axis reads it (`position` is `1 - u` on a 180° horizontal
+/// gradient and `1 - v` on a 270° vertical one); `mirror` composes the RTL sample mirroring on
+/// top, so a reversed RTL gradient keeps the same band as the mirrored LTR one.
+fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], reverse: bool, mirror: bool) -> Vec<f64> {
+    let band = 1.0 / tiles as f64;
+    let centre_at: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
+    let mut samples = centre_at.clone();
+    // Every interior stop gets its own band, even one a hair past a tile centre (0.51 on a
+    // two-tile axis is 0.01 from 0.5): a centre sample alone would smear its colour over half
+    // the cell. Dedupe first, then keep the `tiles` stops nearest a centre — the ones a centre
+    // sample misrepresents most — so the sample count stays bounded at twice the tile count.
+    let mut distances: Vec<(f64, f64)> = Vec::new();
+    // `stops` is sorted by position, so equal positions are adjacent: dedupe in one pass instead
+    // of scanning every earlier stop (which made a 400,000-stop import quadratic).
+    let mut last: Option<f64> = None;
+    for stop in knots {
+        let knot = if reverse { 1.0 - stop.position } else { stop.position };
+        if knot <= 0.0 || knot >= 1.0 {
+            continue;
+        }
+        if last.is_some_and(|prev| (prev - knot).abs() <= f64::EPSILON * 8.0) {
+            continue;
+        }
+        last = Some(knot);
+        let nearest = centre_at.iter().map(|c| (c - knot).abs()).fold(f64::INFINITY, f64::min);
+        distances.push((nearest, knot));
+    }
+    distances.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    distances.truncate(tiles);
+    let mut stops: Vec<f64> = distances.into_iter().map(|(_, knot)| knot).collect();
+    // Colours are sampled mirrored on RTL sheets, so the stop's band must move with them:
+    // placing the sample at the unmirrored position would paint `1 - position` there. The tile
+    // centres are symmetric, so they stay where they are.
+    if mirror {
+        for stop in &mut stops {
+            *stop = 1.0 - *stop;
+        }
+    }
+    samples.extend(stops);
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    samples
+}
+
+/// The stretch of one axis a sample stands for: half way to each neighbour, so the tile centres
+/// reproduce the uniform grid exactly and a stop keeps the band around it.
+fn gradient_band(samples: &[f64], i: usize) -> (f64, f64) {
+    let lo = if i == 0 { 0.0 } else { (samples[i - 1] + samples[i]) / 2.0 };
+    let hi = if i + 1 == samples.len() { 1.0 } else { (samples[i] + samples[i + 1]) / 2.0 };
+    (lo, hi)
+}
+
 /// Merged areas active at one row of a downward sweep, kept disjoint: by first column, their last
 /// column and last row. Adding, dropping and looking up a merge costs log(active merges).
 #[derive(Default)]
@@ -371,6 +503,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         .map(|c| (*c, cell_look(b.wb, b.si, sh, *c, cf)))
         .filter(|(c, l)| {
             l.fill.is_some()
+                || l.gradient.is_some()
                 || l.cf.is_some()
                 || by_start.contains_key(c)
                 || !sh.value(*c).is_empty()
@@ -396,7 +529,9 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         if w <= 0.0 || h <= 0.0 {
             continue;
         }
-        if let Some(f) = l.fill {
+        if let Some(g) = l.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
+            fill_gradient(pg, b, b.text_x(x, w), y, w, h, g);
+        } else if let Some(f) = l.fill {
             pg.fill_rect(b.text_x(x, w), y, w, h, f);
         } else if merged && gridlines {
             pg.fill_rect(b.text_x(x, w), y, w, h, [255, 255, 255]);

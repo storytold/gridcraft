@@ -1,7 +1,10 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
+use gridcraft_model::{
+    BorderLine, BorderStyle, Borders, Color, Fill, GradientFill, HAlign, NumFmt, PatternType, SharedGradient, Style, StyleId, Theme, Underline,
+    VAlign, VertAlign,
+};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -85,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
+            "{range?, style: {font?, fill?: {pattern?, fg?, bg?, gradient?: {kind: {Linear|Path}, stops: [{position, color}]}}, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused; a fill that names gradient replaces the old fill, and one that names pattern clears an old gradient but keeps the solid/pattern colours it does not name)",
             has_doc,
             format_cells
         ),
@@ -645,14 +648,39 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
-    let merged = merge_json(base, &patch);
-    let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    let merged = merge_style_json(base, &patch);
+    let _: Style = parse_style(merged)?;
+    // A replacement gradient is parsed and normalised once; each derived style gets the same
+    // shared handle, so N distinct source styles do not retain N copies of its stops. The patch
+    // used per cell drops the gradient JSON, which the handle supplies instead.
+    let shared_gradient = patch
+        .get("fill")
+        .and_then(|f| f.get("gradient"))
+        .and_then(|g| serde_json::from_value::<GradientFill>(g.clone()).ok())
+        .map(|g| SharedGradient::new(GradientFill::new(g.kind, g.stops)));
+    let mut cell_patch = patch.clone();
+    if shared_gradient.is_some()
+        && let Some(fill) = cell_patch.get_mut("fill").and_then(Json::as_object_mut)
+    {
+        fill.remove("gradient");
+    }
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(mut new) = parse_style(merge_style_json(cur, &cell_patch))
         {
+            if let Some(shared) = &shared_gradient {
+                new.fill.gradient = Some(shared.clone());
+                new.fill.pattern = PatternType::None;
+                new.fill.fg = Color::Auto;
+                new.fill.bg = Color::Auto;
+            } else if patch.get("fill").is_none_or(|f| f.get("pattern").is_none() && f.get("gradient").is_none()) {
+                // The patch leaves the fill alone (or changes only fg/bg), so the cell keeps the
+                // gradient it had: retain the original shared handle instead of the fresh one the
+                // per-cell JSON parse built.
+                new.fill.gradient = st.fill.gradient.clone();
+            }
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
                 turned_on.set(true);
@@ -696,6 +724,68 @@ fn snake_case_keys(v: &Json) -> Json {
         ),
         other => other.clone(),
     }
+}
+
+fn parse_style(v: Json) -> Result<Style> {
+    let mut st: Style = serde_json::from_value(v).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    st.fill.normalize();
+    Ok(st)
+}
+
+/// Deep-merges `patch` into `base` (objects merge, everything else replaces). The fill is
+/// replaced as a whole: a solid fill must be able to clear an older gradient.
+pub(crate) fn merge_style_json(mut base: Json, patch: &Json) -> Json {
+    if let (Json::Object(b), Json::Object(p)) = (&mut base, patch)
+        && let Some(fill) = p.get("fill")
+    {
+        // A partial fill patch that names no fill type starts from the fill the cell already has:
+        // patching `fg` alone keeps a solid, pattern or gradient fill's type and background.
+        // A `gradient` patch, or a `pattern` patch over a gradient, starts from the default fill:
+        // the old gradient and its automatic colours must not linger, and a named colour must
+        // replace the old variant object rather than deep-merge beside it (e.g. a `Theme`
+        // foreground beside an old `Rgb` one, which is no valid `Color`). A `pattern` patch over
+        // a non-gradient fill keeps the colours it does not name, so a pattern-only patch behaves
+        // as it did before gradients existed. An omitted `bg` then defaults to the automatic
+        // value Excel itself writes (a solid fill is patternType="solid" with fgColor and
+        // bgColor indexed="64"), holding the documented "all keys optional" contract.
+        let types = fill.as_object().is_some_and(|f| f.contains_key("pattern") || f.contains_key("gradient"));
+        let pattern_patch = fill.as_object().is_some_and(|f| f.contains_key("pattern") && !f.contains_key("gradient"));
+        let start = match b.get("fill") {
+            Some(cur) if !types => {
+                // A colour-only patch names no fill type, so keep the type, the other colour and
+                // any gradient. A colour it does name must replace the whole `Color` object:
+                // deep-merging `{"Theme": …}` beside an old `{"Rgb": …}` is no valid `Color`.
+                let mut kept = cur.clone();
+                if let Some(obj) = kept.as_object_mut() {
+                    for key in ["fg", "bg"] {
+                        if fill.get(key).is_some() {
+                            obj.remove(key);
+                        }
+                    }
+                }
+                kept
+            }
+            Some(cur) if pattern_patch && !cur.get("gradient").is_some_and(|g| !g.is_null()) => {
+                let mut kept = cur.clone();
+                if let Some(obj) = kept.as_object_mut() {
+                    obj.remove("gradient");
+                    for key in ["pattern", "fg", "bg"] {
+                        if fill.get(key).is_some() {
+                            obj.remove(key);
+                        }
+                    }
+                }
+                kept
+            }
+            _ => serde_json::to_value(Fill::default()).unwrap_or(Json::Null),
+        };
+        let fill = match fill {
+            Json::Object(_) => merge_json(start, fill),
+            other => other.clone(),
+        };
+        b.insert("fill".into(), fill);
+    }
+    merge_json(base, patch)
 }
 
 /// Deep-merges `patch` into `base` (objects merge, everything else replaces).
@@ -1348,5 +1438,179 @@ mod tests {
     fn width_units() {
         assert_eq!(chars_to_points(8.43), 64.0);
         assert!((points_to_chars(64.0) - 8.43).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_solid_fill_patch_clears_an_existing_gradient() {
+        use gridcraft_model::{Color, Fill, GradientKind, GradientStop, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let gradient = Fill::gradient(
+            GradientKind::Linear { degree: 90.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+        );
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": gradient}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": Fill::solid(Color::Rgb(0x00FF00))}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert!(fill.gradient.is_none());
+    }
+
+    #[test]
+    fn partial_fill_patches_default_omitted_fields() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+
+        // Solid with pattern + fg, but no bg (the natural Format Cells payload).
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 16711680}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert_eq!(fill.fg, Color::Rgb(0xFF0000));
+        assert_eq!(fill.bg, Color::Auto);
+
+        // A partial patch keeps what it doesn't name: `fg` alone must not clear a fill's pattern
+        // or its background (it used to start from the default fill and hide the cell).
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"bg": {"Rgb": 16777215}}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"fg": {"Rgb": 65280}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Rgb(0x00FF00), Color::Rgb(0xFFFFFF)));
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A3", "style": {"fill": {"pattern": "LightGrid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        s.execute("home.formatCells", json!({"range": "A3", "style": {"fill": {"fg": {"Rgb": 255}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A3"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::LightGrid, Color::Rgb(0x0000FF), Color::Rgb(0xFFFFFF)));
+
+        // A gradient with only `gradient`; pattern/fg/bg come from the default fill.
+        let gradient = json!({"fill": {"gradient": {
+            "kind": {"Linear": {"degree": 90.0}},
+            "stops": [{"position": 0.0, "color": {"Rgb": 16711680}}, {"position": 1.0, "color": {"Rgb": 255}}]
+        }}});
+        s.execute("home.formatCells", json!({"range": "A2", "style": gradient})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A2"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert!(fill.gradient.is_some());
+        assert_eq!(fill.pattern, PatternType::None);
+
+        // A patch that names no fill type keeps the gradient: `fg` is automatic on a gradient, so
+        // it must not flatten the cell into an invisible fill.
+        s.execute("home.formatCells", json!({"range": "A2", "style": {"fill": {"fg": {"Rgb": 65280}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A2"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert!(fill.gradient.is_some(), "an fg-only patch keeps the gradient");
+        // A `bg`-only patch names no fill type either, so it keeps the gradient too.
+        s.execute("home.formatCells", json!({"range": "A2", "style": {"fill": {"bg": {"Rgb": 255}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A2"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert!(fill.gradient.is_some(), "a bg-only patch keeps the gradient");
+
+        // A partial solid still replaces (clears) an existing gradient.
+        s.execute("home.formatCells", json!({"range": "A2", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 65280}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A2"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert!(fill.gradient.is_none());
+    }
+
+    /// Switching a patterned RGB fill to a typed `Theme` fill used to deep-merge the whole fill:
+    /// the old `{"Rgb": …}` object kept its keys beside the new `{"Theme": …}` one, which is no
+    /// valid `Color`, so the patch was skipped and the old fill stayed.
+    #[test]
+    fn a_typed_fill_patch_replaces_the_previous_colour_variant() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"pattern": "LightGrid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        let solid: serde_json::Value = serde_json::to_value(Fill::solid(Color::Theme(4, 0))).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": solid}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert_eq!(fill.fg, Color::Theme(4, 0));
+        assert_eq!(fill.bg, Color::Auto);
+        assert!(fill.gradient.is_none());
+    }
+
+    /// A fill-only patch applied to two distinct source styles parses its gradient once and
+    /// clones the shared handle into both derived styles.
+    #[test]
+    fn a_fill_only_patch_shares_one_gradient_across_distinct_styles() {
+        use gridcraft_core::CellRef;
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 2]]})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"numFmt": "0.0"}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"numFmt": "0.00"}})).unwrap();
+        let gradient = json!({"fill": {"gradient": {
+            "kind": {"Linear": {"degree": 90.0}},
+            "stops": [{"position": 0.0, "color": {"Rgb": 16711680}}, {"position": 1.0, "color": {"Rgb": 255}}]
+        }}});
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": gradient})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        let (a, b) = (sh.style_id(CellRef::new(0, 0)), sh.style_id(CellRef::new(0, 1)));
+        let sa = d.wb.styles.get(a);
+        let sb = d.wb.styles.get(b);
+        assert_ne!(sa.num_fmt, sb.num_fmt, "the two destinations keep distinct number formats");
+        let ga = sa.fill.gradient.as_ref().expect("A1 gradient");
+        let gb = sb.fill.gradient.as_ref().expect("B1 gradient");
+        assert!(ga.ptr_eq(gb), "both styles share one parsed gradient handle");
+    }
+
+    /// A colour-only patch names no fill type, so it keeps the pattern and the unnamed colour but
+    /// must still replace a named `Color` variant object instead of deep-merging beside it.
+    #[test]
+    fn a_colour_only_patch_replaces_the_previous_colour_variant() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"fg": {"Theme": [4, 0]}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Theme(4, 0), Color::Rgb(0xFFFFFF)));
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"bg": {"Theme": [5, 250]}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Theme(4, 0), Color::Theme(5, 250)));
+    }
+
+    /// A pattern-only patch on a non-gradient fill changes the pattern and keeps each cell's
+    /// colours; a named colour replaces the old variant object instead of deep-merging beside it.
+    #[test]
+    fn a_pattern_patch_keeps_the_colours_it_does_not_name() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"pattern": "LightGrid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"pattern": "Solid"}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Rgb(0xFF0000), Color::Rgb(0xFFFFFF)));
+
+        // Naming a foreground replaces the variant cleanly and keeps the unnamed background.
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"pattern": "Solid", "fg": {"Theme": [4, 0]}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Theme(4, 0), Color::Rgb(0xFFFFFF)));
     }
 }

@@ -6,10 +6,11 @@ use std::fmt::Write as _;
 
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
-    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
-    Workbook,
+    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, GradientFill, GradientKind, GradientStop, HAlign, NumFmt, PatternType,
+    ReadingOrder, Style, Underline, VAlign, VertAlign, Workbook,
 };
 
+use crate::IoError;
 use crate::tables::{INDEXED, builtin_format, builtin_id};
 use crate::xml::{El, esc_attr, num};
 
@@ -43,6 +44,8 @@ pub fn read_color(e: &El, palette: &[u32]) -> Color {
         if t > 11 {
             return Color::Auto;
         }
+        // Excel writes long tints (e.g. 0.399975585...); the model stores thousandths. The
+        // difference is below 0.0005 and does not change the rendered colour.
         let tint = e.attr_f64("tint").map(|v| (v * 1000.0).round().clamp(-1000.0, 1000.0) as i16).unwrap_or(0);
         return Color::Theme(t as u8, tint);
     }
@@ -151,6 +154,31 @@ fn pattern_name(p: PatternType) -> &'static str {
     }
 }
 
+/// A `<gradientFill>` with all its stops. A stop without a colour element is skipped; a gradient
+/// with no stops at all is kept, because the schema allows it and its geometry must round-trip.
+fn read_gradient_fill(g: &El, palette: &[u32]) -> GradientFill {
+    let kind = match g.attr("type").unwrap_or("linear") {
+        // Excel writes its default (corner) path gradient as `type="path"` with no convergence
+        // attributes. OOXML defaults those to 0.0; do not substitute 0.5 here, or the gradient
+        // would change from corner to centre.
+        "path" => GradientKind::Path {
+            left: g.attr_f64("left").unwrap_or(0.0),
+            right: g.attr_f64("right").unwrap_or(0.0),
+            top: g.attr_f64("top").unwrap_or(0.0),
+            bottom: g.attr_f64("bottom").unwrap_or(0.0),
+        },
+        _ => GradientKind::Linear { degree: g.attr_f64("degree").unwrap_or(0.0) },
+    };
+    let stops: Vec<GradientStop> = g
+        .kids("stop")
+        .filter_map(|s| {
+            let color = s.child("color").map(|c| read_color(c, palette))?;
+            Some(GradientStop { position: s.attr_f64("position").unwrap_or(0.0), color })
+        })
+        .collect();
+    GradientFill::new(kind, stops)
+}
+
 /// A `<fill>`. In differential formats a solid fill's colour is the *background* colour and the
 /// pattern type may be omitted.
 pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
@@ -169,13 +197,11 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
         if pattern == PatternType::None {
             return Fill::default();
         }
-        return Fill { pattern, fg, bg };
+        return Fill { pattern, fg, bg, gradient: None };
     }
     if let Some(g) = e.child("gradientFill") {
-        // Approximated by the first stop's colour.
-        if let Some(c) = g.kids("stop").next().and_then(|s| s.child("color")) {
-            return Fill::solid(read_color(c, palette));
-        }
+        let gradient = read_gradient_fill(g, palette);
+        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(gradient.into()) };
     }
     Fill::default()
 }
@@ -302,7 +328,7 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
         s.font = f.clone();
     }
     if let Some(f) = xf.attr_u32("fillId").and_then(|i| fills.get(i as usize)) {
-        s.fill = *f;
+        s.fill = f.clone();
     }
     if let Some(b) = xf.attr_u32("borderId").and_then(|i| borders.get(i as usize)) {
         s.borders = *b;
@@ -535,7 +561,31 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     s
 }
 
+fn gradient_xml(g: &GradientFill) -> String {
+    let attrs = match g.kind {
+        GradientKind::Linear { degree } => {
+            if degree == 0.0 {
+                String::new()
+            } else {
+                format!(" degree=\"{}\"", num(degree))
+            }
+        }
+        GradientKind::Path { left, right, top, bottom } => {
+            format!(" type=\"path\" left=\"{}\" right=\"{}\" top=\"{}\" bottom=\"{}\"", num(left), num(right), num(top), num(bottom))
+        }
+    };
+    let mut s = format!("<fill><gradientFill{attrs}>");
+    for stop in &g.stops {
+        let _ = write!(s, "<stop position=\"{}\"><color {}/></stop>", num(stop.position), color_attrs(&stop.color));
+    }
+    s.push_str("</gradientFill></fill>");
+    s
+}
+
 fn fill_xml(f: &Fill, dxf: bool) -> String {
+    if let Some(g) = &f.gradient {
+        return gradient_xml(g);
+    }
     if f.pattern == PatternType::None {
         return "<fill><patternFill patternType=\"none\"/></fill>".into();
     }
@@ -688,24 +738,61 @@ impl NumFmts {
     }
 }
 
+/// Style-table entries referenced by the workbook's cells, rows or columns (plus the default
+/// style). The table is append-only, so replacing a fill on every cell leaves its former style
+/// entry unreferenced; the writer keeps the id valid with an empty `<xf>` instead of interning
+/// that entry's (possibly huge) gradient fill, which would keep the save over the node budget.
+fn used_styles(wb: &Workbook) -> Vec<bool> {
+    let mut used = vec![false; wb.styles.len()];
+    let mut mark = |id: gridcraft_model::StyleId| {
+        if let Some(slot) = used.get_mut(id.0 as usize) {
+            *slot = true;
+        }
+    };
+    mark(gridcraft_model::StyleId::DEFAULT);
+    for sheet in &wb.sheets {
+        for (_, cell) in sheet.cells.iter() {
+            mark(cell.style);
+        }
+        for line in sheet.rows.values().chain(sheet.cols.values()) {
+            if let Some(id) = line.style {
+                mark(id);
+            }
+        }
+    }
+    used
+}
+
 /// `styles.xml` for the workbook: one cell format per model style, in `StyleId` order (so a
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); `nf`
 /// holds the ids worksheets already assigned. The returned map gives the id of every custom
-/// format written.
-pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
+/// format written. Fails when the styles part would hold more XML elements under its root than
+/// the reader's whole-part tree budget ([`crate::xml::MAX_XML_NODES`]), which many gradient stops
+/// can reach.
+pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> Result<(String, HashMap<String, u32>), IoError> {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
-    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
-    let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
+    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto, gradient: None }];
+    let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (f.clone(), i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
     // The default style's font is font 0.
     intern(&mut fonts, &mut font_map, &wb.styles.get(gridcraft_model::StyleId::DEFAULT).font);
 
+    let used = used_styles(wb);
     let mut xfs = String::new();
     let mut count = 0;
-    for (_, st) in wb.styles.iter() {
+    for (id, st) in wb.styles.iter() {
+        if !used.get(id.0 as usize).copied().unwrap_or(true) {
+            // Keep a placeholder so later style ids stay valid, without interning a fill, border
+            // or number format nothing uses. The font still comes from every XF: a shared string's
+            // `phoneticPr fontId` can point at a font that only an otherwise unused XF holds.
+            let font = intern(&mut fonts, &mut font_map, &st.font);
+            let _ = write!(xfs, "<xf numFmtId=\"0\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\"/>");
+            count += 1;
+            continue;
+        }
         let font = intern(&mut fonts, &mut font_map, &st.font);
         let fill = intern(&mut fills, &mut fill_map, &st.fill);
         let border = intern(&mut borders, &mut border_map, &st.borders);
@@ -826,7 +913,14 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
     }
     s.push_str("</styleSheet>");
-    (s, nf.map)
+    // The root `<styleSheet>` is not one of the elements the reader counts in its tree budget.
+    if crate::xml::element_count(&s).saturating_sub(1) > crate::xml::MAX_XML_NODES {
+        return Err(IoError::TooLarge(format!(
+            "xl/styles.xml would hold more than {} XML elements; reduce the number of gradient stops or styles before saving",
+            crate::xml::MAX_XML_NODES
+        )));
+    }
+    Ok((s, nf.map))
 }
 
 /// A differential format element named `tag` (`dxf`, or `x14:dxf` inline in a worksheet rule).
@@ -913,9 +1007,10 @@ mod tests {
             );
             let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
             let mut wb = Workbook::new();
-            wb.styles.intern(styles.xfs[1].clone());
+            let id = wb.styles.intern(styles.xfs[1].clone());
+            wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
             wb.cell_styles = styles.named.clone();
-            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
+            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default()).unwrap();
             let root = crate::xml::parse(xml.as_bytes()).unwrap();
             for section in ["dxfs", "cellXfs", "cellStyleXfs"] {
                 let orders: Vec<_> = root
@@ -932,5 +1027,123 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+
+    #[test]
+    fn gradient_without_stops_keeps_its_geometry() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill>
+            <fill><gradientFill degree="45"/></fill></fills>
+            <cellXfs><xf/><xf fillId="1"/></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let g = styles.xfs[1].fill.gradient.as_ref().expect("an empty gradient is still a gradient");
+        assert!(g.stops.is_empty());
+        assert!(matches!(g.kind, GradientKind::Linear { degree } if degree == 45.0));
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(styles.xfs[1].clone());
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).unwrap();
+        assert!(xml.contains("<gradientFill degree=\"45\">"), "the degree must be written: {xml}");
+        let reopened = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let again = reopened.xfs[1].fill.gradient.as_ref().expect("an empty gradient survives a round trip");
+        assert!(again.stops.is_empty());
+        assert!(matches!(again.kind, GradientKind::Linear { degree } if degree == 45.0));
+    }
+
+    #[test]
+    fn formats_sharing_a_fill_share_its_gradient_stops() {
+        let xml = r#"<styleSheet><fills><fill><patternFill patternType="none"/></fill><fill><gradientFill degree="90">
+            <stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop>
+            </gradientFill></fill></fills>
+            <cellXfs><xf fillId="1"/><xf fillId="1"><alignment horizontal="center"/></xf></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let a = styles.xfs[0].fill.gradient.as_ref().unwrap();
+        let b = styles.xfs[1].fill.gradient.as_ref().unwrap();
+        assert!(a.ptr_eq(b), "one file fill must not be copied once per cell format");
+    }
+
+    #[test]
+    fn a_gradient_with_many_stops_round_trips_every_stop() {
+        // More stops than the renderers sample: the styles part keeps every one, or saving an
+        // imported file silently changes its gradient.
+        let total = 1025usize;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: Color::Rgb(if i == total / 2 { 0x00FF00 } else { 0x010000 + i as u32 }),
+            })
+            .collect();
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() });
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).expect("within the node budget");
+        let root = crate::xml::parse(xml.as_bytes()).expect("the styles part reopens");
+        let reopened = read_styles(&root, &[], "Calibri");
+        let g = reopened.xfs.get(id.0 as usize).and_then(|s| s.fill.gradient.as_ref()).expect("gradient survives the round trip");
+        assert_eq!(g.stops.len(), total, "every stop is written and read back");
+        let middle = g.stops.iter().find(|s| (s.position - 0.5).abs() < 1e-12).expect("the stop at 0.5 survives");
+        assert_eq!(middle.color, Color::Rgb(0x00FF00));
+    }
+
+    #[test]
+    fn a_styles_part_over_the_node_budget_is_refused() {
+        // Each stop writes two elements; one gradient with more stops than the reader's whole-part
+        // tree budget must fail to save rather than write a file this build cannot reopen.
+        let total = crate::xml::MAX_XML_NODES / 2 + 32;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
+        let err = write_styles(&wb, &[], &[], NumFmts::default()).expect_err("over the node budget");
+        assert!(matches!(&err, IoError::TooLarge(m) if m.contains("styles.xml")), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn an_unused_styles_font_is_written_for_phonetic_references() {
+        // A used shared string can carry `phoneticPr fontId="1"` while the only XF holding font 1
+        // is otherwise unused; dropping that font would leave a dangling reference.
+        let mut wb = Workbook::new();
+        let mut st = Style::default();
+        st.font.name = "Phonetic Face".into();
+        let unused = wb.styles.intern(st);
+        assert!(!used_styles(&wb).get(unused.0 as usize).copied().unwrap_or(false));
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).unwrap();
+        assert!(xml.contains("Phonetic Face"), "the unused XF's font survives: {xml}");
+    }
+
+    #[test]
+    fn an_unused_style_over_the_budget_does_not_block_saving() {
+        // Replacing a huge imported fill on every cell leaves the old style entry in the
+        // append-only table. The writer must not serialise that unreferenced entry's fill.
+        let total = crate::xml::MAX_XML_NODES / 2 + 32;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let mut wb = Workbook::new();
+        let huge = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
+        let solid = wb.styles.intern(Style { fill: Fill::solid(Color::Rgb(0x00FF00)), ..Style::default() });
+        assert_ne!(huge, solid);
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), solid);
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).expect("the unused style's fill is not written");
+        assert!(!xml.contains("<gradientFill"), "the unreferenced fill is omitted: {xml}");
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let reopened = read_styles(&root, &[], "Calibri");
+        assert_eq!(reopened.xfs.len(), 3, "the style ids stay valid");
+        assert_eq!(reopened.xfs[solid.0 as usize].fill, Fill::solid(Color::Rgb(0x00FF00)));
+        assert_eq!(reopened.xfs[huge.0 as usize].fill, Fill::default());
+    }
+
+    #[test]
+    fn a_large_styles_part_within_the_reader_budget_saves() {
+        // 400,000 stops write about 800,000 elements (plus closing tags, which the reader does
+        // not count): within the reader's 1,000,000-element tree budget, so the save succeeds.
+        let total = 400_000usize;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).expect("within the reader's node budget");
+        assert_eq!(xml.matches("<stop ").count(), total, "every stop is written");
+        assert!(crate::xml::element_count(&xml).saturating_sub(1) <= crate::xml::MAX_XML_NODES);
     }
 }

@@ -1268,6 +1268,91 @@ fn an_autosave_hold_ends_with_its_notice() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A workbook with an AutoSave failure, a file path that refuses the save (a directory named
+/// like the workbook), and the warning on screen.
+fn autosave_failure_setup(name: &str) -> (egui_kittest::Harness<'static, SheetApp>, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("gridcraft-autosave-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocked = dir.join("Book.xlsx");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let mut h = harness(Services::default());
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "1"})).unwrap();
+    h.state_mut().session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+    h.state_mut().ui.autosave = true;
+    h.state_mut().grid.last_autosave = gridcraft_ui_egui::monotonic_ms() - 3000.0;
+    h.run_steps(1);
+    assert!(
+        h.state().notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")),
+        "the refused AutoSave is surfaced: {:?}",
+        h.state().notice
+    );
+    (h, dir, blocked)
+}
+
+fn save_error_warning(app: &SheetApp) -> bool {
+    app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save"))
+}
+
+#[test]
+fn autosave_save_error_warning_follows_the_workbook_across_windows() {
+    let (mut h, dir, _blocked) = autosave_failure_setup("windows");
+    let first = h.state().session.active_window().unwrap();
+    assert!(save_error_warning(h.state()));
+
+    // A new window on the same workbook shows the held warning.
+    h.state_mut().run("view.newWindow", serde_json::json!({})).unwrap();
+    h.run_steps(2);
+    let second = h.state().session.active_window().unwrap();
+    assert_ne!(first, second);
+    assert!(save_error_warning(h.state()), "a new window shows the held AutoSave warning");
+
+    // Dismiss it there, bring the window that showed it back, then close that window: the
+    // remaining window shows the still-unsaved workbook's warning again.
+    h.state_mut().run("ui.notice.dismiss", serde_json::json!({})).unwrap();
+    assert!(!save_error_warning(h.state()));
+    h.state_mut().run("window.activate", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    assert!(save_error_warning(h.state()), "the first window still shows the warning");
+    h.state_mut().run("window.close", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().session.active_window(), Some(second));
+    assert!(save_error_warning(h.state()), "closing the window that showed the warning leaves it shown in the other");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ending_an_autosave_hold_clears_its_warning_in_parked_windows() {
+    let (mut h, dir, blocked) = autosave_failure_setup("parked");
+    let first = h.state().session.active_window().unwrap();
+    let second = {
+        h.state_mut().run("view.newWindow", serde_json::json!({})).unwrap();
+        h.run_steps(2);
+        h.state().session.active_window().unwrap()
+    };
+    assert_ne!(first, second);
+
+    // Saving succeeds in the second window, making the workbook clean; the second window then
+    // shows an unrelated notice before the hold ends.
+    std::fs::remove_dir_all(&blocked).unwrap();
+    h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    let other = gridcraft_ui_egui::Notice { text: "Macros were kept.".into(), kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+    h.state_mut().notice = Some(other.clone());
+    h.run_steps(2);
+    assert_eq!(h.state().notice.as_ref(), Some(&other), "a notice about something else stays");
+
+    // The parked window no longer shows the resolved save-error warning.
+    h.state_mut().run("window.activate", serde_json::json!({"window": first})).unwrap();
+    h.run_steps(2);
+    assert!(
+        h.state().notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")),
+        "the parked window's stale warning was cleared: {:?}",
+        h.state().notice
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Save As asks about the file that was picked, and leaves the workbook's own file alone.
 #[test]
 fn save_as_asks_about_the_picked_file_and_keeps_the_first_one() {

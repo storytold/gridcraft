@@ -3,6 +3,7 @@ use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
     data_target, edit, json,
 };
+use gridcraft_model::Color;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------- filter
@@ -638,7 +639,22 @@ impl<'a> PreparedFilter<'a> {
                 }
                 _ => false,
             },
-            FilterCriterion::FillColor(col) => wb.styles.get(sh.style_id(c)).fill.fg == *col,
+            FilterCriterion::FillColor(col) => {
+                let fill = &wb.styles.get(sh.style_id(c)).fill;
+                // A gradient's automatic first stop renders black (the grid and preview resolve it
+                // that way), so a black criterion must match it rather than an unresolved `Auto`.
+                let actual = match &fill.gradient {
+                    Some(g) if fill.color() == Color::Auto && !g.stops.is_empty() => Color::Rgb(0),
+                    _ => fill.color(),
+                };
+                if fill.gradient.as_ref().is_some_and(|g| !g.stops.is_empty()) {
+                    // A gradient stop written as a theme colour and a criterion as RGB can render
+                    // the same black (or accent); compare what the theme resolves them to.
+                    actual.resolve(&wb.theme) == col.resolve(&wb.theme)
+                } else {
+                    actual == *col
+                }
+            }
             FilterCriterion::FontColor(col) => wb.styles.get(sh.style_id(c)).font.color == *col,
             // Icon criteria are retained from files but cannot be evaluated yet.
             FilterCriterion::Icon { .. } => !icon_uses_hidden || !sh.is_row_hidden(row),

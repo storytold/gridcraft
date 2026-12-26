@@ -7,8 +7,8 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::{
-    AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
-    TotalsFn, XmlColumnPr, from_file, xml,
+    AutoFilter, CellRef, Color, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table,
+    TableColumn, TotalsFn, XmlColumnPr, from_file, xml,
 };
 use crate::write::NS_MAIN;
 
@@ -203,7 +203,18 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
             }
         } else if let Some(c) = fc.child("colorFilter") {
             let Some(dxf) = c.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)) else { continue };
-            if c.flag("cellColor", true) { FilterCriterion::FillColor(dxf.fill.fg) } else { FilterCriterion::FontColor(dxf.font.color) }
+            if c.flag("cellColor", true) {
+                // A gradient's automatic first stop renders black (the engine's colour filter and
+                // sort map it to RGB black), so record the criterion as black too. An empty or
+                // non-gradient fill keeps its colour, including `Auto` for no fill.
+                let color = match &dxf.fill.gradient {
+                    Some(g) if g.stops.first().is_some_and(|s| s.color == Color::Auto) => Color::Rgb(0),
+                    _ => dxf.fill.color(),
+                };
+                FilterCriterion::FillColor(color)
+            } else {
+                FilterCriterion::FontColor(dxf.font.color)
+            }
         } else if let Some(i) = fc.child("iconFilter") {
             let Some(set) = i.attr("iconSet") else { continue };
             FilterCriterion::Icon { set: set.to_string(), id: i.attr_u32("iconId") }

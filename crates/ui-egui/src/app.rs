@@ -94,6 +94,7 @@ impl SheetApp {
             cut_text: None,
             accepted_losses: Default::default(),
             held_losses: Default::default(),
+            held_save_errors: Default::default(),
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
@@ -576,6 +577,88 @@ mod lifecycle_tests {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert_eq!(app.grid.last_autosave, saved_at, "the same change is not saved a second time");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// A refused AutoSave save is surfaced with a recovery action and leaves the workbook dirty.
+    fn autosave_surfaces_a_refused_save() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory named like the workbook makes file.save fail without a huge workbook.
+        let blocked = dir.join("blocked.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let notice = app.notice.as_ref().expect("the refused AutoSave save is surfaced");
+        assert!(notice.text.contains("AutoSave could not save this workbook"), "{}", notice.text);
+        assert_eq!(notice.kind, NoticeKind::Warning);
+        assert!(notice.action.is_some(), "the notice offers a recovery action");
+        assert!(app.session.active().unwrap().is_dirty(), "the failed save leaves edits unsaved");
+
+        // An edit retries AutoSave; once the path is writable the save succeeds and clears the notice.
+        std::fs::remove_dir(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "B1", "input": "7"})).unwrap();
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(blocked.is_file(), "an edit retries AutoSave");
+        assert!(!app.session.active().unwrap().is_dirty(), "the save clears the dirty state");
+        assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")), "the error notice clears after a successful save");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// A transient AutoSave failure is retried after its backoff without an edit entering.
+    fn a_failed_autosave_retries_after_backoff_without_an_edit() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("blocked.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = std::sync::Arc::clone(&delays);
+        ctx.set_repaint_observer(move |info| observed.lock().unwrap().push(info.delay));
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let uid = app.session.active().unwrap().uid;
+        let hold = app.held_save_errors.get(&uid).expect("the failed save is held");
+        assert_eq!(hold.attempts, 1);
+        assert!(hold.retry_at > monotonic_ms(), "the first failure waits before retrying");
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")));
+        assert!(
+            delays.lock().unwrap().contains(&std::time::Duration::from_millis(2000)),
+            "the failed save schedules a repaint at the retry deadline: {:?}",
+            delays.lock().unwrap()
+        );
+
+        // The transient error clears; while the backoff runs the workbook is not re-encoded.
+        std::fs::remove_dir(&blocked).unwrap();
+        app.held_save_errors.get_mut(&uid).unwrap().retry_at = monotonic_ms() + 10_000.0;
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(app.session.active().unwrap().is_dirty(), "no retry during the backoff");
+        assert_eq!(app.held_save_errors.get(&uid).unwrap().attempts, 1);
+
+        // Once the backoff elapsed, AutoSave retries the unchanged revision and saves it.
+        app.held_save_errors.get_mut(&uid).unwrap().retry_at = monotonic_ms() - 1.0;
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(blocked.is_file(), "a transient failure retries without an edit");
+        assert!(!app.session.active().unwrap().is_dirty());
+        assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

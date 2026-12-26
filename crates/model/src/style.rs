@@ -274,17 +274,354 @@ pub enum PatternType {
     LightTrellis,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A gradient stop: `position` is 0..=1 across the gradient.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    pub position: f64,
+    pub color: Color,
+}
+
+impl Eq for GradientStop {}
+
+/// Hashes a float field by value: `-0.0 == 0.0`, so equal stops and kinds must hash the same
+/// bits even when a literal or JSON input bypasses [`GradientFill::new`]'s normalisation.
+fn hash_f64(v: f64, h: &mut impl Hasher) {
+    (if v == 0.0 { 0.0 } else { v }).to_bits().hash(h);
+}
+
+impl Hash for GradientStop {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        hash_f64(self.position, h);
+        self.color.hash(h);
+    }
+}
+
+/// A linear or path gradient. Positions and convergence values are clamped to 0..=1;
+/// linear degrees are normalised to 0..360. Degrees follow SpreadsheetML: 0 = left-to-right,
+/// 90 = top-to-bottom, measured clockwise from the horizontal axis.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum GradientKind {
+    Linear { degree: f64 },
+    Path { left: f64, right: f64, top: f64, bottom: f64 },
+}
+
+impl Eq for GradientKind {}
+
+impl Hash for GradientKind {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        match self {
+            GradientKind::Linear { degree } => {
+                0u8.hash(h);
+                hash_f64(*degree, h);
+            }
+            GradientKind::Path { left, right, top, bottom } => {
+                1u8.hash(h);
+                hash_f64(*left, h);
+                hash_f64(*right, h);
+                hash_f64(*top, h);
+                hash_f64(*bottom, h);
+            }
+        }
+    }
+}
+
+impl Default for GradientKind {
+    fn default() -> Self {
+        GradientKind::Linear { degree: 0.0 }
+    }
+}
+
+impl GradientKind {
+    fn normalized(self) -> GradientKind {
+        match self {
+            GradientKind::Linear { degree } => {
+                // `+ 0.0` turns `-0.0` into `+0.0`: the two compare equal but hash differently.
+                GradientKind::Linear { degree: if degree.is_finite() { degree.rem_euclid(360.0) + 0.0 } else { 0.0 } }
+            }
+            GradientKind::Path { mut left, mut right, mut top, mut bottom } => {
+                let clamp = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) + 0.0 } else { 0.5 };
+                // Each edge is an inner-rectangle coordinate of its own: SpreadsheetML allows
+                // `left="0.8" right="0.2"`, so the pair must not be reordered or the file would
+                // be saved with different convergence values than it was read with. Sampling
+                // takes the two edges as a span (`position`).
+                left = clamp(left);
+                right = clamp(right);
+                top = clamp(top);
+                bottom = clamp(bottom);
+                GradientKind::Path { left, right, top, bottom }
+            }
+        }
+    }
+}
+
+/// A cell gradient fill. Excel writes these as `<gradientFill>` and the UI exposes one or two
+/// endpoint colours, but the model keeps every stop so imported files round-trip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientFill {
+    pub kind: GradientKind,
+    pub stops: Vec<GradientStop>,
+}
+
+impl Eq for GradientFill {}
+
+impl Hash for GradientFill {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.kind.hash(h);
+        self.stops.hash(h);
+    }
+}
+
+impl GradientFill {
+    pub fn new(kind: GradientKind, stops: Vec<GradientStop>) -> GradientFill {
+        let mut stops: Vec<GradientStop> = stops
+            .into_iter()
+            .filter(|s| s.position.is_finite())
+            // `+ 0.0` normalises `-0.0`: equality treats them as equal, so `Hash` must too.
+            .map(|s| GradientStop { position: s.position.clamp(0.0, 1.0) + 0.0, color: s.color })
+            .collect();
+        stops.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+        // The schema allows zero `<stop>` elements. Keep the empty list so the gradient's kind
+        // (a degree or path focus) still round-trips instead of the fill disappearing.
+        GradientFill { kind: kind.normalized(), stops }
+    }
+
+    pub fn linear(degree: f64, stops: Vec<GradientStop>) -> GradientFill {
+        GradientFill::new(GradientKind::Linear { degree }, stops)
+    }
+
+    pub fn path(left: f64, right: f64, top: f64, bottom: f64, stops: Vec<GradientStop>) -> GradientFill {
+        GradientFill::new(GradientKind::Path { left, right, top, bottom }, stops)
+    }
+
+    pub fn is_linear(&self) -> bool {
+        matches!(self.kind, GradientKind::Linear { .. })
+    }
+
+    /// Resolved stops in position order, with automatic colours as black.
+    pub fn resolved_stops(&self, theme: &Theme) -> Vec<(f64, [u8; 3])> {
+        self.stops.iter().map(|s| (s.position, s.color.resolve(theme).unwrap_or([0, 0, 0]))).collect()
+    }
+
+    /// Samples the gradient at normalised cell coordinates (`u` right, `v` down).
+    pub fn sample(&self, u: f64, v: f64, theme: &Theme) -> Option<[u8; 3]> {
+        let stops = self.resolved_stops(theme);
+        self.sample_resolved(&stops, u, v)
+    }
+
+    /// Samples against stops already resolved for the theme. Rendering paths call this with one
+    /// `resolved_stops` per cell instead of resolving (and allocating) for every vertex.
+    pub fn sample_resolved(&self, stops: &[(f64, [u8; 3])], u: f64, v: f64) -> Option<[u8; 3]> {
+        self.sample_at(stops, self.position(u, v))
+    }
+
+    /// Samples already-resolved stops at the gradient position `t` (0..=1). Renderers that
+    /// tessellate in position space use this instead of mapping cell coordinates first.
+    pub fn sample_at(&self, stops: &[(f64, [u8; 3])], t: f64) -> Option<[u8; 3]> {
+        let first = stops.first()?;
+        let last = stops.last()?;
+        let t = t.clamp(0.0, 1.0);
+        if t <= first.0 {
+            return Some(first.1);
+        }
+        if t >= last.0 {
+            return Some(last.1);
+        }
+        // `stops` is position-ordered (see `resolved_stops`): the first stop at or past `t`
+        // selects the segment in O(log n) instead of scanning every stop for each sample. The
+        // endpoint returns above keep `next` inside `1..stops.len()`.
+        let next = stops.partition_point(|&(position, _)| position < t);
+        let (a, ca) = stops[next - 1];
+        let (b, cb) = stops[next];
+        let f = if b > a { (t - a) / (b - a) } else { 0.0 };
+        Some([
+            (ca[0] as f64 + (cb[0] as f64 - ca[0] as f64) * f).round() as u8,
+            (ca[1] as f64 + (cb[1] as f64 - ca[1] as f64) * f).round() as u8,
+            (ca[2] as f64 + (cb[2] as f64 - ca[2] as f64) * f).round() as u8,
+        ])
+    }
+
+    /// The gradient position (0..=1) at normalised cell coordinates.
+    pub fn position(&self, u: f64, v: f64) -> f64 {
+        let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+        match self.kind {
+            GradientKind::Linear { degree } => {
+                let angle = degree.to_radians();
+                // SpreadsheetML measures `degree` clockwise from the horizontal axis, with v
+                // down: 0 = left-to-right, 90 = top-to-bottom.
+                let (dx, dy) = (angle.cos(), angle.sin());
+                let lo = dx.min(0.0) + dy.min(0.0);
+                let hi = dx.max(0.0) + dy.max(0.0);
+                if hi > lo {
+                    let t = ((u * dx + v * dy - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    // sin/cos of right angles leave a tiny epsilon at the endpoints.
+                    if t < 1e-12 {
+                        0.0
+                    } else if 1.0 - t < 1e-12 {
+                        1.0
+                    } else {
+                        t
+                    }
+                } else {
+                    0.0
+                }
+            }
+            GradientKind::Path { left, right, top, bottom } => {
+                let edge = |value: f64, lo: f64, hi: f64| {
+                    if value < lo {
+                        (lo - value) / lo.max(1e-9)
+                    } else if value > hi {
+                        (value - hi) / (1.0 - hi).max(1e-9)
+                    } else {
+                        0.0
+                    }
+                };
+                // Crossed edges (`left > right`) still name the inner rectangle's two sides, so
+                // the span between them is the focus area either way.
+                edge(u, left.min(right), left.max(right)).max(edge(v, top.min(bottom), top.max(bottom))).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
+/// A gradient fill shared between styles with its content hash cached at construction. Interned
+/// styles are hashed by value on every lookup; hashing the cached fingerprint keeps that lookup
+/// O(1) even when a file fill has thousands of stops, while equality still compares the full
+/// gradient so separately allocated equal stops stay equal.
+#[derive(Clone)]
+pub struct SharedGradient(Arc<SharedGradientInner>);
+
+struct SharedGradientInner {
+    gradient: GradientFill,
+    fingerprint: u64,
+}
+
+/// Hashes the complete gradient once with a fixed-seed hasher, so equal values in separate
+/// allocations compute the same fingerprint.
+fn gradient_fingerprint(g: &GradientFill) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    g.hash(&mut h);
+    h.finish()
+}
+
+impl SharedGradient {
+    pub fn new(gradient: GradientFill) -> SharedGradient {
+        let fingerprint = gradient_fingerprint(&gradient);
+        SharedGradient(Arc::new(SharedGradientInner { gradient, fingerprint }))
+    }
+
+    /// Whether both handles share one allocation.
+    pub fn ptr_eq(&self, other: &SharedGradient) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<GradientFill> for SharedGradient {
+    fn from(gradient: GradientFill) -> SharedGradient {
+        SharedGradient::new(gradient)
+    }
+}
+
+impl std::ops::Deref for SharedGradient {
+    type Target = GradientFill;
+    fn deref(&self) -> &GradientFill {
+        &self.0.gradient
+    }
+}
+
+impl PartialEq for SharedGradient {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || (self.0.fingerprint == other.0.fingerprint && self.0.gradient == other.0.gradient)
+    }
+}
+
+impl Eq for SharedGradient {}
+
+impl Hash for SharedGradient {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.fingerprint.hash(h);
+    }
+}
+
+impl std::fmt::Debug for SharedGradient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.gradient.fmt(f)
+    }
+}
+
+impl Serialize for SharedGradient {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.gradient.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedGradient {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(SharedGradient::new(GradientFill::deserialize(deserializer)?))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Fill {
     pub pattern: PatternType,
     /// Pattern foreground (the solid colour for `Solid`).
     pub fg: Color,
     pub bg: Color,
+    /// When set, this is a gradient fill and `pattern` is `None`. Shared (`Arc`) so the many
+    /// formats that reference one file fill do not each keep a copy of its stop list, and with
+    /// its fingerprint cached so hashing a style stays O(1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<SharedGradient>,
 }
 
 impl Fill {
     pub fn solid(c: Color) -> Fill {
-        Fill { pattern: PatternType::Solid, fg: c, bg: Color::Auto }
+        Fill { pattern: PatternType::Solid, fg: c, bg: Color::Auto, gradient: None }
+    }
+
+    pub fn gradient(kind: GradientKind, stops: Vec<GradientStop>) -> Fill {
+        Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(GradientFill::new(kind, stops))) }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.gradient.is_some() || self.pattern != PatternType::None
+    }
+
+    pub fn is_gradient(&self) -> bool {
+        self.gradient.is_some()
+    }
+
+    /// The colour a colour filter compares and a colour sort orders by: a gradient's first stop,
+    /// a solid or pattern fill's foreground, and `Auto` for no fill. `normalize` sets `fg` to
+    /// `Auto` on a gradient, so reading `fg` alone would make every gradient match nothing.
+    pub fn color(&self) -> Color {
+        match &self.gradient {
+            Some(g) => g.stops.first().map_or(Color::Auto, |s| s.color),
+            None => self.fg,
+        }
+    }
+
+    /// The colour a swatch or non-gradient fallback (HTML export) should show: the first stop for
+    /// a gradient, the foreground for a pattern/solid, and `None` for no fill. An automatic stop
+    /// previews as the black `resolved_stops` renders it, so a swatch never disagrees with the grid.
+    pub fn preview_color(&self, theme: &Theme) -> Option<[u8; 3]> {
+        if let Some(g) = &self.gradient {
+            g.stops.first().map(|s| s.color.resolve(theme).unwrap_or([0, 0, 0]))
+        } else if self.pattern != PatternType::None {
+            self.fg.resolve(theme)
+        } else {
+            None
+        }
+    }
+
+    /// Repairs values that arrived through JSON: clamps and orders gradient stops and keeps a
+    /// gradient and a pattern from both being active.
+    pub fn normalize(&mut self) {
+        if let Some(g) = self.gradient.take() {
+            self.gradient = Some(SharedGradient::new(GradientFill::new(g.kind, g.stops.clone())));
+            self.pattern = PatternType::None;
+            self.fg = Color::Auto;
+            self.bg = Color::Auto;
+        }
     }
 }
 
@@ -575,6 +912,13 @@ impl StyleTable {
     pub fn rebuild_index(&mut self) {
         self.index = self.styles.iter().enumerate().map(|(i, s)| (s.clone(), StyleId(i as u32))).collect();
     }
+    /// Applies [`Fill::normalize`] to every style: workbook JSON can arrive with gradient stops in
+    /// file order and with a gradient and pattern both active.
+    pub fn normalize_fills(&mut self) {
+        for style in &mut self.styles {
+            style.fill.normalize();
+        }
+    }
 }
 
 static DEFAULT_STYLE: std::sync::LazyLock<Style> = std::sync::LazyLock::new(Style::default);
@@ -754,5 +1098,257 @@ mod tests {
         assert!(json.contains("major_font_ea") && json.contains("游ゴシック"), "{json}");
         assert_eq!(serde_json::from_str::<Theme>(&json)?, t);
         Ok(())
+    }
+
+    #[test]
+    fn gradient_sampling_and_normalisation() {
+        let th = Theme::default();
+        let stops = vec![GradientStop { position: 0.0, color: Color::Rgb(0x000000) }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }];
+        let horizontal = GradientFill::linear(0.0, stops.clone());
+        assert_eq!(horizontal.position(0.0, 0.5), 0.0);
+        assert_eq!(horizontal.position(1.0, 0.5), 1.0);
+        assert_eq!(horizontal.sample(0.5, 0.5, &th), Some([128, 128, 128]));
+
+        // SpreadsheetML: 0 = left-to-right, 90 = top-to-bottom, 180 = right-to-left,
+        // 270 = bottom-to-top.
+        let vertical = GradientFill::linear(90.0, stops.clone());
+        assert_eq!(vertical.position(0.5, 0.0), 0.0);
+        assert_eq!(vertical.position(0.5, 1.0), 1.0);
+        let right_to_left = GradientFill::linear(180.0, stops.clone());
+        assert_eq!(right_to_left.position(0.0, 0.5), 1.0);
+        assert_eq!(right_to_left.position(1.0, 0.5), 0.0);
+        let bottom_to_top = GradientFill::linear(270.0, stops.clone());
+        assert_eq!(bottom_to_top.position(0.5, 0.0), 1.0);
+        assert_eq!(bottom_to_top.position(0.5, 1.0), 0.0);
+        let down_right = GradientFill::linear(45.0, stops.clone());
+        assert_eq!(down_right.position(0.0, 0.0), 0.0);
+        assert_eq!(down_right.position(1.0, 1.0), 1.0);
+        let down_left = GradientFill::linear(135.0, stops.clone());
+        assert_eq!(down_left.position(1.0, 0.0), 0.0);
+        assert_eq!(down_left.position(0.0, 1.0), 1.0);
+
+        // Resolving once per cell must give the same samples as resolving per point.
+        let resolved = horizontal.resolved_stops(&th);
+        for (u, v) in [(0.0, 0.0), (0.25, 0.75), (0.5, 0.5), (1.0, 1.0)] {
+            assert_eq!(horizontal.sample_resolved(&resolved, u, v), horizontal.sample(u, v, &th));
+        }
+
+        // Swatches and HTML fall back to the first gradient stop, then the solid foreground.
+        let preview = Fill::gradient(
+            GradientKind::Linear { degree: 90.0 },
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+        );
+        assert_eq!(preview.preview_color(&th), Some([255, 0, 0]));
+        // A colour filter and a colour sort go by the same first stop, unresolved.
+        assert_eq!(preview.color(), Color::Rgb(0xFF0000));
+        assert_eq!(Fill::solid(Color::Rgb(0x00FF00)).color(), Color::Rgb(0x00FF00));
+        assert_eq!(Fill::default().color(), Color::Auto);
+        assert_eq!(Fill::solid(Color::Rgb(0x00FF00)).preview_color(&th), Some([0, 255, 0]));
+        assert_eq!(Fill::default().preview_color(&th), None);
+        // An automatic first stop previews as the black the renderer draws, not as no fill.
+        let auto = Fill::gradient(GradientKind::Linear { degree: 0.0 }, vec![GradientStop { position: 0.0, color: Color::Auto }]);
+        assert_eq!(auto.preview_color(&th), Some([0, 0, 0]));
+        assert_eq!(auto.gradient.as_ref().unwrap().resolved_stops(&th), vec![(0.0, [0, 0, 0])]);
+
+        let center = GradientFill::path(0.5, 0.5, 0.5, 0.5, stops);
+        assert_eq!(center.position(0.5, 0.5), 0.0);
+        assert_eq!(center.position(0.0, 0.5), 1.0);
+
+        let mut fill = Fill::gradient(
+            GradientKind::Linear { degree: 0.0 },
+            vec![GradientStop { position: 2.0, color: Color::Rgb(0xFFFFFF) }, GradientStop { position: -1.0, color: Color::Rgb(0x000000) }],
+        );
+        fill.pattern = PatternType::Solid;
+        fill.normalize();
+        let g = fill.gradient.as_ref().unwrap();
+        assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
+        assert_eq!(fill.pattern, PatternType::None);
+        assert_eq!(Fill::solid(Color::Rgb(0xFF0000)).gradient, None);
+    }
+
+    #[test]
+    fn gradient_normalisation_agrees_with_hash() {
+        let stop = |p: f64| GradientStop { position: p, color: Color::Rgb(0xFF0000) };
+        let a = GradientFill::new(GradientKind::Linear { degree: -0.0 }, vec![stop(-0.0), stop(1.0)]);
+        let b = GradientFill::new(GradientKind::Linear { degree: 0.0 }, vec![stop(0.0), stop(1.0)]);
+        assert_eq!(a, b);
+        assert_eq!(a.kind, GradientKind::Linear { degree: 0.0 });
+        assert_eq!(a.stops[0].position.to_bits(), 0.0f64.to_bits());
+
+        let path = GradientFill::new(GradientKind::Path { left: -0.0, right: 0.0, top: -0.0, bottom: 0.0 }, vec![stop(0.5)]);
+        if let GradientKind::Path { left, right, top, bottom } = path.kind {
+            assert_eq!(left.to_bits(), 0.0f64.to_bits());
+            assert_eq!(top.to_bits(), 0.0f64.to_bits());
+            assert_eq!(right.to_bits(), 0.0f64.to_bits());
+            assert_eq!(bottom.to_bits(), 0.0f64.to_bits());
+        }
+
+        let fill = |g: GradientFill| Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(g.into()) };
+        let mut styles = StyleTable::default();
+        let ia = styles.intern(Style { fill: fill(a), ..Style::default() });
+        let ib = styles.intern(Style { fill: fill(b), ..Style::default() });
+        assert_eq!(ia, ib, "equal fills must intern to one StyleId");
+    }
+
+    #[test]
+    fn gradient_hashes_equal_literals_alike() {
+        use std::hash::Hasher;
+        let stop = |p: f64| GradientStop { position: p, color: Color::Rgb(0xFF0000) };
+        // A literal (or JSON) fill bypasses `GradientFill::new`, so `Hash` itself must canonicalise.
+        let a = GradientFill { kind: GradientKind::Path { left: -0.0, right: 0.0, top: -0.0, bottom: 0.0 }, stops: vec![stop(-0.0)] };
+        let b = GradientFill { kind: GradientKind::Path { left: 0.0, right: -0.0, top: 0.0, bottom: -0.0 }, stops: vec![stop(0.0)] };
+        assert_eq!(a, b);
+        let hash = |g: &GradientFill| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            g.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&a), hash(&b), "equal gradients must hash alike");
+    }
+
+    #[test]
+    fn gradient_keeps_every_stop() {
+        let stops = (0..100).map(|i| GradientStop { position: i as f64 / 99.0, color: Color::Rgb(0x010000 + i) }).collect();
+        let g = GradientFill::new(GradientKind::Linear { degree: 0.0 }, stops);
+        assert_eq!(g.stops.len(), 100);
+    }
+
+    #[test]
+    fn a_gradient_is_normalised_when_a_workbook_is_loaded() {
+        // Workbook JSON stores stops in whatever order the file had: descending positions used
+        // to sample as a solid first stop instead of rendering from blue to red. Deserialising a
+        // draft Style keeps its stop order (the Format Cells rows rely on that), so the JSON load
+        // path repairs the styles explicitly.
+        let mut wb = crate::Workbook::new();
+        let raw = GradientFill {
+            kind: GradientKind::Linear { degree: 450.0 },
+            stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+        };
+        let style = Style {
+            fill: Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(raw)) },
+            ..Style::default()
+        };
+        let id = wb.styles.intern(style.clone());
+        wb.cell_styles.push(("Raw".into(), style));
+        wb.normalize_styles();
+        let g = wb.styles.get(id).fill.gradient.as_ref().expect("gradient fill");
+        // The kind is normalised too: degree 450 renders as 90.
+        assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
+        assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
+        assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after normalisation");
+        let th = Theme::default();
+        let built = GradientFill::linear(
+            90.0,
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }, GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }],
+        );
+        assert_eq!(&**g, &built);
+        assert_eq!(g.sample(0.25, 0.5, &th), built.sample(0.25, 0.5, &th));
+        let named = wb.cell_styles[0].1.fill.gradient.as_ref().expect("named gradient");
+        assert_eq!(named.stops[0].position, 0.0, "named cell styles are repaired too");
+
+        // A draft deserialises without reordering so the editor's rows keep their stop identity.
+        let draft: Fill = serde_json::from_str(
+            r#"{"pattern":"None","fg":"Auto","bg":"Auto","gradient":{"kind":{"Linear":{"degree":0.0}},"stops":[{"position":1.0,"color":{"Rgb":16711680}},{"position":0.0,"color":{"Rgb":255}}]}}"#,
+        )
+        .unwrap();
+        let draft = draft.gradient.expect("draft gradient");
+        assert_eq!(draft.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_large_gradient_keeps_every_stop() {
+        // A gradient with more stops than the renderers sample is still the file's gradient:
+        // reading it must not drop the stop at 0.5, or saving would change the file.
+        let total = 1025;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: Color::Rgb(if i == total / 2 { 0x00FF00 } else { 0x010000 + i as u32 }),
+            })
+            .collect();
+        let g = GradientFill::linear(450.0, stops);
+        assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
+        assert_eq!(g.stops.len(), total, "every stop is kept");
+        let middle = g.stops.iter().find(|s| (s.position - 0.5).abs() < 1e-12).expect("the stop at 0.5 survives");
+        assert_eq!(middle.color, Color::Rgb(0x00FF00));
+        assert!(g.stops.windows(2).all(|w| w[0].position <= w[1].position));
+    }
+
+    #[test]
+    fn sample_at_picks_the_segment_of_a_large_or_coincident_gradient() {
+        // Coincident stops keep the left side's colour at the step, as the linear scan did.
+        let coincident = [(0.0, [255, 0, 0]), (0.5, [255, 0, 0]), (0.5, [0, 0, 255]), (1.0, [0, 0, 255])];
+        let unit = GradientFill::linear(0.0, vec![]);
+        assert_eq!(unit.sample_at(&coincident, 0.5), Some([255, 0, 0]));
+        assert_eq!(unit.sample_at(&coincident, 0.75), Some([0, 0, 255]));
+        assert_eq!(unit.sample_at(&coincident, -1.0), Some([255, 0, 0]));
+        assert_eq!(unit.sample_at(&coincident, 2.0), Some([0, 0, 255]));
+
+        // A large imported gradient samples the segment around `t`, not a neighbouring one.
+        let total = 10_000usize;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: if i == total / 2 { Color::Rgb(0x000000) } else { Color::Rgb(0xFFFFFF) },
+            })
+            .collect();
+        let g = GradientFill::linear(0.0, stops);
+        let th = Theme::default();
+        let resolved = g.resolved_stops(&th);
+        let at = |i: usize| i as f64 / (total - 1) as f64;
+        assert_eq!(g.sample_at(&resolved, at(total / 2)), Some([0, 0, 0]), "the dark stop at the middle is sampled");
+        let before_middle = g.sample_at(&resolved, (at(total / 2 - 1) + at(total / 2)) / 2.0).expect("sample before the middle");
+        assert!(before_middle.iter().all(|&c| c == before_middle[0]) && (100..=200).contains(&before_middle[0]), "{before_middle:?}");
+        assert_eq!(g.sample_at(&resolved, at(total / 2 + 1)), Some([255, 255, 255]));
+        assert_eq!(g.sample_at(&resolved, 0.0), Some([255, 255, 255]));
+        assert_eq!(g.sample_at(&resolved, 1.0), Some([255, 255, 255]));
+    }
+
+    #[test]
+    fn shared_gradients_cache_the_fingerprint_of_every_stop() {
+        let stops = |last: u32| -> Vec<GradientStop> {
+            (0..100).map(|i| GradientStop { position: i as f64 / 99.0, color: Color::Rgb(if i == 99 { last } else { 0x010000 + i }) }).collect()
+        };
+        let a = SharedGradient::new(GradientFill::linear(0.0, stops(0x00FF00)));
+        let b = SharedGradient::new(GradientFill::linear(0.0, stops(0x00FF00)));
+        assert!(!a.ptr_eq(&b), "separate allocations stay separate handles");
+        assert_eq!(a, b, "equal content in separate allocations compares equal");
+        let hash = |g: &SharedGradient| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            g.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&a), hash(&b), "equal content hashes alike across allocations");
+        let c = SharedGradient::new(GradientFill::linear(0.0, stops(0x0000FF)));
+        assert_ne!(a, c);
+        assert_ne!(hash(&a), hash(&c), "the last stop is part of the fingerprint, not truncated");
+        let clone = a.clone();
+        assert!(a.ptr_eq(&clone) && a == clone);
+
+        // Interning styles hashes the cached fingerprint, and a difference only at the last stop
+        // is still a distinct style.
+        let fill = |g: &SharedGradient| Style { fill: Fill { gradient: Some(g.clone()), ..Fill::default() }, ..Style::default() };
+        let mut styles = StyleTable::default();
+        let ia = styles.intern(fill(&a));
+        let ib = styles.intern(fill(&b));
+        let ic = styles.intern(fill(&c));
+        assert_eq!(ia, ib, "equal fills intern to one StyleId");
+        assert_ne!(ia, ic);
+    }
+
+    #[test]
+    fn path_gradient_keeps_crossed_convergence_coordinates() {
+        let stop = |p: f64| GradientStop { position: p, color: Color::Rgb(0xFF0000) };
+        // SpreadsheetML allows each edge independently: `left="0.8" right="0.2"` is a valid
+        // focus rectangle, not an upside-down one, so the pair must survive normalisation.
+        let g = GradientFill::path(0.8, 0.2, 0.9, 0.3, vec![stop(0.0), stop(1.0)]);
+        assert_eq!(g.kind, GradientKind::Path { left: 0.8, right: 0.2, top: 0.9, bottom: 0.3 });
+        // The two edges still bracket the focus area: its middle is the start colour, the cell
+        // edge the end colour.
+        assert_eq!(g.position(0.5, 0.6), 0.0);
+        assert_eq!(g.position(0.0, 0.0), 1.0);
+
+        let clamped = GradientFill::path(2.0, -1.0, 0.5, f64::NAN, vec![stop(0.0), stop(1.0)]);
+        assert_eq!(clamped.kind, GradientKind::Path { left: 1.0, right: 0.0, top: 0.5, bottom: 0.5 });
     }
 }

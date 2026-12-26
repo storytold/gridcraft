@@ -679,6 +679,171 @@ mod tests {
     }
 
     #[test]
+    fn conditional_format_rule_styles_normalise_gradient_stops() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // A gradient style arrives straight from JSON: out-of-order stops must be sorted (and
+        // the kind normalised) before rendering samples them in position order.
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1:A3", "rule": {
+                "type": "expression",
+                "formula": "A1>2",
+                "style": {"fill": {
+                    "pattern": "None",
+                    "fg": "Auto",
+                    "bg": "Auto",
+                    "gradient": {
+                        "kind": {"Linear": {"degree": 450.0}},
+                        "stops": [
+                            {"position": 1.0, "color": {"Rgb": 16777215u32}},
+                            {"position": 0.8, "color": {"Rgb": 255u32}},
+                            {"position": 0.2, "color": {"Rgb": 65280u32}},
+                            {"position": 0.0, "color": {"Rgb": 16711680u32}},
+                        ]
+                    }
+                }}
+            }}),
+        )
+        .unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let rule: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let style = rule.style().expect("an expression rule carries its style");
+        let g = style.fill.gradient.as_ref().expect("the gradient fill survives");
+        assert_eq!(g.kind, gridcraft_model::GradientKind::Linear { degree: 90.0 });
+        assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 0.2, 0.8, 1.0]);
+        // Between 0.2 (green) and 0.8 (blue) the sample uses those neighbouring stops.
+        let sample = g.sample_at(&g.resolved_stops(&gridcraft_model::Theme::default()), 0.5).expect("sample at 0.5");
+        assert!(sample[0] < 128 && sample[1] > 0 && sample[2] > 0, "green to blue at 0.5: {sample:?}");
+    }
+
+    #[test]
+    fn a_conditional_format_gradient_stop_list_is_bounded() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let stops: Vec<serde_json::Value> = (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000 + i}})).collect();
+        let err = s
+            .execute(
+                "home.conditionalFormat",
+                json!({"range": "A1:A3", "rule": {"type": "expression", "formula": "A1>2",
+                    "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+        // A list at the bound is accepted; the stored rule keeps it normalised.
+        let stops: Vec<serde_json::Value> = (0..1024).map(|i| json!({"position": i as f64 / 1023.0, "color": {"Rgb": 0x010000 + i}})).collect();
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1:A3", "rule": {"type": "expression", "formula": "A1>2",
+                "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}}),
+        )
+        .unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let rule: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        assert_eq!(rule.style().and_then(|st| st.fill.gradient.as_ref()).map(|g| g.stops.len()), Some(1024));
+    }
+
+    #[test]
+    fn a_conditional_format_edit_keeps_its_style_when_none_is_submitted() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // An imported rule can carry more gradient stops than the submission bound allows.
+        let stops: Vec<gridcraft_model::GradientStop> =
+            (0..=1024).map(|i| gridcraft_model::GradientStop { position: i as f64 / 1024.0, color: Color::rgb(0x01, 0x00, 0x00) }).collect();
+        let style = Style { fill: Fill::gradient(gridcraft_model::GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() };
+        let rule = CfRule::Expression { formula: "A1>1".into(), style: Box::new(style) };
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.cond_formats.push(CondFormat { ranges: vec![RangeRef::parse("A1:A3").unwrap()], rule, priority: 1, stop_if_true: false });
+
+        // Editing only the formula keeps the imported style instead of resubmitting it.
+        s.execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>5"}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "A1>5");
+        assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
+
+        // A changed explicit gradient over the cap is still refused.
+        let stops_json: Vec<serde_json::Value> = (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000u32}})).collect();
+        let resubmitted = json!({
+            "type": "expression",
+            "formula": "A1>9",
+            "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 45.0}}, "stops": stops_json}}},
+        });
+        let err = s.execute("home.manageRules", json!({"edit": 0, "rule": resubmitted})).unwrap_err().to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+    }
+
+    #[test]
+    fn a_conditional_format_edit_accepts_an_unchanged_imported_style_over_the_cap() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // An imported rule can carry more gradient stops than the submission bound allows.
+        let stops: Vec<gridcraft_model::GradientStop> =
+            (0..=1024).map(|i| gridcraft_model::GradientStop { position: i as f64 / 1024.0, color: Color::rgb(0x01, 0x00, 0x00) }).collect();
+        let style = Style { fill: Fill::gradient(gridcraft_model::GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() };
+        let rule = CfRule::Expression { formula: "A1>1".into(), style: Box::new(style) };
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.cond_formats.push(CondFormat { ranges: vec![RangeRef::parse("A1:A3").unwrap()], rule, priority: 1, stop_if_true: false });
+
+        // Read the rule's style back and submit it unchanged with a new formula: the round trip
+        // keeps the imported style even though its stop list exceeds the submission bound.
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let mut style_json = list["rules"][0]["rule"]["Expression"]["style"].clone();
+        assert_eq!(style_json["fill"]["gradient"]["stops"].as_array().map(Vec::len), Some(1025));
+        s.execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>5", "style": style_json.clone()}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "A1>5");
+        assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
+
+        // Changing one stop makes it an explicit new gradient, which the cap still refuses.
+        style_json["fill"]["gradient"]["stops"][0]["color"] = json!({"Rgb": 0x00FF00u32});
+        let err = s
+            .execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>9", "style": style_json}}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let unchanged: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        assert!(matches!(unchanged, CfRule::Expression { ref formula, .. } if formula == "A1>5"), "a refused edit leaves the rule alone");
+    }
+
+    #[test]
+    fn a_manage_rules_combined_delete_and_edit_inherits_the_shifted_rules_style() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let red = Style { fill: Fill::solid(Color::rgb(0xff, 0x00, 0x00)), ..Style::default() };
+        let blue = Style { fill: Fill::solid(Color::rgb(0x00, 0x00, 0xff)), ..Style::default() };
+        {
+            let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.cond_formats.push(CondFormat {
+                ranges: vec![RangeRef::parse("A1:A3").unwrap()],
+                rule: CfRule::Expression { formula: "A1>1".into(), style: Box::new(red) },
+                priority: 1,
+                stop_if_true: false,
+            });
+            sh.cond_formats.push(CondFormat {
+                ranges: vec![RangeRef::parse("B1:B3").unwrap()],
+                rule: CfRule::Expression { formula: "B1>1".into(), style: Box::new(blue.clone()) },
+                priority: 2,
+                stop_if_true: false,
+            });
+        }
+        // Delete and edit in one request: the edit at index 0 names the rule shifted into that
+        // index (the blue rule), so omitting the style must inherit blue's, not the deleted red's.
+        s.execute("home.manageRules", json!({"delete": 0, "edit": 0, "rule": {"type": "expression", "formula": "B1>5"}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        assert_eq!(list["rules"].as_array().map(Vec::len), Some(1));
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "B1>5");
+        assert_eq!(style.fill.fg, blue.fill.fg, "the edit inherits the shifted rule's style");
+    }
+
+    #[test]
     fn manage_rules_names_itself_in_a_stop_count_error() {
         let mut s = Session::new();
         s.new_workbook();

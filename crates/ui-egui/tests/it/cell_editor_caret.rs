@@ -1,6 +1,8 @@
 //! The caret of the in-cell editor stays visible on the cell's fill, whatever the theme.
 use egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
 use gridcraft_engine::Session;
+use gridcraft_engine::core::CellRef;
+use gridcraft_ui_egui::grid::Geo;
 use gridcraft_ui_egui::{SheetApp, theme};
 use serde_json::json;
 
@@ -57,4 +59,39 @@ fn caret_contrasts_with_the_cell_fill() {
     assert_eq!(caret(Some("#FFFF00"), true), Color32::BLACK, "light fill, dark theme");
     assert_eq!(caret(None, true), Color32::BLACK, "no fill, dark theme: the cell is still white paper");
     assert_eq!(caret(None, false), Color32::BLACK, "no fill, light theme");
+}
+
+/// A zero-stop gradient paints nothing; the editor must still paint its opaque paper backdrop
+/// rather than leaving the sheet and its neighbours visible through the transparent field frame.
+#[test]
+fn zero_stop_gradient_editor_keeps_an_opaque_backdrop() {
+    let ctx = Context::default();
+    gridcraft_ui_egui::framework::install_headless(&ctx);
+    theme::apply(&ctx, false);
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut app = crate::common::app(session);
+    app.run("home.formatCells", json!({"range": "A1", "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": []}}}}))
+        .unwrap();
+    for _ in 0..4 {
+        frame(&ctx, &mut app);
+    }
+    app.begin_edit(Some("abc".into()), false);
+    for _ in 0..4 {
+        frame(&ctx, &mut app);
+    }
+    let output = frame(&ctx, &mut app);
+    let cell = {
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).cell_rect(sheet, CellRef::parse("A1").unwrap())
+    };
+    assert!(
+        output.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r)
+            if r.fill == Color32::WHITE
+                && (r.rect.min - cell.min).length() < 0.5
+                && (r.rect.width() - cell.width()).abs() < 1.0
+                && (r.rect.height() - cell.height()).abs() < 1.0)),
+        "the editor paints its opaque white backdrop over the cell: {:?}",
+        cell
+    );
 }

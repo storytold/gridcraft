@@ -678,6 +678,24 @@ fn reference_name(formula: &str) -> Option<String> {
 }
 
 impl Workbook {
+    /// Repairs styles read from JSON: gradient stops may arrive in file order and a style may
+    /// carry both a gradient and a pattern. Covers the style table, named cell styles and the
+    /// differential styles of conditional-format rules. Call after deserialising and before
+    /// rebuilding the style index.
+    pub fn normalize_styles(&mut self) {
+        self.styles.normalize_fills();
+        for (_, style) in &mut self.cell_styles {
+            style.fill.normalize();
+        }
+        for sheet in &mut self.sheets {
+            for cf in &mut std::sync::Arc::make_mut(sheet).cond_formats {
+                if let Some(style) = cf.rule.style_mut() {
+                    style.fill.normalize();
+                }
+            }
+        }
+    }
+
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
     /// formats and data validation (written for their range's top-left cell, so they move as
