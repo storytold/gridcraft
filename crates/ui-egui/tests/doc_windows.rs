@@ -291,6 +291,73 @@ fn without_quitting_on_the_last_window_the_app_hides_and_new_shows_it_again() {
     assert_eq!(desk.windows.root_window(), Some(desk.window_of(0)));
 }
 
+/// What the root window reports from the next frame on.
+fn root_reports(fullscreen: bool, occluded: bool) {
+    INFOS.with(|i| {
+        let mut infos = i.borrow_mut();
+        let root = infos.entry(ViewportId::ROOT).or_default();
+        (root.fullscreen, root.occluded) = (Some(fullscreen), Some(occluded));
+    });
+}
+
+fn hides_root(sent: &[(ViewportId, ViewportCommand)]) -> bool {
+    sent_to(sent, ViewportId::ROOT, &ViewportCommand::Visible(false))
+}
+
+#[test]
+fn closing_the_last_window_in_full_screen_leaves_full_screen_before_hiding() {
+    let mut desk = Desk::new(false);
+    root_reports(true, false);
+    let sent = desk.close(desk.window_of(0));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Fullscreen(false)), "{sent:?}");
+    assert!(!hides_root(&sent), "its Space would stay, black: {sent:?}");
+
+    root_reports(false, false);
+    assert!(hides_root(&desk.frames(1)));
+    root_reports(false, true);
+    assert_eq!(desk.frames(2), [], "nothing more to do once hidden");
+    // macOS shows the window again when the full screen animation ends.
+    root_reports(false, false);
+    assert!(hides_root(&desk.frames(1)));
+
+    root_reports(false, true);
+    let sent = desk.frame_with(|app, _| app.run_or_alert("file.new", json!({})));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(true)), "{sent:?}");
+}
+
+#[test]
+fn closing_the_last_window_while_it_goes_into_full_screen_waits_until_it_is_there() {
+    let mut desk = Desk::new(false);
+    root_reports(true, true);
+    let sent = desk.close(desk.window_of(0));
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Fullscreen(false)), "macOS would ignore it: {sent:?}");
+    assert!(!hides_root(&sent), "{sent:?}");
+
+    root_reports(true, false);
+    let sent = desk.frames(1);
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Fullscreen(false)), "{sent:?}");
+    assert!(!hides_root(&sent), "{sent:?}");
+}
+
+#[test]
+fn a_workbook_opened_before_the_window_could_leave_full_screen_comes_to_the_front() {
+    let mut desk = Desk::new(false);
+    // The full screen window is on another Space.
+    root_reports(true, true);
+    desk.close(desk.window_of(0));
+    let sent = desk.frame_with(|app, _| app.run_or_alert("file.new", json!({})));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(true)), "{sent:?}");
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Focus), "{sent:?}");
+    assert!(!hides_root(&desk.frames(2)));
+}
+
+#[test]
+fn closing_the_last_window_hides_it_when_other_windows_cover_it() {
+    let mut desk = Desk::new(false);
+    root_reports(false, true);
+    assert!(hides_root(&desk.close(desk.window_of(0))));
+}
+
 #[test]
 fn quit_asks_about_each_unsaved_workbook_in_its_window_and_cancel_stops() {
     let mut desk = Desk::new(true);

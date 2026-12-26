@@ -34,7 +34,7 @@ pub struct DocWindows {
     base: egui::ViewportBuilder,
     /// Quit when the last window closes (Windows, Linux); macOS keeps running without a window.
     quit_with_last_window: bool,
-    /// The root viewport is hidden because no window is open.
+    /// No window is open, so the root viewport is hidden, or will be once it has left full screen.
     root_hidden: bool,
 }
 
@@ -143,9 +143,8 @@ impl DocWindows {
                     app.allow_close = true;
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
-            } else if !self.root_hidden {
-                self.root_hidden = true;
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
+            } else {
+                self.hide_root(ctx);
             }
             return;
         }
@@ -169,6 +168,22 @@ impl DocWindows {
             ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Hides the root while no window is open. In full screen it leaves full screen first: macOS keeps
+    /// the Space of a window hidden there, empty and black (#5402).
+    fn hide_root(&mut self, ctx: &egui::Context) {
+        let (full_screen, occluded) = ctx.input(|i| (i.viewport().fullscreen == Some(true), i.viewport().occluded));
+        let first = !std::mem::replace(&mut self.root_hidden, true);
+        if full_screen {
+            // Not while occluded: macOS ignores this until the animation into full screen has ended.
+            if occluded != Some(true) {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Fullscreen(false));
+            }
+        } else if first || occluded == Some(false) {
+            // Again when in sight: macOS shows the window once more when it has left full screen.
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
         }
     }
 
