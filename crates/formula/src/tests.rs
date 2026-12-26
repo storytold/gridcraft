@@ -367,6 +367,11 @@ fn trim_references() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert_eq!(rt(f), f, "round trip of {f}");
     }
+    // A quoted sheet name on the right end of a trim operator: the `.:.` / `:.`
+    // forms must still round-trip (CodeRabbit review on #5146).
+    for f in ["'My Sheet'!B6.:.B16", "SUM(INDEX('My Sheet'!A:A,1).:.'My Sheet'!B1)", "A1:.'My Sheet'!B10", "A1.:'My Sheet'!B10"] {
+        assert_eq!(rt(f), f, "round trip of {f}");
+    }
     let Expr::Call(_, args) = parse("SUM(A1:.E10)")? else { return Err("unexpected expression".into()) };
     assert!(matches!(args.as_slice(), [Expr::Unary(UnOp::Trim(TrimMode::Trailing), r)] if matches!(**r, Expr::Ref(_))));
     // Decimals, row ranges and dotted names keep their meaning.
