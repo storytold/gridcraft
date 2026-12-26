@@ -200,6 +200,24 @@ fn a_control_over_a_slicer_tile_keeps_the_generic_path_on_a_selecting_click() {
     assert!(filter(&h).is_some(), "a click on an uncovered tile toggles it");
 }
 
+/// On a protected sheet that doesn't allow filtering, a slicer says so instead of doing nothing.
+#[test]
+fn a_slicer_that_may_not_filter_says_so() {
+    let (mut h, o) = fixture();
+    h.state_mut().run("review.protectSheet", json!({})).unwrap();
+    h.run_steps(2);
+    let slicer = rect(&h, o.slicer);
+    let app = h.state();
+    let z = Geo::new(app.session.doc().unwrap().wb.active().unwrap(), app.grid.rect.unwrap(), app.view().scroll).z;
+    let layout = chartview::slicer_layout(slicer, z, 3, 1);
+    for part in [layout.tiles[0], layout.clear] {
+        click(&mut h, part.center());
+        let message = h.state_mut().message.take().map(|(_, text)| text);
+        assert_eq!(message.as_deref(), Some("Filtering isn't allowed on this protected sheet (Review › Unprotect Sheet)."));
+        h.run_steps(2);
+    }
+}
+
 #[test]
 fn a_click_selects_every_kind_and_slicers_win_over_charts() {
     let (mut h, o) = fixture();
