@@ -87,3 +87,35 @@ fn many_merges_fit_rows_the_same_and_skip_merged_cells() {
     assert_eq!(sh.row_height(3), default, "nor any row of the merge");
     assert!(sh.row_height(4) > 30.0 && sh.row_height(1_000) > 30.0, "rows beside other merges grow");
 }
+
+#[test]
+fn vertical_alignment_does_not_change_row_height() {
+    let mut s = gridcraft_engine::Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A5", "values": [["hello"]]})).unwrap();
+    {
+        // A row with a non-custom height (e.g. an imported XLSX row without `customHeight="1"`).
+        let sh = sheet_mut(&mut s);
+        let e = sh.rows.entry(4).or_default();
+        e.size = Some(60.0);
+        e.custom = false;
+    }
+
+    for cmd in ["home.alignTop", "home.alignMiddle", "home.alignBottom"] {
+        s.execute(cmd, json!({"range": "A5"})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "{cmd} on a cell must not change row height");
+    }
+
+    s.execute("home.formatCells", json!({"range": "A5", "style": {"align": {"v": "Center"}}})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "Format Cells vertical alignment must not change row height");
+
+    s.execute("home.alignTop", json!({"range": "5:5"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "whole-row vertical alignment must not change row height");
+
+    s.execute("home.alignMiddle", json!({"range": "A:A"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "whole-column vertical alignment must not change row height");
+
+    // Formatting that genuinely affects line height still re-fits the row.
+    s.execute("home.fontSize", json!({"range": "A5", "size": 20})).unwrap();
+    assert_ne!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "font size change still re-fits a non-custom row");
+}
