@@ -519,6 +519,144 @@ fn blank_leaf_and_axes_use_dimension_row_identity_when_a_label_is_duplicated() {
 }
 
 #[test]
+fn pivot_filter_on_a_two_hop_field_keeps_the_orphans_admitted_by_a_blank_key_in_the_middle() {
+    let column = |name: &str| ModelColumn { name: name.into(), data_type: Some("Int64".into()) };
+    let text_column = |name: &str| ModelColumn { name: name.into(), data_type: Some("String".into()) };
+    let relationship = |from: &str, from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: from.into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    for row_scan in [false, true] {
+        // Sales -> Product -> Category. Product has a physical BLANK-key row that points to the
+        // category key 0 ("Unassigned"); two Sales rows are orphans (a BLANK and an unmatched key).
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![column("ProductKey"), column("Amount")],
+                    rows: vec![
+                        vec![Scalar::Blank, Scalar::Integer(20)],
+                        vec![Scalar::Integer(99), Scalar::Integer(40)],
+                        vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    ],
+                },
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![column("ProductKey"), column("CategoryKey")],
+                    rows: vec![vec![Scalar::Blank, Scalar::Integer(0)], vec![Scalar::Integer(1), Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "Category".into(),
+                    columns: vec![column("CategoryKey"), text_column("Name")],
+                    rows: vec![
+                        vec![Scalar::Integer(0), Scalar::String("Unassigned".into())],
+                        vec![Scalar::Integer(1), Scalar::String("Gadgets".into())],
+                    ],
+                },
+            ],
+            relationships: vec![
+                relationship("Sales", "ProductKey", "Product", "ProductKey"),
+                relationship("Product", "CategoryKey", "Category", "CategoryKey"),
+            ],
+            measures: vec![Measure {
+                name: "Total Sales".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        if row_scan {
+            model.tables.push(ModelTable { name: "Ragged".into(), columns: vec![column("A"), column("B")], rows: vec![vec![Scalar::Integer(1)]] });
+        }
+        model.parse_formulas().expect("model parses");
+        let render = |members: &[&str]| {
+            PivotTable::new("orphan", "Total Sales")
+                .with_row_fields(vec!["Category[Name]".into()])
+                .with_filter(PivotFilter::new("Category[Name]", members.iter().map(|member| Scalar::String((*member).into()))))
+                .with_grand_totals(true)
+                .with_layout(PivotLayout::Tabular)
+                .render(&model)
+                .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"))
+        };
+        // The slicer keeps the BLANK-key Product row, which admits the orphans; they group under
+        // BLANK and the leaf must keep them even though "Unassigned" has the non-blank key 0.
+        assert_eq!(
+            render(&["Unassigned"]).rows,
+            vec![vec![Scalar::Blank, Scalar::Decimal(60.0)], vec![Scalar::String("Grand Total".into()), Scalar::Decimal(60.0)]],
+            "row_scan={row_scan}"
+        );
+        // Another selected member does not leak into the BLANK leaf.
+        assert_eq!(
+            render(&["Unassigned", "Gadgets"]).rows,
+            vec![
+                vec![Scalar::Blank, Scalar::Decimal(60.0)],
+                vec![Scalar::String("Gadgets".into()), Scalar::Decimal(10.0)],
+                vec![Scalar::String("Grand Total".into()), Scalar::Decimal(70.0)],
+            ],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
+fn removing_the_label_filter_in_a_measure_reaches_the_total_for_a_related_label() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    for row_scan in [false, true] {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(30)]],
+                },
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![column("ProductKey", "Int64"), column("Name", "String")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())], vec![Scalar::Integer(2), Scalar::String("Gadget".into())]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![Measure {
+                name: "Share".into(),
+                formula: "DIVIDE(SUM(Sales[Amount]), CALCULATE(SUM(Sales[Amount]), ALL(Product[Name])))".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        if row_scan {
+            model.tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        model.parse_formulas().expect("model parses");
+        let table = PivotTable::new("share", "Share")
+            .with_row_fields(vec!["Product[Name]".into()])
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        // Each label keeps only its own filter, so ALL(Product[Name]) leaves the whole total as
+        // the denominator: 10/40 and 30/40, not 100% each.
+        let shares: Vec<(Scalar, Option<f64>)> = table.rows.iter().map(|row| (row[0].clone(), row[1].to_number())).collect();
+        assert_eq!(shares, vec![(text("Gadget"), Some(0.75)), (text("Widget"), Some(0.25))], "row_scan={row_scan}");
+    }
+}
+
+#[test]
 fn invalid_fields_are_reported_not_panicked() {
     let unknown_table = PivotTable::new("p", "Total Sales").with_source_table("Missing").render(&model()).expect_err("unknown table");
     assert!(matches!(unknown_table, PivotTableError::UnknownTable(_)), "{unknown_table:?}");
