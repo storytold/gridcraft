@@ -136,25 +136,37 @@ pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSy
     let day_full = if hijri { date.day_name } else { region.weekdays.get(dt.weekday as usize).copied().unwrap_or("") };
     let day_abbr = if hijri { date.day_short } else { region.weekdays_abbr.get(dt.weekday as usize).copied().unwrap_or("") };
     let mut out = Out::default();
+    // Whether the section shows a date, and whether any time component it shows is
+    // nonzero: `zero` is derived from those after the token loop, below.
+    let mut saw_date = false;
+    let mut saw_time = false;
+    let mut shown_nonzero = false;
     for t in &sec.toks {
         match t {
             Tok::Date(d) => {
                 let text = &mut out.text;
                 match *d {
                     DatePart::Year(n) => {
+                        saw_date = true;
                         let _ = if n <= 2 { write!(text, "{:02}", date.year.rem_euclid(100)) } else { write!(text, "{:04}", date.year) };
                     }
-                    DatePart::Month(n) => match n {
-                        1 | 2 => push_padded(text, date.month as i64, n),
-                        3 => text.push_str(month_abbr),
-                        5 => text.extend(month_initial.chars().take(1)),
-                        _ => text.push_str(month_full),
-                    },
-                    DatePart::Day(n) => match n {
-                        1 | 2 => push_padded(text, date.day as i64, n),
-                        3 => text.push_str(day_abbr),
-                        _ => text.push_str(day_full),
-                    },
+                    DatePart::Month(n) => {
+                        saw_date = true;
+                        match n {
+                            1 | 2 => push_padded(text, date.month as i64, n),
+                            3 => text.push_str(month_abbr),
+                            5 => text.extend(month_initial.chars().take(1)),
+                            _ => text.push_str(month_full),
+                        }
+                    }
+                    DatePart::Day(n) => {
+                        saw_date = true;
+                        match n {
+                            1 | 2 => push_padded(text, date.day as i64, n),
+                            3 => text.push_str(day_abbr),
+                            _ => text.push_str(day_full),
+                        }
+                    }
                     DatePart::Hour(n) => {
                         let h = if ampm {
                             let h = hour % 12;
@@ -162,17 +174,37 @@ pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSy
                         } else {
                             hour
                         };
+                        saw_time = true;
+                        if h != 0 {
+                            shown_nonzero = true;
+                        }
                         push_padded(text, h, n);
                     }
-                    DatePart::Minute(n) => push_padded(text, minute, n),
-                    DatePart::Second(n) => push_padded(text, second, n),
+                    DatePart::Minute(n) => {
+                        saw_time = true;
+                        if minute != 0 {
+                            shown_nonzero = true;
+                        }
+                        push_padded(text, minute, n);
+                    }
+                    DatePart::Second(n) => {
+                        saw_time = true;
+                        if second != 0 {
+                            shown_nonzero = true;
+                        }
+                        push_padded(text, second, n);
+                    }
                     DatePart::SubSec(n) => {
                         // The region's decimal separator (a quoted or escaped `.` is a Lit) and the
                         // first `n` (at most 3) of the three millisecond digits, then zeros for the
                         // digits beyond milliseconds.
                         text.push(region.decimal);
+                        saw_time = true;
                         for (k, div) in [100, 10, 1].into_iter().enumerate() {
                             if k < n as usize {
+                                if milli / div % 10 != 0 {
+                                    shown_nonzero = true;
+                                }
                                 text.push(char::from(b'0' + (milli / div % 10) as u8));
                             }
                         }
@@ -180,9 +212,27 @@ pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSy
                             text.push('0');
                         }
                     }
-                    DatePart::ElapsedH(n) => push_padded(text, total_ms / 3_600_000, n),
-                    DatePart::ElapsedM(n) => push_padded(text, total_ms / 60_000, n),
-                    DatePart::ElapsedS(n) => push_padded(text, total_ms / 1000, n),
+                    DatePart::ElapsedH(n) => {
+                        saw_time = true;
+                        if total_ms / 3_600_000 != 0 {
+                            shown_nonzero = true;
+                        }
+                        push_padded(text, total_ms / 3_600_000, n);
+                    }
+                    DatePart::ElapsedM(n) => {
+                        saw_time = true;
+                        if total_ms / 60_000 != 0 {
+                            shown_nonzero = true;
+                        }
+                        push_padded(text, total_ms / 60_000, n);
+                    }
+                    DatePart::ElapsedS(n) => {
+                        saw_time = true;
+                        if total_ms / 1000 != 0 {
+                            shown_nonzero = true;
+                        }
+                        push_padded(text, total_ms / 1000, n);
+                    }
                     DatePart::AmPm => text.push_str(region.am_pm.get(usize::from(hour >= 12)).copied().unwrap_or("")),
                     DatePart::AP(a, p) => text.push(if hour >= 12 { p } else { a }),
                 }
@@ -191,6 +241,13 @@ pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSy
             other => out.push_tok(other),
         }
     }
+    // `zero` follows the components actually shown, the way the number path follows
+    // the digits it writes: a negative 1904 time whose shown components are all zero
+    // (a lone second under `h:mm`) drops its minus sign in `format_resolved`, while
+    // one showing a nonzero component (that second under `h:mm:ss`, or the 12 an
+    // AM/PM hour shows for hour 0) keeps it. A section that shows a date, or no time
+    // at all, keeps the whole-value test.
+    out.zero = if saw_date || !saw_time { total_ms == 0 } else { !shown_nonzero };
     Some(out)
 }
 
