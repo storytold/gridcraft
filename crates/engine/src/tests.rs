@@ -7595,6 +7595,7 @@ fn a_read_only_open_never_saves_over_its_reserved_file() {
     }
     s.execute("file.saveAs", json!({"path": copy})).unwrap();
     assert!(std::fs::metadata(&copy).is_ok());
+    #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
     s.execute("file.save", json!({})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }

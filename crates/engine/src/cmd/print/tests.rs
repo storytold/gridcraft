@@ -2505,8 +2505,14 @@ fn pdf_output_checks_desktop_links_outside_the_destination_parent() {
     }
     std::fs::remove_file(&alias).unwrap();
     std::fs::write(&alias, b"other").unwrap();
-    session.execute("file.exportPdf", json!({"path": link})).unwrap();
-    assert!(std::fs::read(link).unwrap().starts_with(b"%PDF"));
+    let result = session.execute("file.exportPdf", json!({"path": link}));
+    if cfg!(any(target_os = "linux", target_vendor = "apple")) {
+        result.unwrap();
+        assert!(std::fs::read(link).unwrap().starts_with(b"%PDF"));
+    } else {
+        assert!(result.unwrap_err().to_string().contains("Choose a new filename"));
+        assert_eq!(std::fs::read_link(link).unwrap(), alias);
+    }
     assert_eq!(std::fs::read(alias).unwrap(), b"other");
 }
 

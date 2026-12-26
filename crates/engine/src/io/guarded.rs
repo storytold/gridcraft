@@ -85,25 +85,36 @@ fn replace(dir: &Dir, name: &OsStr, stage: &Dir, old: &FileIdentity, output: &sa
     Err(io::Error::other(format!("Concurrent replacement. Check {folder}/output for the displaced entry")))
 }
 
-#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-fn replace(dir: &Dir, name: &OsStr, stage: &Dir, old: &FileIdentity, _output: &same_file::Handle, folder: &str) -> io::Result<()> {
-    // Without exchange, move into our empty staging directory first.
-    // Both publication and restoration must refuse a new arrival.
-    dir.rename(name, stage, "original")?;
-    let result = if entry(stage, OsStr::new("original")).is_ok_and(|id| id.as_ref() == Some(old)) {
-        stage.hard_link("output", dir, name)
-    } else {
-        Err(io::Error::other("The destination changed during publication"))
-    };
-    if result.is_err()
-        && let Err(e) = stage.hard_link("original", dir, name)
-    {
-        return Err(io::Error::other(format!("Could not restore destination. Recover {folder}/original: {e}")));
+#[cfg(windows)]
+fn replace(dir: &Dir, name: &OsStr, stage: &Dir, old: &FileIdentity, output: &same_file::Handle, folder: &str) -> io::Result<()> {
+    // Use the same handle-derived paths as cap-std. The open directories deny
+    // delete sharing. Never resolve the caller's original parent path again.
+    let parent = winx::file::get_file_path(&dir.try_clone()?.into_std_file())?;
+    let private = winx::file::get_file_path(&stage.try_clone()?.into_std_file())?;
+    let path = |p: std::path::PathBuf| p.into_os_string().into_string().map_err(|_| io::Error::other("Invalid Windows output path"));
+    let target = path(parent.join(name))?;
+    let staged = path(private.join("output"))?;
+    let original = path(private.join("original"))?;
+    // ReplaceFile backs up the entry it actually displaces. There is no
+    // application-level move-aside window between removing and publishing.
+    let swap = |from: &str, to: &str| winsafe::ReplaceFile(&target, from, Some(to), winsafe::co::REPLACEFILE::default());
+    swap(&staged, &original).map_err(|e| io::Error::other(format!("Replacement failed. Check {folder}/original for recovery. {e}")))?;
+    if entry(stage, OsStr::new("original")).is_ok_and(|id| id.as_ref() == Some(old)) {
+        let _ = stage.remove_file("original");
+        return Ok(());
     }
-    let _ = stage.remove_file("original");
-    result
+    if owns(dir, name, output) && swap(&original, &staged).is_ok() && owns(stage, OsStr::new("output"), output) {
+        return Err(io::Error::other("The destination changed during publication"));
+    }
+    Err(io::Error::other(format!("Concurrent replacement. Check {folder}/original and {folder}/output for recovery")))
 }
 
+#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+fn replace(_: &Dir, _: &OsStr, _: &Dir, _: &FileIdentity, _: &same_file::Handle, _: &str) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "Cannot safely replace this entry. Choose a new filename."))
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
 #[test]
 fn replacement_checks_the_actual_displaced_entry() {
     let temp = tempfile::tempdir().unwrap();
@@ -124,4 +135,22 @@ fn replacement_checks_the_actual_displaced_entry() {
     dir.rename("previous", &dir, report).unwrap();
     replace(&dir, report, &stage, &old, &file, "stage").unwrap();
     assert_eq!(dir.read(report).unwrap(), b"pdf");
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+#[test]
+fn guarded_replacement_can_repeat_while_the_previous_identity_is_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let report = temp.path().join("report.pdf");
+    let path = report.to_str().unwrap();
+    std::fs::write(&report, b"original").unwrap();
+    let mut held = Vec::new();
+    for content in [b"first".as_slice(), b"second"] {
+        let mut target = super::WriteTarget::prepare(path).unwrap();
+        target.guard_entry().unwrap();
+        held.push(target.write_identified(content).unwrap());
+        assert_eq!(std::fs::read(&report).unwrap(), content);
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+    drop(held);
 }

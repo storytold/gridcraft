@@ -3280,6 +3280,8 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "web-time",
+ "winsafe",
+ "winx",
  "zip",
 ]
 

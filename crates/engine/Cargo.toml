@@ -48,3 +48,7 @@ tempfile = "3.27"
 
 [target.'cfg(any(target_os = "linux", target_vendor = "apple"))'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["kernel"] }
+winx = "0.36.4"
