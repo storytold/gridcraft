@@ -98,6 +98,107 @@ mod inner {
     }
 
     #[test]
+    fn bit_shifts_truncate_currency_without_f64_rounding() {
+        // The Currency payload is the integer value * 10_000; beyond 2^53 converting to f64 first
+        // rounds up, so the exact integer division is what keeps truncation toward zero.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Money".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Currency".into()) }],
+                rows: vec![vec![Scalar::Currency(10_995_116_277_769_999)], vec![Scalar::Currency(-10_995_116_277_769_999)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).expect("evaluates")
+        };
+        assert_eq!(run("BITLSHIFT(MAXX(Money, Money[Value]), 0)"), Scalar::Integer(1_099_511_627_776));
+        assert_eq!(run("BITRSHIFT(MAXX(Money, Money[Value]), 0)"), Scalar::Integer(1_099_511_627_776));
+        assert_eq!(run("BITLSHIFT(MINX(Money, Money[Value]), 0)"), Scalar::Integer(-1_099_511_627_776));
+    }
+
+    #[test]
+    fn rownumber_extends_tied_order_keys_with_distinguishing_columns() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                // Relation order is (2,10) then (1,10): the tied Amount leaves them to the
+                // documented extension by Id, which puts (1,10) first.
+                rows: vec![vec![Scalar::Integer(2), Scalar::Integer(10)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount])))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+        assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
+        // A matching RANK keeps its ties: both 10-point rows share the rank, distinct numbers.
+        let expr = parse_expression("ADDCOLUMNS(T, \"R\", RANK(SKIP, T, ORDERBY(T[Amount])))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let ranks: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
+        assert_eq!(ranks, vec![Scalar::Integer(1), Scalar::Integer(1)]);
+    }
+
+    #[test]
+    fn rank_constant_ordering_key_does_not_widen_the_inferred_relation() {
+        let plain = scalar("SUMX(Sales, RANK(SKIP, ORDERBY(Sales[Amount])))");
+        let with_constant = scalar("SUMX(Sales, RANK(SKIP, ORDERBY(Sales[Amount], SIN(0))))");
+        assert_eq!(with_constant, plain);
+        // The inferred relation is the distinct Amount values (10, 20, 30, 40) ascending, so the
+        // five rows rank 1, 3, 2, 4, 2: a widened relation over the five raw rows would sum to 15.
+        assert_eq!(plain, Scalar::Decimal(12.0));
+    }
+
+    #[test]
+    fn rank_accepts_a_summarized_relation_across_model_origins() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Code".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("x".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        // The relation argument clears the row's transitioned filters so it spans both model
+        // origins; the current row still resolves through the ADDCOLUMNS frame's per-column origin.
+        let rank = run("ADDCOLUMNS(SUMMARIZECOLUMNS(A[Id], B[Code]), \"R\", RANK(SKIP, \
+            CALCULATETABLE(SUMMARIZECOLUMNS(A[Id], B[Code]), REMOVEFILTERS(A[Id], B[Code])), ORDERBY(A[Id]), MATCHBY(A[Id])))");
+        assert_eq!(rank.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+        let number = run("ADDCOLUMNS(SUMMARIZECOLUMNS(A[Id], B[Code]), \"N\", ROWNUMBER(\
+            CALCULATETABLE(SUMMARIZECOLUMNS(A[Id], B[Code]), REMOVEFILTERS(A[Id], B[Code])), ORDERBY(A[Id]), MATCHBY(A[Id])))");
+        assert_eq!(number.rows.iter().map(|row| row[2].clone()).collect::<Vec<_>>(), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    }
+
+    #[test]
     fn bit_shifts_follow_two_complement_semantics() {
         assert_eq!(scalar("BITLSHIFT(4, 2)"), Scalar::Integer(16));
         assert_eq!(scalar("BITLSHIFT(128, -1)"), Scalar::Integer(64));

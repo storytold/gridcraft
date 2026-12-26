@@ -568,6 +568,18 @@ impl TableValue {
         self
     }
 
+    /// Projects the source table's RANGE row-position map through the selected row indexes, so a
+    /// filtered or reordered selection keeps its source-axis identity instead of losing it.
+    pub fn with_projected_row_positions(mut self, source: &TableValue, indices: &[usize]) -> Self {
+        if let (Some(positions), Some(axis)) = (source.row_positions.as_ref(), source.row_position_axis)
+            && let Some(projected) = indices.iter().map(|&index| positions.get(index).copied()).collect::<Option<Vec<_>>>()
+        {
+            self.row_positions = Some(projected);
+            self.row_position_axis = Some(axis);
+        }
+        self
+    }
+
     /// The model column at `index` came from, when the table kept its identity.
     pub fn column_origin(&self, index: usize) -> Option<(usize, usize)> {
         self.origins.get(index).copied().flatten()

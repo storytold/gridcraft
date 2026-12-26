@@ -201,11 +201,17 @@ fn write_name_ref(out: &mut String, name: &NameRef) {
 }
 
 /// Whether `expr` is a `VAR ... RETURN ...` block possibly nested under prefix `NOT` nodes.
+///
+/// Walks the prefix chain iteratively so printing a caller-built, deeply nested `NOT` chain stays
+/// stack-safe like the rest of the printer.
 fn not_var_chain(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::VarReturn { .. } => true,
-        ExprKind::Unary { op: UnaryOp::Not, expr } => not_var_chain(expr),
-        _ => false,
+    let mut current = expr;
+    loop {
+        match &current.kind {
+            ExprKind::VarReturn { .. } => return true,
+            ExprKind::Unary { op: UnaryOp::Not, expr } => current = expr,
+            _ => return false,
+        }
     }
 }
 
@@ -237,6 +243,10 @@ fn write_call_head(out: &mut String, call: &Call) {
 /// recursion; text tasks cover operators and separators.
 enum Task<'a> {
     Expr(&'a Expr, u8),
+    /// The operand of a prefix `NOT` whose chain classification (whether the operand chain ends
+    /// in `VAR ... RETURN`) was already decided at the chain's start, so a long `NOT` chain is
+    /// classified once instead of once per node.
+    NotOperand(&'a Expr, u8, bool),
     Text(&'static str),
     Name(&'a Name),
 }
@@ -248,6 +258,22 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
         match task {
             Task::Text(text) => out.push_str(text),
             Task::Name(name) => write_name(out, name),
+            // A nested prefix `NOT`: its chain classification was decided by the outer node.
+            Task::NotOperand(expr, min_bp, var_not) => {
+                if let ExprKind::Unary { op: UnaryOp::Not, expr: inner } = &expr.kind {
+                    let bp = UnaryOp::Not.precedence();
+                    let parens = bp < min_bp || (var_not && min_bp > 0 && min_bp != bp);
+                    if parens {
+                        out.push('(');
+                        stack.push(Task::Text(")"));
+                    }
+                    let operand_bp = if var_not { 0 } else { bp };
+                    stack.push(Task::NotOperand(inner, operand_bp, var_not));
+                    stack.push(Task::Text("NOT "));
+                } else {
+                    stack.push(Task::Expr(expr, min_bp));
+                }
+            }
             Task::Expr(expr, min_bp) => match &expr.kind {
                 ExprKind::Literal(literal) => write_literal(out, literal),
                 ExprKind::Name(name) => write_name_ref(out, name),
@@ -266,7 +292,11 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                         stack.push(Task::Text(")"));
                     }
                     let operand_bp = if var_not { 0 } else { bp };
-                    stack.push(Task::Expr(expr, operand_bp));
+                    if matches!(op, UnaryOp::Not) {
+                        stack.push(Task::NotOperand(expr, operand_bp, var_not));
+                    } else {
+                        stack.push(Task::Expr(expr, operand_bp));
+                    }
                     if matches!(op, UnaryOp::Plus | UnaryOp::Neg) && matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Plus | UnaryOp::Neg, .. }) {
                         // `--` would start a line comment; separate repeated signs.
                         stack.push(Task::Text(" "));

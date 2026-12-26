@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 
-use super::super::support::{eval_all, frame_for_index, total_order};
+use super::super::support::{eval_all, frame_for_at, table_fingerprint, total_order};
 use super::*;
 
 pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
@@ -229,9 +229,12 @@ fn iterate_values(
     name: &str,
 ) -> Result<Vec<Scalar>, EvalError> {
     let table = ev.eval_table(table_expr, ctx).map_err(|error| EvalError::new(format!("{name}: {error}")))?;
+    // The table's fingerprint is computed once, so every iterator frame carries the identity of the
+    // table it walked and a nested visual lookup can trust the row position.
+    let fingerprint = table_fingerprint(&table.rows);
     let mut values = Vec::with_capacity(table.rows.len());
     for (position, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for_index(ev, &table, row, position));
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let value = ev.eval(value_expr, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -600,9 +603,10 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
     }
     let table = ev.eval_table(&args[0], ctx)?;
     let expression = &args[1];
+    let fingerprint = table_fingerprint(&table.rows);
     let mut values = Vec::with_capacity(table.rows.len());
     for (position, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for_index(ev, &table, row, position));
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let value = ev.eval(expression, ctx);
         ctx.rows.pop();
         values.push(value?);
@@ -715,9 +719,10 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
         return Ok(TableValue::from_rows(table.columns.clone(), Vec::new(), table.lineage).with_column_origins(table.origins.clone()));
     }
 
+    let fingerprint = table_fingerprint(&table.rows);
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
     for (position, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for_index(ev, &table, row, position));
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let row_keys = specs.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         keys.push(row_keys?);
@@ -736,6 +741,7 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     });
 
     let mut rows = Vec::with_capacity(requested);
+    let mut selected: Vec<usize> = Vec::with_capacity(requested);
     if requested > 0 && available > 0 {
         for position in 0..requested {
             let index = if requested == 1 {
@@ -748,10 +754,13 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
                 && let Some(row) = table.rows.get(row_index)
             {
                 rows.push(row.clone());
+                selected.push(row_index);
             }
         }
     }
-    Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage).with_column_origins(table.origins.clone()))
+    Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage)
+        .with_column_origins(table.origins.clone())
+        .with_projected_row_positions(&table, &selected))
 }
 
 /// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued

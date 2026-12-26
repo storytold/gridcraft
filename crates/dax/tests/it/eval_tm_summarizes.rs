@@ -806,9 +806,14 @@ mod inner {
         assert!(empty.rows.is_empty());
         assert_eq!(header(&empty), vec!["Team".to_string(), "Score".to_string()]);
 
-        // Unlike TOPN, TOPNSKIP has no ties parameter: equal keys do not expand the result.
+        // The default returns every row tied at the N-th row (Microsoft's TOPNSKIP remarks), so
+        // both 10-point rows come back for a one-row request.
         let first = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0)").expect("first row");
-        assert_eq!(first.rows.len(), 1);
+        assert_eq!(first.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]]);
+
+        // An explicit `Skip` counts rows, so only A is returned.
+        let exact = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], 0, \"Skip\")").expect("rows mode");
+        assert_eq!(exact.rows, vec![vec![text("A"), int(10)]]);
 
         let skip = eval_table("TOPNSKIP(1, 2, Scores, Scores[Score], 0)").expect("skip rows");
         assert_eq!(skip.rows, vec![vec![text("C"), int(8)]]);
@@ -848,8 +853,33 @@ mod inner {
 
     #[test]
     fn topnskip_literal_in_an_order_expression_slot_is_a_sort_key() {
+        // The literal `1` after the direction is a constant sort key, not a direction for `[Score]`:
+        // Score still sorts descending (A and B tie at 10); reading it as ASC would return D (5) first.
         let table = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], DESC, 1, ASC)").expect("topnskip pair sequence");
-        assert_eq!(table.rows, vec![vec![text("A"), int(10)]]);
+        assert_eq!(table.rows, vec![vec![text("A"), int(10)], vec![text("B"), int(10)]]);
+    }
+
+    #[test]
+    fn rollupgroup_inside_rollupissubtotal_rolls_one_shared_level() {
+        let table = eval_table(
+            "ADDMISSINGITEMS(Sales[Region], Sales[Product], \
+             SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(ROLLUPGROUP(Sales[Region], Sales[Product]), \"GT\"), \"Amount\", BLANK()), \
+             ROLLUPISSUBTOTAL(ROLLUPGROUP(Sales[Region], Sales[Product]), [GT]))",
+        )
+        .expect("ROLLUPGROUP subtotal level");
+        assert_columns(&table, &["Region", "Product", "GT", "Amount"]);
+        // The grouped level has one shared flag: its grand total row is present and no partial
+        // subtotal exists between Region and Product.
+        assert!(
+            table.rows.iter().any(|row| row[0].is_blank() && row[1].is_blank() && row[2] == Scalar::Boolean(true)),
+            "the grouped level's grand total is restored: {:?}",
+            table.rows
+        );
+        assert!(
+            table.rows.iter().all(|row| row[2] == Scalar::Boolean(false) || (row[0].is_blank() && row[1].is_blank())),
+            "no subtotal is introduced between grouped columns: {:?}",
+            table.rows
+        );
     }
 
     #[test]

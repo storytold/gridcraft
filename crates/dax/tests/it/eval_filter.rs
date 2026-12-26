@@ -2910,6 +2910,56 @@ mod inner {
     }
 
     #[test]
+    fn allselectedremove_filter_is_explicitly_unsupported_in_apply() {
+        // `ALLSELECTEDREMOVE` names excluded columns, which the apply filter context cannot keep;
+        // accepting it as an ordinary filter would silently ignore the exclusions.
+        let error = eval_table("GROUPCROSSAPPLY(Sales[Region], ALLSELECTEDREMOVE(VALUES(Sales[Amount]), Sales[Amount]), \"Amount\", [Total Amount])")
+            .expect_err("unsupported modifier");
+        assert!(error.contains("ALLSELECTEDREMOVE") && error.contains("not support"), "{error}");
+    }
+
+    #[test]
+    fn apply_scans_charge_repeated_work_across_groups() {
+        // 5000 groups x a 1000-row scan is 5M rows of materialization and join-index work even
+        // though no output row survives: the work allowance must reject it in both apply callers.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "G".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (1..=5000).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "S".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: (5001..=6000).map(|value| vec![Scalar::Integer(value)]).collect(),
+                },
+                ModelTable {
+                    name: "Empty".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: Vec::new(),
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        // FILTERCLUSTER joins two scans whose keys never match (no groups emitted).
+        let cluster = "FILTERCLUSTER(G[K], \"\", S, SELECTCOLUMNS(S, \"K\", S[K] + 1000000000))";
+        // GROUPCROSSAPPLYTABLE re-evaluates S for every group while the empty scan keeps the product empty.
+        let cross = "GROUPCROSSAPPLYTABLE(G[K], \"\", S, \"\", Empty)";
+        for source in [cluster, cross] {
+            let bound = Binder::new(&model).bind_expression(&parse_expression(source).expect("parse")).expect("bind");
+            let result = evaluator.evaluate_table(&bound).map(|table| table.rows.len());
+            match result {
+                Err(error) => assert!(error.to_string().contains("too large"), "{source}: {error}"),
+                Ok(count) => panic!("{source} should exceed the work allowance, returned {count} rows"),
+            }
+        }
+    }
+
+    #[test]
     fn lookup_coordinate_overrides_iterator_row_transition() {
         for function in ["LOOKUP", "LOOKUPWITHTOTALS"] {
             let source = format!("ADDCOLUMNS(VALUES(Sales[ProductKey]), \"Pick\", {function}([Total Amount], Sales[ProductKey], 3))");

@@ -307,6 +307,71 @@ fn empty_model_reports_unknown_measure() {
 }
 
 #[test]
+fn pivot_filter_selecting_a_blank_key_member_keeps_the_orphan_leaf_cell() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let base = || DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::Integer(20)],
+                    vec![Scalar::Integer(99), Scalar::Integer(40)],
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                ],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![column("ProductKey", "Int64"), column("Name", "String")],
+                rows: vec![vec![Scalar::Blank, Scalar::String("Unknown".into())], vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Product".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![Measure {
+            name: "Total Sales".into(),
+            formula: "SUM(Sales[Amount])".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    // The faithful model uses the columnar grouping path; the ragged extra table keeps the whole
+    // storage unfaithful so the second render walks the model rows instead.
+    for row_scan in [false, true] {
+        let mut model = base();
+        if row_scan {
+            model.tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        model.parse_formulas().expect("model parses");
+        let table = PivotTable::new("orphan", "Total Sales")
+            .with_row_fields(vec!["Product[Name]".into()])
+            .with_filter(PivotFilter::new("Product[Name]", [Scalar::String("Unknown".into())]))
+            .with_grand_totals(true)
+            .with_layout(PivotLayout::Tabular)
+            .render(&model)
+            .unwrap_or_else(|error| panic!("render (row_scan={row_scan}): {error}"));
+        // The slicer selects the physical BLANK-key Product row; relationship propagation admits
+        // the orphan amounts (20 + 40), and the displayed BLANK leaf keeps them.
+        assert_eq!(
+            table.rows,
+            vec![vec![Scalar::Blank, Scalar::Decimal(60.0)], vec![Scalar::String("Grand Total".into()), Scalar::Decimal(60.0)]],
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
 fn invalid_fields_are_reported_not_panicked() {
     let unknown_table = PivotTable::new("p", "Total Sales").with_source_table("Missing").render(&model()).expect_err("unknown table");
     assert!(matches!(unknown_table, PivotTableError::UnknownTable(_)), "{unknown_table:?}");

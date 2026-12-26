@@ -892,8 +892,12 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     };
     rows.sort_unstable();
     rows.dedup();
-    let rows = rows.into_iter().filter_map(|index| table.rows.get(index).cloned()).collect();
-    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
+    let indices = rows;
+    let rows = indices.iter().filter_map(|&index| table.rows.get(index).cloned()).collect();
+    Ok(TableValue::new(table.columns.clone(), rows)
+        .with_lineage_if(table.lineage)
+        .with_column_origins(table.origins.clone())
+        .with_projected_row_positions(&table, &indices))
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.

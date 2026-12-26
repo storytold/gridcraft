@@ -419,7 +419,7 @@ fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr, sample_order_slot
         // from the first one: 4, 6, 8, ... `. SAMPLE`'s optional slots are resolved by the
         // caller because each Direction is optional.
         "TOPNSKIP" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),
-        "SAMPLE" if sample_order_slots.contains(&index) => clause_keyword(arg, &["ASC", "DESC"]),
+        "SAMPLE" if sample_order_slots.binary_search(&index).is_ok() => clause_keyword(arg, &["ASC", "DESC"]),
         // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even offset from
         // 4 is an order word.
         "CONCATENATEX" if index >= 4 && (index - 4).is_multiple_of(2) => clause_keyword(arg, &["ASC", "DESC"]),

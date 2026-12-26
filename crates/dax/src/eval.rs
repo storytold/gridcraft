@@ -1210,6 +1210,14 @@ impl<'a> Evaluator<'a> {
                     keep(value);
                 }
             }
+            // The virtual all-BLANK row of a dimension's active relationship is a member of every
+            // column even though no physical row carries it.
+            if self.has_virtual_blank_member(table)
+                && let Some(model_table) = self.model.tables.get(table)
+                && filters.matches_tuples(table, &vec![Scalar::Blank; model_table.columns.len()])
+            {
+                keep(&Scalar::Blank);
+            }
         } else {
             let Some(model_table) = self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) else {
                 return Some(Vec::new());
@@ -1218,6 +1226,11 @@ impl<'a> Evaluator<'a> {
             // BLANK, as in `table`), so the call never copies every column of a large table.
             for row in &model_table.rows {
                 keep(row.get(column).unwrap_or(&Scalar::Blank));
+            }
+            // The virtual all-BLANK member of a dimension with an active relationship is a value
+            // of the column: a direct `{BLANK}` filter selects it even when no physical row has it.
+            if self.has_virtual_blank_member(table) {
+                keep(&Scalar::Blank);
             }
         }
         Some(values)
@@ -1249,8 +1262,15 @@ impl<'a> Evaluator<'a> {
         matched.len() == 1
     }
 
-    /// The folded keys of every cell of one model column (a missing cell is BLANK), built once per
-    /// evaluator.
+    /// Whether `table` has a virtual all-BLANK member for unmatched keys of an active relationship
+    /// whose one side is this table (the member `TREATAS` and relationship propagation admit).
+    pub(crate) fn has_virtual_blank_member(&self, table: usize) -> bool {
+        self.model.relationships.iter().any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(table))
+    }
+
+    /// The folded keys of every cell of one model column (a missing cell is BLANK), plus the
+    /// virtual all-BLANK member when the table is a dimension with an active relationship, built
+    /// once per evaluator.
     fn column_key_set(&self, table: usize, column: usize) -> std::sync::Arc<BTreeSet<ScalarKey>> {
         use std::sync::Arc;
         type KeySets = Arc<std::sync::Mutex<BTreeMap<(usize, usize), Arc<BTreeSet<ScalarKey>>>>>;
@@ -1259,12 +1279,17 @@ impl<'a> Evaluator<'a> {
         if let Some(set) = existing {
             return set;
         }
-        let set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
+        let mut set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
             Some(model_table) => {
                 model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(&row.get(column).cloned().unwrap_or(Scalar::Blank)))).collect()
             }
             None => BTreeSet::new(),
         };
+        // A dimension with an active relationship has the virtual all-BLANK member on every
+        // column: `{BLANK}` on it selects a real value even when no physical row carries it.
+        if self.has_virtual_blank_member(table) {
+            set.insert(ScalarKey::Blank);
+        }
         let set = Arc::new(set);
         cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column), Arc::clone(&set));
         set
@@ -2553,12 +2578,7 @@ impl<'a> Evaluator<'a> {
             // A dimension table with an active many-to-one relationship has a virtual all-BLANK
             // member for unmatched fact keys; TREATAS must admit that member while still rejecting
             // ordinary keys absent from the physical target domain.
-            let has_virtual_blank = self
-                .model
-                .relationships
-                .iter()
-                .any(|relationship| !relationship.inactive && self.model.table_index(&relationship.to_table) == Some(*target_table));
-            if has_virtual_blank {
+            if self.has_virtual_blank_member(*target_table) {
                 keys.insert(vec![distinct_key(&Scalar::Blank); positions.len()]);
             }
             allowed.insert(*target_table, keys);
@@ -2615,9 +2635,12 @@ impl<'a> Evaluator<'a> {
         }
         let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("iterator needs a table"))?, ctx)?;
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
+        // The table's fingerprint is computed once, so every iterator frame carries the identity
+        // of the table it walked (a visual lookup trusts the position only for that table).
+        let fingerprint = support::table_fingerprint(&table.rows);
         let mut values = Vec::with_capacity(table.rows.len());
         for (position, row) in table.rows.iter().enumerate() {
-            ctx.rows.push(frame_for_index(self, &table, row, position));
+            ctx.rows.push(frame_for_at(self, &table, row, position, fingerprint));
             let value = self.eval(expression, ctx);
             ctx.rows.pop();
             values.push(value?);

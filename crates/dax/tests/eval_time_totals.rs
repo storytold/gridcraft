@@ -278,6 +278,28 @@ fn first_and_last_non_blank_values() {
 }
 
 #[test]
+fn non_blank_value_candidates_restrict_the_saved_window_selection() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_table(&bound).expect("evaluate")
+    };
+    // Each row pins one date and the saved window selection is the whole Date table, so an
+    // omitted-relation INDEX must see only the candidate date: without the candidate it would
+    // report every date row instead of 1. Both the plain and CALCULATE-wrapped forms agree.
+    for source in [
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", FIRSTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date])))))",
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", CALCULATE(FIRSTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date]))))))",
+        "ADDCOLUMNS(ALL('Date'[Date]), \"R\", LASTNONBLANKVALUE('Date'[Date], COUNTROWS(INDEX(1, ORDERBY('Date'[Date])))))",
+    ] {
+        let table = run(source);
+        assert!(table.rows.iter().all(|row| row[1] == Scalar::Integer(1)), "{source}: {:?}", table.rows.first());
+    }
+}
+
+#[test]
 fn all_clears_the_outer_filter_context() {
     let model = model();
     // February 2024 restricted to the East region: the outer filter sits on the fact table, the

@@ -934,3 +934,15 @@ fn hasonefilter_recognizes_tuple_filters_and_folds_values() {
         FILTER(T, (T[A] = 1 && T[B] = 20) || (T[A] = 2 && T[B] = 20)))";
     assert_eq!(run(sibling_tuples), Scalar::Boolean(true));
 }
+
+#[test]
+fn direct_blank_filter_sees_the_dimension_virtual_blank_member() {
+    // Product is the one side of the active Sales -> Product relationship, so it has the virtual
+    // all-BLANK member: a direct {BLANK} filter selects that member even with no physical row.
+    let model = model();
+    let blank = filter(&model, "Product", "ProductKey", &[Scalar::Blank]);
+    assert_eq!(evaluate_with_model(&model, "HASONEFILTER(Product[ProductKey])", blank.clone()).expect("HASONEFILTER"), Scalar::Boolean(true));
+    assert_eq!(evaluate_with_model(&model, "COUNTROWS(FILTERS(Product[ProductKey]))", blank.clone()).expect("FILTERS"), Scalar::Integer(1));
+    let value = evaluate_with_model(&model, "ISBLANK(MAXX(FILTERS(Product[ProductKey]), Product[ProductKey]))", blank).expect("FILTERS value");
+    assert_eq!(value, Scalar::Boolean(true), "the single filtered value is BLANK");
+}

@@ -16,7 +16,7 @@ use std::f64::consts::{PI, SQRT_2};
 
 use crate::ast::Literal;
 
-use super::super::support::{args as make_args, eval_all, frame_for_index};
+use super::super::support::{args as make_args, eval_all, frame_for_at, table_fingerprint};
 use super::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -219,7 +219,17 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         z
     };
     // `lo + z * (hi - lo)` overflows for wide finite bounds; the convex form stays representable.
-    decimal("BETA.INV", lo * (1.0 - z) + hi * z)
+    // A subnormal pair rounds one product to zero, so the midpoint uses the exact `midpoint`,
+    // which rounds correctly, and probability 1 keeps the exact upper bound.
+    let value = if z >= 1.0 {
+        hi
+    } else if z == 0.5 {
+        lo.midpoint(hi)
+    } else {
+        let difference = hi - lo;
+        if difference.is_finite() { z.mul_add(difference, lo) } else { lo * (1.0 - z) + hi * z }
+    };
+    decimal("BETA.INV", value)
 }
 
 fn chisq_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -704,8 +714,9 @@ fn linestx(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     let x_exprs = &args[2..end];
     let mut y = Vec::new();
     let mut xs = vec![Vec::new(); x_exprs.len()];
+    let fingerprint = table_fingerprint(&table.rows);
     for (position, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for_index(ev, &table, row, position));
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let mut evaluated = Vec::with_capacity(1 + x_exprs.len());
         let mut failure = None;
         for expr in std::iter::once(y_expr).chain(x_exprs.iter()) {
@@ -1382,7 +1393,9 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
     for m in 1..10_000 {
         let step = m as f64;
         let doubled = 2.0 * step;
-        let first = step * (b - step) * x / ((a_minus + doubled) * (a + doubled));
+        // Form dimensionless ratios before multiplying by `x`: `(a + step) * (sum + step)` overflows
+        // for a huge shape even when the product with `x` is small and representable.
+        let first = (step / (a_minus + doubled)) * ((b - step) / (a + doubled)) * x;
         d = 1.0 + first * d;
         if d.abs() < tiny {
             d = tiny;
@@ -1393,7 +1406,7 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         }
         d = 1.0 / d;
         h *= d * c;
-        let second = -(a + step) * (sum + step) * x / ((a + doubled) * (a_plus + doubled));
+        let second = -((a + step) / (a + doubled)) * ((sum + step) / (a_plus + doubled)) * x;
         d = 1.0 + second * d;
         if d.abs() < tiny {
             d = tiny;

@@ -5,8 +5,8 @@
 //! `AXIS COLUMNS`, `GROUP`, `TOTAL` and `DENSIFY` (https://dax.guide/statements/).
 
 use gridcraft_dax::{
-    AxisKind, Definition, ExprKind, Literal, ParameterSubtype, ParameterType, PassingMode, Query, SortDirection, StartValue, parse_expression,
-    parse_query, print_expression, print_query,
+    AxisKind, Definition, Expr, ExprKind, Literal, ParameterSubtype, ParameterType, PassingMode, Query, SortDirection, Span, StartValue, UnaryOp,
+    parse_expression, parse_query, print_expression, print_query,
 };
 
 /// Parses `src`, prints it and reparses the printed text. Asserts the tree survives unchanged.
@@ -188,6 +188,20 @@ fn mparameter_accepts_scalar_and_table_values() {
 // ---------------------------------------------------------------------------------------------
 // VAR / RETURN (expression level)
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn deeply_nested_prefix_not_chain_prints_without_recursion() {
+    // Caller-built ASTs are not bounded by the parser's depth limit: printing must stay iterative.
+    let mut expr = Expr::literal(Literal::Integer(1), Span::new(0, 1));
+    for _ in 0..100_000 {
+        expr = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(expr) }, Span::new(0, 1));
+    }
+    let printed = print_expression(&expr);
+    assert_eq!(printed.matches("NOT ").count(), 100_000);
+    assert!(printed.ends_with('1'));
+    // Dropping the nested Box chain would itself recurse; leak it after the check.
+    std::mem::forget(expr);
+}
 
 #[test]
 fn expression_var_return_parses_and_prints() {

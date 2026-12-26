@@ -211,9 +211,22 @@ fn non_blank_value(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
     let values = source.column(column);
     let keys: BTreeSet<ScalarKey> = values.iter().filter(|value| !value.is_blank()).map(ScalarKey::from).collect();
     let ordered: Vec<ScalarKey> = if first { keys.into_iter().collect() } else { keys.into_iter().rev().collect() };
+    // The saved window selection is what an omitted-relation INDEX inside the expression reads;
+    // every candidate must restrict it too, intersected with its existing column restriction (a
+    // candidate may lie outside the saved selection). The saved selection itself is reused.
+    let selection = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| std::rc::Rc::new(ctx.filters.clone())));
     let mut inner = nested_context(base, ctx);
     for key in ordered {
-        inner.filters.set(table, column, [key]);
+        inner.filters.set(table, column, [key.clone()]);
+        inner.window_filters = selection.as_deref().map(|saved| {
+            let mut selected = saved.clone();
+            let keys = match selected.filters.get(&(table, column)) {
+                Some(existing) => crate::value::fold_intersect(existing, &BTreeSet::from([key.clone()])),
+                None => BTreeSet::from([key.clone()]),
+            };
+            selected.set(table, column, keys);
+            std::rc::Rc::new(selected)
+        });
         let value = ev.eval(&args[1], &mut inner)?;
         if !value.is_blank() {
             return Ok(value);

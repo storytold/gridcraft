@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use super::super::FilterContext;
-use super::super::support::{SubtotalGuard, frame_for_index};
+use super::super::support::{SubtotalGuard, frame_for_at, table_fingerprint};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
 use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
@@ -2236,6 +2236,9 @@ fn missing_items_table_index(args: &[BoundExpr]) -> Option<usize> {
 struct MissingItemsTrailing<'a> {
     /// Each `ROLLUPISSUBTOTAL` group-by column with its `IsSubtotal` column name.
     subtotal: Vec<(ColumnRef, String)>,
+    /// Whether the entry at the same position starts one subtotal level: a `ROLLUPGROUP`'s
+    /// grouped columns share one level and one flag, so only its first column is a level head.
+    subtotal_heads: Vec<bool>,
     subtotal_groups: Vec<Vec<usize>>,
     grand_filters: Vec<(Option<usize>, &'a BoundExpr)>,
     /// A group-level filter attached after a subtotal pair, with that pair's index.
@@ -2253,8 +2256,16 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
     let mut leading_filters = Vec::new();
     let mut index = 0usize;
     while index < inner.len() {
-        let column = match &inner[index] {
-            BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => resolve_column(ev, &inner[index])?,
+        let members: Vec<ColumnRef> = match &inner[index] {
+            BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => vec![resolve_column(ev, &inner[index])?],
+            // `ROLLUPGROUP` names one subtotal level: its grouped columns share one flag name, and
+            // no partial subtotal is introduced between them.
+            BoundExpr::Call { spec, args: grouped } if spec.name == "ROLLUPGROUP" => {
+                if grouped.is_empty() {
+                    return Err(EvalError::new("ROLLUPGROUP needs at least one column"));
+                }
+                grouped.iter().map(|column| resolve_column(ev, column)).collect::<Result<Vec<_>, _>>()?
+            }
             other => {
                 if !seen_column {
                     leading_filters.push(other);
@@ -2271,9 +2282,13 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
             return Err(EvalError::new("ROLLUPISSUBTOTAL needs an IsSubtotal column name after each group-by column"));
         };
         index += 1;
-        parsed.subtotal.push((column, name));
+        for (member, column) in members.into_iter().enumerate() {
+            parsed.subtotal.push((column, name.clone()));
+            parsed.subtotal_heads.push(member == 0);
+        }
         if let Some(next) = inner.get(index) {
-            let is_filter = !matches!(next, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } | BoundExpr::Literal(Literal::String(_)));
+            let is_filter = !matches!(next, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } | BoundExpr::Literal(Literal::String(_)))
+                && !matches!(next, BoundExpr::Call { spec, .. } if spec.name == "ROLLUPGROUP");
             if is_filter {
                 parsed.group_filters.push((parsed.subtotal.len() - 1, next));
                 index += 1;
@@ -2296,6 +2311,7 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
 fn parse_missing_items_trailing<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<MissingItemsTrailing<'a>, EvalError> {
     let mut parsed = MissingItemsTrailing {
         subtotal: Vec::new(),
+        subtotal_heads: Vec::new(),
         subtotal_groups: Vec::new(),
         grand_filters: Vec::new(),
         group_filters: Vec::new(),
@@ -2386,7 +2402,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             other => show_all.push(resolve_column(ev, other)?),
         }
     }
-    let MissingItemsTrailing { subtotal, subtotal_groups, grand_filters, group_filters, always_filters, trailing_columns } =
+    let MissingItemsTrailing { subtotal, subtotal_heads, subtotal_groups, grand_filters, group_filters, always_filters, trailing_columns } =
         parse_missing_items_trailing(ev, &args[table_index + 1..])?;
     if show_all.is_empty() && !trailing_columns.is_empty() {
         // "If not specified, all columns are returned": the group-by columns named after the table
@@ -2400,8 +2416,18 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         return Ok(table);
     }
     let positions = missing_item_positions(&table, &show_all);
-    let flag_positions: Vec<(usize, usize)> =
-        subtotal.iter().enumerate().filter_map(|(entry, (_, name))| table.column_index(name).map(|position| (entry, position))).collect();
+    // Only a level head carries a flag column: a `ROLLUPGROUP`'s grouped columns share one level and
+    // one flag, so its followers roll with the head and never on their own.
+    let flag_positions: Vec<(usize, usize)> = subtotal
+        .iter()
+        .enumerate()
+        .filter_map(|(entry, (_, name))| {
+            if !subtotal_heads.get(entry).copied().unwrap_or(true) {
+                return None;
+            }
+            table.column_index(name).map(|position| (entry, position))
+        })
+        .collect();
     let mut existing: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     for row in &table.rows {
         let mut key = Vec::with_capacity(positions.len() + flag_positions.len());
@@ -2547,7 +2573,8 @@ enum TieMode {
 }
 
 /// The tie mode a trailing text argument names, if any. `Dense` and `Equal` are the modes that
-/// change the result; `Skip`, `Ignore` and `IgnoreNulls` all count rows.
+/// change the result; `Skip`, `Ignore` and `IgnoreNulls` all count rows. The default is `Equal`:
+/// Microsoft's TOPNSKIP reference returns all rows tied at the N-th row.
 fn tie_mode(arg: &BoundExpr) -> Option<TieMode> {
     let text = match arg {
         BoundExpr::Literal(Literal::String(text)) => text.as_str(),
@@ -2559,6 +2586,8 @@ fn tie_mode(arg: &BoundExpr) -> Option<TieMode> {
         Some(TieMode::Dense)
     } else if text.eq_ignore_ascii_case("Equal") {
         Some(TieMode::Equal)
+    } else if text.eq_ignore_ascii_case("Skip") || text.eq_ignore_ascii_case("Ignore") || text.eq_ignore_ascii_case("IgnoreNulls") {
+        Some(TieMode::Rows)
     } else {
         None
     }
@@ -2577,7 +2606,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()));
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
-    let mut ties = TieMode::Rows;
+    let mut ties = TieMode::Equal;
     let mut index = 3usize;
     while index < args.len() {
         // The tie mode is a separate argument, not another sort key: a trailing text argument
@@ -2600,27 +2629,27 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             index += 1;
         }
     }
-    let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+    let fingerprint = table_fingerprint(&table.rows);
+    let mut scored: Vec<(usize, Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
     for (position, row) in table.rows.iter().enumerate() {
-        ctx.rows.push(frame_for_index(ev, &table, row, position));
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let scores = keys.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
-        scored.push((scores?, row.clone()));
+        scored.push((position, scores?, row.clone()));
     }
-    scored.sort_by(|left, right| compare_scores(&left.0, &right.0, &keys));
+    scored.sort_by(|left, right| compare_scores(&left.1, &right.1, &keys));
 
-    // TOPNSKIP returns exactly Rows rows after Skip, in order. Without a tie mode the skip counts
-    // rows; `Dense` counts distinct order-key values and `Equal` keeps every row tied with the
-    // last one.
-    let selected: Vec<Vec<Scalar>> = match ties {
-        TieMode::Rows => scored.into_iter().skip(skip).take(rows).map(|(_, row)| row).collect(),
+    // TOPNSKIP skips Skip rows and then takes Rows rows, expanding every row tied at the N-th row
+    // by default. `Dense` counts distinct order-key values, `Rows` takes exactly Rows rows.
+    let selected: Vec<(usize, Vec<Scalar>)> = match ties {
+        TieMode::Rows => scored.into_iter().skip(skip).take(rows).map(|(position, _, row)| (position, row)).collect(),
         TieMode::Dense => {
             let mut selected = Vec::new();
             let mut taken = 0;
             let mut skipped_ranks = 0;
             let mut group: Option<Vec<Scalar>> = None;
             let mut skipping = false;
-            for (scores, row) in scored {
+            for (position, scores, row) in scored {
                 // Ties follow the sort's own order: `total_order` treats `Integer(10)` and
                 // `Decimal(10.0)` as one key, which the derived equality does not.
                 if !group.as_ref().is_some_and(|previous| compare_scores(previous, &scores, &keys) == Ordering::Equal) {
@@ -2634,21 +2663,21 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
                     continue;
                 }
                 if taken < rows {
-                    selected.push(row);
+                    selected.push((position, row));
                     taken += 1;
                 }
             }
             selected
         }
         TieMode::Equal => {
-            let mut selected: Vec<Vec<Scalar>> = Vec::new();
+            let mut selected: Vec<(usize, Vec<Scalar>)> = Vec::new();
             let mut last: Option<Vec<Scalar>> = None;
-            for (scores, row) in scored.into_iter().skip(skip) {
+            for (position, scores, row) in scored.into_iter().skip(skip) {
                 if selected.len() < rows {
                     last = Some(scores);
-                    selected.push(row);
+                    selected.push((position, row));
                 } else if last.as_ref().is_some_and(|previous| compare_scores(previous, &scores, &keys) == Ordering::Equal) {
-                    selected.push(row);
+                    selected.push((position, row));
                 } else {
                     break;
                 }
@@ -2656,9 +2685,15 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             selected
         }
     };
+    let indices: Vec<usize> = selected.iter().map(|(position, _)| *position).collect();
+    let rows: Vec<Vec<Scalar>> = selected.into_iter().map(|(_, row)| row).collect();
     // The sampler of rows does not change the columns, so the input's column origins stay with
-    // the result and a later `GROUPBY` can still map an output column back to its model column.
-    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage).with_column_origins(table.origins.clone()))
+    // the result and a later `GROUPBY` can still map an output column back to its model column;
+    // a RANGE input's source-axis positions are projected through the selected rows.
+    Ok(TableValue::new(table.columns.clone(), rows)
+        .with_lineage_if(table.lineage)
+        .with_column_origins(table.origins.clone())
+        .with_projected_row_positions(&table, &indices))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -2733,6 +2768,7 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     }
 
     let mut output: Vec<Vec<Scalar>> = Vec::new();
+    let mut output_indices: Vec<usize> = Vec::new();
     for (level_number, definition) in &levels {
         let mut criteria: Vec<(usize, Vec<Scalar>)> = Vec::new();
         for ((level, column), values) in &selected {
@@ -2789,7 +2825,8 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             .last()
             .and_then(|(row_index, _)| matching.iter().rposition(|(_, index)| index == row_index))
             .is_some_and(|position| position + 1 < matching.len());
-        for (index, (_, row)) in window.iter().enumerate() {
+        for (index, (row_index, row)) in window.iter().enumerate() {
+            output_indices.push(*row_index);
             let mut output_row = row.clone();
             let indicator = if index == 0 && start_truncated {
                 Scalar::Integer(1)
@@ -2805,7 +2842,10 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             return Err(EvalError::new("TOPNPERLEVEL produced too many rows"));
         }
     }
-    Ok(TableValue::new(columns, output).with_lineage_if(table.lineage).with_column_origins(origins))
+    Ok(TableValue::new(columns, output)
+        .with_lineage_if(table.lineage)
+        .with_column_origins(origins)
+        .with_projected_row_positions(&table, &output_indices))
 }
 
 /// The model origin of one output column, resolved from its recorded origin or table lineage.

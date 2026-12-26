@@ -230,6 +230,25 @@ mod inner {
     }
 
     #[test]
+    fn beta_inverse_rounds_the_midpoint_of_subnormal_bounds() {
+        // The midpoint of two adjacent subnormal bounds rounds to the even upper bound; the convex
+        // product rounded the lower one to zero and returned the lower bound instead.
+        assert_eq!(number("BETA.INV(0.5, 1, 1, 5e-324, 1e-323)"), number("1e-323"));
+        assert_eq!(number("BETA.INV(1, 1, 1, 5e-324, 1e-323)"), number("1e-323"));
+        // Wide bounds keep the overflow-safe path, and probability 1 returns the exact upper bound.
+        close(number("BETA.INV(0.5, 1, 1, -1e308, 1e308)"), 0.0);
+        close(number("BETA.INV(1, 1, 1, -1e308, 1e308)"), 1e308);
+    }
+
+    #[test]
+    fn beta_continued_fraction_scales_large_shapes_before_overflow() {
+        // a = 0.5, b = 5e307: (a + step) * (sum + step) overflows before multiplying by x can
+        // reduce it, so the series must form dimensionless ratios first.
+        close(number("T.DIST(1, 1e308, TRUE)"), 0.841_344_746_068_542_9);
+        close(number("T.DIST(1, 1e300, TRUE)"), 0.841_344_746_068_542_9);
+    }
+
+    #[test]
     fn beta_density_keeps_extreme_shape_identity() {
         // B(1, b) = 1/b, even when b is so large that 1 + b rounds to b.
         close(number("BETA.DIST(0, 1, 1e16, FALSE)"), 1e16);

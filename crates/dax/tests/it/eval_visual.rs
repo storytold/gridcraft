@@ -409,6 +409,83 @@ mod inner {
     }
 
     #[test]
+    fn model_iterators_carry_the_axis_identity_for_nested_navigation() {
+        // Two rows share Amount=10: NEXT must distinguish them by the position of the table the
+        // iterator walked rather than by matching the value.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Sales".into(),
+                columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(10)], vec![Scalar::Integer(30)]],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate(&bound).expect("evaluates")
+        };
+        assert_eq!(run("SUMX(Sales, NEXT(Sales[Amount]))").to_number(), Some(40.0));
+        assert_eq!(run("MEDIANX(Sales, NEXT(Sales[Amount]))").to_number(), Some(10.0));
+    }
+
+    #[test]
+    fn row_selection_keeps_range_source_axis_positions_for_navigation() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(9)], vec![Scalar::Integer(1)], vec![Scalar::Integer(5)], vec![Scalar::Integer(5)]],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        // The ordered range is 9, 5, 5, 1: skipping 9 and taking one row returns both 5s, which
+        // NEXT distinguishes from their source-axis positions (5 then blank).
+        let count = run("ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), \"R\", \
+            COUNTROWS(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V]), \"N\", NEXT(Axis[V]))))");
+        assert_eq!(count.rows[0][1].to_number(), Some(2.0));
+        let max = run("ADDCOLUMNS(FILTER(Axis, Axis[V] = 9), \"R\", \
+            MAXX(ADDCOLUMNS(TOPNSKIP(1, 1, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V]), \"N\", NEXT(Axis[V])), [N]))");
+        assert_eq!(max.rows[0][1].to_number(), Some(5.0));
+    }
+
+    #[test]
+    fn sample_keeps_range_source_axis_positions_for_navigation() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Axis".into(),
+                columns: vec![ModelColumn { name: "V".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(10)], vec![Scalar::Integer(30)]],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(
+            "ADDCOLUMNS(Axis, \"R\", \
+             MAXX(ADDCOLUMNS(SAMPLE(3, RANGE(3, TRUE, ROWS, ORDERBY(Axis[V], DESC)), Axis[V]), \"N\", NEXT(Axis[V])), [N]))",
+        )
+        .expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("sampled rows keep their source positions");
+        // The descending range is 30, 10, 10: the first 10 is followed by the second 10 and the
+        // second by 30, so the largest NEXT value is 30 (without positions the 10s are ambiguous).
+        assert!(table.rows.iter().all(|row| row[1].to_number() == Some(30.0)), "{:?}", table.rows);
+    }
+
+    #[test]
     fn visual_navigation_and_windows_follow_explicit_ordering() {
         assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, Sales[Month], DEFAULT, NONE)"), vec![Some(30.0), Some(20.0), Some(60.0)]);
         assert_eq!(visual_column("COUNTROWS(RANGE(-1, TRUE, ROWS, Sales[Month], DEFAULT, NONE))"), vec![Some(2.0), Some(1.0), Some(2.0)]);

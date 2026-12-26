@@ -572,12 +572,33 @@ impl<'a> Plan<'a> {
         // The group values keep their own variant and case, so a date group stays a date for
         // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
         for (field, value) in self.row_fields.iter().zip(row_values) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
+            self.narrow_group_field(&mut context, field, value);
         }
         for (field, value) in self.column_fields.iter().zip(column_values) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
+            self.narrow_group_field(&mut context, field, value);
         }
         context
+    }
+
+    /// Narrows the cell context to one group field's displayed value.
+    ///
+    /// A related field's BLANK group is its dimension's virtual BLANK member: the source rows
+    /// whose lookup found no dimension row group there, and a slicer on that column that selects
+    /// a physical row with a BLANK key admits those orphans through relationship propagation (the
+    /// documented physical-BLANK-key exception). Intersecting that slicer with `{BLANK}` would
+    /// match nothing, so the slicer's filter is kept as-is; when the column has no filter the
+    /// ordinary narrowing selects the virtual BLANK member. A source-table BLANK is a physical
+    /// value and always narrows normally.
+    fn narrow_group_field(&self, context: &mut FilterContext, field: &BoundField, value: &Scalar) {
+        if !field.hops.is_empty()
+            && value.is_blank()
+            && context.filters.get(&(field.field.table, field.field.column)).is_some_and(|allowed| {
+                !allowed.iter().any(|allowed| crate::value::folded_key(allowed) == crate::value::folded_key(&ScalarKey::Blank))
+            })
+        {
+            return;
+        }
+        narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
     }
 
     /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column

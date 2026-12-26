@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use crate::ast::Literal;
 use crate::value::{ScalarKey, folded_key};
 
-use super::support::{args, eval_all, eval_table, frame_for_index, total_order};
+use super::support::{args, eval_all, eval_table, frame_for_at, frame_for_index, table_fingerprint, total_order};
 use super::*;
 
 /// FNV-1a 64-bit offset basis and prime. `HASH` uses a fixed, version-independent algorithm so
@@ -73,6 +73,9 @@ fn bit_shift(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Cont
 fn integer_operand(value: &Scalar, name: &str, position: usize) -> Result<i64, EvalError> {
     match value {
         Scalar::Integer(integer) => Ok(*integer),
+        // Currency stores the scaled integer (value * 10_000): truncating through `f64` rounds
+        // values beyond 2^53, so divide exactly, which also truncates toward zero for negatives.
+        Scalar::Currency(raw) => Ok(*raw / 10_000),
         other => {
             let number = other.to_number().ok_or_else(|| EvalError::new(format!("{name} argument {position} must be numeric")))?;
             truncated_integer(number, name, position)
@@ -545,28 +548,31 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
     // The relation: an explicit table expression, or the table of the first ordering key that is a
     // column (a computed key names no table).
     let table: TableValue;
-    let relation_table: usize;
+    let relation_table: Option<usize>;
     if let Some(relation) = spec.relation {
         table = eval_table(ev, relation, ctx)?;
         relation_table = match table.lineage {
-            Some(lineage) => lineage,
+            Some(lineage) => Some(lineage),
             // A summarized relation (`SUMMARIZECOLUMNS`) keeps the identity of its columns even
-            // when it has no table-level lineage, so resolve the table from those origins.
+            // when it has no table-level lineage, so resolve the table from those origins. A
+            // relation spanning several model tables has no single table: its columns and current
+            // row are resolved through each column's own origin.
             None => {
                 let sources: BTreeSet<usize> =
                     (0..table.columns.len()).filter_map(|index| table.column_origin(index).map(|(source, _)| source)).collect();
                 let mut sources = sources.into_iter();
-                let source = sources.next().ok_or_else(|| EvalError::new(format!("{name} needs a relation table with model lineage")))?;
-                if sources.next().is_some() {
-                    return Err(EvalError::new(format!("{name} needs a relation from one model table")));
+                match (sources.next(), sources.next()) {
+                    (Some(source), None) => Some(source),
+                    (None, _) => return Err(EvalError::new(format!("{name} needs a relation table with model lineage"))),
+                    (Some(_), Some(_)) => None,
                 }
-                source
             }
         };
     } else if let Some(keyword) = spec.relation_keyword.as_deref() {
-        relation_table =
+        let table_index =
             ev.model().table_index(keyword).ok_or_else(|| EvalError::new(format!("{name} expected a relation table, found `{keyword}`")))?;
-        table = ev.table(relation_table, &ctx.filters);
+        relation_table = Some(table_index);
+        table = ev.table(table_index, &ctx.filters);
     } else {
         let mut candidate = None;
         for key in &spec.order {
@@ -579,46 +585,33 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
         if ev.model().tables.get(candidate).is_none() {
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
-        relation_table = candidate;
+        relation_table = Some(candidate);
         // The inferred relation is the selection the enclosing iterator or grouping started from:
         // inside a measure `ctx.filters` pins the current row, and inside SUMMARIZECOLUMNS it holds
         // the group's own value, so ranking over it would answer 1 everywhere.
         let selection = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
-        table = default_relation(ev, relation_table, &spec.order, &spec.partition, selection, ctx);
+        table = default_relation(ev, candidate, &spec.order, &spec.partition, selection, ctx);
     }
 
     let mut order = spec.order;
     if order.is_empty() {
-        order = default_order_keys(ev, &table, relation_table, &spec.partition);
+        order = default_order_keys(ev, &table, &spec.partition);
+    }
+    // `ROWNUMBER` without `MATCHBY` appends the least distinguishing relation columns when the
+    // supplied keys leave rows tied, so tied rows receive the documented order instead of the
+    // relation's incidental row order. `RANK` keeps its ties and `MATCHBY` already identifies the row.
+    if !rank && spec.match_by.is_empty() {
+        disambiguate_rownumber_order(ev, &table, &mut order, &spec.partition, ctx);
     }
 
-    // Evaluate the key and partition values in each relation row's context.
+    // Evaluate the key and partition values in each relation row's context. The frame carries the
+    // relation's per-column model origins (including a relation spanning several model tables) and
+    // the table's fingerprint, so a qualified ORDERBY and a nested visual lookup trust the position.
+    let fingerprint = table_fingerprint(&table.rows);
     let mut rows: Vec<WindowRow> = Vec::with_capacity(table.rows.len());
     for (position, row) in table.rows.iter().enumerate() {
         let index = rows.len();
-        // A relation without table-level lineage still carries each output column's model origin:
-        // build the frame from those origins so a qualified ORDERBY reads the relation row.
-        let frame = if table.lineage.is_none() && table.origins.iter().any(Option::is_some) {
-            crate::eval::RowFrame {
-                lineage: Some(relation_table),
-                names: table.columns.iter().map(|column| column.name.clone()).collect(),
-                values: row.clone(),
-                model_columns: (0..table.columns.len())
-                    .map(|position| {
-                        // A derived column that shares a name with a model column is not the model
-                        // column: only a recorded origin names the identity.
-                        table.origins.get(position).copied().flatten()
-                    })
-                    .collect(),
-                position: None,
-                table_rows: None,
-                table_fingerprint: None,
-                source_axis: None,
-            }
-        } else {
-            frame_for_index(ev, &table, row, position)
-        };
-        ctx.rows.push(frame);
+        ctx.rows.push(frame_for_at(ev, &table, row, position, fingerprint));
         let keys = evaluate_keys(ev, &order, ctx);
         let partition = evaluate_keys(
             ev,
@@ -700,52 +693,21 @@ fn is_constant_expr(expr: &BoundExpr) -> bool {
         BoundExpr::Literal(_) => true,
         BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
         BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
-        BoundExpr::Call { spec, args } if !args.is_empty() && args.iter().all(is_constant_expr) => matches!(
-            spec.name.to_ascii_uppercase().as_str(),
-            "ABS"
-                | "SIGN"
-                | "INT"
-                | "TRUNC"
-                | "ROUND"
-                | "CEILING"
-                | "FLOOR"
-                | "POWER"
-                | "SQRT"
-                | "EXP"
-                | "LN"
-                | "LOG"
-                | "LOG10"
-                | "MOD"
-                | "IF"
-                | "AND"
-                | "OR"
-                | "NOT"
-                | "SWITCH"
-                | "CONCATENATE"
-                | "UPPER"
-                | "LOWER"
-                | "LEN"
-                | "LEFT"
-                | "RIGHT"
-                | "MID"
-                | "TRIM"
-                | "DIVIDE"
-                | "COALESCE"
-                | "IFERROR"
-                | "IFNA"
-                | "ISBLANK"
-                | "ISNUMBER"
-                | "ISTEXT"
-                | "ISLOGICAL"
-                | "CHOOSE"
-                | "VALUE"
-                | "FORMAT"
-                | "ROUNDUP"
-                | "ROUNDDOWN"
-                | "MROUND"
-                | "EVEN"
-                | "ODD"
-        ),
+        // A pure scalar call whose arguments are all row-independent is row-independent too.
+        // Volatile calls, iterators, table-returning functions and the report-context readers can
+        // differ per row or per call even with constant arguments, so they stay out.
+        BoundExpr::Call { spec, args } => {
+            if spec.flags.volatile || spec.flags.iterator || spec.return_type == crate::functions::ReturnType::Table {
+                return false;
+            }
+            if matches!(
+                spec.name.to_ascii_uppercase().as_str(),
+                "SELECTEDMEASURE" | "SELECTEDMEASUREFORMATSTRING" | "SELECTEDMEASURENAME" | "ISSELECTEDMEASURE" | "CURRENTGROUP"
+            ) {
+                return false;
+            }
+            args.iter().all(is_constant_expr)
+        }
         _ => false,
     }
 }
@@ -816,7 +778,7 @@ fn default_relation<'a>(
 /// When `ORDERBY` is omitted, the relation is ordered by every relation column that is not part
 /// of the partition (dax.guide documents this default for the `Relation` argument). The key
 /// addresses the relation's column position, so derived columns are ordered too.
-fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
+fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
     let mut excluded = BTreeSet::new();
     for expr in partition {
         match expr {
@@ -827,8 +789,7 @@ fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table
             }
             _ => {
                 if let Some((table_index, model_column)) = column_reference(expr)
-                    && table_index == relation_table
-                    && let Some(position) = relation_column_position(ev, table, relation_table, model_column)
+                    && let Some(position) = relation_model_position(ev, table, table_index, model_column)
                 {
                     excluded.insert(position);
                 }
@@ -841,17 +802,100 @@ fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table
         .collect()
 }
 
-fn relation_column_position(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, model_column: usize) -> Option<usize> {
-    if let Some(position) = (0..table.columns.len()).find(|&position| table.column_origin(position) == Some((relation_table, model_column))) {
-        return Some(position);
+/// `ROWNUMBER` without `MATCHBY`: appends the least number of relation columns that make every
+/// row's `ORDERBY` (with `PARTITIONBY`) key unique, mirroring the documented extension the
+/// `INDEX`/`OFFSET`/`WINDOW` clause applies. Tied rows then number by the extended key instead of
+/// the relation's incidental order. An expression key already identifies its row, and rows no
+/// relation column can distinguish are left for the relation order (the documented tie error is a
+/// separate rule).
+fn disambiguate_rownumber_order<'a>(ev: &Evaluator<'_>, table: &TableValue, order: &mut Vec<OrderKey<'a>>, partition: &[&BoundExpr], ctx: &Context) {
+    let mut positions: Vec<usize> = Vec::new();
+    for key in order.iter() {
+        match key.source {
+            KeySource::Column(position) => positions.push(position),
+            KeySource::Expr(BoundExpr::Column { table: table_index, column }) => {
+                let Some(position) = relation_model_position(ev, table, *table_index, *column) else { return };
+                positions.push(position);
+            }
+            KeySource::Expr(_) => return,
+        }
     }
-    // A table that recorded any column origin marks its derived slots with `None`; those slots
-    // never stand for the model column of the same name.
-    if table.origins.iter().any(Option::is_some) || table.lineage != Some(relation_table) {
-        return None;
+    let unique = |positions: &[usize]| {
+        let mut seen = BTreeSet::new();
+        table.rows.iter().all(|row| {
+            let key: Vec<ScalarKey> = positions
+                .iter()
+                .map(|position| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                .collect();
+            seen.insert(key)
+        })
+    };
+    if unique(&positions) {
+        return;
     }
-    let name = ev.model().tables.get(relation_table)?.columns.get(model_column)?.name.clone();
-    table.column_index(&name)
+    let mut columns: Vec<(usize, usize)> = Vec::new();
+    for expr in partition {
+        let Ok((partition_table, column)) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY") else { return };
+        if columns.contains(&(partition_table, column)) {
+            continue;
+        }
+        let Some(position) = relation_model_position(ev, table, partition_table, column) else { return };
+        columns.push((partition_table, column));
+        positions.push(position);
+    }
+    if unique(&positions) {
+        return;
+    }
+    // The candidates that can still be appended, in schema order: relation columns carrying a
+    // model origin that the ordering and partition do not already use.
+    let mut candidates: Vec<usize> = Vec::new();
+    for position in 0..table.columns.len() {
+        let origin = table.column_origin(position).or_else(|| {
+            if table.origins.iter().any(Option::is_some) {
+                return None;
+            }
+            let lineage = table.lineage?;
+            let name = &table.columns.get(position)?.name;
+            ev.model().column_index(lineage, name).map(|model_column| (lineage, model_column))
+        });
+        if let Some(origin) = origin
+            && !columns.contains(&origin)
+            && !positions.contains(&position)
+            && !candidates.iter().any(|candidate| relation_model_position(ev, table, origin.0, origin.1) == Some(*candidate))
+        {
+            candidates.push(position);
+        }
+    }
+    // A single distinguishing column beats a longer prefix: try each one before combining.
+    for &position in &candidates {
+        let mut probe = positions.clone();
+        probe.push(position);
+        if unique(&probe) {
+            order.push(OrderKey { source: KeySource::Column(position), descending: false, blanks: None });
+            return;
+        }
+    }
+    // No single column suffices: start from every candidate and drop each column the ordering does
+    // not need, so the extension is irredundant.
+    let mut chosen = candidates;
+    let mut probe = positions.clone();
+    probe.extend(chosen.iter().copied());
+    if !unique(&probe) {
+        return;
+    }
+    let mut index = 0usize;
+    while index < chosen.len() {
+        let mut without = positions.clone();
+        without.extend(chosen.iter().enumerate().filter(|(other, _)| *other != index).map(|(_, position)| *position));
+        if unique(&without) {
+            chosen.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    for position in chosen {
+        order.push(OrderKey { source: KeySource::Column(position), descending: false, blanks: None });
+    }
 }
 
 fn evaluate_keys(ev: &Evaluator<'_>, keys: &[OrderKey<'_>], ctx: &mut Context) -> Result<Vec<Scalar>, EvalError> {
@@ -881,41 +925,68 @@ enum CurrentRow {
     Ambiguous(Vec<usize>),
 }
 
-/// Identifies the current row by the innermost frame of the relation's table (or by a
+/// The model `(table, column)` origins the relation's output columns carry: each column's recorded
+/// origin, or the model column of the same name on the relation's lineage table. A relation that
+/// mixes model tables (a `SUMMARIZECOLUMNS` across tables) lists one origin per column.
+fn relation_origin_columns(ev: &Evaluator<'_>, table: &TableValue) -> Vec<(usize, usize)> {
+    let mut columns = Vec::new();
+    for position in 0..table.columns.len() {
+        let origin = table.column_origin(position).or_else(|| {
+            if table.origins.iter().any(Option::is_some) {
+                return None;
+            }
+            let lineage = table.lineage?;
+            let name = &table.columns.get(position)?.name;
+            ev.model().column_index(lineage, name).map(|model_column| (lineage, model_column))
+        });
+        if let Some(origin) = origin
+            && !columns.contains(&origin)
+        {
+            columns.push(origin);
+        }
+    }
+    columns
+}
+
+/// Identifies the current row by the innermost frame of the relation's table(s) (or by a
 /// single-value filter context when there is no row context).
 fn current_row_index(
     ev: &Evaluator<'_>,
     table: &TableValue,
-    relation_table: usize,
+    relation_table: Option<usize>,
     match_by: &[&BoundExpr],
     partition: &[&BoundExpr],
     ctx: &Context,
 ) -> Result<CurrentRow, EvalError> {
+    let origins = relation_origin_columns(ev, table);
+    let sources: BTreeSet<usize> = origins.iter().map(|&(source, _)| source).collect();
     // A mixed-origin frame has no single lineage; select it by its per-column table origins.
     let relation_frame = ctx.rows.iter().rev().find(|frame| {
-        frame.lineage == Some(relation_table) || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == relation_table))
+        relation_table.is_some_and(|relation_table| {
+            frame.lineage == Some(relation_table)
+                || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == relation_table))
+        }) || origins.iter().any(|&(source, column)| frame.model_columns.contains(&Some((source, column))))
     });
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
-    let mut wanted: Vec<(usize, Scalar)> = Vec::new();
+    let mut wanted: Vec<((usize, usize), Scalar)> = Vec::new();
     if match_by.is_empty() {
         if relation_frame.is_some() {
-            // Resolve each relation model column from the innermost frame that carries it: an
-            // inner mixed frame may hold only a subset of the relation's columns, while an outer
-            // row frame supplies the identity or ordering column.
-            let Some(model_table) = ev.model().tables.get(relation_table) else { return Ok(CurrentRow::Missing) };
-            for column in 0..model_table.columns.len() {
-                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(relation_table, column).cloned()) {
-                    wanted.push((column, value));
+            // Resolve each relation column from the innermost frame that carries it: an inner
+            // mixed frame may hold only a subset of the relation's columns, while an outer row
+            // frame supplies the identity or ordering column.
+            for &(source, column) in &origins {
+                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()) {
+                    wanted.push(((source, column), value));
                 }
             }
         } else {
-            for (&(table_index, column), values) in &ctx.filters.filters {
-                if table_index != relation_table || values.len() != 1 {
-                    continue;
-                }
-                if let Some(value) = values.iter().next() {
-                    wanted.push((column, value.to_scalar()));
+            for &(source, column) in &origins {
+                if let Some(values) = ctx.filters.filters.get(&(source, column))
+                    && values.len() == 1
+                    && let Some(value) = values.iter().next()
+                {
+                    wanted.push(((source, column), value.to_scalar()));
                 }
             }
         }
@@ -925,71 +996,70 @@ fn current_row_index(
         let mut missing_match = false;
         for expr in match_by {
             let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
-            if match_table != relation_table {
+            if !sources.contains(&match_table) {
                 return Err(EvalError::new("MATCHBY column must belong to the relation table"));
             }
             let value = ctx
                 .rows
                 .iter()
                 .rev()
-                .find_map(|frame| frame.get_in(relation_table, column).cloned())
+                .find_map(|frame| frame.get_in(match_table, column).cloned())
                 .ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
-            if relation_model_position(ev, table, relation_table, column).is_none() {
+            if relation_model_position(ev, table, match_table, column).is_none() {
                 missing_match = true;
             }
-            wanted.push((column, value));
+            wanted.push(((match_table, column), value));
         }
         for expr in partition {
             if is_constant_expr(expr) {
                 continue;
             }
             let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
-            if partition_table != relation_table {
+            if !sources.contains(&partition_table) {
                 return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
             }
-            if wanted.iter().any(|(existing, _)| *existing == column) {
+            if wanted.iter().any(|((source, existing), _)| (*source, *existing) == (partition_table, column)) {
                 continue;
             }
-            let value = ctx
-                .rows
-                .iter()
-                .rev()
-                .find_map(|frame| frame.get_in(relation_table, column).cloned())
-                .ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
-            wanted.push((column, value));
+            let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(partition_table, column).cloned()) else {
+                return Err(EvalError::new("PARTITIONBY column is not part of the current row"));
+            };
+            // A partition column the relation does not carry is ignored, as before.
+            if relation_model_position(ev, table, partition_table, column).is_none() {
+                continue;
+            }
+            wanted.push(((partition_table, column), value));
         }
         if missing_match {
             // The default relation omits MATCHBY columns, so an absent match column cannot be
             // compared against its rows: identify the current row by the relation's own columns.
             wanted.clear();
-            if let Some(model_table) = ev.model().tables.get(relation_table) {
-                for column in 0..model_table.columns.len() {
-                    if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(relation_table, column).cloned()) {
-                        wanted.push((column, value));
-                    }
+            for &(source, column) in &origins {
+                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(source, column).cloned()) {
+                    wanted.push(((source, column), value));
                 }
             }
         }
     } else {
-        for (&(table_index, column), values) in &ctx.filters.filters {
-            if table_index != relation_table || values.len() != 1 {
-                continue;
-            }
-            if let Some(value) = values.iter().next() {
-                wanted.push((column, value.to_scalar()));
+        for &(source, column) in &origins {
+            if let Some(values) = ctx.filters.filters.get(&(source, column))
+                && values.len() == 1
+                && let Some(value) = values.iter().next()
+            {
+                wanted.push(((source, column), value.to_scalar()));
             }
         }
     }
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);
     }
-    // `wanted` holds model column indexes. A summarized relation records each output column's
-    // model origin, so translate through those origins: a derived column sharing a model column's
-    // name is not that column. A plain model table (lineage, no per-column origins) still
-    // translates by name.
+    // `wanted` holds model `(table, column)` identities. A summarized relation records each
+    // output column's model origin, so translate through those origins: a derived column sharing a
+    // model column's name is not that column. A plain model table (lineage, no per-column origins)
+    // still translates by name.
     let wanted: Vec<(usize, Scalar)> = wanted
         .into_iter()
-        .filter_map(|(column, value)| relation_model_position(ev, table, relation_table, column).map(|position| (position, value)))
+        .filter_map(|((source, column), value)| relation_model_position(ev, table, source, column).map(|position| (position, value)))
         .collect();
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);

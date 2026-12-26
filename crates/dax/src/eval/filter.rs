@@ -320,6 +320,17 @@ const MAX_APPLY_BYTES: usize = 256 * 1024 * 1024;
 /// rejected by a correlation or tuple projection, so pruning cannot hide unbounded work.
 const MAX_APPLY_WORK: usize = MAX_APPLY_ROWS * 4;
 
+/// Charges per-group scan work (materializing a scan and building its join index) against the
+/// call's work allowance, so a group domain whose scans are not restricted cannot repeat that
+/// work unboundedly even when the keys never match and no output row is produced.
+fn charge_apply_work(work: &mut usize, rows: usize, name: &str) -> Result<(), EvalError> {
+    *work = work.saturating_add(rows.max(1));
+    if *work > MAX_APPLY_WORK {
+        return Err(EvalError::new(format!("{name} result is too large")));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoundaryType {
     Abs,
@@ -1679,6 +1690,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         }
     }
     let mut output_bytes = 0usize;
+    let mut work = 0usize;
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
@@ -1693,7 +1705,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             // scan means the Cartesian product has no rows even when earlier scans exceed the cap.
             let mut scan_tables: Vec<TableValue> = Vec::with_capacity(scans.len());
             for expression in &scans {
-                scan_tables.push(eval_table_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?);
+                let table = eval_table_without_rows(ev, expression, ctx, &filters, window_selection.as_ref())?;
+                charge_apply_work(&mut work, table.rows.len(), name)?;
+                scan_tables.push(table);
             }
             for table in &scan_tables {
                 if scan_columns.len() < scans.len() {
@@ -1789,10 +1803,10 @@ fn eval_filter_tables(ev: &Evaluator<'_>, expressions: &[&BoundExpr], ctx: &mut 
         // ALLSELECTEDAPPLY starts hidden and only activates for ALLSELECTED inside CALCULATE; the
         // evaluator has no hidden-filter state, so treating it as an ordinary filter would return
         // wrong totals. Report the unsupported modifier instead.
-        if matches!(expression, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY") || spec.name.eq_ignore_ascii_case("SHADOWCLUSTER"))
+        if matches!(expression, BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ALLSELECTEDAPPLY") || spec.name.eq_ignore_ascii_case("SHADOWCLUSTER") || spec.name.eq_ignore_ascii_case("ALLSELECTEDREMOVE"))
         {
             return Err(EvalError::new(
-                "apply filter uses a hidden-filter modifier (ALLSELECTEDAPPLY/SHADOWCLUSTER), which this evaluator does not support",
+                "apply filter uses a hidden-filter modifier (ALLSELECTEDAPPLY/SHADOWCLUSTER/ALLSELECTEDREMOVE), which this evaluator does not support",
             ));
         }
         let table = support_eval_table(ev, expression, ctx)?;
@@ -2174,6 +2188,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     let constraints = correlation_constraints(&correlations, &split.groups);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER", true, &constraints)?;
     let mut rows = Vec::new();
+    let mut work = 0usize;
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
@@ -2182,7 +2197,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         for correlation in &correlations {
             correlation.restrict_group(&split.groups, group, &mut filters)?;
         }
-        if !join_scans(ev, &scans, ctx, &filters, window_selection.as_ref())?.rows.is_empty() {
+        if !join_scans(ev, &scans, ctx, &filters, window_selection.as_ref(), &mut work)?.rows.is_empty() {
             rows.push(group.clone());
         }
     }
@@ -2203,13 +2218,20 @@ fn join_scans(
     ctx: &mut Context,
     filters: &FilterContext,
     window_selection: Option<&FilterContext>,
+    work: &mut usize,
 ) -> Result<TableValue, EvalError> {
     let mut joined: Option<TableValue> = None;
     for scan in scans {
         let table = eval_table_with(ev, scan, ctx, filters, window_selection)?;
+        // Materializing the scan and indexing it for the join is per-group work even when the
+        // keys never match and no output row is produced: charge it against the call's allowance.
+        charge_apply_work(work, table.rows.len(), "FILTERCLUSTER")?;
         joined = Some(match joined {
             None => table,
-            Some(prefix) => natural_join(prefix, table)?,
+            Some(prefix) => {
+                charge_apply_work(work, prefix.rows.len().saturating_add(table.rows.len()), "FILTERCLUSTER")?;
+                natural_join(prefix, table)?
+            }
         });
     }
     Ok(joined.unwrap_or_else(|| TableValue::new(Vec::new(), Vec::new())))
