@@ -9457,6 +9457,75 @@ fn format_cells_permission_on_a_protected_sheet_cannot_unlock_cells() {
 }
 
 #[test]
+fn a_painted_format_unlocks_no_row_or_column_of_a_protected_sheet() {
+    // What is unlocked before the sheet is protected, which format is painted where, and whether
+    // it may be. Row 2 is bold and locked, also where it crosses an unlocked column.
+    let all = "A1:XFD1048576";
+    let cases: [(&[&str], &str, &str, bool); 8] = [
+        (&["D:D"], "D:D", "B:B", false),
+        (&["D1"], "D1", "B:B", false),
+        (&["4:4"], "4:4", "3:3", false),
+        (&["B:B"], "5:5", "2:2", false),
+        (&["D:D", "B:B"], "D:D", "B:B", true),
+        (&["B:B"], "D:D", "B:B", true),
+        (&[], "5:5", "2:2", true),
+        (&[all, "4:4"], "4:4", "3:3", true),
+    ];
+    for (unlocked, from, to, painted) in cases {
+        let mut s = s();
+        for range in unlocked {
+            s.execute("home.lockCell", json!({"range": range, "on": false})).unwrap();
+        }
+        s.execute("home.lockCell", json!({"range": "2:2", "on": true})).unwrap();
+        s.execute("home.bold", json!({"range": "2:2", "on": true})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+        s.execute("selection.set", json!({"range": from})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        let before = s.doc().unwrap().wb.clone();
+        let result = s.execute("edit.formatPainter", json!({"apply": to}));
+        assert_eq!(result.is_ok(), painted, "{unlocked:?}: {from} over {to}: {result:?}");
+        if !painted {
+            assert!(result.unwrap_err().to_string().contains("protected sheet"));
+            assert_eq!(*s.doc().unwrap().wb, *before, "{unlocked:?}: {from} over {to}");
+        }
+    }
+    // In a file whose default format is unlocked, a row without a format of its own is too.
+    for (from, to, painted) in [("5:5", "2:2", false), ("2:2", "5:5", true), ("5:5", "6:6", true)] {
+        let mut s = s();
+        let mut default = gridcraft_model::Style::default();
+        default.protection.locked = false;
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).styles = gridcraft_model::StyleTable::with_default(default);
+        s.execute("home.lockCell", json!({"range": "2:2", "on": true})).unwrap();
+        s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+        s.execute("selection.set", json!({"range": from})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        let result = s.execute("edit.formatPainter", json!({"apply": to}));
+        assert_eq!(result.is_ok(), painted, "{from} over {to}: {result:?}");
+    }
+    // Only column B is locked. Row 4 may be painted over row 2 when B2 is unlocked by itself, also
+    // when nothing is stored for B2 afterwards, because it then has the default format.
+    for (default_locked, unlocked) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = s();
+        let mut default = gridcraft_model::Style::default();
+        default.protection.locked = default_locked;
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).styles = gridcraft_model::StyleTable::with_default(default);
+        for (range, on) in [(all, false), ("B:B", true), ("4:4", false)] {
+            s.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
+        }
+        s.execute("cell.set", json!({"cell": "D9", "input": "elsewhere"})).unwrap();
+        if unlocked {
+            s.execute("home.bold", json!({"range": "B2", "on": true})).unwrap();
+            s.execute("home.lockCell", json!({"range": "B2", "on": false})).unwrap();
+        }
+        s.execute("review.protectSheet", json!({"formatCells": true})).unwrap();
+        s.execute("selection.set", json!({"range": "4:4"})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        assert_eq!(s.execute("edit.formatPainter", json!({"apply": "2:2"})).is_ok(), unlocked, "default locked: {default_locked}");
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().cells.len(), 1 + usize::from(unlocked && default_locked));
+    }
+}
+
+#[test]
 fn conditional_formats_cannot_change_when_a_protected_sheet_disallows_formatting() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "B1", "input": "8"})).unwrap();
