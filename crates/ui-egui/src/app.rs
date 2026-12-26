@@ -23,6 +23,7 @@ mod keys;
 mod prefs;
 mod print;
 mod quit;
+mod unsaved;
 mod view;
 
 impl SheetApp {

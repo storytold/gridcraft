@@ -37,6 +37,13 @@ pub struct WindowUi {
     keytip_invoke_next: Option<&'static str>,
 }
 
+/// What is being typed on a window's sheet and isn't in its workbook yet.
+pub(crate) struct OpenDrafts<'a> {
+    pub cell: Option<&'a editor::EditState>,
+    pub text_box: Option<&'a text_box::EditState>,
+    pub header_footer: Option<&'a crate::paper_view::HfEdit>,
+}
+
 impl WindowUi {
     /// A new window's state. The last border, fill and font colour picked carry over, as they are
     /// the user's recent choices rather than the window's; so does the ribbon tab.
@@ -189,6 +196,17 @@ impl SheetApp {
             .filter(|(id, w)| w.dialog.as_ref().is_some_and(|d| d.name == name) && self.session.window(**id).is_some())
             .map(|(id, _)| *id)
             .min()
+    }
+
+    /// The drafts of every open window, the current one first.
+    pub(crate) fn open_drafts(&self) -> impl Iterator<Item = OpenDrafts<'_>> {
+        let current = OpenDrafts { cell: self.editor.as_ref(), text_box: self.text_box_editor.as_ref(), header_footer: self.grid.hf_edit.as_ref() };
+        let parked = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some()).map(|(_, w)| OpenDrafts {
+            cell: w.editor.as_ref(),
+            text_box: w.text_box_editor.as_ref(),
+            header_footer: w.grid.hf_edit.as_ref(),
+        });
+        std::iter::once(current).chain(parked)
     }
 
     /// Whether a window other than the current one has a cell or text-box draft open.

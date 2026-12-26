@@ -16,8 +16,9 @@
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
 //!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports.
-//! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
-//!   app couldn't start.
+//! - `gridcraft:dirty` whenever unsaved changes appear or go away. A changed entry still being
+//!   typed counts too (`SheetApp::has_unsaved_work`); cancelling it takes it back.
+//! - `gridcraft:failed` when the app couldn't start.
 //!
 //! In both host modes the page starts with an empty workbook instead of a sample, saves and PDF
 //! exports are handed to the page rather than downloaded, and `?author=` names the user for new
@@ -103,7 +104,7 @@ impl Bridge {
     pub fn sync(&self, app: &mut SheetApp) {
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         sync_saved(&saved, app);
-        self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
+        self.host.post_dirty(app.has_unsaved_work());
     }
 
     fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {

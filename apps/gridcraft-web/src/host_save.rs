@@ -39,8 +39,9 @@ pub fn sync_saved(saved: &[String], app: &mut SheetApp) {
 mod tests {
     use super::*;
     use gridcraft_engine::Session;
+    use gridcraft_ui_egui::Services;
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn save_payload_marks_exports_and_preserves_name_and_bytes() {
@@ -103,6 +104,59 @@ mod tests {
             sync_saved(&["finance.PDF".to_string()], &mut app);
             assert!(app.session.active().ok_or("no active document")?.is_dirty(), "a subsequent export leaves new edits unsaved");
         }
+        Ok(())
+    }
+
+    /// The app with "5" typed into A1 and not entered, and the names of the files it saves.
+    fn app_with_typed_entry() -> (SheetApp, Arc<Mutex<Vec<String>>>) {
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let names = saved.clone();
+        let mut session = Session::new();
+        session.new_workbook();
+        let download = move |name: &str, _: &[u8]| names.lock().unwrap_or_else(|e| e.into_inner()).push(name.to_string());
+        let mut app = SheetApp::new(session, Services { download: Some(Box::new(download)), ..Default::default() });
+        app.begin_edit(Some("5".into()), false);
+        (app, saved)
+    }
+
+    #[test]
+    fn saving_enters_the_typed_entry_so_its_receipt_leaves_nothing_unsaved() -> Result<(), String> {
+        for command in ["file.save", "file.saveAs"] {
+            let (mut app, saved) = app_with_typed_entry();
+            assert!(app.has_unsaved_work(), "{command}");
+            app.run(command, json!({}))?;
+            let saved = std::mem::take(&mut *saved.lock().map_err(|e| e.to_string())?);
+            assert_eq!(saved.len(), 1, "{command}");
+            sync_saved(&saved, &mut app);
+            assert!(!app.has_unsaved_work(), "{command}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_typed_after_the_save_is_still_unsaved_once_the_receipt_arrives() -> Result<(), String> {
+        let (mut app, saved) = app_with_typed_entry();
+        app.run("file.save", json!({}))?;
+        app.begin_edit(Some("6".into()), false);
+        sync_saved(&saved.lock().map_err(|e| e.to_string())?, &mut app);
+        assert!(app.has_unsaved_work());
+        app.cancel_edit();
+        assert!(!app.has_unsaved_work());
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_the_workbook_refuses_is_not_saved_and_stays_unsaved() -> Result<(), String> {
+        let (mut app, saved) = app_with_typed_entry();
+        app.cancel_edit();
+        app.run("data.validation", json!({"range": "A1", "type": "whole", "operator": "between", "formula1": "1", "formula2": "3"}))?;
+        if let Some(doc) = app.session.active_mut() {
+            doc.saved = doc.wb.clone();
+        }
+        app.begin_edit(Some("5".into()), false);
+        assert!(app.run("file.save", json!({})).is_err());
+        assert!(saved.lock().map_err(|e| e.to_string())?.is_empty());
+        assert!(app.has_unsaved_work());
         Ok(())
     }
 }

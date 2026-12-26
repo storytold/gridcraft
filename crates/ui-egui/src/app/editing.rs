@@ -161,17 +161,11 @@ impl SheetApp {
         if !self.follow_draft_sheet(&mut ed) {
             return true;
         }
-        // Only an explicit acceptance takes the list's entry; a failed commit asks again.
-        let accepted = std::mem::take(&mut ed.list_accept);
         // A list entry is spelled canonically by the list, not typed in the edit's number marks.
-        let listed = accepted && ed.list_choice().is_some();
-        let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
-            // The searched validation list's highlighted entry, as the list spells it.
-            (Some(choice), _) => choice.to_string(),
-            // A code edit commits the code as typed, whatever a completion holds.
-            (None, Some(full)) if !ed.python && full.to_lowercase().starts_with(&ed.text.to_lowercase()) => full.clone(),
-            _ => ed.text.clone(),
-        };
+        let listed = ed.list_accept && ed.list_choice().is_some();
+        let text = ed.entered_text().to_string();
+        // An accepted list entry counts once: a failed commit asks again.
+        ed.list_accept = false;
         // F2 then Enter (or a file command) on an untouched draft: nothing to write.
         if !fill_selection && !array && ed.original.as_ref() == Some(&text) {
             if dr != 0 || dc != 0 {
@@ -228,9 +222,7 @@ impl SheetApp {
         let unchanged = !fill_selection
             && !array
             && text.is_empty()
-            && self.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|sh| {
-                sh.cell(ed.cell).is_none_or(|c| c.formula.is_none() && c.py.is_none() && c.value == gridcraft_engine::core::Value::Empty)
-            });
+            && self.session.active().and_then(|d| d.wb.sheet(ed.sheet)).is_some_and(|sh| editor::cell_has_no_content(sh, ed.cell));
         let r = if unchanged {
             Ok(json!({}))
         } else if fill_selection {
