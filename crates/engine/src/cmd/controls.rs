@@ -203,6 +203,7 @@ fn new_anchor(s: &Session, p: &Json, size: (f32, f32)) -> Result<Anchor> {
         width: dim("width", size.0),
         height: dim("height", size.1),
         mode: anchor_mode_param(p).unwrap_or(AnchorMode::MoveOnly),
+        ..Default::default()
     })
 }
 
