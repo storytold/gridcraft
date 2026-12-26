@@ -1467,13 +1467,44 @@ mod agent_autosave {
         assert!(app.notice.is_some(), "the person is told that AutoSave waits for them");
     }
 
-    /// An agent's change the person undoes and then redoes is still the agent's.
+    /// An agent's change the person undoes and then redoes is still the agent's, also when the
+    /// workbook was saved without it.
     #[test]
     fn a_redone_agents_change_stays_the_agents() {
-        let dir = temp("redo");
+        for save_between in [false, true] {
+            let dir = temp(if save_between { "redo-saved" } else { "redo" });
+            let folder = dir.join("agents");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut app = test_app();
+            let outside = dir.join("person.xlsx");
+            app.run("file.saveAs", json!({"path": outside})).unwrap();
+            app.ui.autosave = true;
+            app.agents = Some(agents(&dir, true, &folder));
+            let ctx = egui::Context::default();
+            poll_agents(&mut app, &ctx);
+            let set = json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}});
+            assert!(agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", set)])[0].is_ok());
+            app.run("edit.undo", json!({})).unwrap();
+            app.logic(&ctx);
+            if save_between {
+                app.run("file.save", json!({})).unwrap();
+            }
+            let saved = std::fs::read(&outside).unwrap();
+            app.run("edit.redo", json!({})).unwrap();
+            app.run("file.close", json!({})).unwrap();
+            assert_eq!(std::fs::read(&outside).unwrap(), saved, "save_between: {save_between}");
+        }
+    }
+
+    /// An agent's draft left open in a window that is no longer in front is still the agent's when
+    /// the person comes back and commits it.
+    #[test]
+    fn an_agents_draft_in_another_window_stays_the_agents() {
+        let dir = temp("parked-draft");
         let folder = dir.join("agents");
         std::fs::create_dir_all(&folder).unwrap();
         let mut app = test_app();
+        app.run("file.new", json!({})).unwrap();
         let outside = dir.join("person.xlsx");
         app.run("file.saveAs", json!({"path": outside})).unwrap();
         let saved = std::fs::read(&outside).unwrap();
@@ -1481,11 +1512,13 @@ mod agent_autosave {
         app.agents = Some(agents(&dir, true, &folder));
         let ctx = egui::Context::default();
         poll_agents(&mut app, &ctx);
-        let set = json!({"command": "cell.set", "params": {"cell": "A1", "input": "agent"}});
-        assert!(agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", set)])[0].is_ok());
-        app.run("edit.undo", json!({})).unwrap();
-        app.logic(&ctx);
-        app.run("edit.redo", json!({})).unwrap();
+        assert!(agent_calls(&mut app, &ctx, &dir, vec![("ui.edit.begin", json!({"text": "agent"}))])[0].is_ok());
+        let window = app.session.active_window().unwrap();
+        let other = app.session.windows().iter().map(|w| w.id).find(|id| *id != window).unwrap();
+        app.show_window(other);
+        poll_agents(&mut app, &ctx);
+        app.show_window(window);
+        assert!(app.editor.is_some(), "the draft is still open there");
         app.run("file.close", json!({})).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), saved);
     }

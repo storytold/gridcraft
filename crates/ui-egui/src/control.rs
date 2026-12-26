@@ -693,11 +693,12 @@ fn note_agent_draft(app: &mut SheetApp, roots: &crate::AgentRoots, before: crate
     }
 }
 
-/// Once an agent's draft is closed, what it changed is that agent's, whoever committed it.
+/// Once an agent's draft is closed, what it changed is that agent's, whoever committed it. One left
+/// open in a window that isn't the current one is still open.
 #[cfg(not(target_arch = "wasm32"))]
 fn settle_agent_draft(app: &mut SheetApp) {
-    let open = open_draft(app).map(|(doc, sheet, place, _)| (doc, sheet, place));
-    if let Some(draft) = app.agent_draft.take_if(|draft| open.as_ref() != Some(&draft.place)) {
+    let open: Vec<_> = open_draft(app).into_iter().chain(app.parked_drafts()).map(|(doc, sheet, place, _)| (doc, sheet, place)).collect();
+    if let Some(draft) = app.agent_draft.take_if(|draft| !open.contains(&draft.place)) {
         mark_agent_changes(app, &draft.before, &draft.roots);
     }
 }
@@ -709,12 +710,18 @@ fn common_roots(a: &crate::AgentRoots, b: &crate::AgentRoots) -> crate::AgentRoo
     if a.write_root() == b.write_root() { a.clone() } else { gridcraft_engine::file_access::AutomationRoots::none() }
 }
 
-/// The cell or text box being edited, if any: where it is and its text. Two drafts with the same
-/// text in different places are different drafts.
+/// The cell or text box being edited in the current window, if any.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_draft(app: &SheetApp) -> Option<crate::OpenDraft> {
-    let cell = app.editor.as_ref().map(|e| (e.doc, e.sheet_uid, format!("cell {}", e.cell.a1()), e.text.clone()));
-    let text_box = || app.text_box_editor.as_ref().map(|e| (e.uid, e.sheet as u64, format!("text box {}", e.id), e.text.clone()));
+    draft_of(app.editor.as_ref(), app.text_box_editor.as_ref())
+}
+
+/// Where a cell or text box draft is and its text. Two drafts with the same text in different
+/// places are different drafts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn draft_of(editor: Option<&crate::editor::EditState>, text_box: Option<&crate::text_box::EditState>) -> Option<crate::OpenDraft> {
+    let cell = editor.map(|e| (e.doc, e.sheet_uid, format!("cell {}", e.cell.a1()), e.text.clone()));
+    let text_box = || text_box.map(|e| (e.uid, e.sheet as u64, format!("text box {}", e.id), e.text.clone()));
     cell.or_else(text_box)
 }
 

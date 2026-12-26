@@ -11,6 +11,8 @@ impl SheetApp {
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         let r = self.run_command(id, params);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.settle_agent_changes();
         if r.is_ok()
             && let Some(preset) = border_preset
         {

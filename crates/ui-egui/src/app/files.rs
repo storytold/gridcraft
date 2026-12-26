@@ -134,12 +134,8 @@ impl SheetApp {
     /// a hidden or logic-only frame still saves; the batch is forgotten once saved, so a forced
     /// hidden UI pass does not save the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
-        // A workbook saved since an agent changed it is the person's again.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let session = &self.session;
-            self.agent_changed.retain(|uid, by| session.documents().iter().any(|d| d.uid == *uid && d.saves == by.saves));
-        }
+        self.settle_agent_changes();
         let pending: Vec<_> = if self.ui.autosave {
             let due = self.session.documents().iter().filter(|d| d.is_dirty() && d.path.as_deref().is_some_and(is_xlsx));
             due.map(|d| (d.uid, d.unsaved_actions(), d.unsaved_run())).collect()
@@ -272,6 +268,19 @@ impl SheetApp {
         true
     }
 
+    /// A workbook saved since an agent changed it is the person's again, unless something can still be
+    /// redone: that may be the agent's change, undone before the save.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn settle_agent_changes(&mut self) {
+        let session = &self.session;
+        self.agent_changed.retain(|uid, by| {
+            let Some(d) = session.documents().iter().find(|d| d.uid == *uid) else { return false };
+            let unsaved = d.saves == by.saves || !d.redo.is_empty();
+            by.saves = d.saves;
+            unsaved
+        });
+    }
+
     /// The folders of the agent whose changes to `d` aren't saved yet, if an agent made any.
     #[cfg(not(target_arch = "wasm32"))]
     fn agent_roots(&self, d: &gridcraft_engine::DocState) -> Option<&crate::AgentRoots> {
@@ -289,8 +298,12 @@ impl SheetApp {
         if self.agent_roots(d).is_some_and(|roots| roots.outside(path, gridcraft_engine::file_access::Access::Write)) {
             return Some(AutosaveHold::AgentFolders);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let confined = self.agent_roots(d).is_some() || gridcraft_engine::file_access::current().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let confined = false;
         let mut others = self.session.documents().iter().filter(|o| o.uid != d.uid).filter_map(|o| o.path.as_deref());
-        others.any(|other| same_file(path, other)).then_some(AutosaveHold::SharedFile)
+        others.any(|other| same_file(path, other, confined)).then_some(AutosaveHold::SharedFile)
     }
 
     /// Saves the active workbook for AutoSave. Changes an agent made are saved only inside its
@@ -452,9 +465,17 @@ pub(crate) const AUTOSAVE_DELAY_MS: f64 = 30_000.0;
 /// The shortest wait between AutoSave checks while a batch is pending.
 const AUTOSAVE_RECHECK_MS: f64 = 1_000.0;
 
-/// Whether two paths name the same file, also through links or another spelling.
-fn same_file(a: &str, b: &str) -> bool {
-    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+/// Whether saving to both paths writes the same file, however they are spelled. A save replaces a
+/// link itself, not the file it leads to, unless it runs `confined` to an agent's folders.
+fn same_file(a: &str, b: &str, confined: bool) -> bool {
+    use std::path::Path;
+    let entry = |p: &str| Some((std::fs::canonicalize(Path::new(p).parent()?).ok()?, Path::new(p).file_name()?.to_owned()));
+    let is_link = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if a == b || entry(a).is_some_and(|a| entry(b) == Some(a)) {
+        return true;
+    }
+    // Also under another case, where names ignore it.
+    (confined || !is_link(a) && !is_link(b)) && std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// Whether `path` names an .xlsx file, whatever the case of its extension (`Book.XLSX`).
@@ -465,6 +486,23 @@ fn is_xlsx(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A save replaces a link rather than the file it leads to, so the two don't share a file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_its_target_are_different_files_to_save() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-same-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(at("book.xlsx"), b"").unwrap();
+        std::os::unix::fs::symlink(at("book.xlsx"), at("link.xlsx")).unwrap();
+        assert!(same_file(&at("./book.xlsx"), &at("book.xlsx"), false));
+        assert!(same_file(&at("./new.xlsx"), &at("new.xlsx"), false), "also one not written yet");
+        assert!(!same_file(&at("link.xlsx"), &at("book.xlsx"), false));
+        assert!(same_file(&at("link.xlsx"), &at("book.xlsx"), true), "an agent's folders follow the link");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn google_sheets_warning_uses_the_regular_file_open_notice() {

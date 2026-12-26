@@ -178,6 +178,13 @@ impl SheetApp {
         }
     }
 
+    /// The drafts left open in the other windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked_drafts(&self) -> impl Iterator<Item = crate::OpenDraft> + '_ {
+        let open = self.parked.iter().filter(|(id, _)| self.session.window(**id).is_some());
+        open.filter_map(|(_, w)| crate::control::draft_of(w.editor.as_ref(), w.text_box_editor.as_ref()))
+    }
+
     /// The window that shows the dialog `name`: the current one or a parked one. A window that has
     /// closed shows nothing, even while its parked state is still kept.
     pub(crate) fn window_with_dialog(&self, name: &str) -> Option<u64> {
