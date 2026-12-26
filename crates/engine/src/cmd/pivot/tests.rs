@@ -2388,6 +2388,96 @@ fn a_rename_cannot_disconnect_a_pivottable_from_its_named_source() {
     assert_eq!(val(&s, &CellRef::new(gt, 1).a1()), Value::Number(72.0));
 }
 
+#[test]
+fn missing_and_full_filter_selections_survive_xlsx_reopen_and_refresh() {
+    // #5346 case 1: select an item in Filters (and on an axis), remove it from the source without
+    // refreshing, save as XLSX, reopen, and refresh — the selection stays instead of becoming "(All)".
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Channel", "Sales"], ["East", "Online", 10], ["West", "Store", 20], ["East", "Store", 30]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sheet1!$A$1:$C$4", "destination": "Sheet1!E4", "rows": ["Region"], "filters": ["Channel"], "values": ["Sales"]}),
+    )
+    .unwrap();
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Channel", "selected": ["Online"]})).unwrap();
+    // Edit the source so no row has "Online", without refreshing.
+    s.execute("cell.set", json!({"cell": "B2", "input": "Store"})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "missing-page.xlsx").unwrap();
+
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "missing-page.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(pt(&back).filters, vec![gridcraft_model::PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]) }]);
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    assert_eq!(text(&back, "F2"), "Online", "page filter must not reset to (All)");
+    let gt = find_row(&back, "Grand Total").unwrap();
+    assert_eq!(val(&back, &CellRef::new(gt, 5).a1()), Value::Empty, "no rows match Online after refresh");
+
+    // Same for an axis filter whose selected item disappears from the source before saving.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!$A$1:$C$4", "destination": "Sheet1!E2", "rows": ["Region"], "values": ["Sales"]}))
+        .unwrap();
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Region", "selected": ["West"]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "East"})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "missing-axis.xlsx").unwrap();
+
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "missing-axis.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(pt(&back).filters, vec![gridcraft_model::PivotFilter { source_col: "Region".into(), selected: Some(vec!["West".into()]) }]);
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    let gt = find_row(&back, "Grand Total").unwrap();
+    assert_eq!(val(&back, &CellRef::new(gt, 5).a1()), Value::Empty, "no rows match West after refresh");
+
+    // #5346 case 2: an explicit multi-item selection matching every current item (on page and axis
+    // filters) stays distinct from "(All)" across save/reopen, so newly added rows are filtered out.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    // Explicit selection of every current Channel and Region item.
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sheet1!$A$1:$C$6", "destination": "Sheet1!E4", "rows": ["Region"], "filters": ["Channel"], "values": ["Sales"]}),
+    )
+    .unwrap();
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Channel", "selected": ["Online", "Store"]})).unwrap();
+    s.execute("pivot.filter", json!({"pivot": "PivotTable1", "field": "Region", "selected": ["East", "West"]})).unwrap();
+    // Control pivot with Channel at "(All)" (`selected: None`).
+    s.execute(
+        "insert.pivotTable",
+        json!({"source": "Sheet1!$A$1:$C$6", "destination": "Sheet1!I4", "rows": ["Region"], "filters": ["Channel"], "values": ["Sales"]}),
+    )
+    .unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "all-selected.xlsx").unwrap();
+
+    let mut back = Session::new();
+    back.execute("file.open", json!({"name": "all-selected.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let pivots = &back.doc().unwrap().wb.active().unwrap().pivots;
+    assert_eq!(
+        pivots[0].filters,
+        vec![
+            gridcraft_model::PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into(), "Store".into()]) },
+            gridcraft_model::PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "West".into()]) },
+        ]
+    );
+    assert_eq!(pivots[1].filters, vec![gridcraft_model::PivotFilter { source_col: "Channel".into(), selected: None }]);
+
+    // Add one row with a new Channel ("Phone") and an existing Region, and one row with a new
+    // Region ("North") and an existing Channel, so both page and axis filters are tested independently.
+    back.execute("range.setValues", json!({"range": "A5", "values": [["East", "Phone", 100], ["North", "Online", 200]]})).unwrap();
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable1"})).unwrap();
+    back.execute("pivot.refresh", json!({"pivot": "PivotTable2"})).unwrap();
+    assert_eq!(text(&back, "F2"), "(Multiple Items)");
+    assert_eq!(text(&back, "J2"), "(All)");
+    // Explicit pivot keeps total 60 (10 + 20 + 30); "(All)" control includes both new rows -> 360.
+    let explicit_total = (0..15).find(|&r| text(&back, &CellRef::new(r, 4).a1()) == "Grand Total").map(|r| val(&back, &CellRef::new(r, 5).a1()));
+    let all_total = (0..15).find(|&r| text(&back, &CellRef::new(r, 8).a1()) == "Grand Total").map(|r| val(&back, &CellRef::new(r, 9).a1()));
+    assert_eq!(explicit_total, Some(Value::Number(60.0)), "explicit page and axis selections must filter out newly added items");
+    assert_eq!(all_total, Some(Value::Number(360.0)), "(All) control must include newly added rows");
+}
+
 /// #3738: renaming the source worksheet keeps a range-backed PivotTable working, before and after
 /// an XLSX round trip.
 #[test]

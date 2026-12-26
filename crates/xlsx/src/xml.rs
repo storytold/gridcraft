@@ -1203,6 +1203,8 @@ mod tests {
         assert_eq!(decode_xstring(&encode_xstring("a\r\nb\rc")), "a\r\nb\rc");
         assert_eq!(encode_xstring("a\u{1}b"), "a_x0001_b");
         assert_eq!(decode_xstring(&encode_xstring("_x0041_")), "_x0041_");
+        // The escape for CR must not supply the closing `_` of a literal `_x0041`.
+        assert_eq!(decode_xstring(&encode_xstring("_x0041\r")), "_x0041\r");
         assert_eq!(decode_xstring("_x00"), "_x00");
     }
 
