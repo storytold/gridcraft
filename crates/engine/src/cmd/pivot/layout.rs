@@ -31,6 +31,8 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
         Some(Json::String(s)) => Some(vec![s.clone()]),
         Some(_) => return Err(bad(C, "`selected` is a list of item labels or null")),
     };
+    // As the queries return it for a selection read from a file.
+    let file_names = bool_param(p, "fileNames").unwrap_or(false);
     update(s, p, |pt, src, _| {
         let field = canonical(C, src, &field)?;
         let i = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field));
@@ -45,10 +47,10 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
             (Some(i), Some(sel)) => {
                 if let Some(f) = pt.filters.get_mut(i) {
                     f.selected = Some(sel);
-                    f.file_names = false;
+                    f.file_names = file_names;
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel), file_names: false }),
+            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel), file_names }),
             (None, None) => {}
         }
         Ok(json!({"field": field}))

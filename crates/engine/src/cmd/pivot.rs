@@ -117,7 +117,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             value_settings
         ),
-        cmd!("pivot.filter", "Filter Items", [], None, "{pivot?, field, selected: [\"East\", ..] | null (all), replace?}", has_doc, filter),
+        cmd!(
+            "pivot.filter",
+            "Filter Items",
+            [],
+            None,
+            "{pivot?, field, selected: [\"East\", ..] | null (all), fileNames?, replace?}",
+            has_doc,
+            filter
+        ),
         cmd!(
             "pivot.sort",
             "Sort Field",

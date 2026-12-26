@@ -2501,6 +2501,14 @@ fn a_label_that_is_another_items_number_names_only_its_own_item() {
         let back = reopened(&s);
         assert_eq!(units(&back), total);
         assert_eq!(units(&reopened(&back)), total);
+
+        // What a query says of the reopened filter can be set again.
+        let mut back = back;
+        let info = back.execute("pivot.fields", json!({"pivot": "PivotTable1"})).unwrap();
+        let f = &info["filters"][0];
+        let again = json!({"pivot": "PivotTable1", "field": "Price", "selected": f["selected"], "fileNames": f["fileNames"]});
+        back.execute("pivot.filter", again).unwrap();
+        assert_eq!(units(&back), total);
     }
 }
 
