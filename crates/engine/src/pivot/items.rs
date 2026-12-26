@@ -162,6 +162,17 @@ pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDate
     items.into_iter().take(limit).map(|i| i.label).collect()
 }
 
+/// Whether a record of a source column shows as the item `label`, checked over the whole column
+/// (no item limit, unlike [`distinct_labels`]).
+pub fn has_item_label(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, label: &str) -> bool {
+    let fmt = src.formats.get(col).map(String::as_str).unwrap_or("General");
+    let dates = date_flags(wb, src, col, group);
+    src.rows
+        .iter()
+        .enumerate()
+        .any(|(i, r)| r.get(col).is_some_and(|v| make_item(wb, v, group, fmt, dates.get(i).copied().unwrap_or(false), i).1.label == label))
+}
+
 /// [`Source::date_cells`] for an ungrouped field; a date-grouped field doesn't use them.
 pub(super) fn date_flags(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup) -> Vec<bool> {
     if group == PivotDateGroup::None { src.date_cells(wb, col) } else { Vec::new() }

@@ -2037,6 +2037,129 @@ fn show_details_refuses_a_report_its_source_has_moved_on_from() {
 }
 
 #[test]
+fn show_details_takes_a_filter_caption_saved_in_another_language() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    let pivot_sheet = s.doc().unwrap().wb.active().unwrap().name.clone();
+    let set_caption = |s: &mut Session, t: &str| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), Value::text(t));
+    };
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let cell = CellRef::new(gt, 1).a1();
+    // With one item selected the caption is that item: another one is out of date.
+    s.execute("pivot.filter", json!({"field": "Region", "selected": ["East"]})).unwrap();
+    set_caption(&mut s, "West");
+    let e = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+    // A file saved in Portuguese has "(Tudo)" where one saved in English has "(All)".
+    s.execute("pivot.filter", json!({"field": "Region", "selected": null})).unwrap();
+    set_caption(&mut s, "(Tudo)");
+    let r = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap();
+    assert!(r["records"].as_u64().unwrap() > 0, "{r}");
+    s.execute("sheet.activate", json!({"sheet": pivot_sheet})).unwrap();
+    // But an item there says the report was filtered to it, not that it shows every item.
+    set_caption(&mut s, "West");
+    let e = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+}
+
+#[test]
+fn show_details_checks_an_all_items_caption_against_every_item() {
+    // More distinct items than the field list shows: the last one still names an item.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Id", "Amount"]]})).unwrap();
+    let n = 100_002u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 1..=n {
+            sh.set_value(CellRef::new(r, 0), Value::text(format!("id{r}")));
+            sh.set_value(CellRef::new(r, 1), Value::Number(1.0));
+        }
+    }
+    s.execute("insert.pivotTable", json!({"source": format!("Sheet1!$A$1:$B${}", n + 1), "values": ["Amount"], "filters": ["Id"]})).unwrap();
+    let r = pt(&s).last_range.unwrap();
+    let total = (r.start.row..=r.end.row)
+        .flat_map(|row| (r.start.col..=r.end.col).map(move |col| CellRef::new(row, col)))
+        .find(|at| val(&s, &at.a1()) == Value::Number(f64::from(n)))
+        .unwrap();
+    let pivot_sheet = s.doc().unwrap().wb.active_sheet();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(pivot_sheet).unwrap().set_value(CellRef::new(0, 1), Value::text(format!("id{n}")));
+    }
+    let e = s.execute("pivot.showDetails", json!({"cell": total.a1()})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+}
+
+#[test]
+fn show_details_takes_an_all_items_caption_under_a_header_with_spaces() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    let set = |s: &mut Session, sheet: usize, at: CellRef, t: &str| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.sheet_mut(sheet).unwrap().set_value(at, Value::text(t));
+    };
+    let pivot_sheet = s.doc().unwrap().wb.active_sheet();
+    let header = CellRef::new(0, 0);
+    let wb = &s.doc().unwrap().wb;
+    let source_sheet = (0..wb.sheets.len())
+        .find(|&i| i != pivot_sheet && wb.sheet(i).unwrap().value_ref(header).and_then(Value::as_text) == Some("Region"))
+        .unwrap();
+    // The source header gains a trailing space; the filter keeps its field by the trimmed name.
+    set(&mut s, source_sheet, header, "Region ");
+    s.execute("pivot.refresh", json!({})).unwrap();
+    set(&mut s, pivot_sheet, CellRef::new(0, 1), "(Tudo)");
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let r = s.execute("pivot.showDetails", json!({"cell": CellRef::new(gt, 1).a1()})).unwrap();
+    assert!(r["records"].as_u64().unwrap() > 0, "{r}");
+}
+
+#[test]
+fn show_details_takes_a_filter_item_saved_as_a_number() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Units"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Units", "selected": ["10"]})).unwrap();
+    let set_item = |s: &mut Session, v: Value| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), v);
+    };
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let cell = CellRef::new(gt, 1).a1();
+    // Another number is another item: out of date.
+    set_item(&mut s, Value::Number(5.0));
+    let e = s.execute("pivot.showDetails", json!({"cell": cell})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+    // A saved file may hold the item as its value, which shows as the label.
+    set_item(&mut s, Value::Number(10.0));
+    assert_eq!(s.execute("pivot.showDetails", json!({"cell": cell})).unwrap()["records"], 1);
+}
+
+#[test]
+fn show_details_still_checks_one_item_named_like_all_items() {
+    let mut s = sales();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["(All)"]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    s.execute("pivot.filter", json!({"field": "Region", "selected": ["(All)"]})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        wb.sheet_mut(si).unwrap().set_value(CellRef::new(0, 1), Value::text("West"));
+    }
+    let gt = find_row(&s, "Grand Total").unwrap();
+    let e = s.execute("pivot.showDetails", json!({"cell": CellRef::new(gt, 1).a1()})).unwrap_err().to_string();
+    assert!(e.contains("out of date"), "{e}");
+}
+
+#[test]
 fn show_details_refuses_a_report_that_would_now_be_shorter() {
     let mut s = sales();
     s.execute("insert.pivotTable", json!({"rows": ["Region"], "columns": ["Product"], "values": ["Sales"]})).unwrap();

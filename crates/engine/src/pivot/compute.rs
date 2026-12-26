@@ -20,7 +20,7 @@ pub fn detail_records(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, row: u
     let mut probe = Probe { at: Some((row as usize, col as usize)), hit: None, paths: Some(Vec::new()), cells: None };
     let out = compute_from(wb, pt, &src, Some(&mut probe))?;
     // Checked first: in a stale report even a cell that computes as a label may show a value.
-    check_current(wb, pt, pivot_sheet, &out)?;
+    check_current(wb, pt, &src, pivot_sheet, &out)?;
     let Some((rp, cp)) = probe.hit else { return Ok(None) };
     let records =
         probe.paths.unwrap_or_default().into_iter().filter(|(_, r, c)| r.starts_with(&rp) && c.starts_with(&cp)).map(|(i, _, _)| i).collect();
@@ -34,20 +34,27 @@ pub fn detail_cells(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Resul
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     let mut probe = Probe { at: None, hit: None, paths: None, cells: Some(HashSet::new()) };
     let out = compute_from(wb, pt, &src, Some(&mut probe))?;
-    check_current(wb, pt, pivot_sheet, &out)?;
+    check_current(wb, pt, &src, pivot_sheet, &out)?;
     Ok(probe.cells.unwrap_or_default().into_iter().map(|(r, c)| (r as u32, c as u32)).collect())
 }
 
 /// An error when the report on the sheet is not what `out` computes. Excel reads its PivotTable
 /// cache; without one, the report written by the last refresh must still be what the source gives.
-fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Output) -> Result<(), String> {
+fn check_current(wb: &Workbook, pt: &PivotTable, src: &Source, pivot_sheet: usize, out: &Output) -> Result<(), String> {
     let sh = wb.sheet(pivot_sheet).ok_or("There's no such sheet.")?;
+    // The report filter rows come first, one per shown filter, in this order.
+    let (_, shown_filters) = report_filters(pt, src);
     let current = pt.last_range.is_some_and(|r| {
         r.height() == out.height().max(1)
             && r.width() == out.width.max(1)
             && out.grid.iter().enumerate().all(|(ri, line)| {
                 line.iter().enumerate().all(|(ci, oc)| {
-                    sh.value_ref(CellRef::new(r.start.row + ri as u32, r.start.col + ci as u32)).unwrap_or(&Value::Empty) == &oc.value
+                    let at = CellRef::new(r.start.row + ri as u32, r.start.col + ci as u32);
+                    let on_sheet = sh.value_ref(at).unwrap_or(&Value::Empty);
+                    on_sheet == &oc.value
+                        || (out.row_kinds.get(ri) == Some(&RowKind::Filter)
+                            && ci == 1
+                            && shown_filters.get(ri).is_some_and(|f| filter_captions_match(wb, sh, at, on_sheet, &oc.value, src, f)))
                 })
             })
     });
@@ -56,6 +63,35 @@ fn check_current(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, out: &Outpu
     }
     Ok(())
 }
+
+/// A report filter's value cell as a saved file holds it, for the filter `f` of that row. Showing
+/// every item, or several (from its own selection: an item may itself be named "(All)"), it reads
+/// "(All)" or "(Multiple Items)" in the language of the program that saved it ("(Tudo)" in
+/// Portuguese), so any text stands for them except one of the field's items, which would say the
+/// report was filtered to that item. One item may be held as its value (a date as a number shown
+/// as a date), so the cell matches when it shows the computed label.
+fn filter_captions_match(
+    wb: &Workbook,
+    sh: &gridcraft_model::Sheet,
+    at: CellRef,
+    on_sheet: &Value,
+    computed: &Value,
+    src: &Source,
+    f: &ReportFilter<'_>,
+) -> bool {
+    let (col, filter, group, _) = *f;
+    let many = filter.selected.as_ref().is_none_or(|v| v.len() != 1);
+    match computed.as_text() {
+        Some(ALL_ITEMS | MULTIPLE_ITEMS) if many => {
+            matches!(on_sheet.as_text(), Some(t) if !t.is_empty() && !super::items::has_item_label(wb, src, col, group, t))
+        }
+        Some(label) => !on_sheet.is_empty() && crate::display::format(on_sheet, wb.styles.get(sh.style_id(at)).num_fmt.as_str(), wb).text == label,
+        None => false,
+    }
+}
+
+const ALL_ITEMS: &str = "(All)";
+const MULTIPLE_ITEMS: &str = "(Multiple Items)";
 
 type ProbePath = (usize, Vec<u32>, Vec<u32>);
 
@@ -731,9 +767,9 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         let r = g.push_row(RowKind::Filter)?;
         let name = src.headers.get(*c).cloned().unwrap_or_default();
         let shown = match &f.selected {
-            None => "(All)".to_string(),
+            None => ALL_ITEMS.to_string(),
             Some(v) if v.len() == 1 => v.first().cloned().unwrap_or_default(),
-            Some(_) => "(Multiple Items)".to_string(),
+            Some(_) => MULTIPLE_ITEMS.to_string(),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);
         g.set(r, 1, Value::text(shown), CellKind::Filter, 0, None);
