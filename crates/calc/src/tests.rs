@@ -164,6 +164,49 @@ fn arithmetic_and_dependencies() {
 }
 
 #[test]
+fn transition_evaluation_uses_the_formula_sheet() {
+    let mut t = T::new();
+    t.wb.sheet_mut(0).unwrap().transition_evaluation = true;
+    let mut plain = gridcraft_model::Sheet::new("Plain");
+    plain.set_value(c("A1"), Value::text(""));
+    plain.set_cell(c("B1"), Cell::formula(Formula::new("=5*Sheet1!A1")));
+    plain.set_cell(c("C1"), Cell::formula(Formula::new(r#"="7"+2"#)));
+    plain.set_cell(c("D1"), Cell::formula(Formula::new("=+A1")));
+    t.wb.sheets.push(std::sync::Arc::new(plain));
+    t.calc.rebuild(&t.wb);
+    t.set("A1", "'");
+    t.set("B1", "=5*A1");
+    t.set("C1", "=5*Plain!A1");
+    assert_eq!(t.get("A1"), Value::text(""));
+    assert_eq!((t.num("B1"), t.num("C1")), (0.0, 0.0));
+    t.calc.recalc_all(&mut t.wb);
+    let plain = t.wb.sheet(1).unwrap();
+    assert_eq!(plain.value(c("B1")), Value::Error(CellError::Value));
+    assert_eq!(plain.value(c("C1")), Value::Number(9.0));
+    assert_eq!(plain.value(c("D1")), Value::text(""));
+}
+
+#[test]
+fn transition_evaluation_only_coerces_text_in_arithmetic() {
+    let mut t = T::new();
+    t.wb.sheet_mut(0).unwrap().transition_evaluation = true;
+    t.set("A1", "'7");
+    t.set("A2", "3");
+    t.set("B1", "=A1+2");
+    t.set("C1", "=-A1:A2");
+    t.set("D1", "=+A1");
+    t.set("E1", "=A1&0");
+    t.set("F1", "=A1=0");
+    t.set("G1", "=A1*NA()");
+    t.set("H1", r#"={"word",3}*2"#);
+    assert_eq!((t.num("B1"), t.num("C1"), t.num("C2"), t.num("D1")), (2.0, 0.0, -3.0, 0.0));
+    assert_eq!(t.get("E1"), Value::text("70"));
+    assert_eq!(t.get("F1"), Value::Bool(false));
+    assert_eq!(t.get("G1"), Value::Error(CellError::NA));
+    assert_eq!((t.num("H1"), t.num("I1")), (0.0, 6.0));
+}
+
+#[test]
 fn chains_out_of_order() {
     let mut t = T::new();
     t.set("A5", "=A4+1");
