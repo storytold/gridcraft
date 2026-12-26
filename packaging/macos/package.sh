@@ -183,6 +183,7 @@ if [[ "$NOTARIZE" = 1 ]]; then
   stapler_retry staple "$DMG"
   stapler_retry validate "$DMG"
   spctl --assess --type open --context context:primary-signature -vvv "$DMG"
+  bash "$HERE/check-dmg-notarization.sh" "$DMG"
 fi
 
 # ---- CLI ---------------------------------------------------------------------------------------
