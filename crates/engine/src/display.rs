@@ -2,7 +2,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, Region, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
+use gridcraft_numfmt::{FormatKind, Formatted, NumberFormat, format_value_full, format_value_in};
 
 /// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -56,13 +56,44 @@ fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bo
     !matches!(gridcraft_core::parse::parse_input(t, sys).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
-/// What the cell editor and the formula bar start from. Same as `Cell::input_text`, except that a
+/// Longest number, sign aside, that [`input_text`] writes out in digits: the limit
+/// [`number_to_text`](gridcraft_core::number_to_text) has for a decimal below 1.
+const MAX_PLAIN_NUMBER_CHARS: usize = 21;
+
+/// `Sheet::input_text`, with a constant number in digits instead of E notation where they fit in
+/// [`MAX_PLAIN_NUMBER_CHARS`]: entering `1.5E+19` again would make a General cell Scientific.
+pub(crate) fn input_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
+    let text = sheet.input_text(c);
+    let Some(cell) = sheet.cell(c).filter(|x| x.formula.is_none() && x.py.is_none() && matches!(x.value, Value::Number(_))) else {
+        return text;
+    };
+    let code = wb.styles.get(cell.style).num_fmt.as_str();
+    // Digits typed into a cell whose code ends in `%` are a percent (3 is 3%); E notation isn't.
+    if code.ends_with('%') || !matches!(parsed(code).kind(), FormatKind::General | FormatKind::Number) {
+        return text;
+    }
+    without_exponent(&text).unwrap_or(text)
+}
+
+/// The number text `1.5E+19` in digits, `None` when it has no exponent or is too long that way.
+fn without_exponent(text: &str) -> Option<String> {
+    let (mant, exp) = text.split_once('E')?;
+    let exp: i32 = exp.parse().ok()?;
+    let (sign, mant) = mant.strip_prefix('-').map_or(("", mant), |m| ("-", m));
+    let digits = mant.replace('.', "");
+    let zeros = |n: i32| "0".repeat(usize::try_from(n).unwrap_or(0));
+    // The exponent of a large number is 15 or more, past its last significant digit.
+    let plain = if exp < 0 { format!("0.{}{digits}", zeros(-exp - 1)) } else { format!("{digits}{}", zeros(exp + 1 - digits.len() as i32)) };
+    (plain.len() <= MAX_PLAIN_NUMBER_CHARS).then(|| format!("{sign}{plain}"))
+}
+
+/// What the cell editor and the formula bar start from. Same as `input_text`, except that a
 /// constant number in a date or time format is shown as a date (as the grid shows it), not as its
 /// serial. When the formatted text would not read back as the same date (for example
 /// `dddd, mmmm d`), an ISO `yyyy-mm-dd` (with `hh:mm:ss` for a time of day; just `hh:mm:ss`
 /// for a time alone) is used instead, and if even that would not read back, the serial.
 pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
-    let raw = sheet.input_text(c);
+    let raw = input_text(wb, sheet, c);
     let Some(cell) = sheet.cell(c) else { return raw };
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
